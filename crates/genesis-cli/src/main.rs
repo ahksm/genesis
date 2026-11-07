@@ -1,0 +1,377 @@
+//! `genesis`: create, run, check and inspect worlds.
+
+mod text;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use genesis_brain::v0::BrainV0;
+use genesis_core::{Activity, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+use genesis_log::chain::hex;
+use genesis_runtime::{Durability, Options, Pace, Runtime, inspect, read_events, read_run_header, verify};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+#[derive(Parser)]
+#[command(name = "genesis", version, about = "Genesis — симуляция искусственной жизни", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Создать новый мир в папке
+    New {
+        /// Папка мира
+        dir: PathBuf,
+        /// Зерно мира: одно зерно — один и тот же мир
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Число агентов
+        #[arg(long, default_value_t = 10)]
+        agents: u32,
+        /// Размер карты в клетках (квадрат)
+        #[arg(long, default_value_t = 128)]
+        size: u32,
+        /// Соль ветки: тот же мир, другие случайности
+        #[arg(long, default_value_t = 0)]
+        salt: u64,
+    },
+    /// Запустить или продолжить мир. Остановка: Ctrl+C
+    Run {
+        dir: PathBuf,
+        /// Скорость: 365 (год за сутки), 1 (реальное время) или max
+        #[arg(long, default_value = "365")]
+        speed: String,
+        /// Сколько прожить: 90m, 6h, 3d, 1y или число тактов; без него — до Ctrl+C
+        #[arg(long = "for")]
+        duration: Option<String>,
+        /// Когда сбрасывать журналы на диск: tick, hour или day
+        #[arg(long)]
+        fsync: Option<String>,
+        /// Не печатать события
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// Проверить всю историю мира повтором с нуля
+    Verify { dir: PathBuf },
+    /// Показать состояние мира и агентов
+    Info { dir: PathBuf },
+    /// Показать события
+    Events {
+        dir: PathBuf,
+        /// Сколько последних событий показать
+        #[arg(long, default_value_t = 30)]
+        last: usize,
+        /// Показать и обычные события (еда, питьё)
+        #[arg(long)]
+        all: bool,
+    },
+    /// Замерить скорость на этом компьютере
+    Bench {
+        #[arg(long, default_value_t = 10)]
+        agents: u32,
+        #[arg(long, default_value_t = 128)]
+        size: u32,
+        /// Сколько симуляционных дней считать
+        #[arg(long, default_value_t = 7)]
+        days: u64,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+    },
+}
+
+fn main() {
+    if let Err(e) = real_main() {
+        eprintln!("Ошибка: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn real_main() -> Result<()> {
+    match Cli::parse().command {
+        Command::New { dir, seed, agents, size, salt } => new(&dir, seed, agents, size, salt),
+        Command::Run { dir, speed, duration, fsync, quiet } => {
+            run(&dir, &speed, duration.as_deref(), fsync.as_deref(), quiet)
+        }
+        Command::Verify { dir } => check(&dir),
+        Command::Info { dir } => info(&dir),
+        Command::Events { dir, last, all } => events(&dir, last, all),
+        Command::Bench { agents, size, days, seed } => bench(agents, size, days, seed),
+    }
+}
+
+fn config(seed: u64, agents: u32, size: u32, salt: u64) -> WorldConfig {
+    let mut c = WorldConfig::mvp(seed);
+    c.agent_count = agents;
+    c.width = size;
+    c.height = size;
+    c.rng_salt = salt;
+    c
+}
+
+fn brain_for(c: &WorldConfig) -> BrainV0 {
+    BrainV0::new(c.seed, c.rng_salt)
+}
+
+fn new(dir: &Path, seed: u64, agents: u32, size: u32, salt: u64) -> Result<()> {
+    let c = config(seed, agents, size, salt);
+    let rt = Runtime::create(dir, c.clone(), brain_for(&c), Options::default())?;
+    let alive = rt.world().alive();
+    rt.close()?;
+    println!("Мир создан в {}: зерно {seed}, карта {size}×{size}, агентов {alive}.", dir.display());
+    println!("Запуск: genesis run {}", dir.display());
+    Ok(())
+}
+
+fn parse_speed(s: &str) -> Result<Pace> {
+    Ok(match s.trim().to_lowercase().as_str() {
+        "max" | "макс" => Pace::Max,
+        "realtime" | "real" => Pace::Speed(1.0),
+        other => {
+            let v: f64 = other.parse().with_context(|| format!("непонятная скорость «{s}»"))?;
+            if !v.is_finite() || v <= 0.0 {
+                bail!("скорость должна быть больше нуля");
+            }
+            Pace::Speed(v)
+        }
+    })
+}
+
+fn parse_duration(s: &str) -> Result<Tick> {
+    let s = s.trim().to_lowercase();
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (num, unit) = s.split_at(split);
+    let n: u64 = num.parse().with_context(|| format!("непонятная длительность «{s}»"))?;
+    let per = match unit.trim() {
+        "" => 1,
+        "m" | "м" | "мин" => 1,
+        "h" | "ч" => TICKS_PER_HOUR,
+        "d" | "д" | "дн" => TICKS_PER_DAY,
+        "y" | "г" => TICKS_PER_YEAR,
+        other => bail!("непонятная единица «{other}»: используйте m, h, d или y"),
+    };
+    Ok(n * per)
+}
+
+fn parse_durability(s: Option<&str>, pace: Pace) -> Result<Durability> {
+    Ok(match s {
+        None if pace == Pace::Max => Durability::Hour,
+        None | Some("tick") => Durability::Tick,
+        Some("hour") => Durability::Hour,
+        Some("day") => Durability::Day,
+        Some(other) => bail!("непонятный режим --fsync «{other}»: tick, hour или day"),
+    })
+}
+
+fn stop_flag() -> Result<Arc<AtomicBool>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    ctrlc::set_handler(move || s.store(true, Ordering::SeqCst)).context("не удалось перехватить Ctrl+C")?;
+    Ok(stop)
+}
+
+fn run(dir: &Path, speed: &str, duration: Option<&str>, fsync: Option<&str>, quiet: bool) -> Result<()> {
+    let pace = parse_speed(speed)?;
+    let opts = Options { durability: parse_durability(fsync, pace)?, ..Options::default() };
+    if !dir.join("input.wal").exists() {
+        bail!("в папке {} нет мира; создайте его: genesis new {}", dir.display(), dir.display());
+    }
+    let c = read_run_header(dir)?.config;
+    let (mut rt, report) = Runtime::open(dir, brain_for(&c), opts)?;
+    let start = rt.world().tick();
+    println!("Мир {}: {}, живых {}.", dir.display(), text::when(start), rt.world().alive());
+    if report.torn_bytes > 0 {
+        println!(
+            "  После прошлого выключения отброшена недописанная запись ({} байт) — это нормально.",
+            report.torn_bytes
+        );
+    }
+    if report.replayed > 0 {
+        let from = report.snapshot.map_or("начала".to_string(), |t| format!("снимка на {}", text::when(t)));
+        println!("  Восстановлено от {from}: повторено {}.", text::ticks(report.replayed));
+    }
+    if report.brain_divergences > 0 {
+        println!(
+            "  Мозг при повторе решил иначе на {} тактах; в мире остались записанные решения.",
+            report.brain_divergences
+        );
+    }
+    if report.bad_snapshots > 0 {
+        println!("  Пропущено повреждённых снимков: {}.", report.bad_snapshots);
+    }
+    let until = duration.map(parse_duration).transpose()?.map(|d| start + d);
+    match pace {
+        Pace::Max => println!("Скорость: максимальная. Остановка: Ctrl+C."),
+        Pace::Speed(s) => println!("Скорость: {}× (1 такт = 1 мин мира). Остановка: Ctrl+C.", text::speed(s)),
+    }
+
+    let stop = stop_flag()?;
+    let report_every = if pace == Pace::Max { TICKS_PER_DAY } else { TICKS_PER_HOUR };
+    let mut window = (Instant::now(), start);
+    let stats = rt.run(pace, until, &stop, |rt, events| {
+        if !quiet {
+            for e in events.iter().filter(|e| e.kind.importance() >= 2) {
+                println!("{}", text::event(e));
+            }
+        }
+        let tick = rt.world().tick();
+        if tick % report_every == 0 {
+            let secs = window.0.elapsed().as_secs_f64();
+            let actual = if secs > 0.0 { (tick - window.1) as f64 * 60.0 / secs } else { 0.0 };
+            println!("· {} · живых {} · скорость {}×", text::when(tick), rt.world().alive(), text::speed(actual));
+            window = (Instant::now(), tick);
+        }
+    })?;
+    let end = rt.world().tick();
+    let alive = rt.world().alive();
+    rt.close()?;
+    println!(
+        "Остановлено на {}: прожито {} ({}), средняя скорость {}×, живых {}.",
+        text::when(end),
+        text::span(stats.ticks),
+        text::ticks(stats.ticks),
+        text::speed(stats.speed()),
+        alive
+    );
+    println!("Продолжить: genesis run {}", dir.display());
+    Ok(())
+}
+
+fn check(dir: &Path) -> Result<()> {
+    let started = Instant::now();
+    let r = verify(dir)?;
+    let secs = started.elapsed().as_secs_f64();
+    println!("Проверено повтором с нуля за {secs:.1} с:");
+    println!("  тактов: {}, хешей состояния: {}", text::int(r.ticks), text::int(r.hashes_checked));
+    println!(
+        "  звеньев цепочки: {}, часов событий: {}, снимков: {}",
+        text::int(r.segments_checked),
+        text::int(r.event_batches_checked),
+        r.snapshots_checked
+    );
+    if r.torn_bytes > 0 {
+        println!("  в конце журнала недописанная запись ({} байт): её отбросит следующий запуск", r.torn_bytes);
+    }
+    if !r.ahead.is_empty() {
+        println!("  файлы {} длиннее журнала ввода: следующий запуск их обрежет", r.ahead.join(", "));
+    }
+    if let Some(l) = &r.last_link {
+        println!("  последнее звено (час {}): {}", l.segment, hex(&l.link));
+    }
+    match r.problem {
+        None => {
+            println!("Всё совпало: история мира не изменялась.");
+            Ok(())
+        }
+        Some(p) => bail!("история не совпала: {p}"),
+    }
+}
+
+fn info(dir: &Path) -> Result<()> {
+    let i = inspect(dir)?;
+    let c = &i.header.config;
+    let w = &i.world;
+    println!("Мир {}", dir.display());
+    println!(
+        "  создан: {}, правила v{}, мозг {} v{}",
+        i.header.created_by, i.header.rules_version, i.header.brain.name, i.header.brain.version
+    );
+    println!(
+        "  зерно {}, соль {}, карта {}×{}, агентов при создании {}",
+        c.seed, c.rng_salt, c.width, c.height, c.agent_count
+    );
+    println!("  время мира: {} (такт {})", text::when(w.tick()), text::int(w.tick()));
+    println!("  живых: {}, умерших: {}", w.alive(), w.state().dead.len());
+    let snap = i.snapshot_used.map_or("нет".into(), |t| format!("последний на {}", text::when(t)));
+    println!("  снимков: {} ({snap})", i.snapshots);
+    if let Some(l) = &i.last_link {
+        println!("  последнее звено цепочки (час {}): {}", l.segment, hex(&l.link));
+    }
+    if w.alive() > 0 {
+        println!("Агенты:");
+        for (id, body) in w.state().body.iter() {
+            let p = w.state().pos.get(id).copied().unwrap_or(genesis_core::Pos { x: 0, y: 0 });
+            let state = match w.state().activity.get(id) {
+                Some(Activity::Asleep { .. }) => "спит",
+                _ => "бодрствует",
+            };
+            println!(
+                "  {:<5} ({:>3}, {:>3})  голод {:>4}  жажда {:>4}  силы {:>4}  здоровье {:>4}  {state}",
+                id.to_string(),
+                p.x,
+                p.y,
+                text::percent(body.hunger),
+                text::percent(body.thirst),
+                text::percent(body.energy),
+                text::percent(body.health),
+            );
+        }
+    }
+    for d in &w.state().dead {
+        let cause = match d.cause {
+            genesis_core::DeathCause::Starvation => "голод",
+            genesis_core::DeathCause::Dehydration => "жажда",
+            genesis_core::DeathCause::Exhaustion => "истощение",
+        };
+        println!("  {} умер на {}, причина: {cause}", d.id, text::when(d.died));
+    }
+    Ok(())
+}
+
+fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
+    let list = read_events(dir, if all { 0 } else { 1 })?;
+    if list.is_empty() {
+        println!("Событий пока нет. События записываются по завершении каждого часа мира.");
+        return Ok(());
+    }
+    for e in &list[list.len().saturating_sub(last)..] {
+        println!("{}", text::event(e));
+    }
+    Ok(())
+}
+
+fn bench(agents: u32, size: u32, days: u64, seed: u64) -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("genesis-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let c = config(seed, agents, size, 0);
+    let ticks = days * TICKS_PER_DAY;
+    println!("Замер: агентов {agents}, карта {size}×{size}, {days} сим. дн. ({})", text::ticks(ticks));
+
+    let opts = Options { durability: Durability::Day, ..Options::default() };
+    let mut rt = Runtime::create(&dir, c.clone(), brain_for(&c), opts)?;
+    let stop = AtomicBool::new(false);
+    let stats = rt.run(Pace::Max, Some(ticks), &stop, |_, _| {})?;
+    let alive = rt.world().alive();
+    rt.close()?;
+    let tps = stats.ticks as f64 / stats.elapsed.as_secs_f64();
+    println!(
+        "  счёт с мозгом и журналами: {:.2} с → {} тактов/с ≈ {}× реального времени",
+        stats.elapsed.as_secs_f64(),
+        text::int(tps as u64),
+        text::speed(stats.speed())
+    );
+    println!("  для 365× нужно 6,1 такта/с: запас ×{}", text::int((tps / (365.0 / 60.0)) as u64));
+    println!("  живых в конце: {alive} из {agents}");
+
+    let started = Instant::now();
+    let r = verify(&dir)?;
+    let secs = started.elapsed().as_secs_f64();
+    let verdict = if r.ok() { "хеши совпали" } else { "НЕ СОВПАЛО" };
+    println!(
+        "  проверка повтором (без мозга): {secs:.2} с → {} тактов/с, {verdict}",
+        text::int((r.ticks as f64 / secs) as u64)
+    );
+    let size_mb = std::fs::read_dir(&dir)
+        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>())
+        .unwrap_or(0) as f64
+        / 1e6;
+    println!("  размер журналов: {size_mb:.1} МБ (≈ {:.0} МБ на сим. год)", size_mb * 365.0 / days as f64);
+    let _ = std::fs::remove_dir_all(&dir);
+    if !r.ok() {
+        bail!("повтор не совпал: {:?}", r.problem);
+    }
+    Ok(())
+}

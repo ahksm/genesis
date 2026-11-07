@@ -1,0 +1,533 @@
+//! Running a world: create, resume after a shutdown, step, pace, stop.
+
+use crate::derived::Derived;
+use crate::records::*;
+use crate::{Result, RuntimeError, decode, encode};
+use genesis_brain::Brain;
+use genesis_core::time::{is_segment_end, segment_of};
+use genesis_core::{
+    CommandEnvelope, Event, RULES_VERSION, TICKS_PER_DAY, TICKS_PER_HOUR, Tick, TickInputs, World, WorldCommand,
+    WorldConfig,
+};
+use genesis_log::chain::genesis_link;
+use genesis_log::{ChainLink, FrameReader, FrameWriter, Hash, ReadOutcome, SegmentHasher, atomic};
+use std::fs::{self, File};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::RunDir;
+
+/// When logs are forced to disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Durability {
+    /// The input of every tick is on disk before the tick is applied.
+    Tick,
+    /// Logs reach the disk at the end of every simulated hour. After a
+    /// power cut the world resumes from the last closed hour.
+    Hour,
+    /// Logs reach the disk once a simulated day. For fast headless runs.
+    Day,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub durability: Durability,
+    /// Ticks between snapshots; a whole number of hours.
+    pub snapshot_every: Tick,
+    /// How many snapshots to keep.
+    pub keep_snapshots: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { durability: Durability::Tick, snapshot_every: TICKS_PER_DAY, keep_snapshots: 7 }
+    }
+}
+
+/// How fast to run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pace {
+    /// As fast as the computer can.
+    Max,
+    /// Simulated time per real time: 1 is real time, 365 is a year a day.
+    Speed(f64),
+}
+
+/// What a resume found and did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecoveryReport {
+    /// Tick of the snapshot the world was loaded from, if any.
+    pub snapshot: Option<Tick>,
+    /// Ticks replayed from the input log after the snapshot.
+    pub replayed: u64,
+    /// Bytes of an unfinished last record that were cut off.
+    pub torn_bytes: u64,
+    /// Derived entries dropped because the input log ended earlier.
+    pub dropped_entries: u64,
+    /// Snapshots that could not be used.
+    pub bad_snapshots: u32,
+    /// Ticks where the brain, replayed, decided differently than logged.
+    pub brain_divergences: u64,
+    /// True when the brain's memory came from a snapshot.
+    pub brain_restored: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RunStats {
+    pub ticks: u64,
+    pub elapsed: Duration,
+}
+
+impl RunStats {
+    /// Achieved simulated minutes per real minute.
+    pub fn speed(&self) -> f64 {
+        let secs = self.elapsed.as_secs_f64();
+        if secs > 0.0 { self.ticks as f64 * 60.0 / secs } else { 0.0 }
+    }
+}
+
+pub struct Runtime<B: Brain> {
+    dir: RunDir,
+    _lock: File,
+    header: RunHeader,
+    world: World,
+    brain: B,
+    wal: FrameWriter,
+    hashes: Derived<TickHash>,
+    chain: Derived<ChainLink>,
+    events: Derived<EventBatch>,
+    segment: SegmentHasher,
+    segment_events: Vec<Event>,
+    prev_link: Hash,
+    last_link: Option<ChainLink>,
+    inbox: Vec<WorldCommand>,
+    next_command_id: u64,
+    opts: Options,
+    replaying: bool,
+    brain_divergences: u64,
+}
+
+fn io(path: &Path) -> impl FnOnce(std::io::Error) -> RuntimeError + '_ {
+    move |source| RuntimeError::Io { path: path.to_path_buf(), source }
+}
+
+fn lock(dir: &RunDir) -> Result<File> {
+    let path = dir.lock();
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(io(&path))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(RuntimeError::Locked(dir.root().to_path_buf())),
+        Err(fs::TryLockError::Error(e)) => Err(io(&path)(e)),
+    }
+}
+
+/// Reads and checks the header frame of an input log.
+pub(crate) fn read_header(reader: &mut FrameReader) -> Result<(RunHeader, Vec<u8>)> {
+    let bytes = reader.next_frame()?.ok_or(RuntimeError::NoHeader)?;
+    let WalRecord::Header(header) = decode("заголовок", &bytes)? else { return Err(RuntimeError::NoHeader) };
+    if header.format_version != FORMAT_VERSION {
+        return Err(RuntimeError::Format { found: header.format_version, expected: FORMAT_VERSION });
+    }
+    if header.rules_version != RULES_VERSION {
+        return Err(RuntimeError::Rules { found: header.rules_version, expected: RULES_VERSION });
+    }
+    Ok((header, bytes))
+}
+
+/// Reads the header of the world in `root` without opening it.
+pub fn read_run_header(root: &Path) -> Result<RunHeader> {
+    let dir = RunDir::new(root);
+    if !dir.wal().exists() {
+        return Err(RuntimeError::NotFound(root.to_path_buf()));
+    }
+    let mut reader = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
+    Ok(read_header(&mut reader)?.0)
+}
+
+/// Reads a snapshot file and checks it against the world config.
+pub(crate) fn load_snapshot(path: &Path, config: &WorldConfig) -> Result<(Snapshot, World)> {
+    let mut reader = FrameReader::open(path, SNAPSHOT_MAGIC)?;
+    let bytes = reader
+        .next_frame()?
+        .ok_or(RuntimeError::Decode { what: "снимок", detail: "пустой файл".into() })?;
+    let snap: Snapshot = decode("снимок", &bytes)?;
+    if snap.format_version != FORMAT_VERSION {
+        return Err(RuntimeError::Format { found: snap.format_version, expected: FORMAT_VERSION });
+    }
+    let world = World::from_state(config.clone(), snap.world.clone())?;
+    if world.tick() != snap.tick || world.state_hash() != snap.state_hash || !snap.tick.is_multiple_of(TICKS_PER_HOUR) {
+        return Err(RuntimeError::Decode {
+            what: "снимок", detail: "хеш состояния не совпадает".into()
+        });
+    }
+    Ok((snap, world))
+}
+
+impl<B: Brain> Runtime<B> {
+    /// Creates a new world in an empty (or missing) folder.
+    pub fn create(root: &Path, config: WorldConfig, brain: B, opts: Options) -> Result<Self> {
+        let dir = RunDir::new(root);
+        fs::create_dir_all(dir.snapshots()).map_err(io(root))?;
+        if dir.wal().exists() {
+            return Err(RuntimeError::AlreadyExists(root.to_path_buf()));
+        }
+        let lock = lock(&dir)?;
+        // Without an input log there is no world: leftovers of an
+        // interrupted creation are removed.
+        for stale in [dir.hashes(), dir.chain(), dir.events()] {
+            if stale.exists() {
+                fs::remove_file(&stale).map_err(io(&stale))?;
+            }
+        }
+        for (_, snap) in dir.list_snapshots() {
+            fs::remove_file(&snap).map_err(io(&snap))?;
+        }
+        let (world, genesis_events) = World::genesis(config.clone())?;
+        let header = RunHeader {
+            format_version: FORMAT_VERSION,
+            rules_version: RULES_VERSION,
+            config,
+            brain: brain.describe(),
+            created_by: format!("genesis {}", env!("CARGO_PKG_VERSION")),
+        };
+        let header_bytes = encode(&WalRecord::Header(header.clone()));
+        let json = serde_json::to_vec_pretty(&header).expect("header serializes");
+        atomic::write(&dir.world_json(), &json)?;
+        // Derived logs first: a folder with input.wal is a complete world.
+        let hashes = Derived::create("state_hashes.log", &dir.hashes(), HASHES_MAGIC)?;
+        let chain = Derived::create("chain.log", &dir.chain(), CHAIN_MAGIC)?;
+        let events = Derived::create("events.log", &dir.events(), EVENTS_MAGIC)?;
+        let mut wal = FrameWriter::create(&dir.wal(), WAL_MAGIC)?;
+        wal.append(&header_bytes)?;
+        wal.sync()?;
+        Ok(Self {
+            prev_link: genesis_link(&header_bytes),
+            dir,
+            _lock: lock,
+            header,
+            world,
+            brain,
+            wal,
+            hashes,
+            chain,
+            events,
+            segment: SegmentHasher::new(0),
+            segment_events: genesis_events,
+            last_link: None,
+            inbox: Vec::new(),
+            next_command_id: 1,
+            opts: check(opts),
+            replaying: false,
+            brain_divergences: 0,
+        })
+    }
+
+    /// Opens an existing world and brings it to the end of its input log.
+    pub fn open(root: &Path, mut brain: B, opts: Options) -> Result<(Self, RecoveryReport)> {
+        let dir = RunDir::new(root);
+        if !dir.wal().exists() {
+            return Err(RuntimeError::NotFound(root.to_path_buf()));
+        }
+        let lock = lock(&dir)?;
+        let mut report = RecoveryReport::default();
+
+        // Pass 1: how far does the input log go?
+        let mut reader = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
+        let (header, header_bytes) = read_header(&mut reader)?;
+        let mut end_tick: Tick = 0; // first tick not in the log
+        while let Some(bytes) = reader.next_frame()? {
+            let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else {
+                return Err(RuntimeError::NoHeader);
+            };
+            if inputs.tick != end_tick {
+                return Err(RuntimeError::Gap { expected: end_tick, found: inputs.tick });
+            }
+            end_tick += 1;
+        }
+        let valid_len = reader.offset();
+        if let Some(ReadOutcome::TornTail { bytes, .. }) = reader.outcome() {
+            report.torn_bytes = bytes;
+        }
+
+        // The newest usable snapshot not beyond the log.
+        let mut start: Option<(Snapshot, World)> = None;
+        for (tick, path) in dir.list_snapshots().into_iter().rev() {
+            if tick > end_tick {
+                continue;
+            }
+            match load_snapshot(&path, &header.config) {
+                Ok(loaded) => {
+                    start = Some(loaded);
+                    break;
+                }
+                Err(_) => report.bad_snapshots += 1,
+            }
+        }
+        let (world, segment_events, prev_link, from) = match start {
+            Some((snap, world)) => {
+                report.snapshot = Some(snap.tick);
+                if snap.brain.name == brain.describe().name && brain.restore(&snap.brain_checkpoint).is_ok() {
+                    report.brain_restored = true;
+                }
+                (world, Vec::new(), snap.prev_link, snap.tick)
+            }
+            None => {
+                let (world, events) = World::genesis(header.config.clone())?;
+                (world, events, genesis_link(&header_bytes), 0)
+            }
+        };
+        let from_segment = segment_of(from);
+
+        let hashes = Derived::open("state_hashes.log", &dir.hashes(), HASHES_MAGIC, from)?;
+        let chain = Derived::open("chain.log", &dir.chain(), CHAIN_MAGIC, from_segment)?;
+        let events = Derived::open("events.log", &dir.events(), EVENTS_MAGIC, from_segment)?;
+        let wal = FrameWriter::open_at(&dir.wal(), valid_len)?;
+
+        let mut rt = Self {
+            dir,
+            _lock: lock,
+            header,
+            world,
+            brain,
+            wal,
+            hashes,
+            chain,
+            events,
+            segment: SegmentHasher::new(from_segment),
+            segment_events,
+            prev_link,
+            last_link: None,
+            inbox: Vec::new(),
+            next_command_id: 1,
+            opts: check(opts),
+            replaying: true,
+            brain_divergences: 0,
+        };
+
+        // Pass 2: replay the log from the snapshot on.
+        let mut reader = FrameReader::open(&rt.dir.wal(), WAL_MAGIC)?;
+        read_header(&mut reader)?;
+        while let Some(bytes) = reader.next_frame()? {
+            if reader.offset() > valid_len {
+                break;
+            }
+            let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else { continue };
+            for c in &inputs.commands {
+                rt.next_command_id = rt.next_command_id.max(c.id + 1);
+            }
+            if inputs.tick < from {
+                continue;
+            }
+            // Let the brain live through the replayed ticks so its memory
+            // matches the world; the logged decisions are what counts.
+            let decided = rt.brain.decide_batch(inputs.tick, &rt.world.observations());
+            if decided != inputs.decisions {
+                rt.brain_divergences += 1;
+            }
+            rt.apply(&inputs, &bytes)?;
+            report.replayed += 1;
+        }
+        report.dropped_entries =
+            rt.hashes.finish_recovery()? + rt.chain.finish_recovery()? + rt.events.finish_recovery()?;
+        report.brain_divergences = rt.brain_divergences;
+        rt.replaying = false;
+        Ok((rt, report))
+    }
+
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
+    pub fn brain(&self) -> &B {
+        &self.brain
+    }
+
+    pub fn header(&self) -> &RunHeader {
+        &self.header
+    }
+
+    pub fn dir(&self) -> &RunDir {
+        &self.dir
+    }
+
+    /// The newest chain link, once a segment has closed in this session.
+    pub fn last_link(&self) -> Option<&ChainLink> {
+        self.last_link.as_ref()
+    }
+
+    /// Queues an operator command for the next tick.
+    pub fn queue_command(&mut self, command: WorldCommand) -> u64 {
+        let id = self.next_command_id;
+        self.next_command_id += 1;
+        self.inbox.push(command);
+        id
+    }
+
+    /// Runs one tick and returns its events.
+    pub fn step(&mut self) -> Result<Vec<Event>> {
+        let tick = self.world.tick();
+        let decisions = self.brain.decide_batch(tick, &self.world.observations());
+        let first_id = self.next_command_id - self.inbox.len() as u64;
+        let commands = self
+            .inbox
+            .drain(..)
+            .enumerate()
+            .map(|(i, command)| CommandEnvelope { id: first_id + i as u64, command })
+            .collect();
+        let inputs = TickInputs { tick, decisions, commands };
+        let bytes = encode(&WalRecord::Tick(inputs.clone()));
+        self.wal.append(&bytes)?;
+        if self.opts.durability == Durability::Tick {
+            self.wal.sync()?;
+        }
+        self.apply(&inputs, &bytes)
+    }
+
+    fn apply(&mut self, inputs: &TickInputs, bytes: &[u8]) -> Result<Vec<Event>> {
+        let tick = inputs.tick;
+        self.segment.add_record(bytes);
+        let events = self.world.step(inputs)?;
+        let hash = self.world.state_hash();
+        self.hashes.push(TickHash { tick, hash })?;
+        self.segment_events.extend(events.iter().cloned());
+        if is_segment_end(tick) {
+            self.close_segment(tick, hash)?;
+        }
+        Ok(events)
+    }
+
+    fn close_segment(&mut self, tick: Tick, end_hash: Hash) -> Result<()> {
+        let segment = segment_of(tick);
+        let durable = match self.opts.durability {
+            Durability::Tick | Durability::Hour => true,
+            Durability::Day => (tick + 1).is_multiple_of(TICKS_PER_DAY),
+        };
+        // The input log reaches the disk before anything derived from it.
+        if durable && !self.replaying {
+            self.wal.sync()?;
+        } else {
+            self.wal.flush()?;
+        }
+        self.events.push(EventBatch { segment, events: std::mem::take(&mut self.segment_events) })?;
+        let link = ChainLink::new(
+            self.prev_link,
+            segment,
+            segment * TICKS_PER_HOUR,
+            tick,
+            self.segment.records(),
+            self.segment.finish(),
+            end_hash,
+        );
+        self.chain.push(link.clone())?;
+        if durable {
+            self.hashes.sync()?;
+            self.events.sync()?;
+            self.chain.sync()?;
+        } else {
+            self.hashes.flush()?;
+            self.events.flush()?;
+            self.chain.flush()?;
+        }
+        self.prev_link = link.link;
+        self.last_link = Some(link);
+        self.segment = SegmentHasher::new(segment + 1);
+        if (tick + 1).is_multiple_of(self.opts.snapshot_every) {
+            self.write_snapshot()?;
+        }
+        Ok(())
+    }
+
+    fn write_snapshot(&mut self) -> Result<()> {
+        let tick = self.world.tick();
+        let path = self.dir.snapshot(tick);
+        if path.exists() {
+            return Ok(());
+        }
+        // Never let a snapshot get ahead of the logs on disk.
+        self.wal.sync()?;
+        self.hashes.sync()?;
+        self.events.sync()?;
+        self.chain.sync()?;
+        let snap = Snapshot {
+            format_version: FORMAT_VERSION,
+            tick,
+            state_hash: self.world.state_hash(),
+            prev_link: self.prev_link,
+            world: self.world.state().clone(),
+            brain: self.brain.describe(),
+            brain_checkpoint: self.brain.checkpoint(),
+        };
+        let mut bytes = SNAPSHOT_MAGIC.to_vec();
+        bytes.extend(genesis_log::frame::encode(&encode(&snap)));
+        atomic::write(&path, &bytes)?;
+        let all = self.dir.list_snapshots();
+        if all.len() > self.opts.keep_snapshots {
+            for (_, old) in &all[..all.len() - self.opts.keep_snapshots] {
+                let _ = fs::remove_file(old);
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs until `until` (exclusive), or until `stop` is set. `on_tick`
+    /// sees each tick's events, for live output.
+    pub fn run(
+        &mut self,
+        pace: Pace,
+        until: Option<Tick>,
+        stop: &AtomicBool,
+        mut on_tick: impl FnMut(&Self, &[Event]),
+    ) -> Result<RunStats> {
+        let started = Instant::now();
+        let period = match pace {
+            Pace::Max => None,
+            Pace::Speed(s) if s > 0.0 => Some(Duration::from_secs_f64(60.0 / s)),
+            Pace::Speed(_) => None,
+        };
+        let mut deadline = Instant::now();
+        let mut ticks = 0;
+        while !stop.load(Ordering::Relaxed) && until.is_none_or(|u| self.world.tick() < u) {
+            if let Some(period) = period {
+                deadline += period;
+                let now = Instant::now();
+                if deadline > now {
+                    // Sleep in short slices so a stop request is noticed quickly.
+                    while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep((deadline - Instant::now()).min(Duration::from_millis(100)));
+                    }
+                } else if now - deadline > Duration::from_secs(1) {
+                    deadline = now; // too far behind: do not try to catch up in a burst
+                }
+            }
+            let events = self.step()?;
+            ticks += 1;
+            on_tick(self, &events);
+        }
+        Ok(RunStats { ticks, elapsed: started.elapsed() })
+    }
+
+    /// Stops cleanly: everything written so far reaches the disk.
+    pub fn close(mut self) -> Result<()> {
+        self.wal.sync()?;
+        self.hashes.sync()?;
+        self.events.sync()?;
+        self.chain.sync()?;
+        Ok(())
+    }
+
+    /// Drops the runtime like a power cut would: buffered writes are lost.
+    #[doc(hidden)]
+    pub fn simulate_crash(self) {
+        self.wal.discard();
+        self.hashes.discard();
+        self.events.discard();
+        self.chain.discard();
+    }
+}
+
+fn check(mut opts: Options) -> Options {
+    opts.snapshot_every = (opts.snapshot_every / TICKS_PER_HOUR).max(1) * TICKS_PER_HOUR;
+    opts.keep_snapshots = opts.keep_snapshots.max(1);
+    opts
+}

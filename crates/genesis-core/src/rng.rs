@@ -1,0 +1,95 @@
+//! Deterministic randomness.
+//!
+//! There is no shared global generator. Every random draw comes from a
+//! ChaCha8 stream keyed by (world seed, branch salt, subsystem, entity);
+//! the tick selects the stream within that key. A stream therefore has no
+//! state to save: the same key and tick always give the same numbers, and
+//! adding a new subsystem or entity never shifts anybody else's draws.
+
+use rand_chacha::ChaCha8Rng;
+use rand_chacha::rand_core::SeedableRng;
+
+pub use rand_chacha::rand_core::Rng;
+
+/// A keyed random stream.
+pub type Stream = ChaCha8Rng;
+
+/// Who draws the numbers. Values are part of the persisted format: never
+/// renumber, only add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Subsystem {
+    Terrain = 1,
+    Spawn = 2,
+    Physiology = 3,
+    /// Reserved for brains that run outside the core.
+    Brain = 100,
+}
+
+/// Random stream for one (subsystem, entity) at one tick.
+pub fn stream(seed: u64, salt: u64, subsystem: Subsystem, entity: u64, tick: u64) -> Stream {
+    let mut h = blake3::Hasher::new_derive_key("genesis.rng.v1");
+    h.update(&seed.to_le_bytes());
+    h.update(&salt.to_le_bytes());
+    h.update(&(subsystem as u32).to_le_bytes());
+    h.update(&entity.to_le_bytes());
+    let key: [u8; 32] = h.finalize().into();
+    let mut rng = ChaCha8Rng::from_seed(key);
+    rng.set_stream(tick);
+    rng
+}
+
+/// Uniform integer in `0..n` without modulo bias (Lemire's method).
+/// Returns 0 when `n` is 0.
+pub fn below<R: Rng + ?Sized>(rng: &mut R, n: u32) -> u32 {
+    if n == 0 {
+        return 0;
+    }
+    let threshold = n.wrapping_neg() % n;
+    loop {
+        let m = u64::from(rng.next_u32()) * u64::from(n);
+        if (m as u32) >= threshold {
+            return (m >> 32) as u32;
+        }
+    }
+}
+
+/// True with probability `per_mille / 1000`.
+pub fn chance<R: Rng + ?Sized>(rng: &mut R, per_mille: u32) -> bool {
+    below(rng, 1000) < per_mille
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_key_same_numbers() {
+        let mut a = stream(42, 0, Subsystem::Spawn, 7, 100);
+        let mut b = stream(42, 0, Subsystem::Spawn, 7, 100);
+        for _ in 0..16 {
+            assert_eq!(a.next_u64(), b.next_u64());
+        }
+    }
+
+    #[test]
+    fn any_key_part_changes_numbers() {
+        let base = stream(42, 0, Subsystem::Spawn, 7, 100).next_u64();
+        assert_ne!(base, stream(43, 0, Subsystem::Spawn, 7, 100).next_u64());
+        assert_ne!(base, stream(42, 1, Subsystem::Spawn, 7, 100).next_u64());
+        assert_ne!(base, stream(42, 0, Subsystem::Terrain, 7, 100).next_u64());
+        assert_ne!(base, stream(42, 0, Subsystem::Spawn, 8, 100).next_u64());
+        assert_ne!(base, stream(42, 0, Subsystem::Spawn, 7, 101).next_u64());
+    }
+
+    #[test]
+    fn below_stays_in_range() {
+        let mut r = stream(1, 0, Subsystem::Spawn, 0, 0);
+        for n in [1u32, 2, 3, 7, 1000, u32::MAX] {
+            for _ in 0..200 {
+                assert!(below(&mut r, n) < n);
+            }
+        }
+        assert_eq!(below(&mut r, 0), 0);
+    }
+}

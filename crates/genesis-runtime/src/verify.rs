@@ -1,0 +1,268 @@
+//! Checking a world's history, and reading a world without running it.
+//!
+//! Verification needs no brain: it replays the input log from the very
+//! beginning and compares every recorded state hash, chain link, event
+//! batch and snapshot with what the replay produces. It stops at the
+//! first difference and names the tick.
+
+use crate::records::*;
+use crate::runtime::{load_snapshot, read_header};
+use crate::{Result, RunDir, RuntimeError, decode};
+use genesis_core::time::{is_segment_end, segment_of};
+use genesis_core::{Event, StateHash, TICKS_PER_HOUR, Tick, World};
+use genesis_log::chain::genesis_link;
+use genesis_log::{ChainLink, FrameReader, ReadOutcome, SegmentHasher};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The replayed state after this tick differs from the recorded one.
+    StateHash { tick: Tick },
+    /// The chain link of this segment does not match the replay.
+    ChainMismatch { segment: u64 },
+    /// The chain link was edited: its own fields do not add up.
+    ChainForged { segment: u64 },
+    /// The stored events of this segment differ from the replay.
+    Events { segment: u64 },
+    /// A snapshot is unreadable or disagrees with the replay.
+    Snapshot { tick: Tick, detail: String },
+    /// The input log itself is inconsistent at this tick.
+    Input { tick: Tick, detail: String },
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Problem::StateHash { tick } => write!(f, "состояние после такта {tick} не совпало с записанным"),
+            Problem::ChainMismatch { segment } => write!(f, "звено цепочки часа {segment} не совпало с повтором"),
+            Problem::ChainForged { segment } => write!(f, "звено цепочки часа {segment} изменено вручную"),
+            Problem::Events { segment } => write!(f, "события часа {segment} не совпали с повтором"),
+            Problem::Snapshot { tick, detail } => write!(f, "снимок на такте {tick}: {detail}"),
+            Problem::Input { tick, detail } => write!(f, "журнал ввода на такте {tick}: {detail}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VerifyReport {
+    /// Ticks replayed from the input log.
+    pub ticks: u64,
+    pub hashes_checked: u64,
+    pub segments_checked: u64,
+    pub event_batches_checked: u64,
+    pub snapshots_checked: u32,
+    /// Bytes of an unfinished last record (normal after a power cut).
+    pub torn_bytes: u64,
+    /// Logs that hold entries beyond the input log; the next run trims them.
+    pub ahead: Vec<&'static str>,
+    pub last_link: Option<ChainLink>,
+    pub final_hash: StateHash,
+    pub problem: Option<Problem>,
+}
+
+impl VerifyReport {
+    pub fn ok(&self) -> bool {
+        self.problem.is_none()
+    }
+}
+
+fn open_optional(path: &Path, magic: &[u8; 8]) -> Result<Option<FrameReader>> {
+    if path.exists() { Ok(Some(FrameReader::open(path, magic)?)) } else { Ok(None) }
+}
+
+fn next<T: serde::de::DeserializeOwned>(reader: &mut Option<FrameReader>, what: &'static str) -> Result<Option<T>> {
+    match reader.as_mut() {
+        Some(r) => match r.next_frame()? {
+            Some(bytes) => Ok(Some(decode(what, &bytes)?)),
+            None => Ok(None),
+        },
+        None => Ok(None),
+    }
+}
+
+/// Replays the whole history and checks every recorded hash.
+pub fn verify(root: &Path) -> Result<VerifyReport> {
+    let dir = RunDir::new(root);
+    if !dir.wal().exists() {
+        return Err(RuntimeError::NotFound(root.to_path_buf()));
+    }
+    let mut wal = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
+    let (header, header_bytes) = read_header(&mut wal)?;
+    let (mut world, genesis_events) = World::genesis(header.config.clone())?;
+    let mut prev = genesis_link(&header_bytes);
+    let mut segment = SegmentHasher::new(0);
+    let mut segment_events: Vec<Event> = genesis_events;
+    let mut hashes = open_optional(&dir.hashes(), HASHES_MAGIC)?;
+    let mut chain = open_optional(&dir.chain(), CHAIN_MAGIC)?;
+    let mut events = open_optional(&dir.events(), EVENTS_MAGIC)?;
+    let snapshots = dir.list_snapshots();
+    let snapshot_ticks: BTreeSet<Tick> = snapshots.iter().map(|(t, _)| *t).collect();
+    let mut hash_at: BTreeMap<Tick, StateHash> = BTreeMap::new();
+    if snapshot_ticks.contains(&0) {
+        hash_at.insert(0, world.state_hash());
+    }
+    let mut report = VerifyReport::default();
+
+    while let Some(bytes) = wal.next_frame()? {
+        let tick = world.tick();
+        let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else {
+            report.problem = Some(Problem::Input { tick, detail: "второй заголовок".into() });
+            break;
+        };
+        if inputs.tick != tick {
+            report.problem =
+                Some(Problem::Input { tick, detail: format!("запись для такта {}", inputs.tick) });
+            break;
+        }
+        segment.add_record(&bytes);
+        let step_events = match world.step(&inputs) {
+            Ok(e) => e,
+            Err(e) => {
+                report.problem = Some(Problem::Input { tick, detail: e.to_string() });
+                break;
+            }
+        };
+        let hash = world.state_hash();
+        report.ticks += 1;
+        if snapshot_ticks.contains(&world.tick()) {
+            hash_at.insert(world.tick(), hash);
+        }
+        if let Some(stored) = next::<TickHash>(&mut hashes, "state_hashes.log")? {
+            if stored.tick != tick || stored.hash != hash {
+                report.problem = Some(Problem::StateHash { tick });
+                break;
+            }
+            report.hashes_checked += 1;
+        }
+        segment_events.extend(step_events);
+
+        if is_segment_end(tick) {
+            let seg = segment_of(tick);
+            let link = ChainLink::new(prev, seg, seg * TICKS_PER_HOUR, tick, segment.records(), segment.finish(), hash);
+            if let Some(stored) = next::<ChainLink>(&mut chain, "chain.log")? {
+                if !stored.is_consistent() {
+                    report.problem = Some(Problem::ChainForged { segment: seg });
+                    break;
+                }
+                if stored != link {
+                    report.problem = Some(Problem::ChainMismatch { segment: seg });
+                    break;
+                }
+                report.segments_checked += 1;
+            }
+            if let Some(stored) = next::<EventBatch>(&mut events, "events.log")? {
+                if stored.segment != seg || stored.events != segment_events {
+                    report.problem = Some(Problem::Events { segment: seg });
+                    break;
+                }
+                report.event_batches_checked += 1;
+            }
+            segment_events.clear();
+            prev = link.link;
+            report.last_link = Some(link);
+            segment = SegmentHasher::new(seg + 1);
+        }
+    }
+    if let Some(ReadOutcome::TornTail { bytes, .. }) = wal.outcome() {
+        report.torn_bytes = bytes;
+    }
+    report.final_hash = world.state_hash();
+    if report.problem.is_some() {
+        return Ok(report);
+    }
+
+    for (name, reader) in [("state_hashes.log", &mut hashes), ("chain.log", &mut chain), ("events.log", &mut events)] {
+        if let Some(r) = reader.as_mut()
+            && r.next_frame()?.is_some()
+        {
+            report.ahead.push(name);
+        }
+    }
+    for (tick, path) in snapshots {
+        match load_snapshot(&path, &header.config) {
+            Ok((snap, _)) => match hash_at.get(&tick) {
+                Some(h) if *h == snap.state_hash => report.snapshots_checked += 1,
+                Some(_) => {
+                    report.problem = Some(Problem::Snapshot {
+                        tick, detail: "состояние не совпало с повтором".into()
+                    });
+                    break;
+                }
+                None => {} // beyond the input log; the next run ignores it
+            },
+            Err(e) => {
+                report.problem = Some(Problem::Snapshot { tick, detail: e.to_string() });
+                break;
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// A world read from disk without running it or taking its lock.
+pub struct Inspection {
+    pub header: RunHeader,
+    pub world: World,
+    /// Ticks in the input log.
+    pub ticks_logged: u64,
+    pub snapshot_used: Option<Tick>,
+    pub last_link: Option<ChainLink>,
+    pub snapshots: usize,
+}
+
+/// Loads the newest state: the newest snapshot plus the log after it.
+pub fn inspect(root: &Path) -> Result<Inspection> {
+    let dir = RunDir::new(root);
+    if !dir.wal().exists() {
+        return Err(RuntimeError::NotFound(root.to_path_buf()));
+    }
+    let mut wal = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
+    let (header, _) = read_header(&mut wal)?;
+    let mut records = Vec::new();
+    while let Some(bytes) = wal.next_frame()? {
+        if let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? {
+            records.push(inputs);
+        }
+    }
+    let end = records.len() as u64;
+    let snapshots = dir.list_snapshots();
+    let mut snapshot_used = None;
+    let mut world = None;
+    for (tick, path) in snapshots.iter().rev() {
+        if *tick > end {
+            continue;
+        }
+        if let Ok((_, w)) = load_snapshot(path, &header.config) {
+            snapshot_used = Some(*tick);
+            world = Some(w);
+            break;
+        }
+    }
+    let mut world = match world {
+        Some(w) => w,
+        None => World::genesis(header.config.clone())?.0,
+    };
+    for inputs in records.iter().skip(world.tick() as usize) {
+        world.step(inputs)?;
+    }
+    let mut last_link = None;
+    let mut chain = open_optional(&dir.chain(), CHAIN_MAGIC)?;
+    while let Some(link) = next::<ChainLink>(&mut chain, "chain.log")? {
+        if link.last_tick < end {
+            last_link = Some(link);
+        }
+    }
+    Ok(Inspection { header, world, ticks_logged: end, snapshot_used, last_link, snapshots: snapshots.len() })
+}
+
+/// Stored events with importance at least `min_importance`, oldest first.
+pub fn read_events(root: &Path, min_importance: u8) -> Result<Vec<Event>> {
+    let dir = RunDir::new(root);
+    let mut reader = open_optional(&dir.events(), EVENTS_MAGIC)?;
+    let mut out = Vec::new();
+    while let Some(batch) = next::<EventBatch>(&mut reader, "events.log")? {
+        out.extend(batch.events.into_iter().filter(|e| e.kind.importance() >= min_importance));
+    }
+    Ok(out)
+}

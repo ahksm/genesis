@@ -1,0 +1,99 @@
+//! Inputs of a tick. Everything that is not a pure function of the state
+//! enters the core here, and the shell writes it to the log before it is
+//! applied. Variants are part of the stored format: only append.
+
+use crate::ids::EntityId;
+use crate::time::Tick;
+use serde::{Deserialize, Serialize};
+
+/// Eight compass directions. North is towards smaller `y`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Dir {
+    N,
+    NE,
+    E,
+    SE,
+    S,
+    SW,
+    W,
+    NW,
+}
+
+impl Dir {
+    pub const ALL: [Dir; 8] = [Dir::N, Dir::NE, Dir::E, Dir::SE, Dir::S, Dir::SW, Dir::W, Dir::NW];
+
+    pub fn delta(self) -> (i32, i32) {
+        match self {
+            Dir::N => (0, -1),
+            Dir::NE => (1, -1),
+            Dir::E => (1, 0),
+            Dir::SE => (1, 1),
+            Dir::S => (0, 1),
+            Dir::SW => (-1, 1),
+            Dir::W => (-1, 0),
+            Dir::NW => (-1, -1),
+        }
+    }
+
+    /// Direction of a step from the origin towards `(dx, dy)`.
+    pub fn towards(dx: i32, dy: i32) -> Option<Dir> {
+        Some(match (dx.signum(), dy.signum()) {
+            (0, -1) => Dir::N,
+            (1, -1) => Dir::NE,
+            (1, 0) => Dir::E,
+            (1, 1) => Dir::SE,
+            (0, 1) => Dir::S,
+            (-1, 1) => Dir::SW,
+            (-1, 0) => Dir::W,
+            (-1, -1) => Dir::NW,
+            _ => return None,
+        })
+    }
+
+    /// The direction `steps` eighths of a turn clockwise.
+    pub fn turn(self, steps: i32) -> Dir {
+        let i = Dir::ALL.iter().position(|d| *d == self).unwrap_or(0) as i32;
+        Dir::ALL[(i + steps).rem_euclid(8) as usize]
+    }
+}
+
+/// What an agent tries to do in a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    Idle,
+    Move(Dir),
+    Eat,
+    Drink,
+    Sleep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub agent: EntityId,
+    pub action: Action,
+}
+
+/// Operator commands with fixed limits. Natural-language requests are
+/// mapped to exactly one of these before they reach the core.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorldCommand {
+    /// Add food on land cells within `radius` of `(x, y)`.
+    AddFood { x: i32, y: i32, radius: u8, units: u16 },
+    /// Plant growth as a percentage of normal (100). 0 is a drought.
+    SetRegrowth { percent: u16 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandEnvelope {
+    pub id: u64,
+    pub command: WorldCommand,
+}
+
+/// Everything applied in one tick, in the order it is applied: commands
+/// first, then agent decisions in ascending agent order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TickInputs {
+    pub tick: Tick,
+    pub decisions: Vec<Decision>,
+    pub commands: Vec<CommandEnvelope>,
+}

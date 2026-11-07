@@ -1,0 +1,62 @@
+//! What the shell stores. Every type here is part of the on-disk format.
+
+use genesis_brain::BrainInfo;
+use genesis_core::{Event, StateHash, Tick, TickInputs, WorldConfig, WorldState};
+use genesis_log::Hash;
+use serde::{Deserialize, Serialize};
+
+/// Version of the file formats written by the shell.
+pub const FORMAT_VERSION: u32 = 1;
+
+pub const WAL_MAGIC: &[u8; 8] = b"GNWAL001";
+pub const HASHES_MAGIC: &[u8; 8] = b"GNHSH001";
+pub const CHAIN_MAGIC: &[u8; 8] = b"GNCHN001";
+pub const EVENTS_MAGIC: &[u8; 8] = b"GNEVT001";
+pub const SNAPSHOT_MAGIC: &[u8; 8] = b"GNSNP001";
+
+/// First record of the input log: what world this is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunHeader {
+    pub format_version: u32,
+    pub rules_version: u32,
+    pub config: WorldConfig,
+    /// The brain that started the world. Decisions are in the log, so a
+    /// replay does not need it.
+    pub brain: BrainInfo,
+    pub created_by: String,
+}
+
+/// A record of the input log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WalRecord {
+    Header(RunHeader),
+    Tick(TickInputs),
+}
+
+/// State hash after a tick.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TickHash {
+    pub tick: Tick,
+    pub hash: StateHash,
+}
+
+/// Events of one closed segment (simulated hour).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventBatch {
+    pub segment: u64,
+    pub events: Vec<Event>,
+}
+
+/// A saved world at a segment boundary, with the brain's memory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub format_version: u32,
+    /// The next tick to run (the world has run `tick` ticks).
+    pub tick: Tick,
+    pub state_hash: StateHash,
+    /// Chain link of the last closed segment.
+    pub prev_link: Hash,
+    pub world: WorldState,
+    pub brain: BrainInfo,
+    pub brain_checkpoint: Vec<u8>,
+}
