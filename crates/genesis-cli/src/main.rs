@@ -1,13 +1,12 @@
 //! `genesis`: create, run, check and inspect worlds.
 
-mod text;
-
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use genesis_brain::v0::BrainV0;
 use genesis_core::{Activity, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Options, Pace, Runtime, inspect, read_events, read_run_header, verify};
+use genesis_view::{ViewOptions, text};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +53,31 @@ enum Command {
         /// Не печатать события
         #[arg(long)]
         quiet: bool,
+        /// Показывать мир в браузере
+        #[arg(long)]
+        view: bool,
+        /// Порт для браузера (с --view)
+        #[arg(long, default_value_t = 7878)]
+        port: u16,
+        /// Не открывать браузер самому (с --view)
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Запустить мир и открыть его в браузере (то же, что run --view)
+    View {
+        dir: PathBuf,
+        /// Скорость: 365 (год за сутки), 1 (реальное время) или max
+        #[arg(long, default_value = "365")]
+        speed: String,
+        /// Порт для браузера
+        #[arg(long, default_value_t = 7878)]
+        port: u16,
+        /// Не открывать браузер самому
+        #[arg(long)]
+        no_open: bool,
+        /// Когда сбрасывать журналы на диск: tick, hour или day
+        #[arg(long)]
+        fsync: Option<String>,
     },
     /// Проверить всю историю мира повтором с нуля
     Verify { dir: PathBuf },
@@ -93,8 +117,12 @@ fn main() {
 fn real_main() -> Result<()> {
     match Cli::parse().command {
         Command::New { dir, seed, agents, size, salt } => new(&dir, seed, agents, size, salt),
-        Command::Run { dir, speed, duration, fsync, quiet } => {
-            run(&dir, &speed, duration.as_deref(), fsync.as_deref(), quiet)
+        Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open } => {
+            let view = view.then_some(View { port, open: !no_open });
+            run(&dir, &speed, duration.as_deref(), fsync.as_deref(), quiet, view)
+        }
+        Command::View { dir, speed, port, no_open, fsync } => {
+            run(&dir, &speed, None, fsync.as_deref(), true, Some(View { port, open: !no_open }))
         }
         Command::Verify { dir } => check(&dir),
         Command::Info { dir } => info(&dir),
@@ -173,7 +201,31 @@ fn stop_flag() -> Result<Arc<AtomicBool>> {
     Ok(stop)
 }
 
-fn run(dir: &Path, speed: &str, duration: Option<&str>, fsync: Option<&str>, quiet: bool) -> Result<()> {
+struct View {
+    port: u16,
+    open: bool,
+}
+
+fn open_browser(url: &str) {
+    #[cfg(windows)]
+    let r = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    if r.is_err() {
+        println!("Не удалось открыть браузер сам: откройте ссылку выше вручную.");
+    }
+}
+
+fn run(
+    dir: &Path,
+    speed: &str,
+    duration: Option<&str>,
+    fsync: Option<&str>,
+    quiet: bool,
+    view: Option<View>,
+) -> Result<()> {
     let pace = parse_speed(speed)?;
     let opts = Options { durability: parse_durability(fsync, pace)?, ..Options::default() };
     if !dir.join("input.wal").exists() {
@@ -195,7 +247,7 @@ fn run(dir: &Path, speed: &str, duration: Option<&str>, fsync: Option<&str>, qui
     }
     if report.brain_divergences > 0 {
         println!(
-            "  Мозг при повторе решил иначе на {} тактах; в мире остались записанные решения.",
+            "  Мозг при повторе решил иначе, тактов: {}; в мире остались записанные решения.",
             report.brain_divergences
         );
     }
@@ -209,22 +261,45 @@ fn run(dir: &Path, speed: &str, duration: Option<&str>, fsync: Option<&str>, qui
     }
 
     let stop = stop_flag()?;
-    let report_every = if pace == Pace::Max { TICKS_PER_DAY } else { TICKS_PER_HOUR };
+    let report_every = if pace == Pace::Max || view.is_some() { TICKS_PER_DAY } else { TICKS_PER_HOUR };
     let mut window = (Instant::now(), start);
-    let stats = rt.run(pace, until, &stop, |rt, events| {
+    let mut on_tick = |rt: &Runtime<BrainV0>, events: &[genesis_core::Event]| {
         if !quiet {
             for e in events.iter().filter(|e| e.kind.importance() >= 2) {
                 println!("{}", text::event(e));
             }
         }
         let tick = rt.world().tick();
-        if tick % report_every == 0 {
+        if tick.is_multiple_of(report_every) {
             let secs = window.0.elapsed().as_secs_f64();
             let actual = if secs > 0.0 { (tick - window.1) as f64 * 60.0 / secs } else { 0.0 };
             println!("· {} · живых {} · скорость {}×", text::when(tick), rt.world().alive(), text::speed(actual));
             window = (Instant::now(), tick);
         }
-    })?;
+    };
+    let stats = match view {
+        None => rt.run(pace, until, &stop, on_tick)?,
+        Some(v) => {
+            let name = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let ready = |url: &str| {
+                println!();
+                println!("Мир в браузере: {url}");
+                println!("Ссылка содержит ключ доступа; не пересылайте её. Окно программы не закрывайте.");
+                println!();
+                if v.open {
+                    open_browser(url);
+                }
+            };
+            genesis_view::run_with_view(
+                &mut rt,
+                ViewOptions { name, pace, port: v.port },
+                until,
+                &stop,
+                ready,
+                |rt, e| on_tick(rt, e),
+            )?
+        }
+    };
     let end = rt.world().tick();
     let alive = rt.world().alive();
     rt.close()?;

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Genesis — карта мира</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="banner" class="banner" role="alert" hidden></div>
+
+<header class="topbar">
+  <div class="tb-group tb-world">
+    <span id="world-name" class="world-name">Genesis</span>
+    <span class="conn"><span id="conn-dot" class="dot"></span><span id="conn-text" class="conn-text">подключение…</span></span>
+  </div>
+  <div class="tb-group">
+    <span id="sim-time" class="sim-time">—</span>
+    <span id="counts" class="counts">—</span>
+  </div>
+  <div class="tb-group tb-speed">
+    <button id="btn-pause" class="btn btn-pause" type="button">Пауза</button>
+    <div id="speed-buttons" class="seg" role="group" aria-label="Скорость"></div>
+    <span id="speed-info" class="speed-info">—</span>
+    <span id="speed-error" class="speed-error" hidden></span>
+  </div>
+</header>
+
+<main class="main">
+  <section id="map-area" class="map-area">
+    <div class="map-view">
+      <div id="map-host" class="map-host"></div>
+      <div class="map-tools top-left" id="layer-toggles"></div>
+      <div class="map-tools top-right"><button id="btn-fit" class="btn btn-small" type="button">По размеру окна</button></div>
+      <div id="replay-badge" class="replay-badge" hidden>Повтор · <span id="replay-time"></span></div>
+      <div id="pick-hint" class="pick-hint" hidden>Нажмите на клетку, куда добавить еду. Esc — отмена.</div>
+      <div id="tooltip" class="tooltip" hidden></div>
+      <div id="map-error" class="map-error" hidden></div>
+    </div>
+    <div id="map-legend" class="legend"></div>
+  </section>
+
+  <aside class="side">
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab" data-tab="agent" role="tab">Агент</button>
+      <button type="button" class="tab" data-tab="events" role="tab">События</button>
+      <button type="button" class="tab" data-tab="console" role="tab">Консоль оператора</button>
+    </nav>
+    <div id="tab-agent" class="tab-body" role="tabpanel"></div>
+    <div id="tab-events" class="tab-body" role="tabpanel" hidden></div>
+    <div id="tab-console" class="tab-body" role="tabpanel" hidden></div>
+  </aside>
+</main>
+
+<footer class="timeline">
+  <button id="tl-play" class="btn btn-icon" type="button" title="Смотреть повтор">&#9654;</button>
+  <div class="tl-track">
+    <input id="tl-slider" class="tl-slider" type="range" min="0" max="0" value="0" step="1" aria-label="Время">
+    <div class="tl-under"><span id="tl-label" class="tl-label">—</span><span id="tl-mode" class="tl-mode"></span></div>
+  </div>
+  <button id="tl-live" class="btn" type="button" disabled>Вернуться к живому</button>
+</footer>
+
+<div id="fatal" class="fatal" hidden></div>
+<noscript><div class="fatal"><div class="fatal-card">Для карты нужен включённый JavaScript.</div></div></noscript>
+</body>
+</html>

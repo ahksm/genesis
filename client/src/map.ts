@@ -1,0 +1,629 @@
+// Карта на PixiJS (WebGL): рельеф, слои, агенты, камера и мышь.
+
+import { BufferImageSource, Container, Graphics, GraphicsContext, Sprite, Texture, WebGLRenderer } from 'pixi.js';
+import type { Need } from './api';
+
+export interface MapAgent {
+  id: number;
+  x: number;
+  y: number;
+  asleep: boolean;
+  need: Need | null;
+  lowHealth: boolean;
+  hidden?: boolean;
+}
+
+export type OverlayKind = 'food' | 'trail';
+
+export interface MapCallbacks {
+  select(id: number): void;
+  pick(x: number, y: number): void;
+  cancelPick(): void;
+  tooltip(id: number): string;
+  contextLost(): void;
+  contextRestored(): void;
+}
+
+const NEED_COLOURS: Record<Need | 'none', number> = {
+  thirst: 0x3b8cff,
+  hunger: 0xff8a1f,
+  energy: 0xa66bff,
+  none: 0x3a4250,
+};
+
+/** Радиус рисования жетона в его собственных единицах; на экран — через scale. */
+const R = 10;
+const MAX_LERP_MS = 300;
+const MIN_TOKEN_PX = 7.5;
+
+function circleStroke(radius: number, width: number, color: number, alpha = 1): GraphicsContext {
+  return new GraphicsContext().circle(0, 0, radius).stroke({ width, color, alpha });
+}
+
+const shapes = {
+  halo: new GraphicsContext()
+    .circle(0, 0, R + 5.5)
+    .stroke({ width: 5.5, color: 0x000000, alpha: 0.45 })
+    .circle(0, 0, R + 5.5)
+    .stroke({ width: 3, color: 0xffffff }),
+  danger: circleStroke(R + 3, 3, 0xff2d2d),
+  fill: new GraphicsContext()
+    .circle(0, 0, R)
+    .fill({ color: 0xf4f1e8 })
+    .circle(0, 0, R + 0.6)
+    .stroke({ width: 1.2, color: 0x101418, alpha: 0.8 }),
+  ring: circleStroke(R - 2, 4, 0xffffff),
+  z: new GraphicsContext()
+    .moveTo(8, -19)
+    .lineTo(15, -19)
+    .lineTo(8, -11)
+    .lineTo(15, -11)
+    .stroke({ width: 4.4, color: 0x0b0f14, alpha: 0.85, cap: 'round', join: 'round' })
+    .moveTo(8, -19)
+    .lineTo(15, -19)
+    .lineTo(8, -11)
+    .lineTo(15, -11)
+    .stroke({ width: 2.2, color: 0xe4eeff, cap: 'round', join: 'round' }),
+};
+
+interface Token {
+  id: number;
+  root: Container;
+  halo: Graphics;
+  danger: Graphics;
+  body: Container;
+  ring: Graphics;
+  z: Graphics;
+  data: MapAgent;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  curX: number;
+  curY: number;
+  start: number;
+  dur: number;
+  seen: number;
+}
+
+interface Layer {
+  sprite: Sprite;
+  source: BufferImageSource;
+}
+
+function makeSource(rgba: Uint8Array, width: number, height: number, premultiplied: boolean): BufferImageSource {
+  return new BufferImageSource({
+    resource: rgba,
+    width,
+    height,
+    format: 'rgba8unorm',
+    alphaMode: premultiplied ? 'premultiplied-alpha' : 'no-premultiply-alpha',
+    scaleMode: 'nearest',
+    autoGenerateMipmaps: false,
+    antialias: false,
+  });
+}
+
+export class MapView {
+  private renderer: WebGLRenderer | null = null;
+  private readonly host: HTMLElement;
+  private readonly cb: MapCallbacks;
+  private readonly stage = new Container();
+  private readonly world = new Container();
+  private readonly tokenLayer = new Container();
+  private readonly preview = new Graphics();
+  private terrain: Sprite | null = null;
+  private layers = new Map<OverlayKind, Layer>();
+  private tokens = new Map<number, Token>();
+  private seenGen = 0;
+  private selected: number | null = null;
+
+  private W = 1;
+  private H = 1;
+  private viewW = 1;
+  private viewH = 1;
+  private cam = { s: 1, x: 0, y: 0 };
+  private autoFit = true;
+
+  private lastFrameAt = 0;
+  private dirty = true;
+  private raf = 0;
+  private lost = false;
+
+  private drag: { id: number; x: number; y: number; camX: number; camY: number; moved: boolean } | null = null;
+  private mouse: { x: number; y: number } | null = null;
+  private pickRadius: number | null = null;
+  private tooltipEl: HTMLElement;
+
+  constructor(host: HTMLElement, tooltipEl: HTMLElement, cb: MapCallbacks) {
+    this.host = host;
+    this.cb = cb;
+    this.tooltipEl = tooltipEl;
+  }
+
+  async init(): Promise<void> {
+    const renderer = new WebGLRenderer();
+    const rect = this.host.getBoundingClientRect();
+    this.viewW = Math.max(1, Math.floor(rect.width));
+    this.viewH = Math.max(1, Math.floor(rect.height));
+    await renderer.init({
+      width: this.viewW,
+      height: this.viewH,
+      resolution: window.devicePixelRatio || 1,
+      autoDensity: true,
+      antialias: true,
+      background: 0x0e1216,
+      powerPreference: 'high-performance',
+      skipExtensionImports: true,
+    });
+    this.renderer = renderer;
+    const canvas = renderer.canvas;
+    canvas.classList.add('map-canvas');
+    this.host.appendChild(canvas);
+
+    this.world.addChild(this.preview);
+    this.preview.visible = false;
+    this.stage.addChild(this.world, this.tokenLayer);
+
+    canvas.addEventListener('webglcontextlost', () => {
+      this.lost = true;
+      this.cb.contextLost();
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.lost = false;
+      this.dirty = true;
+      this.cb.contextRestored();
+    });
+
+    this.bindInput(canvas);
+    new ResizeObserver(() => this.resize()).observe(this.host);
+    this.watchDpr();
+    this.loop();
+  }
+
+  // ---- мир и слои ----
+
+  setWorldSize(width: number, height: number): void {
+    this.W = Math.max(1, width);
+    this.H = Math.max(1, height);
+    if (this.autoFit) this.fit();
+  }
+
+  setTerrain(rgba: Uint8Array, width: number, height: number): void {
+    this.setWorldSize(width, height);
+    const tex = new Texture({ source: makeSource(rgba, width, height, false) });
+    if (this.terrain) {
+      this.terrain.texture.destroy(true);
+      this.terrain.texture = tex;
+    } else {
+      this.terrain = new Sprite(tex);
+      this.world.addChildAt(this.terrain, 0);
+    }
+    this.dirty = true;
+  }
+
+  /** rgba — RGBA с умноженной альфой, W×H. Тот же массив можно передавать снова. */
+  setOverlay(kind: OverlayKind, rgba: Uint8Array): void {
+    let layer = this.layers.get(kind);
+    if (!layer || layer.source.width !== this.W || layer.source.height !== this.H) {
+      if (layer) {
+        layer.sprite.destroy({ texture: true, textureSource: true });
+      }
+      const source = makeSource(rgba, this.W, this.H, true);
+      const sprite = new Sprite(new Texture({ source }));
+      layer = { sprite, source };
+      this.layers.set(kind, layer);
+      // Порядок: рельеф, «где ходили», еда, рамка выбора места.
+      const below = this.world.getChildIndex(this.preview);
+      this.world.addChildAt(sprite, kind === 'trail' ? Math.min(1, below) : below);
+    } else {
+      layer.source.resource = rgba;
+      layer.source.update();
+    }
+    this.dirty = true;
+  }
+
+  setOverlayVisible(kind: OverlayKind, visible: boolean): void {
+    const layer = this.layers.get(kind);
+    if (layer) layer.sprite.visible = visible;
+    this.dirty = true;
+  }
+
+  // ---- агенты ----
+
+  /** Живые кадры: плавно двигаем от прошлого положения к новому. */
+  updateAgents(agents: MapAgent[], snap: boolean): void {
+    const now = performance.now();
+    const interval = this.lastFrameAt ? Math.min(MAX_LERP_MS, now - this.lastFrameAt) : 0;
+    this.lastFrameAt = now;
+    const gen = ++this.seenGen;
+    for (const a of agents) {
+      let t = this.tokens.get(a.id);
+      if (!t) {
+        t = this.createToken(a);
+      }
+      t.seen = gen;
+      const jump = Math.hypot(a.x - t.toX, a.y - t.toY);
+      if (snap || jump > 2 || interval <= 0) {
+        t.fromX = t.toX = t.curX = a.x;
+        t.fromY = t.toY = t.curY = a.y;
+        t.dur = 0;
+      } else if (a.x !== t.toX || a.y !== t.toY) {
+        t.fromX = t.curX;
+        t.fromY = t.curY;
+        t.toX = a.x;
+        t.toY = a.y;
+        t.start = now;
+        t.dur = interval;
+      }
+      this.applyLook(t, a);
+    }
+    for (const [id, t] of this.tokens) {
+      if (t.seen !== gen) {
+        t.root.destroy({ children: true });
+        this.tokens.delete(id);
+      }
+    }
+    this.dirty = true;
+  }
+
+  private createToken(a: MapAgent): Token {
+    const root = new Container();
+    const halo = new Graphics(shapes.halo);
+    const danger = new Graphics(shapes.danger);
+    const body = new Container();
+    const fill = new Graphics(shapes.fill);
+    const ring = new Graphics(shapes.ring);
+    const z = new Graphics(shapes.z);
+    body.addChild(fill, ring);
+    root.addChild(halo, danger, body, z);
+    this.tokenLayer.addChild(root);
+    const t: Token = {
+      id: a.id,
+      root,
+      halo,
+      danger,
+      body,
+      ring,
+      z,
+      data: a,
+      fromX: a.x,
+      fromY: a.y,
+      toX: a.x,
+      toY: a.y,
+      curX: a.x,
+      curY: a.y,
+      start: 0,
+      dur: 0,
+      seen: 0,
+    };
+    this.tokens.set(a.id, t);
+    return t;
+  }
+
+  private applyLook(t: Token, a: MapAgent): void {
+    t.data = a;
+    t.ring.tint = NEED_COLOURS[a.need ?? 'none'];
+    t.body.alpha = a.asleep ? 0.5 : 1;
+    t.z.visible = a.asleep;
+    t.danger.visible = a.lowHealth;
+    t.halo.visible = this.selected === a.id;
+    t.root.visible = !a.hidden;
+  }
+
+  setSelected(id: number | null): void {
+    this.selected = id;
+    for (const t of this.tokens.values()) t.halo.visible = t.id === id;
+    this.dirty = true;
+  }
+
+  /** Клетка, где агент показан сейчас (с учётом плавного движения). */
+  agentCell(id: number): { x: number; y: number } | null {
+    const t = this.tokens.get(id);
+    return t ? { x: t.toX, y: t.toY } : null;
+  }
+
+  // ---- камера ----
+
+  fit(): void {
+    const pad = 12;
+    const s = Math.max(0.05, Math.min((this.viewW - pad * 2) / this.W, (this.viewH - pad * 2) / this.H));
+    this.cam.s = s;
+    this.cam.x = (this.viewW - this.W * s) / 2;
+    this.cam.y = (this.viewH - this.H * s) / 2;
+    this.autoFit = true;
+    this.applyCamera();
+  }
+
+  private get fitScale(): number {
+    return Math.min(this.viewW / this.W, this.viewH / this.H);
+  }
+
+  /** Ставит клетку в центр; если карта очень мелкая, немного приближает. */
+  centerOn(x: number, y: number): void {
+    const s = Math.max(this.cam.s, Math.min(this.fitScale * 2.5, 24));
+    this.cam.s = s;
+    this.cam.x = this.viewW / 2 - (x + 0.5) * s;
+    this.cam.y = this.viewH / 2 - (y + 0.5) * s;
+    this.autoFit = false;
+    this.applyCamera();
+  }
+
+  private zoomAt(px: number, py: number, factor: number): void {
+    const min = this.fitScale * 0.5;
+    const max = 96;
+    const s = Math.min(max, Math.max(min, this.cam.s * factor));
+    const k = s / this.cam.s;
+    this.cam.x = px - (px - this.cam.x) * k;
+    this.cam.y = py - (py - this.cam.y) * k;
+    this.cam.s = s;
+    this.autoFit = false;
+    this.applyCamera();
+  }
+
+  private applyCamera(): void {
+    this.world.scale.set(this.cam.s);
+    this.world.position.set(this.cam.x, this.cam.y);
+    this.dirty = true;
+    this.updatePreview();
+  }
+
+  private resize(): void {
+    if (!this.renderer) return;
+    const rect = this.host.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width));
+    const h = Math.max(1, Math.floor(rect.height));
+    if (w === this.viewW && h === this.viewH) return;
+    // Держим ту же точку мира в центре.
+    const cx = (this.viewW / 2 - this.cam.x) / this.cam.s;
+    const cy = (this.viewH / 2 - this.cam.y) / this.cam.s;
+    this.viewW = w;
+    this.viewH = h;
+    this.renderer.resize(w, h);
+    if (this.autoFit) {
+      this.fit();
+    } else {
+      this.cam.x = w / 2 - cx * this.cam.s;
+      this.cam.y = h / 2 - cy * this.cam.s;
+      this.applyCamera();
+    }
+    this.renderNow();
+  }
+
+  private watchDpr(): void {
+    const dpr = window.devicePixelRatio || 1;
+    const mq = window.matchMedia(`(resolution: ${dpr}dppx)`);
+    mq.addEventListener(
+      'change',
+      () => {
+        if (this.renderer) {
+          this.renderer.resize(this.viewW, this.viewH, window.devicePixelRatio || 1);
+          this.dirty = true;
+        }
+        this.watchDpr();
+      },
+      { once: true },
+    );
+  }
+
+  // ---- выбор места для команды ----
+
+  setPickMode(radius: number | null): void {
+    this.pickRadius = radius;
+    this.host.classList.toggle('picking', radius !== null);
+    this.hideTooltip();
+    this.updatePreview();
+  }
+
+  get picking(): boolean {
+    return this.pickRadius !== null;
+  }
+
+  private screenToCell(px: number, py: number): { x: number; y: number } {
+    return {
+      x: Math.floor((px - this.cam.x) / this.cam.s),
+      y: Math.floor((py - this.cam.y) / this.cam.s),
+    };
+  }
+
+  private updatePreview(): void {
+    const g = this.preview;
+    g.clear();
+    if (this.pickRadius === null || !this.mouse) {
+      g.visible = false;
+      this.dirty = true;
+      return;
+    }
+    const c = this.screenToCell(this.mouse.x, this.mouse.y);
+    const inside = c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H;
+    const r = this.pickRadius;
+    const line = 2 / this.cam.s;
+    g.rect(c.x - r, c.y - r, 2 * r + 1, 2 * r + 1)
+      .fill({ color: inside ? 0xffffff : 0xff4040, alpha: 0.18 })
+      .stroke({ width: line, color: inside ? 0xffffff : 0xff4040, alpha: 0.95, alignment: 1 });
+    g.rect(c.x, c.y, 1, 1).stroke({ width: line, color: 0x000000, alpha: 0.7, alignment: 0 });
+    g.visible = true;
+    this.dirty = true;
+    this.showTooltipText(inside ? `(${c.x}, ${c.y})` : 'за краем карты', this.mouse.x, this.mouse.y);
+  }
+
+  // ---- мышь ----
+
+  private bindInput(canvas: HTMLCanvasElement): void {
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        const p = this.local(e);
+        const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        this.zoomAt(p.x, p.y, Math.exp(-delta * 0.0015));
+      },
+      { passive: false },
+    );
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const p = this.local(e);
+      this.drag = { id: e.pointerId, x: p.x, y: p.y, camX: this.cam.x, camY: this.cam.y, moved: false };
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      const p = this.local(e);
+      this.mouse = p;
+      const d = this.drag;
+      if (d && d.id === e.pointerId) {
+        const dx = p.x - d.x;
+        const dy = p.y - d.y;
+        if (!d.moved && Math.hypot(dx, dy) > 4) {
+          d.moved = true;
+          this.host.classList.add('dragging');
+          this.hideTooltip();
+        }
+        if (d.moved) {
+          this.cam.x = d.camX + dx;
+          this.cam.y = d.camY + dy;
+          this.autoFit = false;
+          this.applyCamera();
+          return;
+        }
+      }
+      if (this.pickRadius !== null) {
+        this.updatePreview();
+      } else {
+        this.hover(p.x, p.y);
+      }
+    });
+    const end = (e: PointerEvent): void => {
+      const d = this.drag;
+      if (!d || d.id !== e.pointerId) return;
+      this.drag = null;
+      this.host.classList.remove('dragging');
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      if (d.moved || e.type === 'pointercancel') return;
+      const p = this.local(e);
+      if (this.pickRadius !== null) {
+        const c = this.screenToCell(p.x, p.y);
+        if (c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H) this.cb.pick(c.x, c.y);
+        return;
+      }
+      const hit = this.hitTest(p.x, p.y);
+      if (hit !== null) this.cb.select(hit);
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+    canvas.addEventListener('pointerleave', () => {
+      this.mouse = null;
+      this.hideTooltip();
+      this.updatePreview();
+    });
+    canvas.addEventListener('contextmenu', (e) => {
+      if (this.pickRadius !== null) {
+        e.preventDefault();
+        this.cb.cancelPick();
+      }
+    });
+  }
+
+  private local(e: MouseEvent): { x: number; y: number } {
+    const r = this.host.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  private tokenRadiusPx(): number {
+    return Math.max(MIN_TOKEN_PX, 0.4 * this.cam.s);
+  }
+
+  private hitTest(px: number, py: number): number | null {
+    const r = this.tokenRadiusPx() + 4;
+    let best: number | null = null;
+    let bestD = Infinity;
+    for (const t of this.tokens.values()) {
+      if (!t.root.visible) continue;
+      const sx = this.cam.x + (t.curX + 0.5) * this.cam.s;
+      const sy = this.cam.y + (t.curY + 0.5) * this.cam.s;
+      const d = Math.hypot(px - sx, py - sy);
+      if (d <= r && d < bestD) {
+        bestD = d;
+        best = t.id;
+      }
+    }
+    return best;
+  }
+
+  private hover(px: number, py: number): void {
+    const id = this.hitTest(px, py);
+    this.host.classList.toggle('over-agent', id !== null);
+    if (id === null) {
+      this.hideTooltip();
+      return;
+    }
+    this.showTooltipText(this.cb.tooltip(id), px, py);
+  }
+
+  private showTooltipText(text: string, px: number, py: number): void {
+    const tip = this.tooltipEl;
+    if (tip.textContent !== text) tip.textContent = text;
+    tip.hidden = false;
+    const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
+    let x = px + 14;
+    let y = py + 16;
+    if (x + w > this.viewW - 4) x = px - w - 10;
+    if (y + h > this.viewH - 4) y = py - h - 10;
+    tip.style.transform = `translate(${Math.max(4, x)}px, ${Math.max(4, y)}px)`;
+  }
+
+  private hideTooltip(): void {
+    this.tooltipEl.hidden = true;
+    this.host.classList.remove('over-agent');
+  }
+
+  /** Обновить подсказку под мышью (данные агента поменялись). */
+  refreshTooltip(): void {
+    if (!this.mouse || this.drag?.moved || this.pickRadius !== null) return;
+    this.hover(this.mouse.x, this.mouse.y);
+  }
+
+  // ---- рисование ----
+
+  private loop = (): void => {
+    this.raf = requestAnimationFrame(this.loop);
+    if (!this.renderer || this.lost) return;
+    const now = performance.now();
+    let animating = false;
+    const s = this.cam.s;
+    const scale = this.tokenRadiusPx() / R;
+    const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now / 180));
+    for (const t of this.tokens.values()) {
+      if (t.dur > 0) {
+        const k = Math.min(1, (now - t.start) / t.dur);
+        const e = k * (2 - k);
+        t.curX = t.fromX + (t.toX - t.fromX) * e;
+        t.curY = t.fromY + (t.toY - t.fromY) * e;
+        if (k >= 1) t.dur = 0;
+        else animating = true;
+      } else {
+        t.curX = t.toX;
+        t.curY = t.toY;
+      }
+      t.root.position.set(this.cam.x + (t.curX + 0.5) * s, this.cam.y + (t.curY + 0.5) * s);
+      t.root.scale.set(scale);
+      if (t.danger.visible && t.root.visible) {
+        t.danger.alpha = pulse;
+        animating = true;
+      }
+    }
+    if (!this.dirty && !animating) return;
+    this.dirty = false;
+    this.renderer.render(this.stage);
+  };
+
+  private renderNow(): void {
+    if (!this.renderer || this.lost) return;
+    this.dirty = true;
+  }
+
+  destroy(): void {
+    cancelAnimationFrame(this.raf);
+    this.renderer?.destroy();
+  }
+}

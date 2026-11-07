@@ -10,7 +10,7 @@
 //! brain is deterministic and a resumed run decides exactly like an
 //! uninterrupted one.
 
-use crate::{Brain, BrainError, BrainInfo};
+use crate::{Brain, BrainError, BrainInfo, MemorySummary};
 use genesis_core::rng::{Stream, Subsystem, below, chance, stream};
 use genesis_core::{Action, CellObs, Decision, Dir, EntityId, Observation, Tick};
 use serde::{Deserialize, Serialize};
@@ -260,6 +260,12 @@ impl Brain for BrainV0 {
     fn checkpoint(&self) -> Vec<u8> {
         let cp = Checkpoint { name: NAME.into(), version: VERSION, minds: self.minds.clone() };
         postcard::to_allocvec(&cp).expect("checkpoint serializes")
+    }
+
+    fn memory_summary(&self, agent: EntityId) -> Option<MemorySummary> {
+        let mind = self.minds.get(&agent)?;
+        let water = mind.places.values().filter(|p| p.water).count() as u32;
+        Some(MemorySummary { water_places: water, food_places: mind.places.len() as u32 - water })
     }
 
     fn restore(&mut self, checkpoint: &[u8]) -> Result<(), BrainError> {

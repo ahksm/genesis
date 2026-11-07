@@ -6,8 +6,8 @@ use crate::{Result, RuntimeError, decode, encode};
 use genesis_brain::Brain;
 use genesis_core::time::{is_segment_end, segment_of};
 use genesis_core::{
-    CommandEnvelope, Event, RULES_VERSION, TICKS_PER_DAY, TICKS_PER_HOUR, Tick, TickInputs, World, WorldCommand,
-    WorldConfig,
+    CommandEnvelope, Decision, Event, RULES_VERSION, TICKS_PER_DAY, TICKS_PER_HOUR, Tick, TickInputs, World,
+    WorldCommand, WorldConfig,
 };
 use genesis_log::chain::genesis_link;
 use genesis_log::{ChainLink, FrameReader, FrameWriter, Hash, ReadOutcome, SegmentHasher, atomic};
@@ -52,6 +52,60 @@ pub enum Pace {
     Max,
     /// Simulated time per real time: 1 is real time, 365 is a year a day.
     Speed(f64),
+}
+
+/// Keeps ticks on schedule for a [`Pace`].
+pub struct Pacer {
+    pace: Pace,
+    deadline: Instant,
+}
+
+impl Pacer {
+    pub fn new(pace: Pace) -> Self {
+        Self { pace, deadline: Instant::now() }
+    }
+
+    pub fn pace(&self) -> Pace {
+        self.pace
+    }
+
+    /// Changes the pace; the next tick is timed from now.
+    pub fn set_pace(&mut self, pace: Pace) {
+        self.pace = pace;
+        self.reset();
+    }
+
+    /// Forgets the schedule, for example after a pause.
+    pub fn reset(&mut self) {
+        self.deadline = Instant::now();
+    }
+
+    fn period(&self) -> Option<Duration> {
+        match self.pace {
+            Pace::Speed(s) if s.is_finite() && s > 0.0 => Some(Duration::from_secs_f64(60.0 / s)),
+            _ => None,
+        }
+    }
+
+    /// Waits until the next tick is due. Returns `false`, without
+    /// consuming the slot, as soon as `interrupt` returns true; it is
+    /// checked every 50 ms.
+    pub fn wait(&mut self, interrupt: impl Fn() -> bool) -> bool {
+        let Some(period) = self.period() else { return !interrupt() };
+        let target = self.deadline + period;
+        loop {
+            if interrupt() {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= target {
+                // Far behind: do not try to catch up in a burst.
+                self.deadline = if now - target > Duration::from_secs(1) { now } else { target };
+                return true;
+            }
+            std::thread::sleep((target - now).min(Duration::from_millis(50)));
+        }
+    }
 }
 
 /// What a resume found and did.
@@ -106,6 +160,7 @@ pub struct Runtime<B: Brain> {
     opts: Options,
     replaying: bool,
     brain_divergences: u64,
+    last_decisions: Vec<Decision>,
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> RuntimeError + '_ {
@@ -220,6 +275,7 @@ impl<B: Brain> Runtime<B> {
             opts: check(opts),
             replaying: false,
             brain_divergences: 0,
+            last_decisions: Vec::new(),
         })
     }
 
@@ -303,6 +359,7 @@ impl<B: Brain> Runtime<B> {
             opts: check(opts),
             replaying: true,
             brain_divergences: 0,
+            last_decisions: Vec::new(),
         };
 
         // Pass 2: replay the log from the snapshot on.
@@ -381,7 +438,9 @@ impl<B: Brain> Runtime<B> {
         if self.opts.durability == Durability::Tick {
             self.wal.sync()?;
         }
-        self.apply(&inputs, &bytes)
+        let events = self.apply(&inputs, &bytes)?;
+        self.last_decisions = inputs.decisions;
+        Ok(events)
     }
 
     fn apply(&mut self, inputs: &TickInputs, bytes: &[u8]) -> Result<Vec<Event>> {
@@ -480,31 +539,22 @@ impl<B: Brain> Runtime<B> {
         mut on_tick: impl FnMut(&Self, &[Event]),
     ) -> Result<RunStats> {
         let started = Instant::now();
-        let period = match pace {
-            Pace::Max => None,
-            Pace::Speed(s) if s > 0.0 => Some(Duration::from_secs_f64(60.0 / s)),
-            Pace::Speed(_) => None,
-        };
-        let mut deadline = Instant::now();
+        let mut pacer = Pacer::new(pace);
         let mut ticks = 0;
         while !stop.load(Ordering::Relaxed) && until.is_none_or(|u| self.world.tick() < u) {
-            if let Some(period) = period {
-                deadline += period;
-                let now = Instant::now();
-                if deadline > now {
-                    // Sleep in short slices so a stop request is noticed quickly.
-                    while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep((deadline - Instant::now()).min(Duration::from_millis(100)));
-                    }
-                } else if now - deadline > Duration::from_secs(1) {
-                    deadline = now; // too far behind: do not try to catch up in a burst
-                }
+            if !pacer.wait(|| stop.load(Ordering::Relaxed)) {
+                break;
             }
             let events = self.step()?;
             ticks += 1;
             on_tick(self, &events);
         }
         Ok(RunStats { ticks, elapsed: started.elapsed() })
+    }
+
+    /// Decisions applied in the last tick run by [`Runtime::step`].
+    pub fn last_decisions(&self) -> &[Decision] {
+        &self.last_decisions
     }
 
     /// Stops cleanly: everything written so far reaches the disk.

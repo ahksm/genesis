@@ -25,3 +25,25 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo run --release -p genesis-cli -- bench --days 7
+
+  client:
+    # The browser page is committed prebuilt in client/dist so that the
+    # owner needs only Rust. This job checks the types and that dist/
+    # matches the sources.
+    name: client (browser page)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - name: dist/ matches the sources
+        run: git diff --exit-code -- dist
