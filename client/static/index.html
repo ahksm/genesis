@@ -53,9 +53,13 @@
   <section id="map-area" class="map-area">
     <div class="map-view">
       <div id="map-host" class="map-host"></div>
-      <div class="map-tools top-left" id="layer-toggles"></div>
-      <div class="map-tools top-right"><button id="btn-fit" class="btn btn-small" type="button">По размеру окна</button></div>
-      <div id="replay-badge" class="replay-badge" hidden>Повтор · <span id="replay-time"></span></div>
+      <div class="map-top">
+        <div class="map-top-main">
+          <div class="map-tools top-left" id="layer-toggles"></div>
+          <div id="replay-badge" class="replay-badge" hidden>Повтор · <span id="replay-time"></span></div>
+        </div>
+        <div class="map-tools top-right"><button id="btn-fit" class="btn btn-small" type="button">По размеру окна</button></div>
+      </div>
       <div id="pick-hint" class="pick-hint" hidden></div>
       <div id="tooltip" class="tooltip" hidden></div>
       <div id="cell-info" class="cell-info" hidden></div>

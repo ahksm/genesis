@@ -1010,6 +1010,9 @@ const DEATH_WORD = {
   heatstroke: 'от теплового удара',
 };
 const DEATH_CAUSES = ['dehydration', 'exhaustion', 'heatstroke', 'hypothermia', 'starvation'];
+/** Какая потребность убивает при каждой причине смерти. */
+const LETHAL_NEED = { dehydration: 'thirst', starvation: 'hunger', hypothermia: 'cold', heatstroke: 'heat', exhaustion: 'energy' };
+const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'критическая жажда', energy: 'критическая усталость', cold: 'переохлаждение', heat: 'перегрев' };
 
 {
   updateWater();
@@ -1075,6 +1078,14 @@ agents[8].healthLoss = 600;
   const at = tick;
   tick = 0;
   for (const a of agents) if (a.alive) a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} появился в клетке (${a.x}, ${a.y})`).id;
+  // Умершие до запуска: критическая потребность и смерть в свои такты, как в журнале мира.
+  for (const a of agents.filter((b) => !b.alive).sort((p, q) => p.death.tick - q.death.tick)) {
+    const need = LETHAL_NEED[a.death.cause];
+    tick = a.death.tick - (need === 'cold' || need === 'heat' ? 180 : 900);
+    const critical = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`).id;
+    tick = a.death.tick;
+    emit(a, 'died', 3, a.death.text, critical);
+  }
   tick = at;
 }
 
@@ -1155,7 +1166,6 @@ function randomStep(a, prefer) {
   a.action = 'idle';
 }
 
-const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'критическая жажда', energy: 'критическая усталость', cold: 'переохлаждение', heat: 'перегрев' };
 const RELIEVED_WORD = { hunger: 'утолил голод', thirst: 'утолил жажду', energy: 'отдохнул', cold: 'согрелся', heat: 'остыл' };
 
 function checkCritical(a, need) {
@@ -1189,7 +1199,7 @@ function die(a, cause) {
   a.asleep = false;
   const i = idx(a.x, a.y);
   const age = tick - a.born;
-  const lethal = { dehydration: 'thirst', starvation: 'hunger', hypothermia: 'cold', heatstroke: 'heat', exhaustion: 'energy' }[cause];
+  const lethal = LETHAL_NEED[cause];
   const text = `агент A${a.id} умер ${DEATH_WORD[cause]} в возрасте ${spanText(age)}`;
   const facts = [];
   // Как у genesis: что было до запуска сервера, неизвестно.

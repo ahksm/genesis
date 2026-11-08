@@ -1,5 +1,16 @@
 //! `genesis`: create, run, check and inspect worlds.
 
+/// `println!` that survives a closed reader (`genesis events | head`): see [`print_line`].
+/// Defined before `mod audit`, so that module prints through it too.
+macro_rules! println {
+    () => {
+        $crate::print_line(format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        $crate::print_line(format_args!($($arg)*))
+    };
+}
+
 mod audit;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -12,10 +23,33 @@ use genesis_runtime::{
     Durability, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header, verify,
 };
 use genesis_view::{ViewOptions, text};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+
+/// Stop flag of the world this program runs, once it runs one.
+static RUNNING: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+/// Prints one line to stdout. When the reader has gone (`genesis events | head`), the write
+/// fails with BrokenPipe (EPIPE on Linux, ERROR_NO_DATA on Windows): then a running world
+/// stops as on Ctrl+C, closing its logs, and otherwise the program ends quietly with code 0.
+/// Other write errors panic, as in `std`.
+fn print_line(args: std::fmt::Arguments<'_>) {
+    let written = {
+        let mut out = io::stdout().lock();
+        out.write_fmt(args).and_then(|()| out.write_all(b"\n"))
+    };
+    match written {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => match RUNNING.get() {
+            Some(stop) => stop.store(true, Ordering::SeqCst),
+            None => std::process::exit(0),
+        },
+        Err(e) => panic!("failed printing to stdout: {e}"),
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "genesis", version, about = "Genesis — симуляция искусственной жизни", long_about = None)]
@@ -271,6 +305,7 @@ fn stop_flag() -> Result<Arc<AtomicBool>> {
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
     ctrlc::set_handler(move || s.store(true, Ordering::SeqCst)).context("не удалось перехватить Ctrl+C")?;
+    let _ = RUNNING.set(stop.clone());
     Ok(stop)
 }
 
