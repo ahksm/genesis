@@ -424,7 +424,22 @@ fn changed_passport_or_profile_is_detected() {
     expect(PassportError::Missing("manifest.json"));
     restore();
     fs::write(&manifest, b"{ not json").unwrap();
-    assert!(matches!(verify(dir.path()).unwrap().problem, Some(Problem::Passport(PassportError::Unreadable(..)))));
+    let problem = verify(dir.path()).unwrap().problem.unwrap();
+    assert!(matches!(problem, Problem::Passport(PassportError::Unreadable(..))));
+    // In Russian, without the parser's English.
+    assert_eq!(
+        problem.to_string(),
+        "паспорт мира или профиль изменены после создания: файл manifest.json не читается: это не JSON (строка 1, \
+         столбец 3)"
+    );
+    restore();
+    fs::remove_file(&profile).unwrap();
+    fs::create_dir(&profile).unwrap();
+    expect(PassportError::Unreadable(
+        "profile.json",
+        "не открывается (может быть, это папка или нет прав на чтение)".into(),
+    ));
+    fs::remove_dir(&profile).unwrap();
     restore();
 }
 

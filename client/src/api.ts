@@ -20,6 +20,10 @@ export interface WorldInfo {
   ticks_per_hour: number;
   ticks_per_day: number;
   track_ticks: number;
+  /** Профиль публикации мира: что в этом мире разрешено. */
+  profile: { id: string; class: 'personal' | 'research' | 'public' | string; version: number };
+  /** Хеш паспорта мира (/v1/manifest), 64 шестнадцатеричных знака. */
+  manifest_hash: string;
 }
 
 export interface WorldTime {
@@ -126,7 +130,10 @@ export interface Track {
 
 export type Command =
   | { type: 'add_food'; x: number; y: number; radius: number; units: number }
-  | { type: 'set_regrowth'; percent: number };
+  | { type: 'set_regrowth'; percent: number }
+  | { type: 'clear_food'; x: number; y: number; radius: number }
+  | { type: 'spawn_agent'; x: number; y: number }
+  | { type: 'tend_agent'; agent: number; need: Need };
 
 export type ProposalStatus = 'pending' | 'queued' | 'rejected';
 
@@ -143,20 +150,45 @@ export interface Proposal {
 export type ControlBody =
   | { action: 'pause' }
   | { action: 'resume' }
-  | { action: 'speed'; speed: number | 'max' };
+  | { action: 'speed'; speed: number | 'max' }
+  /** Только на паузе: прожить ticks тактов (1–1440) и остаться на паузе. */
+  | { action: 'step'; ticks: number };
 
 export interface ControlResponse {
   paused: boolean;
   speed: { requested: number; max: boolean };
 }
 
+/** `type` у отказа по профилю публикации мира (403). */
+export const DISABLED_BY_PROFILE = 'disabled-by-publication-profile';
+
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** Поле `type` ответа, если есть: например DISABLED_BY_PROFILE. */
+  readonly type: string | null;
+  constructor(status: number, message: string, type: string | null = null) {
     super(message);
     this.status = status;
+    this.type = type;
     this.name = 'ApiError';
   }
+
+  get disabledByProfile(): boolean {
+    return this.type === DISABLED_BY_PROFILE;
+  }
+}
+
+/**
+ * Текст ошибки для человека. Отказ по профилю — не сбой: объясняем, что так
+ * настроен мир.
+ */
+export function errorText(e: unknown, fallback: string): string {
+  if (!(e instanceof ApiError)) return fallback;
+  if (e.disabledByProfile) {
+    const text = e.message.charAt(0).toUpperCase() + e.message.slice(1);
+    return `${text}. Профиль выбирают при создании мира, и потом он не меняется.`;
+  }
+  return e.message;
 }
 
 // ---- ключ доступа ----
@@ -220,17 +252,19 @@ function defaultErrorText(status: number): string {
 
 async function errorFrom(res: Response): Promise<ApiError> {
   let text = defaultErrorText(res.status);
+  let type: string | null = null;
   try {
     const body: unknown = await res.json();
-    if (body && typeof body === 'object' && 'error' in body) {
-      const e = (body as { error: unknown }).error;
-      if (typeof e === 'string' && e.trim() !== '') text = e;
+    if (body && typeof body === 'object') {
+      const { error, type: t } = body as { error?: unknown; type?: unknown };
+      if (typeof error === 'string' && error.trim() !== '') text = error;
+      if (typeof t === 'string') type = t;
     }
   } catch {
     // тело не JSON — оставляем общий текст
   }
   if (res.status === 401) for (const fn of unauthorizedListeners) fn();
-  return new ApiError(res.status, text);
+  return new ApiError(res.status, text, type);
 }
 
 /** Вкладка устарела (программа перезапущена): больше никаких запросов. */
@@ -284,6 +318,7 @@ export async function postJson<T>(path: string, body?: unknown): Promise<T> {
 
 export const api = {
   world: () => getJson<WorldInfo>('/v1/world'),
+  manifest: () => getJson<Record<string, unknown>>('/v1/manifest'),
   terrain: () => getBinary('/v1/terrain'),
   foodLayer: (signal?: AbortSignal) => getBinary('/v1/layers/food', signal),
   trailLayer: (signal?: AbortSignal) => getBinary('/v1/layers/trail', signal),

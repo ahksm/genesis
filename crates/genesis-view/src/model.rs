@@ -1,10 +1,20 @@
 //! JSON shapes of API v1 (see docs/api-v1.md).
 
+use genesis_access::CommandKind;
+use genesis_core::Need;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct BrainOut {
     pub name: String,
+    pub version: u32,
+}
+
+/// The publication profile of the world, in short.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProfileOut {
+    pub id: String,
+    pub class: &'static str,
     pub version: u32,
 }
 
@@ -26,6 +36,9 @@ pub struct WorldInfo {
     pub ticks_per_hour: u64,
     pub ticks_per_day: u64,
     pub track_ticks: u64,
+    pub profile: ProfileOut,
+    /// Hash of the world passport (`/v1/manifest`).
+    pub manifest_hash: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -148,6 +161,41 @@ pub struct TrackOut {
 pub enum CommandIn {
     AddFood { x: i64, y: i64, radius: i64, units: i64 },
     SetRegrowth { percent: i64 },
+    ClearFood { x: i64, y: i64, radius: i64 },
+    SpawnAgent { x: i64, y: i64 },
+    TendAgent { agent: i64, need: NeedIn },
+}
+
+impl CommandIn {
+    /// The console command, for the access check.
+    pub fn kind(&self) -> CommandKind {
+        match self {
+            CommandIn::AddFood { .. } => CommandKind::AddFood,
+            CommandIn::SetRegrowth { .. } => CommandKind::SetRegrowth,
+            CommandIn::ClearFood { .. } => CommandKind::ClearFood,
+            CommandIn::SpawnAgent { .. } => CommandKind::SpawnAgent,
+            CommandIn::TendAgent { .. } => CommandKind::TendAgent,
+        }
+    }
+}
+
+/// A need as the API names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NeedIn {
+    Hunger,
+    Thirst,
+    Energy,
+}
+
+impl From<NeedIn> for Need {
+    fn from(n: NeedIn) -> Need {
+        match n {
+            NeedIn::Hunger => Need::Hunger,
+            NeedIn::Thirst => Need::Thirst,
+            NeedIn::Energy => Need::Energy,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

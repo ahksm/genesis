@@ -22,3 +22,6 @@ genesis-pack.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

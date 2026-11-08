@@ -1,6 +1,6 @@
-// Вкладка «Агент»: тело, потребности, память, последние события.
+// Вкладка «Агент»: тело, потребности, помощь через консоль, память, последние события.
 
-import { api, ApiError, type AgentDetail, type FrameAgent } from '../api';
+import { api, ApiError, type AgentDetail, type FrameAgent, type Need } from '../api';
 import { button, clear, el, setText } from '../dom';
 import { agentName, formatInt, formatPercent, toPercent } from '../format';
 import { store } from '../state';
@@ -21,6 +21,16 @@ const BARS: Array<{ key: BodyKey; label: string; hint: string; cls: string }> = 
 
 const NEED_WORDS: Record<string, string> = { hunger: 'голод', thirst: 'жажда', energy: 'усталость' };
 
+/** Кнопки помощи: каждая создаёт предложение tend_agent в консоли оператора. */
+const CARE: Array<{ need: Need; label: string; title: string }> = [
+  { need: 'hunger', label: 'Накормить', title: 'Голод станет 0 %' },
+  { need: 'thirst', label: 'Напоить', title: 'Жажда станет 0 %' },
+  { need: 'energy', label: 'Дать отдохнуть', title: 'Силы станут 100 %; спящий агент поспит дальше' },
+];
+
+/** Создаёт предложение и открывает консоль; возвращает текст ошибки или null. */
+export type Tend = (agent: number, need: Need) => Promise<string | null>;
+
 const ACTIONS: Record<string, string> = {
   idle: 'стоит на месте',
   move: 'идёт',
@@ -40,6 +50,9 @@ interface View {
   action: HTMLElement;
   bars: Record<BodyKey, Bar>;
   barsBox: HTMLElement;
+  care: HTMLElement;
+  careButtons: HTMLButtonElement[];
+  careError: HTMLElement;
   memory: HTMLElement;
   death: HTMLElement;
   events: HTMLElement;
@@ -50,16 +63,21 @@ interface View {
 export class AgentPanel {
   private readonly root: HTMLElement;
   private readonly centerOn: (id: number) => void;
+  private readonly tend: Tend;
+  private careBusy = false;
   private view: View | null = null;
   private detail: AgentDetail | null = null;
   private timer: number | null = null;
   private abort: AbortController | null = null;
 
-  constructor(root: HTMLElement, centerOn: (id: number) => void) {
+  constructor(root: HTMLElement, centerOn: (id: number) => void, tend: Tend) {
     this.root = root;
     this.centerOn = centerOn;
+    this.tend = tend;
     store.on('select', ({ id }) => this.show(id));
     store.on('frame', () => this.renderBody());
+    store.on('auth', () => this.renderBody());
+    store.on('offline', () => this.renderBody());
     store.on('tab', () => this.syncPolling());
     document.addEventListener('visibilitychange', () => this.syncPolling());
     this.show(null);
@@ -91,6 +109,19 @@ export class AgentPanel {
       );
       bars[b.key] = { fill, value };
     }
+    const careError = el('div', { class: 'error-box', hidden: true });
+    const careButtons = CARE.map((c) => {
+      const b = button(c.label, () => void this.care(id, c.need), 'btn btn-small');
+      b.title = `${c.title}. Сначала появится предложение в консоли оператора.`;
+      return b;
+    });
+    const care = el(
+      'div',
+      { class: 'care', hidden: true },
+      el('div', { class: 'care-buttons' }, ...careButtons),
+      el('div', { class: 'hint', text: 'Команда появится в консоли оператора; мир изменится после «Подтвердить».' }),
+      careError,
+    );
     const v: View = {
       id,
       token: el('div', { class: 'agent-token' }),
@@ -102,6 +133,9 @@ export class AgentPanel {
       action: el('span', { text: '—' }),
       bars,
       barsBox,
+      care,
+      careButtons,
+      careError,
       memory: el('div', { class: 'memory', text: '…' }),
       death: el('div', { class: 'death', hidden: true }),
       events: el('ol', { class: 'recent' }),
@@ -127,6 +161,7 @@ export class AgentPanel {
       ),
       v.death,
       barsBox,
+      care,
       el('h3', { class: 'section-title', text: 'Память' }),
       v.memory,
       el('h3', { class: 'section-title', text: 'Последние события' }),
@@ -188,6 +223,9 @@ export class AgentPanel {
     setText(v.action, !alive ? '—' : live ? (ACTIONS[live.action] ?? live.action) : src.asleep ? 'спит' : '—');
     // Тело умершего не хранится: о нём говорит причина смерти.
     v.barsBox.hidden = !alive;
+    // Помочь можно только живому.
+    v.care.hidden = !alive;
+    for (const b of v.careButtons) b.disabled = !store.controlsEnabled || this.careBusy;
     if (!alive) return;
     for (const b of BARS) {
       const value = src[b.key];
@@ -196,6 +234,24 @@ export class AgentPanel {
       bar.fill.style.width = `${toPercent(value)}%`;
       setText(bar.value, formatPercent(value));
       if (b.key === 'health') bar.fill.classList.toggle('low', value < 300000);
+    }
+  }
+
+  private async care(id: number, need: Need): Promise<void> {
+    const v = this.view;
+    if (!v || this.careBusy) return;
+    this.careBusy = true;
+    v.careError.hidden = true;
+    this.renderBody();
+    try {
+      const error = await this.tend(id, need);
+      if (this.view === v && error !== null) {
+        v.careError.hidden = false;
+        setText(v.careError, error);
+      }
+    } finally {
+      this.careBusy = false;
+      this.renderBody();
     }
   }
 

@@ -192,8 +192,14 @@ fn brain_for(c: &WorldConfig) -> BrainV0 {
 }
 
 /// Name of a world in its passport: the folder name.
+/// A path ending in `.` or `..` is resolved first; a drive root keeps its display form.
 fn world_name(dir: &Path) -> String {
-    dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
+    let resolved = if dir.file_name().is_none() { dir.canonicalize().ok() } else { None };
+    resolved
+        .as_deref()
+        .unwrap_or(dir)
+        .file_name()
+        .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
@@ -574,4 +580,22 @@ fn bench(c: WorldConfig, days: u64) -> Result<()> {
         bail!("повтор не совпал: {:?}", r.problem);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::world_name;
+    use std::path::Path;
+
+    #[test]
+    fn world_name_is_the_folder_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("моймир");
+        std::fs::create_dir_all(world.join("sub")).unwrap();
+        assert_eq!(world_name(&world), "моймир");
+        assert_eq!(world_name(&world.join("sub").join("..")), "моймир");
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(world_name(Path::new(".")), cwd.file_name().unwrap().to_string_lossy());
+        assert_eq!(world_name(Path::new("other/")), "other");
+    }
 }

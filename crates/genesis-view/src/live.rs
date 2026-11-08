@@ -35,10 +35,15 @@ pub const PROPOSALS_KEPT: usize = 50;
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const LAYERS_EVERY: Duration = Duration::from_secs(1);
 
+/// Most ticks one step request may ask for (a day of the world).
+pub const MAX_STEP_TICKS: u64 = TICKS_PER_DAY;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Control {
     pub paused: bool,
     pub pace: Pace,
+    /// Ticks still to run while paused (a step); the world stays paused.
+    pub steps: u64,
 }
 
 /// One tick of the display track: where every living agent stood.
@@ -142,6 +147,10 @@ impl Live {
 
 pub struct Shared {
     pub info: WorldInfo,
+    /// The publication profile: what [`genesis_access::authorize`] checks against.
+    pub profile: genesis_access::Profile,
+    /// The world passport, as checked when the world was opened.
+    pub manifest: serde_json::Value,
     pub terrain: Terrain,
     pub terrain_bin: Vec<u8>,
     pub token: String,
@@ -176,6 +185,12 @@ impl Shared {
             ticks_per_hour: TICKS_PER_HOUR,
             ticks_per_day: TICKS_PER_DAY,
             track_ticks: TRACK_TICKS as u64,
+            profile: ProfileOut {
+                id: rt.profile().profile_id.clone(),
+                class: rt.profile().class.as_str(),
+                version: rt.profile().version,
+            },
+            manifest_hash: rt.manifest_hash().to_string(),
         };
         let n = terrain.cells();
         let mut live = Live {
@@ -216,12 +231,14 @@ impl Shared {
         let (notify, _) = watch::channel(0);
         Self {
             info,
+            profile: rt.profile().clone(),
+            manifest: serde_json::to_value(rt.manifest()).expect("manifest serializes"),
             terrain_bin: crate::terrain::encode(&terrain),
             terrain,
             token,
             allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
             live: Mutex::new(live),
-            control: Mutex::new(Control { paused: false, pace }),
+            control: Mutex::new(Control { paused: false, pace, steps: 0 }),
             wake: AtomicU64::new(0),
             notify,
         }
@@ -242,6 +259,30 @@ impl Shared {
         drop(c);
         self.wake.fetch_add(1, Ordering::SeqCst);
         out
+    }
+
+    /// Asks for `ticks` more ticks of a step. `None` unless paused.
+    pub fn add_steps(&self, ticks: u64) -> Option<Control> {
+        let mut c = self.control.lock().unwrap_or_else(|p| p.into_inner());
+        if !c.paused {
+            return None;
+        }
+        c.steps = c.steps.saturating_add(ticks);
+        let out = *c;
+        drop(c);
+        self.wake.fetch_add(1, Ordering::SeqCst);
+        Some(out)
+    }
+
+    /// Takes one tick of a pending step; false when none is left or the
+    /// world is no longer paused.
+    fn take_step(&self) -> bool {
+        let mut c = self.control.lock().unwrap_or_else(|p| p.into_inner());
+        if !c.paused || c.steps == 0 {
+            return false;
+        }
+        c.steps -= 1;
+        true
     }
 }
 
@@ -653,9 +694,30 @@ pub fn run_loop<B: Brain>(
             }
         }
         let pause_changed = now.paused != control.paused;
+        if pause_changed {
+            // Samples from a pause (or from steps in it) say nothing about the pace.
+            st.speed_window.clear();
+        }
         control = now;
         drain_confirmed(rt, shared);
 
+        if control.paused && shared.take_step() {
+            // A step: ticks as fast as they go, and the world stays paused.
+            let events = rt.step()?;
+            ticks += 1;
+            after_tick(rt, &mut st, &events);
+            on_tick(rt, &events);
+            let last = shared.control().steps == 0;
+            if last {
+                // The page sees all the step did, food included.
+                st.last_layers = st.last_layers.checked_sub(LAYERS_EVERY).unwrap_or(st.last_layers);
+            }
+            if last || pause_changed || pace_changed || st.last_publish.elapsed() >= PUBLISH_EVERY {
+                publish(rt, shared, &mut st, control);
+            }
+            pacer.reset();
+            continue;
+        }
         if control.paused {
             if pause_changed || pace_changed || st.last_publish.elapsed() >= Duration::from_secs(1) {
                 publish(rt, shared, &mut st, control);
