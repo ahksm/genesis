@@ -139,7 +139,15 @@ pub struct Placement {
     pub density: u16,
     /// Any one must match; none means everywhere on land.
     pub habitats: Vec<Habitat>,
+    /// Sum of the richness of all the species' cells on a 128 × 128 map
+    /// (in proportion to the area on other sizes): the richness placed is
+    /// scaled to it, so that every seed gets about as much of the species.
+    /// `None`: as placed.
+    pub richness_total: Option<u32>,
 }
+
+/// Map area to which [`Placement::richness_total`] refers, cells.
+pub const RICHNESS_AREA: u64 = 128 * 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Habitat {
@@ -221,11 +229,14 @@ impl Catalog {
     /// Checks what the core relies on: no division by zero, ascending
     /// curves, unique ids. Packs get friendlier checks when parsed.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_plants()?;
+        self.validate_climates()
+    }
+
+    /// The plant species part of [`Catalog::validate`].
+    pub fn validate_plants(&self) -> Result<(), String> {
         if self.plants.len() >= usize::from(NO_SPECIES) {
             return Err("слишком много видов растений".into());
-        }
-        if self.climates.is_empty() {
-            return Err("в каталоге нет ни одного климата".into());
         }
         for (i, p) in self.plants.iter().enumerate() {
             let at = |m: &str| format!("вид {}: {m}", p.id);
@@ -237,6 +248,9 @@ impl Catalog {
             }
             if p.placement.patch_threshold > 1000 || p.placement.density > 1000 {
                 return Err(at("порог и плотность задаются в промилле (0–1000)"));
+            }
+            if p.placement.richness_total.is_some_and(|t| t == 0 || u64::from(t) > 255 * RICHNESS_AREA) {
+                return Err(at("сумма богатства должна быть от 1 до 255 × 128 × 128"));
             }
             if p.food.gather > 1000 || p.food.units_per_eat == 0 {
                 return Err(at("сбор задаётся в промилле, за такт берётся хотя бы одна единица"));
@@ -262,6 +276,14 @@ impl Catalog {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// The climate part of [`Catalog::validate`].
+    pub fn validate_climates(&self) -> Result<(), String> {
+        if self.climates.is_empty() {
+            return Err("в каталоге нет ни одного климата".into());
         }
         for (i, c) in self.climates.iter().enumerate() {
             let at = |m: &str| format!("климат {}: {m}", c.id);

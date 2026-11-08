@@ -5,7 +5,7 @@
 //! (the water level of the day, eaten plants) is computed from the
 //! climate or lives in the world state.
 
-use crate::catalog::{Growth, Habitat, NO_SPECIES, PlantSpecies};
+use crate::catalog::{Growth, Habitat, NO_SPECIES, PlantSpecies, RICHNESS_AREA};
 use crate::params::WorldConfig;
 use crate::rng::{Subsystem, below, stream};
 use std::collections::VecDeque;
@@ -206,6 +206,20 @@ impl Terrain {
                 species[i] = s as u16;
                 richness[i] = (1 + (noise - threshold) * 254 / (1001 - threshold).max(1)).clamp(1, 255) as u8;
                 break;
+            }
+        }
+        // Richness scaled to the catalog's total for the species, so that
+        // the food of a species varies little from seed to seed (only where
+        // it grows does).
+        for (s, p) in plants.iter().enumerate() {
+            let Some(total) = p.placement.richness_total else { continue };
+            let target = u64::from(total) * n as u64 / RICHNESS_AREA;
+            let placed: u64 = (0..n).filter(|i| species[*i] == s as u16).map(|i| u64::from(richness[i])).sum();
+            if placed == 0 {
+                continue;
+            }
+            for i in (0..n).filter(|i| species[*i] == s as u16) {
+                richness[i] = ((u64::from(richness[i]) * target + placed / 2) / placed).clamp(1, 255) as u8;
             }
         }
         let peak_food = (0..n)

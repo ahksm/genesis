@@ -11,7 +11,7 @@ use genesis_core::{
     TickInputs, World, WorldConfig,
 };
 use genesis_view::text;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 pub struct AuditOptions {
@@ -49,6 +49,11 @@ struct Acc {
     core: i64,
     actions: [u64; 6],
     moved: u64,
+    /// Steps that do not go straight back to the cell of the tick before.
+    onward: u64,
+    /// Distinct cells visited, summed over agent-days, and those agent-days.
+    cells: u64,
+    cell_days: u64,
     awake: u64,
     in_sight: u64,
     sight_any: u64,
@@ -99,6 +104,23 @@ fn mean(sum: i64, n: u64) -> f64 {
 
 fn pct(n: u64, of: u64) -> f64 {
     if of == 0 { 0.0 } else { n as f64 * 100.0 / of as f64 }
+}
+
+/// A number with `places` decimals and a decimal comma, as Russian writes it.
+fn dec(v: f64, places: usize) -> String {
+    format!("{v:.places$}").replace('.', ",")
+}
+
+impl Acc {
+    /// Distinct cells an agent visits in a day.
+    fn cells_per_day(&self) -> f64 {
+        if self.cell_days == 0 { 0.0 } else { self.cells as f64 / self.cell_days as f64 }
+    }
+
+    /// Mean standing food of a day, standard units.
+    fn food_mean(&self) -> f64 {
+        if self.days == 0 { 0.0 } else { self.food_total / self.days as f64 }
+    }
 }
 
 /// Edible yield of a species over one year of the run if every cell were
@@ -171,6 +193,10 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
     let mut prev_eaten = world.state().eaten.clone();
     let mut dried_seen: BTreeMap<u64, u32> = BTreeMap::new();
     let mut late = (0u64, 0u64, 0u64, 0u64);
+    // Where each agent stood a tick earlier (to tell a step back), and the
+    // cells it visited today.
+    let mut earlier: BTreeMap<u64, Pos> = BTreeMap::new();
+    let mut visited: BTreeMap<u64, BTreeSet<(i32, i32)>> = BTreeMap::new();
     let started = std::time::Instant::now();
     for tick in 0..years * TICKS_PER_YEAR {
         let year = (tick / TICKS_PER_YEAR) as usize;
@@ -245,6 +271,9 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
                 acc.actions[action_index(asleep, action.get(&id.0).copied().unwrap_or(Action::Idle))] += 1;
                 if before.get(&id.0).is_some_and(|b| *b != p) {
                     acc.moved += 1;
+                    if earlier.get(&id.0) != Some(&p) {
+                        acc.onward += 1;
+                    }
                 }
                 let near = |r: i32| {
                     agents.iter().filter(|o| o.0 != id.0 && (o.1.x - p.x).abs().max((o.1.y - p.y).abs()) <= r).count()
@@ -272,6 +301,11 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
                 acc.air_n[i] += 1;
             }
         }
+        earlier = before;
+        for (id, p, _) in &agents {
+            visited.entry(*id).or_default().insert((p.x, p.y));
+        }
+        visited.retain(|id, _| agents.iter().any(|a| a.0 == *id));
 
         if cal.is_day_end(tick) {
             let ds = world.day_stats();
@@ -308,7 +342,10 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
                 }
                 acc.alive_end = ds.alive;
                 acc.dried += dried;
+                acc.cells += visited.values().map(|v| v.len() as u64).sum::<u64>();
+                acc.cell_days += visited.len() as u64;
             }
+            visited.clear();
             let (m, d) = (ds.date.month, ds.date.day);
             if m == 8 && d >= 22 {
                 late.0 += u64::from(ds.water_cells);
@@ -345,7 +382,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
     let _ = writeln!(out, "\n=== Зерно {} · {} тактов/с ===", run.seed, text::int(run.ticks_per_sec as u64));
     let _ = writeln!(
         out,
-        "месяц      живых смерти                  крит%  голод жажда  силы здор.  ядро  {}  шаг/дн видно≥1% рядом-ночью  возд04 возд15 ощущ04 ощущ15 вне04% вне15%",
+        "месяц      живых смерти                  крит%  голод жажда  силы здор.  ядро  {}  шаг/дн кл/дн видно≥1% рядом-ночью  возд04 возд15 ощущ04 ощущ15 вне04% вне15%",
         ACTIONS.iter().map(|a| format!("{a:>5}")).collect::<String>()
     );
     // A run of whole years ends a few hours into its last month: that
@@ -355,25 +392,26 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         let agent_days = a.agent_ticks as f64 / TICKS_PER_DAY as f64;
         let _ = writeln!(
             out,
-            "{:<8} {:>2} {:>5} {:<23} {:>5.1} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5.1} {} {:>7.0} {:>8.1} {:>11.2}  {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.0} {:>6.0}",
+            "{:<8} {:>2} {:>5} {:<23} {:>5} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5} {} {:>7.0} {:>5.0} {:>8} {:>11}  {:>6} {:>6} {:>6} {:>6} {:>6.0} {:>6.0}",
             text::MONTH_NAMES[usize::from(month - 1)],
             year,
             a.alive_end,
             deaths_text(&a.deaths),
-            a.share(a.critical_ticks),
+            dec(a.share(a.critical_ticks), 1),
             a.needs[0] as f64 / n as f64 / 10_000.0,
             a.needs[1] as f64 / n as f64 / 10_000.0,
             a.needs[2] as f64 / n as f64 / 10_000.0,
             a.needs[3] as f64 / n as f64 / 10_000.0,
-            mean(a.core, n) / 10.0,
-            a.actions.iter().map(|c| format!("{:>5.1}", pct(*c, n))).collect::<String>(),
+            dec(mean(a.core, n) / 10.0, 1),
+            a.actions.iter().map(|c| format!("{:>5}", dec(pct(*c, n), 1))).collect::<String>(),
             if agent_days > 0.0 { a.moved as f64 / agent_days } else { 0.0 },
-            pct(a.sight_any, a.awake),
-            mean(a.huddle as i64, a.night_asleep),
-            mean(a.air[0], a.air_n[0]) / 10.0,
-            mean(a.air[1], a.air_n[1]) / 10.0,
-            mean(a.felt[0], a.felt_n[0]) / 10.0,
-            mean(a.felt[1], a.felt_n[1]) / 10.0,
+            a.cells_per_day(),
+            dec(pct(a.sight_any, a.awake), 1),
+            dec(mean(a.huddle as i64, a.night_asleep), 2),
+            dec(mean(a.air[0], a.air_n[0]) / 10.0, 1),
+            dec(mean(a.air[1], a.air_n[1]) / 10.0, 1),
+            dec(mean(a.felt[0], a.felt_n[0]) / 10.0, 1),
+            dec(mean(a.felt[1], a.felt_n[1]) / 10.0, 1),
             pct(a.out_of_band[0], a.felt_n[0]),
             pct(a.out_of_band[1], a.felt_n[1]),
         );
@@ -421,19 +459,19 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         let _ = writeln!(out, "\nгод {} (с {}):", i + 1, text::calendar_day(90 + 365 * i as u64));
         let by: Vec<String> = Need::ALL
             .iter()
-            .map(|n| format!("{} {:.1}%", text::need_name(*n), y.share(y.critical_by[n.index()])))
+            .map(|n| format!("{} {} %", text::need_name(*n), dec(y.share(y.critical_by[n.index()]), 1)))
             .collect();
         let _ = writeln!(
             out,
-            "  живых в конце {}, смерти: {}; время с критической нуждой {:.1}% ({})",
+            "  живых в конце {}, смерти: {}; время с критической нуждой {} % ({})",
             y.alive_end,
             deaths_text(&y.deaths),
-            y.share(y.critical_ticks),
+            dec(y.share(y.critical_ticks), 1),
             by.join(", ")
         );
         let _ = writeln!(
             out,
-            "  еда на карте: мин {:.0}, макс {:.0} ст. ед. → мин/макс {:.0}%; съедено {:.0} ст. ед., видов съедено {}",
+            "  еда на карте: мин {:.0}, макс {:.0} ст. ед. → мин/макс {:.0} %; съедено {:.0} ст. ед., видов съедено {}",
             y.food_min,
             y.food_max,
             if y.food_max > 0.0 { y.food_min * 100.0 / y.food_max } else { 0.0 },
@@ -442,9 +480,9 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         );
         let _ = writeln!(
             out,
-            "  урожай за год (если собирать всё): {:.0} ст. ед. = ×{:.2} потребности {} агентов ({:.0}); по видам: {}",
+            "  урожай за год (если собирать всё): {:.0} ст. ед. = ×{} потребности {} агентов ({:.0}); по видам: {}",
             prod,
-            prod / (need_per_year * f64::from(config.agent_count)),
+            dec(prod / (need_per_year * f64::from(config.agent_count)), 2),
             config.agent_count,
             need_per_year * f64::from(config.agent_count),
             food_species
@@ -455,14 +493,14 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         );
         let _ = writeln!(
             out,
-            "  вода: клеток в конце августа {late_summer}, в конце февраля {late_winter} → {:.0}%; высохло запомненных мест с водой {} ({:.1} на агента в год)",
+            "  вода: клеток в конце августа {late_summer}, в конце февраля {late_winter} → {:.0} %; высохло запомненных мест с водой {} ({} на агента в год)",
             pct(late_summer, late_winter),
             y.dried,
-            y.dried as f64 / (y.agent_ticks as f64 / TICKS_PER_YEAR as f64).max(1e-9)
+            dec(y.dried as f64 / (y.agent_ticks as f64 / TICKS_PER_YEAR as f64).max(1e-9), 1)
         );
         let _ = writeln!(
             out,
-            "  ощущаемая температура вне {}…{}: ночи (04:00) {:.0}%, дни (15:00) {:.0}%, вместе {:.0}%",
+            "  ощущаемая температура вне {}…{}: ночи (04:00) {:.0} %, дни (15:00) {:.0} %, вместе {:.0} %",
             text::temp(i32::from(config.physiology.comfort_low)),
             text::temp(i32::from(config.physiology.comfort_high)),
             pct(y.out_of_band[0], y.felt_n[0]),
@@ -472,18 +510,64 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         let agent_days = y.agent_ticks as f64 / TICKS_PER_DAY as f64;
         let _ = writeln!(
             out,
-            "  соседи: в поле зрения в среднем {:.2} (хоть один {:.0}% бодрствования), рядом во сне ночью {:.2}; шагов в день {:.0}",
-            mean(y.in_sight as i64, y.awake),
+            "  соседи: в поле зрения в среднем {} (хоть один {:.0} % бодрствования), рядом во сне ночью {}; шагов в день {:.0} (не назад {:.0}), разных клеток в день {:.0}",
+            dec(mean(y.in_sight as i64, y.awake), 2),
             pct(y.sight_any, y.awake),
-            mean(y.huddle as i64, y.night_asleep),
-            if agent_days > 0.0 { y.moved as f64 / agent_days } else { 0.0 }
+            dec(mean(y.huddle as i64, y.night_asleep), 2),
+            if agent_days > 0.0 { y.moved as f64 / agent_days } else { 0.0 },
+            if agent_days > 0.0 { y.onward as f64 / agent_days } else { 0.0 },
+            y.cells_per_day()
         );
+        if let Some(t) = travel_of_year(run, i) {
+            let _ = writeln!(
+                out,
+                "  меньше всего еды — {} ({:.0} ст. ед. в день), больше всего — {} ({:.0}); разных клеток в день {:.0} против {:.0}, ×{}",
+                t.low.0,
+                t.low.1,
+                t.high.0,
+                t.high.1,
+                t.low.2,
+                t.high.2,
+                dec(t.ratio(), 1)
+            );
+        }
         let _ = writeln!(
             out,
             "  время: {}",
-            ACTIONS.iter().zip(y.actions).map(|(a, c)| format!("{a} {:.1}%", pct(c, n))).collect::<Vec<_>>().join(", ")
+            ACTIONS
+                .iter()
+                .zip(y.actions)
+                .map(|(a, c)| format!("{a} {} %", dec(pct(c, n), 1)))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
+}
+
+/// How far afield agents go in the month of a year with the least food on
+/// the map, against the month with the most: month, mean food of a day
+/// (standard units) and distinct cells an agent visits in a day.
+struct Travel {
+    low: (String, f64, f64),
+    high: (String, f64, f64),
+}
+
+impl Travel {
+    fn ratio(&self) -> f64 {
+        if self.high.2 > 0.0 { self.low.2 / self.high.2 } else { 0.0 }
+    }
+}
+
+/// [`Travel`] of year `i` of the run (its twelve months, whole ones only).
+fn travel_of_year(run: &Run, i: usize) -> Option<Travel> {
+    let months: Vec<&((u64, u8), Acc)> =
+        run.months.iter().skip(12 * i).take(12).filter(|(_, a)| a.days >= 28 && a.cell_days > 0).collect();
+    let low = months.iter().min_by(|a, b| a.1.food_mean().total_cmp(&b.1.food_mean()))?;
+    let high = months.iter().max_by(|a, b| a.1.food_mean().total_cmp(&b.1.food_mean()))?;
+    let side = |((year, month), a): &((u64, u8), Acc)| {
+        (format!("{} {year}", text::MONTH_NAMES[usize::from(month - 1)]), a.food_mean(), a.cells_per_day())
+    };
+    Some(Travel { low: side(low), high: side(high) })
 }
 
 /// The part-1 acceptance numbers of one run (`docs/living-world.md`).
@@ -492,8 +576,8 @@ struct Targets {
     food_ratio: f64,
     /// Fewest species eaten in a year.
     species: usize,
-    /// Fewest and most steps per agent-day in a month, with the month.
-    travel: ((f64, String), (f64, String)),
+    /// The year in which agents went farthest afield when food was short.
+    travel: Option<Travel>,
     /// Largest yearly ratio of water cells, late August to late February, %.
     water_ratio: f64,
     /// Fewest remembered water places seen dry, per agent and year.
@@ -512,16 +596,11 @@ struct Targets {
 
 fn targets(run: &Run, config: &WorldConfig) -> Targets {
     let y = &run.years;
-    let food_species = config.catalog.plants.iter().filter(|p| !matches!(p.growth, Growth::None)).count();
-    let month_name = |(year, month): (u64, u8)| format!("{} {year}", text::MONTH_NAMES[usize::from(month - 1)]);
-    let steps: Vec<(f64, String)> = run
-        .months
-        .iter()
-        .filter(|(_, a)| a.days >= 28 && a.agent_ticks > 0)
-        .map(|(k, a)| (a.moved as f64 * TICKS_PER_DAY as f64 / a.agent_ticks as f64, month_name(*k)))
-        .collect();
-    let low = steps.iter().cloned().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, String::new()));
-    let high = steps.iter().cloned().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, String::new()));
+    // Indices of the species that give food (a plant without food, such as
+    // trees, can stand anywhere in the catalog).
+    let plants = &config.catalog.plants;
+    let food_species: Vec<usize> = (0..plants.len()).filter(|s| !matches!(plants[*s].growth, Growth::None)).collect();
+    let travel = (0..y.len()).filter_map(|i| travel_of_year(run, i)).max_by(|a, b| a.ratio().total_cmp(&b.ratio()));
     let sum = |f: fn(&Acc) -> u64| y.iter().map(f).sum::<u64>();
     Targets {
         food_ratio: y
@@ -530,10 +609,10 @@ fn targets(run: &Run, config: &WorldConfig) -> Targets {
             .fold(0.0, f64::max),
         species: y
             .iter()
-            .map(|a| (0..food_species).filter(|s| a.eaten.get(*s).is_some_and(|e| *e > 0)).count())
+            .map(|a| food_species.iter().filter(|s| a.eaten.get(**s).is_some_and(|e| *e > 0)).count())
             .min()
             .unwrap_or(0),
-        travel: (low, high),
+        travel,
         water_ratio: run.water_ratio.iter().map(|(s, w)| pct(*s, *w)).fold(0.0, f64::max),
         dried: y
             .iter()
@@ -556,19 +635,27 @@ fn yes(ok: bool) -> &'static str {
 }
 
 fn targets_text(t: &Targets, out: &mut String) {
-    let (low, high) = &t.travel;
-    let rises = low.0 > 0.0 && high.0 >= low.0 * 1.5;
+    let travel = match &t.travel {
+        Some(v) => format!(
+            "{} — {:.0} против {:.0} ({}), ×{}: {}",
+            v.low.0,
+            v.low.2,
+            v.high.2,
+            v.high.0,
+            dec(v.ratio(), 1),
+            yes(v.ratio() >= 1.5)
+        ),
+        None => format!("нет целого года: {}", yes(false)),
+    };
     let lines = [
-        format!("еда на карте: минимум ≤ 30 % максимума — худший год {:.0} %: {}", t.food_ratio, yes(t.food_ratio <= 30.0)),
+        format!(
+            "еда на карте: минимум ≤ 30 % максимума — худший год {:.0} %: {}",
+            t.food_ratio,
+            yes(t.food_ratio <= 30.0)
+        ),
         format!("съедено видов за год ≥ 4 — не меньше {}: {}", t.species, yes(t.species >= 4)),
         format!(
-            "шагов в день (среднее за месяц) растёт, когда еды мало — от {:.0} ({}) до {:.0} ({}), ×{:.1}: {}",
-            low.0,
-            low.1,
-            high.0,
-            high.1,
-            if low.0 > 0.0 { high.0 / low.0 } else { 0.0 },
-            yes(rises)
+            "в месяц, когда еды меньше всего, агенты обходят больше мест (разных клеток в день ≥ 1,5 × месяца, когда еды больше всего; лучший год) — {travel}"
         ),
         format!(
             "вода в конце августа ≤ 75 % конца февраля — худший год {:.0} %: {}",
@@ -576,13 +663,13 @@ fn targets_text(t: &Targets, out: &mut String) {
             yes(t.water_ratio <= 75.0)
         ),
         format!(
-            "высохших запомненных мест с водой ≥ 1 на агента в год — не меньше {:.1}: {}",
-            t.dried,
+            "высохших запомненных мест с водой ≥ 1 на агента в год — не меньше {}: {}",
+            dec(t.dried, 1),
             yes(t.dried >= 1.0)
         ),
         format!(
-            "время с критической нуждой 1–15 % — {:.1} %: {}",
-            t.critical,
+            "время с критической нуждой 1–15 % — {} %: {}",
+            dec(t.critical, 1),
             yes((1.0..=15.0).contains(&t.critical))
         ),
         format!(
@@ -596,7 +683,7 @@ fn targets_text(t: &Targets, out: &mut String) {
             t.out_of_band,
             yes(t.out_of_band >= 20.0)
         ),
-        format!("соседей рядом во сне ночью > 0,5 — {:.2}: {}", t.huddle, yes(t.huddle > 0.5)),
+        format!("соседей рядом во сне ночью > 0,5 — {}: {}", dec(t.huddle, 2), yes(t.huddle > 0.5)),
     ];
     let _ = writeln!(out, "  цели части 1:");
     for l in lines {

@@ -4,7 +4,7 @@
 use crate::catalog::NO_SPECIES;
 use crate::climate::{ClimateTable, Now};
 use crate::ecs::Store;
-use crate::env::Env;
+use crate::env::{Env, frozen_at, snow_at, stagnant_at};
 use crate::event::{DeathCause, Event, EventKind, Need};
 use crate::flora::{FloraTable, PlantRecord};
 use crate::ids::{EntityId, EventId};
@@ -517,13 +517,19 @@ impl World {
         let mut cells = Vec::new();
         let mut others = Vec::new();
         if !asleep {
+            let t = &self.terrain;
+            let (x0, x1) = ((pos.x - r).max(0), (pos.x + r).min(t.width() as i32 - 1));
             for dy in -r..=r {
-                for dx in -r..=r {
-                    let (x, y) = (pos.x + dx, pos.y + dy);
-                    if !self.terrain.in_bounds(x, y) {
-                        continue;
-                    }
-                    let idx = self.terrain.idx(x, y);
+                let y = pos.y + dy;
+                if y < 0 || y >= t.height() as i32 {
+                    continue;
+                }
+                // The plant records of a row are read in one pass.
+                let (lo, hi) = (t.idx(x0, y) as u32, t.idx(x1, y) as u32);
+                let mut records = self.state.plants.range(lo..=hi).peekable();
+                for x in x0..=x1 {
+                    let (idx, dx) = (t.idx(x, y), x - pos.x);
+                    let record = records.next_if(|(i, _)| **i as usize == idx).map(|(_, r)| r);
                     let depth = env.water_depth(now, idx);
                     cells.push(CellObs {
                         dx: dx as i8,
@@ -531,12 +537,12 @@ impl World {
                         elevation: self.terrain.elevation_at(idx),
                         water: depth > 0,
                         water_depth_dm: depth,
-                        frozen: env.frozen(now, idx),
-                        stagnant: env.stagnant(now, idx),
-                        snow: env.snow(now, idx),
+                        frozen: frozen_at(now, depth),
+                        stagnant: stagnant_at(now, depth),
+                        snow: snow_at(now, depth),
                         shade: env.shade(idx) > 0,
                         species: self.terrain.species_at(idx),
-                        food: env.food_at(&self.state, now, idx),
+                        food: env.food_with(record, self.state.regrowth_percent, now, idx),
                     });
                 }
             }

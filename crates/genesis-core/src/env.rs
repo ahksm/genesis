@@ -35,8 +35,7 @@ impl Env<'_> {
     }
 
     pub fn frozen(&self, now: &Now, idx: usize) -> bool {
-        let d = self.water_depth(now, idx);
-        now.frost && d > 0 && d < FREEZE_DEPTH_DM
+        frozen_at(now, self.water_depth(now, idx))
     }
 
     /// Can be walked into: dry land or unfrozen water up to wading depth.
@@ -50,12 +49,11 @@ impl Env<'_> {
     }
 
     pub fn snow(&self, now: &Now, idx: usize) -> bool {
-        now.snow_cover && self.water_depth(now, idx) == 0
+        snow_at(now, self.water_depth(now, idx))
     }
 
     pub fn stagnant(&self, now: &Now, idx: usize) -> bool {
-        let d = self.water_depth(now, idx);
-        d > 0 && d <= STAGNANT_DEPTH_DM && now.day_mean > STAGNANT_TEMP && !self.frozen(now, idx)
+        stagnant_at(now, self.water_depth(now, idx))
     }
 
     /// Cooling a plant here gives in hot sun, deci-°C.
@@ -75,7 +73,9 @@ impl Env<'_> {
     }
 
     /// Units the plant on a cell offers now after `record` was taken from
-    /// it (`None`: untouched), at growth `regrowth_percent`.
+    /// it (`None`: untouched), at growth `regrowth_percent`. The operator's
+    /// growth rate acts on regrowth after eating; a fruiting crop is set by
+    /// its season and is not rescaled.
     pub fn plant_units_given(&self, record: Option<Eaten>, regrowth_percent: u16, now: &Now, idx: usize) -> u16 {
         let sp = self.terrain.species_at(idx);
         if sp == NO_SPECIES {
@@ -88,7 +88,7 @@ impl Env<'_> {
         match &species.growth {
             Growth::None => 0,
             Growth::Fruiting(f) => {
-                let crop = u64::from(f.cap) * rich * u64::from(day.crop_factor) * regrowth / (255 * 1000 * 100);
+                let crop = u64::from(f.cap) * rich * u64::from(day.crop_factor) / (255 * 1000);
                 let ripe = crop * u64::from(day.ripe) / 1000;
                 let taken = record.filter(|e| e.season == day.season).map_or(0, |e| u64::from(e.units));
                 ripe.saturating_sub(taken).min(u64::from(u16::MAX)) as u16
@@ -111,7 +111,27 @@ impl Env<'_> {
 
     /// Edible units on a cell now: the plant plus operator food.
     pub fn food_at(&self, state: &WorldState, now: &Now, idx: usize) -> u16 {
-        let extra = state.plants.get(&(idx as u32)).map_or(0, |r: &PlantRecord| r.extra);
-        self.plant_units(state, now, idx).saturating_add(extra)
+        self.food_with(state.plants.get(&(idx as u32)), state.regrowth_percent, now, idx)
     }
+
+    /// Edible units on a cell now, given its plant record.
+    pub fn food_with(&self, record: Option<&PlantRecord>, regrowth_percent: u16, now: &Now, idx: usize) -> u16 {
+        let plant = self.plant_units_given(record.and_then(|r| r.eaten), regrowth_percent, now, idx);
+        plant.saturating_add(record.map_or(0, |r| r.extra))
+    }
+}
+
+/// Water of `depth` dm is frozen today.
+pub fn frozen_at(now: &Now, depth: u8) -> bool {
+    now.frost && depth > 0 && depth < FREEZE_DEPTH_DM
+}
+
+/// Land (water depth 0) is under snow today.
+pub fn snow_at(now: &Now, depth: u8) -> bool {
+    now.snow_cover && depth == 0
+}
+
+/// Water of `depth` dm stands still and warms up today.
+pub fn stagnant_at(now: &Now, depth: u8) -> bool {
+    depth > 0 && depth <= STAGNANT_DEPTH_DM && now.day_mean > STAGNANT_TEMP && !frozen_at(now, depth)
 }

@@ -178,7 +178,8 @@ fn apply_command(w: &mut WorldMut<'_>, cmd: &CommandEnvelope, ev: &mut Events<'_
             if percent > 1000 {
                 return reject(ev, RejectReason::OutOfRange);
             }
-            // Freeze growth so far at the old rate, then switch rates.
+            // Freeze regrowth so far at the old rate, then switch rates.
+            // Fruiting crops do not depend on the rate.
             let idxs: Vec<u32> = w.state.plants.keys().copied().collect();
             for idx in idxs {
                 let idx = idx as usize;
@@ -480,14 +481,16 @@ impl RuleSystem for Thermo {
 
             let critical = phys.critical_level;
             let (low, high) = (i32::from(phys.comfort_low), i32::from(phys.comfort_high));
-            let mut drift = 0i32;
+            // Cold or heat beyond what shivering or sweat covers moves the
+            // core (at least 1 m°C a tick); otherwise it returns to normal.
+            let mut drift = None;
             if felt < low {
                 let cold = (low - felt) as u32;
                 body.hunger = (body.hunger + cold * phys.hunger_per_cold).min(NEED_MAX);
                 let cover = if body.hunger < critical { phys.cold_cover } else { phys.cold_cover / 3 };
                 let cover = u32::from(cover);
                 if cold > cover {
-                    drift = -(((cold - cover) * phys.core_cool_per_degree / 10) as i32);
+                    drift = Some(-(((cold - cover) * phys.core_cool_per_degree / 10).max(1) as i32));
                 }
             } else if felt > high {
                 let heat = (felt - high) as u32;
@@ -495,13 +498,13 @@ impl RuleSystem for Thermo {
                 let cover = if body.thirst < critical { phys.heat_cover } else { phys.heat_cover / 4 };
                 let cover = u32::from(cover);
                 if heat > cover {
-                    drift = ((heat - cover) * phys.core_heat_per_degree / 10) as i32;
+                    drift = Some(((heat - cover) * phys.core_heat_per_degree / 10).max(1) as i32);
                 }
             }
-            if drift == 0 {
+            let drift = drift.unwrap_or_else(|| {
                 let back = phys.core_recover as i32;
-                drift = (CORE_NORMAL - body.core).clamp(-back, back);
-            }
+                (CORE_NORMAL - body.core).clamp(-back, back)
+            });
             body.core = (body.core + drift).clamp(20_000, 45_000);
         }
     }

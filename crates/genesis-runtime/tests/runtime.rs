@@ -532,7 +532,9 @@ fn edited_stats_are_detected() {
         s.alive += 1;
         postcard::to_allocvec(&s).unwrap()
     });
-    assert_eq!(verify(dir.path()).unwrap().problem, Some(Problem::Stats { day: 90 }));
+    let problem = verify(dir.path()).unwrap().problem;
+    assert_eq!(problem, Some(Problem::Stats { day: 90 }));
+    assert_eq!(problem.unwrap().to_string(), "сводка за 1 апреля, 1-й год, не совпала с повтором");
     match Runtime::open(dir.path(), brain(), opts()) {
         Err(RuntimeError::Divergence { log: "stats.log", key: 90 }) => {}
         other => panic!("expected divergence, got {:?}", other.map(|_| ())),
@@ -552,6 +554,12 @@ fn golden_hash_is_stable_across_machines() {
 // Changed on purpose for rules v2 ("living world", part 1): calendar
 // start date, climate and weather, changing water, plant species from the
 // data pack (the catalog is part of the config), body heat and the rule
-// systems pipeline; brain v0 is version 2. The previous value (rules v1)
-// was 2c004ebc0355dec11761ed6042523684191c0d1179f8e4a5ad9ec7ddf61a66fe.
-const GOLDEN_DAY_ONE: &str = "8a5199e2ad3a11844a8ba4a15ceb042dda3e0449a7c761d631ba2648d1ea49f4";
+// systems pipeline; the plant records enter the state hash through their
+// own digest. Brain v0 is version 5 (drives for cold, heat and night
+// sleep, memory of water, cool places and foods, huddling; heat judged
+// without the agent's own warmth), and the data pack and body numbers
+// were tuned by the balance audit (`docs/living-world.md`): each food
+// plant's richness is scaled to a total from the pack, so the terrain
+// changed too. The previous value (rules v1) was
+// 2c004ebc0355dec11761ed6042523684191c0d1179f8e4a5ad9ec7ddf61a66fe.
+const GOLDEN_DAY_ONE: &str = "ddf13dd90ef6f32815f616d6eff73b714cc9725023ab2215188e4b8f12e77f7e";

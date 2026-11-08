@@ -1210,9 +1210,10 @@
               "move",
               "eat",
               "drink",
-              "sleep"
+              "sleep",
+              "rest"
             ],
-            "description": "Что агент сделал на последнем такте."
+            "description": "Что агент сделал на последнем такте; rest — лежит, не засыпая."
           },
           "hunger": {
             "type": "integer",
@@ -1578,7 +1579,9 @@
                     "enum": [
                       "starvation",
                       "dehydration",
-                      "exhaustion"
+                      "exhaustion",
+                      "hypothermia",
+                      "heatstroke"
                     ]
                   },
                   "text": {
@@ -1803,14 +1806,14 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1000,
-            "description": "100 — обычный рост, 0 — засуха."
+            "description": "Скорость, с которой отрастают съеденные растения: 100 — обычная, 0 — засуха (съеденное не отрастает). Урожай ягод, плодов и орехов от неё не зависит."
           }
         },
         "required": [
           "type",
           "percent"
         ],
-        "description": "Изменить рост растений."
+        "description": "Изменить рост растений (отрастание съеденного)."
       },
       "ClearFood": {
         "type": "object",

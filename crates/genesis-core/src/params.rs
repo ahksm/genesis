@@ -167,7 +167,7 @@ impl Default for Physiology {
             energy_per_dm_climb: 40,
             energy_per_wading_step: 400,
             energy_asleep_per_tick: 2_083,
-            health_loss_starving: 116,
+            health_loss_starving: 90,
             health_loss_parched: 694,
             health_loss_exhausted: 200,
             health_regen: 50,

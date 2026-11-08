@@ -468,7 +468,7 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
                 return Err("рост растений должен быть от 0 до 1000 %".into());
             }
             let what = if percent == 0 {
-                " (засуха: растения не растут)".to_string()
+                " (засуха: съеденные растения не отрастают)".to_string()
             } else {
                 String::new()
             };

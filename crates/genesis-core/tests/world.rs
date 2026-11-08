@@ -357,6 +357,23 @@ fn terrain_is_a_pure_function_of_the_config() {
 }
 
 #[test]
+fn every_seed_gets_about_the_same_richness_of_each_species() {
+    // Where a species grows depends on the seed; how much of it, on the
+    // catalog's richness total.
+    for seed in [1, 3, 42] {
+        let cfg = mvp(seed);
+        let t = Terrain::generate(&cfg);
+        for (s, p) in cfg.catalog.plants.iter().enumerate() {
+            let Some(total) = p.placement.richness_total else { continue };
+            let sum: u64 =
+                (0..t.cells()).filter(|i| t.species_at(*i) == s as u16).map(|i| u64::from(t.richness_at(i))).sum();
+            let off = sum.abs_diff(u64::from(total)) * 100 / u64::from(total);
+            assert!(off <= 3, "seed {seed}, {}: richness {sum}, target {total}", p.id);
+        }
+    }
+}
+
+#[test]
 fn rest_spends_less_energy_than_standing() {
     let (mut w, _) = World::genesis(mvp(5)).unwrap();
     let (a, b) = (EntityId(1), EntityId(2));
@@ -502,4 +519,62 @@ fn the_rule_systems_are_listed_in_order() {
         ]
     );
     assert!(system_list().iter().all(|(_, v)| *v >= 1));
+}
+
+#[test]
+fn regrowth_changes_how_fast_eaten_plants_grow_back_not_ripe_crops() {
+    let mut config = mvp(42);
+    // 15 August, noon: berries are ripe.
+    config.start = CalendarStart { day_of_year: 226, hour: 12 };
+    let (mut w, _) = World::genesis(config).unwrap();
+    let berries = usize::from(w.config().catalog.plant_index("berry_bush").unwrap());
+    let before = w.food_by_species().0;
+    assert!(before[berries] > 0);
+    w.step(&with_command(&w, 1, WorldCommand::SetRegrowth { percent: 0 })).unwrap();
+    assert_eq!(w.food_by_species().0, before, "a drought does not wipe out the ripe crops");
+    w.step(&with_command(&w, 2, WorldCommand::SetRegrowth { percent: 300 })).unwrap();
+    assert_eq!(w.food_by_species().0, before, "nor does fast growth multiply them");
+
+    // Eaten roots do not grow back in a drought.
+    let roots = w.config().catalog.plant_index("roots").unwrap();
+    let (x, y) = cells(&w).into_iter().find(|(x, y)| w.plant_at(*x, *y).0 == roots).unwrap();
+    w.step(&with_command(&w, 3, WorldCommand::ClearFood { x, y, radius: 0 })).unwrap();
+    w.step(&with_command(&w, 4, WorldCommand::SetRegrowth { percent: 0 })).unwrap();
+    for _ in 0..3 * TICKS_PER_DAY {
+        w.step(&idle(&w)).unwrap();
+    }
+    assert_eq!(w.plant_at(x, y).1, 0);
+}
+
+#[test]
+fn cold_just_beyond_what_shivering_covers_cools_the_core() {
+    // Still air, no rain: one agent standing in the cold.
+    let world = |mean: i16| {
+        let mut config = mvp(11);
+        config.agent_count = 1;
+        let p = config.catalog.climates.iter_mut().find(|c| c.id == config.climate).unwrap();
+        p.monthly_mean = [mean; 12];
+        (p.diurnal_swing, p.anomaly, p.wet_spell) = (0, 0, 0);
+        (p.rain_chance, p.cloud_chance, p.fog_chance) = ([0; 12], 0, 0);
+        World::genesis(config).unwrap().0
+    };
+    let phys = mvp(11).physiology;
+    // Felt temperature at which shivering covers the cold exactly.
+    let edge = i32::from(phys.comfort_low) - i32::from(phys.cold_cover);
+    let mut probe = world(edge as i16);
+    probe.step(&idle(&probe)).unwrap();
+    let lapse = edge - i32::from(probe.state().body.get(EntityId(1)).unwrap().felt);
+    for beyond in [0, 1, 3, 6] {
+        let mut w = world((edge - beyond + lapse) as i16);
+        for _ in 0..600 {
+            w.step(&idle(&w)).unwrap();
+        }
+        let b = w.state().body.get(EntityId(1)).unwrap();
+        assert_eq!(i32::from(b.felt), edge - beyond);
+        if beyond == 0 {
+            assert_eq!(b.core, CORE_NORMAL, "covered cold keeps the core");
+        } else {
+            assert!(b.core < CORE_NORMAL - 500, "{beyond} deci-°C beyond cover: core {}", b.core);
+        }
+    }
 }

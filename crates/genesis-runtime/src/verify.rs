@@ -16,6 +16,22 @@ use genesis_log::{ChainLink, FrameReader, ReadOutcome, SegmentHasher};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// Month names in the genitive case, as in a date: «5 апреля».
+const MONTHS: [&str; 12] = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
     /// The replayed state after this tick differs from the recorded one.
@@ -46,7 +62,8 @@ impl std::fmt::Display for Problem {
             Problem::Events { segment } => write!(f, "события часа {segment} не совпали с повтором"),
             Problem::Stats { day } => {
                 let t = genesis_core::SimTime::from_calendar_day(*day);
-                write!(f, "статистика дня {} (день года {}, год {}) не совпала с повтором", day, t.day_of_year, t.year)
+                let month = MONTHS[usize::from(t.month.clamp(1, 12) - 1)];
+                write!(f, "сводка за {} {month}, {}-й год, не совпала с повтором", t.day, t.year)
             }
             Problem::Snapshot { tick, detail } => write!(f, "снимок на такте {tick}: {detail}"),
             Problem::Input { tick, detail } => write!(f, "журнал ввода на такте {tick}: {detail}"),

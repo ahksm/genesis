@@ -137,6 +137,8 @@ struct PlacementJson {
     density: u16,
     #[serde(default)]
     habitats: Vec<HabitatJson>,
+    #[serde(default)]
+    richness_total: Option<u32>,
 }
 
 type Bounds = (Option<i32>, Option<i32>);
@@ -326,6 +328,9 @@ fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
     if pl.patch_threshold > 1000 || pl.density > 1000 {
         return Err("порог пятен и плотность задаются в промилле (0–1000)".into());
     }
+    if pl.richness_total.is_some_and(|t| t == 0 || t > 255 * 128 * 128) {
+        return Err("сумма богатства (richness_total) должна быть от 1 до 4 177 920 (255 × 128 × 128)".into());
+    }
     let habitats = pl
         .habitats
         .into_iter()
@@ -349,6 +354,7 @@ fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
             patch_threshold: pl.patch_threshold,
             density: pl.density,
             habitats,
+            richness_total: pl.richness_total,
         },
         shade: p.shade,
     })
@@ -393,23 +399,25 @@ pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<C
     }
     let load = |name: &str| read(name).ok_or_else(|| err(name, "файл не найден"));
 
-    let file = pack.tables.plants;
-    let text = load(&file)?;
-    let plants: PlantsJson = parse_json(&file, &text)?;
+    let plants_file = pack.tables.plants;
+    let text = load(&plants_file)?;
+    let plants: PlantsJson = parse_json(&plants_file, &text)?;
     let mut species = Vec::new();
     for p in plants.plants {
         let id = p.id.clone();
-        species.push(plant(p).map_err(|m| err(&file, format!("вид {id}: {m}")))?);
+        species.push(plant(p).map_err(|m| err(&plants_file, format!("вид {id}: {m}")))?);
     }
 
-    let file = pack.tables.climates;
-    let text = load(&file)?;
-    let climates: ClimatesJson = parse_json(&file, &text)?;
+    let climates_file = pack.tables.climates;
+    let text = load(&climates_file)?;
+    let climates: ClimatesJson = parse_json(&climates_file, &text)?;
     let climates: Vec<ClimatePreset> = climates.climates.into_iter().map(climate).collect();
 
     let catalog = Catalog { packs: vec![PackRef { id: pack.id, version: pack.version }], plants: species, climates };
-    // The core's own checks: unique ids, ranges it divides by.
-    catalog.validate().map_err(|m| err("pack.json", m))?;
+    // The core's own checks (unique ids, ranges it divides by), each
+    // reported in the file of its table.
+    catalog.validate_plants().map_err(|m| err(&plants_file, m))?;
+    catalog.validate_climates().map_err(|m| err(&climates_file, m))?;
     Ok(catalog)
 }
 
@@ -465,6 +473,9 @@ mod tests {
         let Growth::Fruiting(nuts) = &c.plant(c.plant_index("nut_tree").unwrap()).unwrap().growth else { panic!() };
         assert_eq!(nuts.season_start, 212);
         assert!(nuts.ripe.windows(2).all(|w| w[0].day < w[1].day));
+        // Every food plant has a richness total, so seeds differ in where it
+        // grows, not in how much of it there is.
+        assert!(c.plants.iter().filter(|p| p.growth != Growth::None).all(|p| p.placement.richness_total.is_some()));
         assert_eq!(digest_hex(&c).len(), 64);
         assert_eq!(c.digest(), base().digest());
     }
@@ -504,13 +515,31 @@ mod tests {
         assert!(e.message.contains("больше 1000 промилле"), "{e}");
         assert!(with_plants(&fruit("08-01", r#"[["09-01", 0], ["01-15", 1000], ["03-01", 0]]"#)).is_ok());
 
+        let e = with_plants(
+            &one(r#"{"kind": "none"}"#)
+                .replace(r#""patch_threshold": 0"#, r#""patch_threshold": 0, "richness_total": 0"#),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("сумма богатства"), "{e}");
         let e = with_plants(&one(r#"{"kind": "growing"}"#)).unwrap_err();
         assert!(e.message.starts_with("не читается"), "{e}");
         let twice = r#"{"plants": [
             {"id": "a", "name": "а", "growth": {"kind": "none"}, "placement": {"patch_spacing": 4, "patch_threshold": 0}},
             {"id": "a", "name": "а", "growth": {"kind": "none"}, "placement": {"patch_spacing": 4, "patch_threshold": 0}}
         ]}"#;
-        assert!(with_plants(twice).unwrap_err().message.contains("id повторяется"));
+        let e = with_plants(twice).unwrap_err();
+        assert_eq!((e.file.as_str(), e.message.as_str()), ("plants.json", "вид a: id повторяется"));
+        // The core's climate checks name the climates file.
+        let climates = BASE_CLIMATES.replacen("\"rain_mm\": [2, 14]", "\"rain_mm\": [14, 2]", 1);
+        assert_ne!(climates, BASE_CLIMATES);
+        let e = parse(BASE_PACK, move |name| match name {
+            "plants.json" => Some(BASE_PLANTS.to_string()),
+            "climates.json" => Some(climates.clone()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert_eq!(e.file, "climates.json", "{e}");
+        assert!(e.message.contains("дождь задаётся в мм"), "{e}");
         let e = parse(BASE_PACK, |_| None).unwrap_err();
         assert_eq!(e.to_string(), "набор данных, файл plants.json: файл не найден");
     }
