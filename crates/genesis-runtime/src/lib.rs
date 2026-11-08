@@ -26,7 +26,7 @@ pub mod verify;
 
 pub use records::{EventBatch, RunHeader, Snapshot, TickHash, WalRecord};
 pub use rundir::RunDir;
-pub use runtime::{Durability, Options, Pace, RecoveryReport, RunStats, Runtime, read_run_header};
+pub use runtime::{Durability, Options, Pace, Pacer, RecoveryReport, RunStats, Runtime, read_run_header};
 pub use verify::{Inspection, Problem, VerifyReport, inspect, read_events, verify};
 
 use std::path::PathBuf;

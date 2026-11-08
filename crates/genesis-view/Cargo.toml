@@ -1,0 +1,24 @@
+[package]
+name = "genesis-view"
+description = "Live view of a running Genesis world: local HTTP API v1 and the embedded browser page"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+genesis-core.workspace = true
+genesis-brain.workspace = true
+genesis-log.workspace = true
+genesis-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+tempfile.workspace = true

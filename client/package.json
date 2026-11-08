@@ -1,0 +1,19 @@
+{
+  "name": "genesis-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Браузерная страница Genesis: карта мира, события, консоль оператора",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit -p tsconfig.json",
+    "mock": "node mock/server.mjs"
+  },
+  "dependencies": {
+    "pixi.js": "8.22.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

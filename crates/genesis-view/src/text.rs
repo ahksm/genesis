@@ -1,4 +1,5 @@
-//! Russian text for people: times, numbers, events.
+//! Russian text for people: times, numbers, events. Shared by the
+//! command line and the browser view.
 
 use genesis_core::{DeathCause, Event, EventKind, Need, RejectReason, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, Tick};
 
@@ -29,15 +30,19 @@ pub fn int(n: u64) -> String {
     out
 }
 
+/// Russian plural: `plural(n, "шаг", "шага", "шагов")`.
+pub fn plural<'a>(n: u64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    match (n % 10, n % 100) {
+        (_, 11..=14) => many,
+        (1, _) => one,
+        (2..=4, _) => few,
+        _ => many,
+    }
+}
+
 /// "1 такт", "3 такта", "25 тактов".
 pub fn ticks(n: u64) -> String {
-    let word = match (n % 10, n % 100) {
-        (_, 11..=14) => "тактов",
-        (1, _) => "такт",
-        (2..=4, _) => "такта",
-        _ => "тактов",
-    };
-    format!("{} {word}", int(n))
+    format!("{} {}", int(n), plural(n, "такт", "такта", "тактов"))
 }
 
 pub fn speed(x: f64) -> String {
@@ -56,9 +61,10 @@ fn need(n: Need) -> (&'static str, &'static str) {
     }
 }
 
-pub fn event(e: &Event) -> String {
+/// What happened, without the time.
+pub fn event_text(e: &Event) -> String {
     let who = e.agent.map(|a| format!("агент {a}")).unwrap_or_default();
-    let text = match &e.kind {
+    match &e.kind {
         EventKind::Spawned { x, y } => format!("{who} появился в клетке ({x}, {y})"),
         EventKind::FellAsleep => format!("{who} уснул"),
         EventKind::WokeUp { slept_ticks } => format!("{who} проснулся, спал {}", span(*slept_ticks)),
@@ -89,9 +95,38 @@ pub fn event(e: &Event) -> String {
             };
             format!("команда №{command_id} отклонена: {r}")
         }
-    };
+    }
+}
+
+/// A log line: time, text and the cause reference.
+pub fn event(e: &Event) -> String {
     let cause = e.cause.map(|c| format!(" (причина: событие {c})")).unwrap_or_default();
-    format!("[{}] {}{}", when(e.tick), text, cause)
+    format!("[{}] {}{}", when(e.tick), event_text(e), cause)
+}
+
+/// Stable machine name of an event kind, as in the API.
+pub fn event_kind(kind: &EventKind) -> &'static str {
+    match kind {
+        EventKind::Spawned { .. } => "spawned",
+        EventKind::FellAsleep => "fell_asleep",
+        EventKind::WokeUp { .. } => "woke_up",
+        EventKind::Collapsed => "collapsed",
+        EventKind::Ate { .. } => "ate",
+        EventKind::Drank => "drank",
+        EventKind::NeedCritical { .. } => "need_critical",
+        EventKind::NeedRelieved { .. } => "need_relieved",
+        EventKind::Died { .. } => "died",
+        EventKind::CommandApplied { .. } => "command_applied",
+        EventKind::CommandRejected { .. } => "command_rejected",
+    }
+}
+
+pub fn death_cause(cause: DeathCause) -> (&'static str, &'static str) {
+    match cause {
+        DeathCause::Starvation => ("starvation", "голод"),
+        DeathCause::Dehydration => ("dehydration", "жажда"),
+        DeathCause::Exhaustion => ("exhaustion", "истощение"),
+    }
 }
 
 #[cfg(test)]

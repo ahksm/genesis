@@ -16,7 +16,7 @@
 
 pub mod v0;
 
-use genesis_core::{Decision, Observation, Tick};
+use genesis_core::{Decision, EntityId, Observation, Tick};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +25,13 @@ pub struct BrainInfo {
     pub version: u32,
     /// Same observations and checkpoint always give the same decisions.
     pub deterministic: bool,
+}
+
+/// What an agent remembers, in numbers, for the observer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySummary {
+    pub water_places: u32,
+    pub food_places: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -48,4 +55,10 @@ pub trait Brain {
 
     /// Restores memory saved by [`Brain::checkpoint`].
     fn restore(&mut self, checkpoint: &[u8]) -> Result<(), BrainError>;
+
+    /// A summary of one agent's memory, if the brain can tell. Read-only;
+    /// never changes decisions.
+    fn memory_summary(&self, _agent: EntityId) -> Option<MemorySummary> {
+        None
+    }
 }
