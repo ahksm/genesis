@@ -97,15 +97,21 @@ button, input { font: inherit; color: inherit; }
   flex-wrap: wrap;
 }
 .tb-group { display: flex; align-items: center; gap: 14px; }
+/* Two short lines instead of one long: the bar fits 1280 px. */
+.tb-stack { flex-direction: column; align-items: flex-start; gap: 3px; }
+.tb-line { display: inline-flex; align-items: baseline; gap: 8px; }
 .tb-speed { margin-left: auto; gap: 10px; }
 .world-name { font-weight: 700; font-size: 16px; letter-spacing: 0.2px; }
+.profile-badge { color: var(--faint); font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; cursor: default; }
+.profile-badge.public { color: #ffe2a8; border-color: #6b5220; }
 .conn { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: #6b7480; box-shadow: 0 0 0 2px rgba(255,255,255,0.06); }
 .dot.on { background: var(--ok); box-shadow: 0 0 0 2px rgba(79,211,124,0.18); }
 .sim-time { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15px; }
-.counts { color: var(--muted); font-variant-numeric: tabular-nums; }
+.counts { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .btn-pause { min-width: 104px; }
 .btn-pause.active, .btn-pause.active:hover:not(:disabled) { background: var(--warn); border-color: var(--warn); color: #2a1a00; }
+.step-buttons { display: inline-flex; gap: 6px; }
 .speed-info { color: var(--muted); font-size: 13px; min-width: 250px; font-variant-numeric: tabular-nums; }
 .speed-error { color: var(--bad); font-size: 13px; }
 
@@ -294,6 +300,9 @@ button, input { font: inherit; color: inherit; }
 .chip-awake { color: #c9f5d6; border-color: #2c6a43; background: #15301f; }
 .chip-sleep { color: #d6dcff; border-color: #3d4785; background: #1b1f3a; }
 .chip-dead { color: #ffd0d0; border-color: #7a2a30; background: #2a1416; }
+.care { margin: 6px 0 14px; }
+.care-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.care .hint { margin-top: 4px; }
 .facts { display: grid; grid-template-columns: 96px 1fr; gap: 5px 10px; margin: 0 0 14px; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; font-variant-numeric: tabular-nums; }
@@ -385,6 +394,8 @@ button, input { font: inherit; color: inherit; }
 .card-result.bad { color: var(--bad); }
 .card-result.wait { color: var(--muted); font-weight: 400; }
 .card-actions { display: flex; gap: 8px; margin-top: 8px; }
+.card.flash { animation: card-flash 1.6s ease-out; }
+@keyframes card-flash { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }
 
 /* ---- timeline ---- */
 

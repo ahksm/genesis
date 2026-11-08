@@ -1,6 +1,6 @@
 // «Консоль оператора»: предложения команд мира, подтверждение и итог.
 
-import { api, ApiError, commandIdOf, type Command, type Proposal, type WorldEvent } from '../api';
+import { api, ApiError, commandIdOf, errorText, type Command, type Proposal, type WorldEvent } from '../api';
 import { button, el, setText } from '../dom';
 import { store } from '../state';
 
@@ -26,11 +26,32 @@ const STATUS_TEXT: Record<string, string> = {
   queued: 'подтверждено, будет применено на следующем такте',
   rejected: 'отменено',
 };
-const QUEUED_PAUSED = 'подтверждено, будет применено, когда мир продолжит';
+const QUEUED_PAUSED = 'подтверждено, будет применено, когда мир продолжит или сделает шаг';
+
+export interface PickOptions {
+  /** Радиус квадрата вокруг клетки, 0 — одна клетка. */
+  radius: number;
+  /** Подсказка над картой. */
+  hint: string;
+  /** Только клетка суши. */
+  landOnly: boolean;
+}
 
 export interface PickControl {
-  start(radius: number, onPick: (x: number, y: number) => void, onCancel: () => void): void;
+  start(opts: PickOptions, onPick: (x: number, y: number) => void, onCancel: () => void): void;
   stop(): void;
+}
+
+/** Инструмент консоли, который просит выбрать место на карте. */
+interface PickTool {
+  btn: HTMLButtonElement;
+  idleText: string;
+  error: HTMLElement;
+  /**
+   * Что выбирать и какую команду собрать из выбранной клетки (значения полей
+   * берутся в начале выбора), или текст ошибки, если поля заполнены неверно.
+   */
+  begin(): { pick: PickOptions; command: (x: number, y: number) => Command } | string;
 }
 
 function intIn(input: HTMLInputElement, min: number, max: number): number | null {
@@ -38,6 +59,11 @@ function intIn(input: HTMLInputElement, min: number, max: number): number | null
   if (!/^\d+$/.test(raw)) return null;
   const n = Number(raw);
   return n >= min && n <= max ? n : null;
+}
+
+function numberInput(min: number, max: number, value: number): HTMLInputElement {
+  const attrs = { type: 'number', min: String(min), max: String(max), step: '1', value: String(value) };
+  return el('input', { class: 'num', attrs });
 }
 
 export class ConsolePanel {
@@ -48,34 +74,87 @@ export class ConsolePanel {
   private readonly list: HTMLElement;
   private readonly listEmpty: HTMLElement;
   private readonly listError: HTMLElement;
-  private readonly toolError: HTMLElement;
-  private readonly radius: HTMLInputElement;
-  private readonly units: HTMLInputElement;
-  private readonly pickBtn: HTMLButtonElement;
   private readonly regrowth: HTMLInputElement;
   private readonly regrowthLabel: HTMLElement;
+  private readonly regrowthError: HTMLElement;
   private readonly proposeBtn: HTMLButtonElement;
   private readonly noTokenNote: HTMLElement;
+  private readonly inputs: HTMLInputElement[] = [];
+  private readonly tools: PickTool[] = [];
   private readonly pick: PickControl;
-  private picking = false;
+  private picking: PickTool | null = null;
   private paused = false;
 
   constructor(root: HTMLElement, pick: PickControl) {
     this.pick = pick;
-    this.radius = el('input', { class: 'num', attrs: { type: 'number', min: '0', max: '16', step: '1', value: '3' } });
-    this.units = el('input', { class: 'num', attrs: { type: 'number', min: '1', max: '250', step: '1', value: '20' } });
-    this.pickBtn = button('Выбрать место на карте', () => this.togglePick(), 'btn btn-primary');
+    const errorBox = (): HTMLElement => el('div', { class: 'error-box', hidden: true });
+
+    // Добавить еду.
+    const addRadius = numberInput(0, 16, 3);
+    const addUnits = numberInput(1, 250, 20);
+    const add: PickTool = {
+      btn: button('Выбрать место на карте', () => this.togglePick(add), 'btn btn-primary'),
+      idleText: 'Выбрать место на карте',
+      error: errorBox(),
+      begin: () => {
+        const radius = intIn(addRadius, 0, 16);
+        const units = intIn(addUnits, 1, 250);
+        if (radius === null) return 'Радиус — целое число от 0 до 16.';
+        if (units === null) return 'Еды на клетку — целое число от 1 до 250.';
+        return {
+          pick: { radius, hint: 'Нажмите на клетку, куда добавить еду.', landOnly: false },
+          command: (x, y) => ({ type: 'add_food', x, y, radius, units }),
+        };
+      },
+    };
+
+    // Убрать еду.
+    const clearRadius = numberInput(0, 16, 3);
+    const clearFood: PickTool = {
+      btn: button('Выбрать место на карте', () => this.togglePick(clearFood), 'btn btn-primary'),
+      idleText: 'Выбрать место на карте',
+      error: errorBox(),
+      begin: () => {
+        const radius = intIn(clearRadius, 0, 16);
+        if (radius === null) return 'Радиус — целое число от 0 до 16.';
+        return {
+          pick: { radius, hint: 'Нажмите на клетку, откуда убрать еду.', landOnly: false },
+          command: (x, y) => ({ type: 'clear_food', x, y, radius }),
+        };
+      },
+    };
+
+    // Новый агент.
+    const spawn: PickTool = {
+      btn: button('Выбрать клетку на карте', () => this.togglePick(spawn), 'btn btn-primary'),
+      idleText: 'Выбрать клетку на карте',
+      error: errorBox(),
+      begin: () => ({
+        pick: { radius: 0, hint: 'Нажмите на клетку суши, где появится новый агент.', landOnly: true },
+        command: (x, y) => ({ type: 'spawn_agent', x, y }),
+      }),
+    };
+    this.tools.push(add, clearFood, spawn);
+    this.inputs.push(addRadius, addUnits, clearRadius);
+
     this.regrowth = el('input', { class: 'range', attrs: { type: 'range', min: '0', max: '300', step: '5', value: '100' } });
     this.regrowthLabel = el('span', { class: 'range-value' });
+    this.regrowthError = errorBox();
     this.regrowth.addEventListener('input', () => this.renderRegrowth());
-    for (const input of [this.radius, this.units, this.regrowth]) input.addEventListener('input', () => this.showToolError(null));
-    this.proposeBtn = button('Предложить', () => void this.propose({ type: 'set_regrowth', percent: Number(this.regrowth.value) }), 'btn btn-primary');
-    this.toolError = el('div', { class: 'error-box', hidden: true });
+    this.inputs.push(this.regrowth);
+    for (const input of this.inputs) input.addEventListener('input', () => this.clearToolErrors());
+    this.proposeBtn = button(
+      'Предложить',
+      () => void this.propose({ type: 'set_regrowth', percent: Number(this.regrowth.value) }, this.regrowthError),
+      'btn btn-primary',
+    );
     this.noTokenNote = el('div', { class: 'warn-box', text: 'Без ключа доступа команды выключены.', hidden: true });
     this.list = el('div', { class: 'cards' });
     this.listEmpty = el('div', { class: 'muted', text: 'Предложений пока нет.' });
     this.listError = el('div', { class: 'error-box', hidden: true });
 
+    const field = (label: string, input: HTMLInputElement): HTMLElement =>
+      el('label', { class: 'field' }, el('span', { text: label }), input);
     root.append(
       el('p', { class: 'lead', text: 'Команды попадают в журнал мира и применяются только после подтверждения.' }),
       this.noTokenNote,
@@ -83,14 +162,27 @@ export class ConsolePanel {
         'section',
         { class: 'tool' },
         el('h3', { text: 'Добавить еду' }),
-        el(
-          'div',
-          { class: 'form-row' },
-          el('label', { class: 'field' }, el('span', { text: 'Радиус (0–16)' }), this.radius),
-          el('label', { class: 'field' }, el('span', { text: 'Еды на клетку (1–250)' }), this.units),
-        ),
-        el('div', { class: 'form-row' }, this.pickBtn),
+        el('div', { class: 'form-row' }, field('Радиус (0–16)', addRadius), field('Еды на клетку (1–250)', addUnits)),
+        el('div', { class: 'form-row' }, add.btn),
         el('div', { class: 'hint', text: 'Еда появится на суше в квадрате вокруг выбранной клетки. Esc — отмена выбора.' }),
+        add.error,
+      ),
+      el(
+        'section',
+        { class: 'tool' },
+        el('h3', { text: 'Убрать еду' }),
+        el('div', { class: 'form-row' }, field('Радиус (0–16)', clearRadius)),
+        el('div', { class: 'form-row' }, clearFood.btn),
+        el('div', { class: 'hint', text: 'Вся еда с суши в квадрате вокруг выбранной клетки пропадёт; растения потом отрастут заново.' }),
+        clearFood.error,
+      ),
+      el(
+        'section',
+        { class: 'tool' },
+        el('h3', { text: 'Новый агент' }),
+        el('div', { class: 'form-row' }, spawn.btn),
+        el('div', { class: 'hint', text: 'Агент появится на выбранной клетке суши сытым и бодрым. Живых агентов может быть не больше 1000.' }),
+        spawn.error,
       ),
       el(
         'section',
@@ -98,8 +190,8 @@ export class ConsolePanel {
         el('h3', { text: 'Рост растений' }),
         el('div', { class: 'form-row range-row' }, this.regrowth, this.regrowthLabel),
         el('div', { class: 'form-row' }, this.proposeBtn),
+        this.regrowthError,
       ),
-      this.toolError,
       el('h3', { class: 'section-title', text: 'Предложения' }),
       this.listError,
       this.listEmpty,
@@ -129,7 +221,7 @@ export class ConsolePanel {
 
   private renderEnabled(): void {
     const on = store.controlsEnabled;
-    for (const c of [this.radius, this.units, this.pickBtn, this.regrowth, this.proposeBtn]) c.disabled = !on;
+    for (const c of [...this.inputs, ...this.tools.map((t) => t.btn), this.proposeBtn]) c.disabled = !on;
     // Без связи команды тоже выключены, но о том говорит полоса сверху, а не ключ.
     this.noTokenNote.hidden = store.auth === 'ok';
     for (const card of this.cards.values()) this.renderCard(card);
@@ -138,52 +230,78 @@ export class ConsolePanel {
 
   // ---- выбор места ----
 
-  private togglePick(): void {
-    if (this.picking) {
-      this.stopPick();
-      return;
-    }
-    const r = intIn(this.radius, 0, 16);
-    const u = intIn(this.units, 1, 250);
-    if (r === null) return this.showToolError('Радиус — целое число от 0 до 16.');
-    if (u === null) return this.showToolError('Еды на клетку — целое число от 1 до 250.');
-    this.showToolError(null);
-    this.picking = true;
-    setText(this.pickBtn, 'Отменить выбор (Esc)');
-    this.pickBtn.classList.add('active');
+  private togglePick(tool: PickTool): void {
+    const was = this.picking;
+    this.stopPick();
+    if (was === tool) return;
+    this.clearToolErrors();
+    const plan = tool.begin();
+    if (typeof plan === 'string') return this.showError(tool.error, plan);
+    this.picking = tool;
+    setText(tool.btn, 'Отменить выбор (Esc)');
+    tool.btn.classList.add('active');
     this.pick.start(
-      r,
+      plan.pick,
       (x, y) => {
         this.stopPick();
-        void this.propose({ type: 'add_food', x, y, radius: r, units: u });
+        void this.propose(plan.command(x, y), tool.error);
       },
       () => this.stopPick(),
     );
   }
 
   private stopPick(): void {
-    if (!this.picking) return;
-    this.picking = false;
-    setText(this.pickBtn, 'Выбрать место на карте');
-    this.pickBtn.classList.remove('active');
+    const tool = this.picking;
+    if (!tool) return;
+    this.picking = null;
+    setText(tool.btn, tool.idleText);
+    tool.btn.classList.remove('active');
     this.pick.stop();
   }
 
-  private showToolError(text: string | null): void {
-    this.toolError.hidden = text === null;
-    setText(this.toolError, text ?? '');
+  private showError(box: HTMLElement, text: string | null): void {
+    box.hidden = text === null;
+    setText(box, text ?? '');
+  }
+
+  private clearToolErrors(): void {
+    for (const t of this.tools) this.showError(t.error, null);
+    this.showError(this.regrowthError, null);
   }
 
   // ---- предложения ----
 
-  private async propose(command: Command): Promise<void> {
-    this.showToolError(null);
+  private async propose(command: Command, errorBox: HTMLElement): Promise<void> {
+    this.clearToolErrors();
     try {
       const p = await api.propose(command);
       this.upsert(p, true);
     } catch (e) {
-      this.showToolError(e instanceof ApiError ? e.message : 'Не удалось создать предложение.');
+      this.showError(errorBox, errorText(e, 'Не удалось создать предложение.'));
     }
+  }
+
+  /**
+   * Предложение из другой вкладки (например, «Накормить» во вкладке «Агент»):
+   * при успехе открывает консоль с карточкой. Возвращает текст ошибки или null.
+   */
+  async proposeAndShow(command: Command): Promise<string | null> {
+    let p: Proposal;
+    try {
+      p = await api.propose(command);
+    } catch (e) {
+      return errorText(e, 'Не удалось создать предложение.');
+    }
+    this.upsert(p, false);
+    store.setTab('console');
+    const card = this.cards.get(p.id);
+    if (card) {
+      card.root.scrollIntoView({ block: 'nearest' });
+      card.root.classList.remove('flash');
+      void card.root.offsetWidth; // заново запускает подсветку
+      card.root.classList.add('flash');
+    }
+    return null;
   }
 
   private async loadList(): Promise<void> {
@@ -194,7 +312,7 @@ export class ConsolePanel {
       for (const p of proposals) this.upsert(p, false);
     } catch (e) {
       this.listError.hidden = false;
-      setText(this.listError, e instanceof ApiError ? e.message : 'Не удалось получить список предложений.');
+      setText(this.listError, errorText(e, 'Не удалось получить список предложений.'));
     }
   }
 
@@ -318,7 +436,7 @@ export class ConsolePanel {
       c.proposal = p;
     } catch (e) {
       c.error.hidden = false;
-      setText(c.error, e instanceof ApiError ? e.message : 'Не получилось.');
+      setText(c.error, errorText(e, 'Не получилось.'));
       if (e instanceof ApiError && e.status === 409) void this.loadList();
     } finally {
       c.busy = false;

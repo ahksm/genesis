@@ -13,16 +13,23 @@
 <div id="banner" class="banner" role="alert" hidden></div>
 
 <header class="topbar">
-  <div class="tb-group tb-world">
-    <span id="world-name" class="world-name">Genesis</span>
+  <div class="tb-group tb-stack tb-world">
+    <span class="tb-line">
+      <span id="world-name" class="world-name">Genesis</span>
+      <span id="world-profile" class="profile-badge" hidden></span>
+    </span>
     <span class="conn"><span id="conn-dot" class="dot"></span><span id="conn-text" class="conn-text">подключение…</span></span>
   </div>
-  <div class="tb-group">
+  <div class="tb-group tb-stack">
     <span id="sim-time" class="sim-time">—</span>
     <span id="counts" class="counts">—</span>
   </div>
   <div class="tb-group tb-speed">
     <button id="btn-pause" class="btn btn-pause" type="button">Пауза</button>
+    <span class="step-buttons">
+      <button id="btn-step" class="btn" type="button" disabled>Шаг</button>
+      <button id="btn-hour" class="btn" type="button" disabled>+1 ч</button>
+    </span>
     <div id="speed-buttons" class="seg" role="group" aria-label="Скорость"></div>
     <span id="speed-info" class="speed-info">—</span>
     <span id="speed-error" class="speed-error" hidden></span>
@@ -36,7 +43,7 @@
       <div class="map-tools top-left" id="layer-toggles"></div>
       <div class="map-tools top-right"><button id="btn-fit" class="btn btn-small" type="button">По размеру окна</button></div>
       <div id="replay-badge" class="replay-badge" hidden>Повтор · <span id="replay-time"></span></div>
-      <div id="pick-hint" class="pick-hint" hidden>Нажмите на клетку, куда добавить еду. Esc — отмена.</div>
+      <div id="pick-hint" class="pick-hint" hidden></div>
       <div id="tooltip" class="tooltip" hidden></div>
       <div id="map-error" class="map-error" hidden></div>
     </div>

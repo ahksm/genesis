@@ -1,6 +1,6 @@
-// Верхняя полоса: мир, время, счётчики, связь, скорость.
+// Верхняя полоса: мир, профиль, время, счётчики, связь, скорость, шаг на паузе.
 
-import { api, ApiError, type ControlBody, type Frame } from '../api';
+import { api, errorText, type ControlBody, type Frame, type WorldInfo } from '../api';
 import { byId, setText } from '../dom';
 import { formatInt, formatSpeed } from '../format';
 import { store } from '../state';
@@ -19,7 +19,10 @@ export class TopBar {
   private readonly countsEl = byId('counts');
   private readonly dotEl = byId('conn-dot');
   private readonly connText = byId('conn-text');
+  private readonly profileEl = byId('world-profile');
   private readonly pauseBtn = byId<HTMLButtonElement>('btn-pause');
+  private readonly stepBtn = byId<HTMLButtonElement>('btn-step');
+  private readonly hourBtn = byId<HTMLButtonElement>('btn-hour');
   private readonly speedBox = byId('speed-buttons');
   private readonly infoEl = byId('speed-info');
   private readonly errEl = byId('speed-error');
@@ -42,7 +45,13 @@ export class TopBar {
       const paused = store.frame?.paused ?? false;
       void this.send({ action: paused ? 'resume' : 'pause' });
     });
-    store.on('frame', (f) => this.renderFrame(f));
+    // Шаг: мир проживает такты и остаётся на паузе.
+    this.stepBtn.addEventListener('click', () => void this.send({ action: 'step', ticks: 1 }));
+    this.hourBtn.addEventListener('click', () => void this.send({ action: 'step', ticks: 60 }));
+    store.on('frame', (f) => {
+      this.renderFrame(f);
+      this.renderEnabled();
+    });
     store.on('connection', (c) => this.renderConnection(c));
     store.on('auth', () => this.renderEnabled());
     store.on('offline', () => {
@@ -53,15 +62,30 @@ export class TopBar {
     this.renderEnabled();
   }
 
-  setWorldName(name: string): void {
-    setText(this.nameEl, name);
-    document.title = `Genesis — ${name}`;
+  setWorld(world: WorldInfo): void {
+    setText(this.nameEl, world.name);
+    document.title = `Genesis — ${world.name}`;
+    const p = world.profile;
+    setText(this.profileEl, `профиль: ${p.id}`);
+    this.profileEl.classList.toggle('public', p.class === 'public');
+    this.profileEl.title =
+      `Профиль публикации «${p.id}» (класс ${p.class}, версия ${p.version}): что разрешено в этом мире. ` +
+      `Выбирается при создании мира. Хеш паспорта мира: ${world.manifest_hash}`;
+    this.profileEl.hidden = false;
   }
 
   private renderEnabled(): void {
     const on = store.controlsEnabled;
     this.pauseBtn.disabled = !on || this.busy;
     for (const { btn } of this.speedBtns) btn.disabled = !on || this.busy;
+    const paused = store.frame?.paused ?? false;
+    for (const [btn, what] of [
+      [this.stepBtn, 'одну минуту мира (1 такт)'],
+      [this.hourBtn, 'час мира (60 тактов)'],
+    ] as const) {
+      btn.disabled = !on || this.busy || !paused;
+      btn.title = paused ? `Прожить ${what} и остаться на паузе` : 'Шаг возможен только на паузе';
+    }
   }
 
   private renderConnection(connected: boolean): void {
@@ -106,7 +130,8 @@ export class TopBar {
       }
       this.showError(null);
     } catch (e) {
-      this.showError(e instanceof ApiError ? e.message : 'Не получилось изменить скорость.');
+      const fallback = body.action === 'step' ? 'Не получилось сделать шаг.' : 'Не получилось изменить ход времени.';
+      this.showError(errorText(e, fallback));
     } finally {
       this.busy = false;
       this.renderEnabled();

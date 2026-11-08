@@ -4,12 +4,15 @@
 //   npm run build && npm run mock
 //   открыть http://127.0.0.1:7979/#token=devtoken
 //
-// Переменные: PORT (7979), GENESIS_TOKEN (devtoken).
+// Переменные: PORT (7979), GENESIS_TOKEN (devtoken), GENESIS_PROFILE
+// (personal или public), GENESIS_OFF — возможности профиля через запятую,
+// которые выключить (например console.spawn_agent), GENESIS_FORBID — запреты
+// действий через запятую (control_clock, propose, confirm).
 // Как и сервер genesis, /v1/track прижимает from и to к хранимому диапазону,
 // а последний такт дорожки равен такту последнего кадра.
 
 import http from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 const PORT = Number(process.env.PORT || 7979);
 const TOKEN = process.env.GENESIS_TOKEN || 'devtoken';
 const DIST = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
+const OPENAPI = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'openapi-v1.json');
 
 // ---------------------------------------------------------------- мир
 
@@ -35,6 +39,59 @@ const NEED_MAX = 1_000_000;
 
 // Новый при каждом запуске, как у сервера genesis: так страница узнаёт о перезапуске.
 const INSTANCE = randomBytes(8).toString('hex');
+const MAX_AGENTS = 1000;
+const MAX_STEP = 1440;
+
+// ---------------------------------------------------------------- профиль и паспорт
+
+const FEATURES = [
+  'console.add_food',
+  'console.clear_food',
+  'console.set_regrowth',
+  'console.spawn_agent',
+  'console.tend_agent',
+  'console.give_ideas',
+  'preset.P1',
+  'preset.P2',
+  'preset.P3',
+  'ui.agent_faces',
+];
+const PROFILE_ID = process.env.GENESIS_PROFILE === 'public' ? 'public' : 'personal';
+const OFF = new Set((process.env.GENESIS_OFF || '').split(',').map((f) => f.trim()).filter(Boolean));
+if (PROFILE_ID === 'public') for (const f of ['preset.P2', 'console.give_ideas', 'ui.agent_faces']) OFF.add(f);
+const PROFILE = {
+  profile_id: PROFILE_ID,
+  class: PROFILE_ID,
+  version: 1,
+  min_core_version: '0.1.0',
+  key_id: null,
+  features: Object.fromEntries(FEATURES.map((f) => [f, OFF.has(f) ? 'off' : 'on'])),
+  presets_allowed: PROFILE_ID === 'public' ? ['P1', 'P3'] : ['P1', 'P2', 'P3'],
+  innate_packages_allowed: [],
+  lineage_requirements: [],
+  forbids: (process.env.GENESIS_FORBID || '').split(',').map((f) => f.trim()).filter(Boolean),
+  not_after: null,
+};
+// Учебный сервер считает хеши через SHA-256, а не BLAKE3 канонического JSON, как genesis.
+const fakeHash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const MANIFEST = {
+  format: 'genesis.manifest.v1',
+  world: 'first',
+  branch: 'main',
+  parent: null,
+  rng_salt: '0',
+  lineage_class: 'research',
+  mode: 'C',
+  core: { version: '0.1.0', rules_version: 1, format_version: 2, det_profile: 'det-v1', target: 'mock' },
+  scenario: { preset: null, config: { seed: '42', rng_salt: '0', width: 128, height: 128, agent_count: 10 } },
+  innate_package: [],
+  seed: '42',
+  rng: 'chacha8/rand_chacha-0.10/derive-v1',
+  plugins: [],
+  data_packs: [],
+  brain: { name: 'genesis.brain.v0.associative', version: 1 },
+  publication_profile: { id: PROFILE.profile_id, class: PROFILE.class, version: 1, hash: fakeHash(PROFILE), features_used: [] },
+};
 
 const WORLD = {
   instance: INSTANCE,
@@ -52,7 +109,31 @@ const WORLD = {
   ticks_per_hour: TPH,
   ticks_per_day: TPD,
   track_ticks: TRACK,
+  profile: { id: PROFILE.profile_id, class: PROFILE.class, version: PROFILE.version },
+  manifest_hash: fakeHash(MANIFEST),
 };
+
+const NEED_KEY = 'нет ключа доступа: откройте ссылку из окна программы genesis';
+const COMMAND_TITLE = {
+  add_food: 'добавить еду',
+  clear_food: 'убрать еду',
+  set_regrowth: 'изменить рост растений',
+  spawn_agent: 'новый агент',
+  tend_agent: 'позаботиться об агенте',
+};
+const ACTION_VERB = {
+  control_clock: 'управлять ходом времени',
+  propose: 'предлагать команды мира',
+  confirm: 'подтверждать команды мира',
+};
+
+/** Как authorize() в genesis: null — можно, иначе текст отказа по профилю. */
+function deniedByProfile(action, commandType) {
+  const no = (what) => `профиль публикации «${PROFILE.profile_id}» не разрешает ${what}`;
+  if (PROFILE.forbids.includes(action)) return no(ACTION_VERB[action]);
+  if (commandType && PROFILE.features[`console.${commandType}`] === 'off') return no(`команду «${COMMAND_TITLE[commandType]}»`);
+  return null;
+}
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -227,6 +308,8 @@ const DEATH = {
 
 let tick = 0;
 let paused = false;
+/** Тактов шага, ещё не прожитых на паузе. */
+let steps = 0;
 let speed = { requested: 365, max: false };
 let regrowth = 100;
 let nextEventId = 1;
@@ -267,21 +350,17 @@ function landCellNear(cx, cy) {
   return [cx, cy];
 }
 
-const agents = [];
-for (let id = 1; id <= 10; id++) {
-  const [x, y] = landCellNear(16 + randInt(W - 32), 16 + randInt(H - 32));
-  const a = {
+function makeAgent(id, x, y, body) {
+  return {
     id,
     x,
     y,
     alive: true,
     asleep: false,
     action: 'idle',
-    hunger: 100000 + randInt(300000),
-    thirst: 100000 + randInt(300000),
-    energy: 600000 + randInt(400000),
+    ...body,
     health: NEED_MAX,
-    born: 0,
+    born: tick,
     generation: 0,
     waterMem: new Set(),
     foodMem: new Set(),
@@ -298,7 +377,13 @@ for (let id = 1; id <= 10; id++) {
     healthLoss: 1500,
     spawnEvent: null,
   };
-  agents.push(a);
+}
+
+const agents = [];
+for (let id = 1; id <= 10; id++) {
+  const [x, y] = landCellNear(16 + randInt(W - 32), 16 + randInt(H - 32));
+  const body = { hunger: 100000 + randInt(300000), thirst: 100000 + randInt(300000), energy: 600000 + randInt(400000) };
+  agents.push(makeAgent(id, x, y, body));
 }
 // Двое «неудачников», чтобы были смерти с цепочкой причин:
 // A10 забыл, где вода, и уходит от неё; A9 не находит еду.
@@ -477,6 +562,44 @@ function applyCommand(cmd) {
       }
     }
     done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена, клеток: ${cells}`, null, extra));
+  } else if (c.type === 'clear_food') {
+    let cells = 0;
+    for (let y = c.y - c.radius; y <= c.y + c.radius; y++) {
+      for (let x = c.x - c.radius; x <= c.x + c.radius; x++) {
+        if (!inBounds(x, y) || water[idx(x, y)]) continue;
+        food[idx(x, y)] = 0;
+        cells++;
+      }
+    }
+    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена, клеток: ${cells}`, null, extra));
+  } else if (c.type === 'spawn_agent') {
+    if (water[idx(c.x, c.y)]) {
+      done(emit(null, 'command_rejected', 2, `команда №${cmd.id} отклонена: на этом месте вода`, null, extra));
+      return;
+    }
+    if (agents.filter((a) => a.alive).length >= MAX_AGENTS) {
+      done(emit(null, 'command_rejected', 2, `команда №${cmd.id} отклонена: агентов уже слишком много (не больше ${MAX_AGENTS})`, null, extra));
+      return;
+    }
+    const a = makeAgent(agents.length + 1, c.x, c.y, { hunger: 200000, thirst: 200000, energy: 900000 });
+    agents.push(a);
+    a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} появился в клетке (${a.x}, ${a.y})`).id;
+    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
+  } else if (c.type === 'tend_agent') {
+    const a = agents.find((x) => x.id === c.agent && x.alive);
+    if (!a) {
+      done(emit(null, 'command_rejected', 2, `команда №${cmd.id} отклонена: такого живого агента нет`, null, extra));
+      return;
+    }
+    if (c.need === 'hunger') a.hunger = 0;
+    else if (c.need === 'thirst') a.thirst = 0;
+    else a.energy = NEED_MAX;
+    if (a.critical[c.need] !== null) {
+      const word = { hunger: 'утолил голод', thirst: 'утолил жажду', energy: 'отдохнул' }[c.need];
+      emit(a, 'need_relieved', 1, `агент A${a.id} ${word}`);
+      a.critical[c.need] = null;
+    }
+    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
   } else {
     regrowth = c.percent;
     done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
@@ -595,7 +718,15 @@ setInterval(() => {
   const now = Date.now();
   const dt = now - lastLoop;
   lastLoop = now;
-  if (!paused) {
+  if (paused && steps > 0) {
+    // Шаг на паузе: такты подряд, мир остаётся на паузе.
+    const until = now + 12;
+    while (steps > 0 && Date.now() < until) {
+      step();
+      steps--;
+    }
+    if (steps === 0) forceFrame = true;
+  } else if (!paused) {
     if (speed.max) {
       const until = now + 12;
       let n = 0;
@@ -644,6 +775,8 @@ const NOT_ALLOWED = 'Этот адрес не принимает такой за
 const GET_PATHS = new Set([
   '/v1/health',
   '/v1/world',
+  '/v1/manifest',
+  '/v1/openapi.json',
   '/v1/terrain',
   '/v1/layers/food',
   '/v1/layers/trail',
@@ -707,21 +840,45 @@ function landCellsAround(x, y, r) {
   return n;
 }
 
+const COMMAND_TYPES = ['add_food', 'set_regrowth', 'clear_food', 'spawn_agent', 'tend_agent'];
+
 function validateCommand(c) {
   if (!c || typeof c !== 'object') return 'Нет команды.';
   const isInt = (v) => Number.isInteger(v);
+  const cell = () => (!isInt(c.x) || !isInt(c.y) || !inBounds(c.x, c.y) ? `место (${c.x}, ${c.y}) вне карты ${W}×${H}` : null);
+  const square = () => {
+    if (!isInt(c.radius) || c.radius < 0 || c.radius > 16) return 'радиус должен быть от 0 до 16 клеток';
+    if (landCellsAround(c.x, c.y, c.radius) === 0) return 'в этом месте нет суши: еда бывает только на суше';
+    return null;
+  };
   if (c.type === 'add_food') {
-    if (!isInt(c.x) || !isInt(c.y) || !inBounds(c.x, c.y)) return `Клетка (${c.x}, ${c.y}) не на карте ${W}×${H}.`;
-    if (!isInt(c.radius) || c.radius < 0 || c.radius > 16) return 'Радиус должен быть от 0 до 16.';
-    if (!isInt(c.units) || c.units < 1 || c.units > 250) return 'Еды на клетку должно быть от 1 до 250 ед.';
-    if (landCellsAround(c.x, c.y, c.radius) === 0) return 'В этом месте нет суши: еда кладётся только на сушу.';
+    const bad = cell() ?? square();
+    if (bad) return bad;
+    if (!isInt(c.units) || c.units < 1 || c.units > 250) return 'количество еды должно быть от 1 до 250 единиц';
     return { type: 'add_food', x: c.x, y: c.y, radius: c.radius, units: c.units };
   }
   if (c.type === 'set_regrowth') {
-    if (!isInt(c.percent) || c.percent < 0 || c.percent > 1000) return 'Рост растений — от 0 до 1000 %.';
+    if (!isInt(c.percent) || c.percent < 0 || c.percent > 1000) return 'рост растений должен быть от 0 до 1000 %';
     return { type: 'set_regrowth', percent: c.percent };
   }
-  return 'Неизвестная команда.';
+  if (c.type === 'clear_food') {
+    const bad = cell() ?? square();
+    if (bad) return bad;
+    return { type: 'clear_food', x: c.x, y: c.y, radius: c.radius };
+  }
+  if (c.type === 'spawn_agent') {
+    const bad = cell();
+    if (bad) return bad;
+    if (water[idx(c.x, c.y)]) return 'на этом месте вода';
+    if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return `агентов уже слишком много (не больше ${MAX_AGENTS})`;
+    return { type: 'spawn_agent', x: c.x, y: c.y };
+  }
+  if (c.type === 'tend_agent') {
+    if (!['hunger', 'thirst', 'energy'].includes(c.need)) return 'запрос не по договору: need — hunger, thirst или energy';
+    if (!isInt(c.agent) || !agents.some((a) => a.id === c.agent && a.alive)) return 'такого живого агента нет';
+    return { type: 'tend_agent', agent: c.agent, need: c.need };
+  }
+  return 'запрос не по договору: неизвестный type команды';
 }
 
 function plural(n, one, few, many) {
@@ -739,8 +896,17 @@ function summaryOf(c) {
     const n = landCellsAround(c.x, c.y, c.radius);
     return `Добавить по ${c.units} ед. еды на ${n} ${plural(n, 'клетку', 'клетки', 'клеток')} суши вокруг (${c.x}, ${c.y})`;
   }
-  if (c.percent === 0) return 'Остановить рост растений (засуха)';
-  return `Рост растений: ${c.percent} % от обычного`;
+  if (c.type === 'clear_food') {
+    if (c.radius === 0) return `Убрать еду с клетки (${c.x}, ${c.y})`;
+    const n = landCellsAround(c.x, c.y, c.radius);
+    return `Убрать еду с ${n} ${plural(n, 'клетки', 'клеток', 'клеток')} суши вокруг (${c.x}, ${c.y})`;
+  }
+  if (c.type === 'spawn_agent') return `Новый агент в клетке (${c.x}, ${c.y})`;
+  if (c.type === 'tend_agent') {
+    return { hunger: `Накормить агента A${c.agent}`, thirst: `Напоить агента A${c.agent}`, energy: `Дать отдохнуть агенту A${c.agent}` }[c.need];
+  }
+  const drought = c.percent === 0 ? ' (засуха: растения не растут)' : '';
+  return `Рост растений: ${c.percent} % от обычного, сейчас ${regrowth} %${drought}`;
 }
 
 async function handle(req, res) {
@@ -757,8 +923,22 @@ async function handle(req, res) {
   const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+)$/.test(path);
   const known = postOnly || getOnly || path === '/v1/proposals';
   if (req.method !== 'GET' && req.method !== 'HEAD') {
-    if (req.headers['x-genesis-token'] !== TOKEN) return fail(res, 401, 'Нет ключа доступа или ключ не подошёл.');
     if (req.method !== 'POST' || getOnly) return fail(res, known ? 405 : 404, known ? NOT_ALLOWED : 'Нет такого адреса.');
+    const owner = req.headers['x-genesis-token'] === TOKEN;
+    // Как authorize() в genesis: без ключа — 401, запрет профиля — 403 с type.
+    // true — отказ уже отправлен.
+    const deny = (action, commandType) => {
+      if (!owner) {
+        fail(res, 401, NEED_KEY);
+        return true;
+      }
+      const why = deniedByProfile(action, commandType);
+      if (!why) return false;
+      send(res, 403, { error: why, type: 'disabled-by-publication-profile' });
+      return true;
+    };
+    if (path === '/v1/control' && deny('control_clock')) return undefined;
+    if (/\/reject$/.test(path) && !owner) return fail(res, 401, NEED_KEY);
     let body;
     try {
       const raw = await readBody(req);
@@ -769,18 +949,26 @@ async function handle(req, res) {
     }
     if (!body || typeof body !== 'object') return fail(res, 422, 'Запрос не по договору: нужен объект JSON.');
     if (path === '/v1/control') {
-      if (body.action === 'pause') paused = true;
-      else if (body.action === 'resume') paused = false;
-      else if (body.action === 'speed') {
+      if (body.action === 'pause' || body.action === 'resume') {
+        paused = body.action === 'pause';
+        steps = 0;
+      } else if (body.action === 'step') {
+        const ticks = body.ticks === undefined ? 1 : body.ticks;
+        if (!Number.isInteger(ticks) || ticks < 1 || ticks > MAX_STEP) return fail(res, 422, 'ticks должно быть целым числом от 1 до 1440');
+        if (!paused) return fail(res, 409, 'шаг возможен только на паузе');
+        steps += ticks;
+      } else if (body.action === 'speed') {
         if (body.speed === 'max') speed = { requested: speed.requested, max: true };
         else if (typeof body.speed === 'number' && body.speed >= 0.1 && body.speed <= 1_000_000) speed = { requested: body.speed, max: false };
         else return fail(res, 422, 'Скорость — число от 0,1 до 1 000 000 или "max".');
-      } else return fail(res, 422, 'Неизвестное действие.');
+      } else return fail(res, 422, 'action должен быть pause, resume, speed или step');
       tickTimes.length = 0;
       forceFrame = true;
       return send(res, 200, { paused, speed: { requested: speed.requested, max: speed.max } });
     }
     if (path === '/v1/proposals') {
+      const type = body.command && COMMAND_TYPES.includes(body.command.type) ? body.command.type : null;
+      if (type && deny('propose', type)) return undefined;
       const cmd = validateCommand(body.command);
       if (typeof cmd === 'string') return fail(res, 422, cmd);
       const p = { id: nextProposalId++, command: cmd, summary: summaryOf(cmd), status: 'pending', command_id: null, result: null };
@@ -792,6 +980,7 @@ async function handle(req, res) {
     if (m) {
       const p = proposals.find((x) => x.id === Number(m[1]));
       if (!p) return fail(res, 404, 'Такого предложения нет.');
+      if (m[2] === 'confirm' && deny('confirm', p.command.type)) return undefined;
       if (p.status !== 'pending') {
         return fail(res, 409, p.status === 'queued' ? 'Предложение уже подтверждено.' : 'Предложение уже отменено.');
       }
@@ -823,6 +1012,14 @@ async function handle(req, res) {
       return send(res, 200, { ok: true });
     case '/v1/world':
       return send(res, 200, WORLD);
+    case '/v1/manifest':
+      return send(res, 200, MANIFEST);
+    case '/v1/openapi.json':
+      try {
+        return send(res, 200, await readFile(OPENAPI), 'application/json');
+      } catch {
+        return fail(res, 404, 'Нет файла docs/openapi-v1.json.');
+      }
     case '/v1/terrain':
       return send(res, 200, TERRAIN, 'application/octet-stream');
     case '/v1/layers/food':

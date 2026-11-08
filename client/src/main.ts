@@ -117,7 +117,7 @@ async function main(): Promise<void> {
   const world = await loadWorld();
   if (!world) return;
   store.world = world;
-  topbar.setWorldName(world.name);
+  topbar.setWorld(world);
 
   // ---- карта ----
   let pickHandlers: { onPick: (x: number, y: number) => void; onCancel: () => void } | null = null;
@@ -164,6 +164,7 @@ async function main(): Promise<void> {
       }
       const coloured = colourTerrain(t, world.sea_level, world.max_elevation);
       map.setTerrain(coloured.rgba, t.width, t.height);
+      map.setWater(t.water);
       layers.setTerrainInfo(coloured);
     })
     .catch((e: unknown) => {
@@ -171,15 +172,16 @@ async function main(): Promise<void> {
       showMapMessage(`Карта рельефа пришла с ошибкой: ${why}.`, true);
     });
 
-  // ---- выбор места для «Добавить еду» ----
+  // ---- выбор места для команд консоли ----
   const pickHint = byId('pick-hint');
   const onEsc = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') pickHandlers?.onCancel();
   };
   const pick: PickControl = {
-    start(radius, onPick, onCancel) {
+    start({ radius, hint, landOnly }, onPick, onCancel) {
       pickHandlers = { onPick, onCancel };
-      map.setPickMode(radius);
+      map.setPickMode(radius, landOnly);
+      pickHint.textContent = `${hint} Esc — отмена.`;
       pickHint.hidden = false;
       document.addEventListener('keydown', onEsc);
     },
@@ -203,9 +205,9 @@ async function main(): Promise<void> {
       .then((d) => map.centerOn(d.x, d.y))
       .catch(() => undefined);
   };
-  new AgentPanel(byId('tab-agent'), centerOn);
   new EventsPanel(byId('tab-events'), (id) => store.select(id, true));
-  new ConsolePanel(byId('tab-console'), pick);
+  const consolePanel = new ConsolePanel(byId('tab-console'), pick);
+  new AgentPanel(byId('tab-agent'), centerOn, (agent, need) => consolePanel.proposeAndShow({ type: 'tend_agent', agent, need }));
 
   store.on('select', ({ id, center }) => {
     map.setSelected(id);

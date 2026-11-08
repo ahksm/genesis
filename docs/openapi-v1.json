@@ -1,0 +1,2099 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Genesis API v1",
+    "version": "1",
+    "description": "Локальный API программы genesis (genesis view). Слушает только 127.0.0.1. Подробно и по-русски — docs/api-v1.md; этот документ описывает те же адреса для программ."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:7878",
+      "description": "Порт по умолчанию; программа печатает настоящий адрес при запуске."
+    }
+  ],
+  "tags": [
+    {
+      "name": "страница",
+      "description": "Встроенная страница с картой."
+    },
+    {
+      "name": "мир",
+      "description": "Чтение мира: открыто без ключа."
+    },
+    {
+      "name": "управление",
+      "description": "Ход времени и команды мира: нужен ключ X-Genesis-Token и разрешение профиля публикации."
+    }
+  ],
+  "paths": {
+    "/": {
+      "get": {
+        "summary": "Страница с картой",
+        "tags": [
+          "страница"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Файл страницы, встроенный в программу.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/index.html": {
+      "get": {
+        "summary": "Страница с картой (то же, что /)",
+        "tags": [
+          "страница"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Файл страницы, встроенный в программу.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/app.js": {
+      "get": {
+        "summary": "Код страницы",
+        "tags": [
+          "страница"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Файл страницы, встроенный в программу.",
+            "content": {
+              "text/javascript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/app.css": {
+      "get": {
+        "summary": "Стили страницы",
+        "tags": [
+          "страница"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Файл страницы, встроенный в программу.",
+            "content": {
+              "text/css": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/favicon.ico": {
+      "get": {
+        "summary": "Значка нет",
+        "tags": [
+          "страница"
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "Пустой ответ."
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "summary": "Программа отвечает",
+        "description": "Всегда {\"ok\": true}.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/world": {
+      "get": {
+        "summary": "Постоянные сведения о мире",
+        "description": "Размер карты, зерно, мозг, профиль публикации, хеш паспорта мира.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorldInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/manifest": {
+      "get": {
+        "summary": "Паспорт мира",
+        "description": "Содержимое manifest.json из папки мира, как оно проверено при открытии. BLAKE3 его канонического JSON (RFC 8785) равен manifest_hash из /v1/world.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Manifest"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "summary": "Этот документ",
+        "description": "Описание API v1 в формате OpenAPI 3.1.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/terrain": {
+      "get": {
+        "summary": "Рельеф",
+        "description": "Двоичный ответ, little-endian: «GNTR», версия u16 = 1, ширина W u16, высота H u16, затем высоты i16 (W·H), вода (W·H байт: 1 вода, 0 суша), отмывка рельефа (W·H байт), ёмкость еды (W·H байт). Клетка (x, y) — по индексу y·W + x.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Рельеф мира.",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/layers/food": {
+      "get": {
+        "summary": "Слой «Еда»",
+        "description": "W·H байт: сколько еды на клетке сейчас, 0–250.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Еда по клеткам.",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/layers/trail": {
+      "get": {
+        "summary": "Слой «Где ходили»",
+        "description": "W·H байт: как часто агенты стояли на клетке за последние сутки мира, 0–255.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Следы по клеткам.",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/state": {
+      "get": {
+        "summary": "Последний кадр",
+        "description": "Тот же объект приходит в потоке /v1/stream как событие frame.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Frame"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/stream": {
+      "get": {
+        "summary": "Поток событий (Server-Sent Events)",
+        "description": "События потока: frame — объект Frame, не чаще 10 раз в секунду; events — массив новых событий Event с важностью от 1. Поток не кончается.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Поток text/event-stream.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "summary": "События",
+        "description": "События с id > after, по возрастанию id. Если их больше limit, отдаются последние.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Только события с id больше этого; по умолчанию 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "min_importance",
+            "in": "query",
+            "required": false,
+            "description": "Наименьшая важность; по умолчанию 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Сколько отдать, не больше 1000; по умолчанию 200.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        ]
+      }
+    },
+    "/v1/events/{id}/why": {
+      "get": {
+        "summary": "Почему? Цепочка причин события",
+        "description": "Без языковой модели: только записи мира.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Why"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}": {
+      "get": {
+        "summary": "Агент",
+        "description": "Тело, возраст, память, последние события; у умершего — причина смерти.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/track": {
+      "get": {
+        "summary": "Дорожка показа",
+        "description": "Положения агентов на каждом такте из последних track_ticks. Диапазон обрезается до хранимого; не больше 1440 тактов за запрос.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Первый такт.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Последний такт.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/control": {
+      "post": {
+        "summary": "Ход времени: пауза, скорость, шаг",
+        "description": "Пауза, продолжение, скорость и шаг на паузе. Шаг проживает ticks тактов (с подтверждёнными командами) и оставляет мир на паузе; ответ приходит сразу, такты идут после.",
+        "tags": [
+          "управление"
+        ],
+        "security": [
+          {
+            "genesisToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/proposals": {
+      "get": {
+        "summary": "Предложения",
+        "description": "Последние 50 предложений, новые в конце.",
+        "tags": [
+          "управление"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalList"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "summary": "Предложить команду мира",
+        "description": "Ничего не меняет, пока предложение не подтвердят. Значения проверяются по тем же пределам, что в ядре мира.",
+        "tags": [
+          "управление"
+        ],
+        "security": [
+          {
+            "genesisToken": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Предложение создано.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Proposal"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposalRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/proposals/{id}/confirm": {
+      "post": {
+        "summary": "Подтвердить предложение",
+        "description": "Команда уходит в журнал ввода и применяется на следующем такте (на паузе — когда мир продолжит или сделает шаг).",
+        "tags": [
+          "управление"
+        ],
+        "security": [
+          {
+            "genesisToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Proposal"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/proposals/{id}/reject": {
+      "post": {
+        "summary": "Отменить предложение",
+        "description": "Только для предложения со статусом pending.",
+        "tags": [
+          "управление"
+        ],
+        "security": [
+          {
+            "genesisToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Proposal"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "genesisToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Genesis-Token",
+        "description": "Ключ доступа этого запуска программы, из ссылки вида http://127.0.0.1:7878/#token=<ключ>."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Что не так, по-русски."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "disabled-by-publication-profile"
+            ],
+            "description": "Есть только у отказа по профилю публикации (403)."
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "description": "Ошибка."
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "ProfileShort": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Имя профиля, например personal."
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "personal",
+              "research",
+              "public"
+            ],
+            "description": "Класс профиля."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Версия профиля."
+          }
+        },
+        "required": [
+          "id",
+          "class",
+          "version"
+        ],
+        "description": "Профиль публикации мира, коротко. Полностью он лежит в profile.json в папке мира."
+      },
+      "WorldInfo": {
+        "type": "object",
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "Случайный номер этого запуска программы (16 шестнадцатеричных знаков). Не ключ доступа."
+          },
+          "name": {
+            "type": "string",
+            "description": "Имя мира."
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Зерно мира."
+          },
+          "salt": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Соль ветки."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Ширина карты в клетках."
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Высота карты в клетках."
+          },
+          "sea_level": {
+            "type": "integer",
+            "description": "Уровень воды, дециметры."
+          },
+          "max_elevation": {
+            "type": "integer",
+            "description": "Наибольшая высота, дециметры."
+          },
+          "max_food_cap": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Сколько еды держит самая богатая клетка, когда полностью отросла."
+          },
+          "rules_version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Версия правил мира."
+          },
+          "brain": {
+            "$ref": "#/components/schemas/BrainRef"
+          },
+          "created_by": {
+            "type": "string",
+            "description": "Какая программа создала мир, например «genesis 0.1.0»."
+          },
+          "ticks_per_hour": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "ticks_per_day": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "track_ticks": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Сколько последних тактов хранит дорожка показа."
+          },
+          "profile": {
+            "$ref": "#/components/schemas/ProfileShort"
+          },
+          "manifest_hash": {
+            "type": "string",
+            "description": "Хеш паспорта мира: BLAKE3 канонического JSON (RFC 8785) из /v1/manifest, 64 шестнадцатеричных знака."
+          }
+        },
+        "required": [
+          "instance",
+          "name",
+          "seed",
+          "salt",
+          "width",
+          "height",
+          "sea_level",
+          "max_elevation",
+          "max_food_cap",
+          "rules_version",
+          "brain",
+          "created_by",
+          "ticks_per_hour",
+          "ticks_per_day",
+          "track_ticks",
+          "profile",
+          "manifest_hash"
+        ],
+        "description": "Постоянные сведения о мире."
+      },
+      "BrainRef": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      },
+      "Manifest": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "genesis.manifest.v1"
+            ]
+          },
+          "world": {
+            "type": "string",
+            "description": "Имя мира (папка при создании)."
+          },
+          "branch": {
+            "type": "string",
+            "description": "Ветка, пока всегда main."
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Мир, от которого ответвился этот; null у исходного мира."
+          },
+          "rng_salt": {
+            "type": "string",
+            "description": "Соль ветки десятичной строкой."
+          },
+          "lineage_class": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "description": "«C»: нигде в мире нет готовой языковой модели."
+          },
+          "core": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "string",
+                "description": "Версия программы."
+              },
+              "rules_version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "format_version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "det_profile": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string",
+                "description": "Где мир создан, «<процессор>-<система>»."
+              }
+            },
+            "required": [
+              "version",
+              "rules_version",
+              "format_version",
+              "det_profile",
+              "target"
+            ]
+          },
+          "scenario": {
+            "type": "object",
+            "properties": {
+              "preset": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "config": {
+                "type": "object",
+                "description": "Настройки мира; 64-битные числа — десятичными строками."
+              }
+            },
+            "required": [
+              "preset",
+              "config"
+            ]
+          },
+          "innate_package": {
+            "type": "array",
+            "items": {}
+          },
+          "seed": {
+            "type": "string",
+            "description": "Зерно мира десятичной строкой."
+          },
+          "rng": {
+            "type": "string"
+          },
+          "plugins": {
+            "type": "array",
+            "items": {}
+          },
+          "data_packs": {
+            "type": "array",
+            "items": {}
+          },
+          "brain": {
+            "$ref": "#/components/schemas/BrainRef"
+          },
+          "publication_profile": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "class": {
+                "type": "string",
+                "enum": [
+                  "personal",
+                  "research",
+                  "public"
+                ]
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "hash": {
+                "type": "string",
+                "description": "Хеш profile.json: BLAKE3 канонического JSON."
+              },
+              "features_used": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "class",
+              "version",
+              "hash",
+              "features_used"
+            ]
+          }
+        },
+        "required": [
+          "format",
+          "world",
+          "branch",
+          "parent",
+          "rng_salt",
+          "lineage_class",
+          "mode",
+          "core",
+          "scenario",
+          "innate_package",
+          "seed",
+          "rng",
+          "plugins",
+          "data_packs",
+          "brain",
+          "publication_profile"
+        ],
+        "description": "Паспорт мира (manifest.json, формат genesis.manifest.v1): из чего мир сделан."
+      },
+      "WorldTime": {
+        "type": "object",
+        "properties": {
+          "year": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "day": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "hour": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          },
+          "minute": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 59
+          }
+        },
+        "required": [
+          "year",
+          "day",
+          "hour",
+          "minute"
+        ]
+      },
+      "Speed": {
+        "type": "object",
+        "properties": {
+          "requested": {
+            "type": "number",
+            "description": "Запрошенная скорость (минут мира за минуту); при max: true не важна."
+          },
+          "max": {
+            "type": "boolean"
+          },
+          "actual": {
+            "type": "number",
+            "description": "Фактическая скорость за последние секунды; 0, пока замера нет и на паузе."
+          }
+        },
+        "required": [
+          "requested",
+          "max",
+          "actual"
+        ]
+      },
+      "FrameAgent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "asleep": {
+            "type": "boolean"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "move",
+              "eat",
+              "drink",
+              "sleep"
+            ],
+            "description": "Что агент сделал на последнем такте."
+          },
+          "hunger": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Целое от 0 до 1 000 000."
+          },
+          "thirst": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Целое от 0 до 1 000 000."
+          },
+          "energy": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Целое от 0 до 1 000 000."
+          },
+          "health": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Целое от 0 до 1 000 000."
+          },
+          "need": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "hunger",
+              "thirst",
+              "energy",
+              null
+            ],
+            "description": "Самая острая потребность, если она выше 500 000."
+          }
+        },
+        "required": [
+          "id",
+          "x",
+          "y",
+          "asleep",
+          "action",
+          "hunger",
+          "thirst",
+          "energy",
+          "health",
+          "need"
+        ]
+      },
+      "Link": {
+        "type": "object",
+        "properties": {
+          "segment": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hash": {
+            "type": "string",
+            "description": "64 шестнадцатеричных знака."
+          }
+        },
+        "required": [
+          "segment",
+          "hash"
+        ]
+      },
+      "Frame": {
+        "type": "object",
+        "properties": {
+          "instance": {
+            "type": "string",
+            "description": "Номер запуска программы, как в /v1/world."
+          },
+          "tick": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Сколько тактов прожито."
+          },
+          "time": {
+            "$ref": "#/components/schemas/WorldTime"
+          },
+          "time_text": {
+            "type": "string",
+            "description": "Например «год 1, день 4, 07:15»."
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "speed": {
+            "$ref": "#/components/schemas/Speed"
+          },
+          "alive": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dead": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FrameAgent"
+            }
+          },
+          "last_link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Link"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Последнее звено цепочки хешей или null."
+          }
+        },
+        "required": [
+          "instance",
+          "tick",
+          "time",
+          "time_text",
+          "paused",
+          "speed",
+          "alive",
+          "dead",
+          "agents",
+          "last_link"
+        ],
+        "description": "Кадр: мир сейчас."
+      },
+      "Event": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "time_text": {
+            "type": "string"
+          },
+          "agent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "spawned",
+              "fell_asleep",
+              "woke_up",
+              "collapsed",
+              "ate",
+              "drank",
+              "need_critical",
+              "need_relieved",
+              "died",
+              "command_applied",
+              "command_rejected"
+            ]
+          },
+          "importance": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3,
+            "description": "0 обычное, 1 заметное, 2 важное, 3 критическое."
+          },
+          "text": {
+            "type": "string",
+            "description": "Что случилось, по-русски."
+          },
+          "cause": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Номер события-причины."
+          },
+          "command_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Номер команды у command_applied и command_rejected."
+          }
+        },
+        "required": [
+          "id",
+          "tick",
+          "time_text",
+          "agent",
+          "kind",
+          "importance",
+          "text",
+          "cause",
+          "command_id"
+        ],
+        "description": "Событие мира."
+      },
+      "EventList": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          }
+        },
+        "required": [
+          "events"
+        ]
+      },
+      "Why": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/Event"
+          },
+          "chain": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "description": "От ближайшей причины к дальней."
+          },
+          "facts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Факты из записей мира, по-русски; пусто, если их нет."
+          }
+        },
+        "required": [
+          "event",
+          "chain",
+          "facts"
+        ],
+        "description": "Цепочка причин («Почему?»)."
+      },
+      "AgentDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "alive": {
+            "type": "boolean"
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "asleep": {
+            "type": "boolean"
+          },
+          "hunger": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "null у умершего."
+          },
+          "thirst": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "null у умершего."
+          },
+          "energy": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "null у умершего."
+          },
+          "health": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "born_tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "age_text": {
+            "type": "string"
+          },
+          "generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "null у агента, умершего до этого запуска программы."
+          },
+          "memory": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "water_places": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "food_places": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "water_places",
+                  "food_places"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recent_events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          },
+          "death": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "tick": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "cause": {
+                    "type": "string",
+                    "enum": [
+                      "starvation",
+                      "dehydration",
+                      "exhaustion"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tick",
+                  "cause",
+                  "text"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "alive",
+          "x",
+          "y",
+          "asleep",
+          "hunger",
+          "thirst",
+          "energy",
+          "health",
+          "born_tick",
+          "age_text",
+          "generation",
+          "memory",
+          "recent_events",
+          "death"
+        ],
+        "description": "Агент."
+      },
+      "Track": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "frames": {
+            "type": "array",
+            "description": "frames[i] — такт from + i; в нём по тройке на каждого агента из agents.",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "integer"
+                },
+                "description": "x, y, флаги: бит 0 — спит, бит 1 — уже умер или ещё не родился."
+              }
+            }
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "agents",
+          "frames"
+        ],
+        "description": "Дорожка показа для перемотки."
+      },
+      "ControlRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "pause"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "description": "Пауза. Отменяет ещё не прожитые такты шага."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "resume"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "description": "Продолжить. Отменяет ещё не прожитые такты шага."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "speed"
+              },
+              "speed": {
+                "oneOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0.1,
+                    "maximum": 1000000
+                  },
+                  {
+                    "const": "max"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "action",
+              "speed"
+            ],
+            "description": "Скорость: минут мира за минуту или «max»."
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "const": "step"
+              },
+              "ticks": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1440,
+                "description": "Сколько тактов прожить; по умолчанию 1."
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "description": "Шаг на паузе: прожить ticks тактов и остаться на паузе. Не на паузе — 409."
+          }
+        ]
+      },
+      "ControlResponse": {
+        "type": "object",
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          },
+          "speed": {
+            "type": "object",
+            "properties": {
+              "requested": {
+                "type": "number"
+              },
+              "max": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "requested",
+              "max"
+            ]
+          }
+        },
+        "required": [
+          "paused",
+          "speed"
+        ]
+      },
+      "AddFood": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "add_food"
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "radius": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16,
+            "description": "Радиус квадрата вокруг клетки."
+          },
+          "units": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 250,
+            "description": "Еды на каждую клетку суши."
+          }
+        },
+        "required": [
+          "type",
+          "x",
+          "y",
+          "radius",
+          "units"
+        ],
+        "description": "Добавить еду на сушу в квадрате со стороной 2·radius + 1."
+      },
+      "SetRegrowth": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "set_regrowth"
+          },
+          "percent": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "100 — обычный рост, 0 — засуха."
+          }
+        },
+        "required": [
+          "type",
+          "percent"
+        ],
+        "description": "Изменить рост растений."
+      },
+      "ClearFood": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "clear_food"
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "radius": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16
+          }
+        },
+        "required": [
+          "type",
+          "x",
+          "y",
+          "radius"
+        ],
+        "description": "Убрать всю еду с суши в квадрате со стороной 2·radius + 1; растения отрастают с нуля."
+      },
+      "SpawnAgent": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "spawn_agent"
+          },
+          "x": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "y": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "type",
+          "x",
+          "y"
+        ],
+        "description": "Новый агент на клетке суши. Живых агентов не больше 1000."
+      },
+      "TendAgent": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "tend_agent"
+          },
+          "agent": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Номер живого агента."
+          },
+          "need": {
+            "type": "string",
+            "enum": [
+              "hunger",
+              "thirst",
+              "energy"
+            ],
+            "description": "hunger — накормить, thirst — напоить, energy — дать отдохнуть."
+          }
+        },
+        "required": [
+          "type",
+          "agent",
+          "need"
+        ],
+        "description": "Сразу утолить одну потребность живого агента."
+      },
+      "Command": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AddFood"
+          },
+          {
+            "$ref": "#/components/schemas/SetRegrowth"
+          },
+          {
+            "$ref": "#/components/schemas/ClearFood"
+          },
+          {
+            "$ref": "#/components/schemas/SpawnAgent"
+          },
+          {
+            "$ref": "#/components/schemas/TendAgent"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "add_food": "#/components/schemas/AddFood",
+            "set_regrowth": "#/components/schemas/SetRegrowth",
+            "clear_food": "#/components/schemas/ClearFood",
+            "spawn_agent": "#/components/schemas/SpawnAgent",
+            "tend_agent": "#/components/schemas/TendAgent"
+          }
+        },
+        "description": "Команда мира из консоли оператора."
+      },
+      "ProposalRequest": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "$ref": "#/components/schemas/Command"
+          }
+        },
+        "required": [
+          "command"
+        ]
+      },
+      "CommandResult": {
+        "type": "object",
+        "properties": {
+          "applied": {
+            "type": "boolean",
+            "description": "false — мир отклонил команду."
+          },
+          "text": {
+            "type": "string",
+            "description": "Что мир сделал, по-русски."
+          },
+          "event": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Номер события command_applied или command_rejected."
+          }
+        },
+        "required": [
+          "applied",
+          "text",
+          "event"
+        ]
+      },
+      "Proposal": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "command": {
+            "$ref": "#/components/schemas/Command"
+          },
+          "summary": {
+            "type": "string",
+            "description": "Что сделает команда, по-русски."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "queued",
+              "rejected"
+            ],
+            "description": "pending — ждёт подтверждения, queued — подтверждено, rejected — отменено."
+          },
+          "command_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Номер команды в журнале у подтверждённого."
+          },
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CommandResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Что мир сделал с командой, когда это уже известно."
+          }
+        },
+        "required": [
+          "id",
+          "command",
+          "summary",
+          "status",
+          "command_id",
+          "result"
+        ],
+        "description": "Предложение команды."
+      },
+      "ProposalList": {
+        "type": "object",
+        "properties": {
+          "proposals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Proposal"
+            },
+            "description": "Последние 50, новые в конце."
+          }
+        },
+        "required": [
+          "proposals"
+        ]
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Тело запроса не JSON или неверный параметр адреса.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Нет ключа доступа: заголовка X-Genesis-Token нет или он не тот.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Заголовок Host не 127.0.0.1:<порт> или localhost:<порт>; у POST — ещё и отказ по профилю публикации мира (тогда в ответе \"type\": \"disabled-by-publication-profile\").",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Нет такого адреса или объекта.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Повторное действие или шаг не на паузе.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Тело запроса больше 2 МБ.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unprocessable": {
+        "description": "JSON не по договору или значения вне пределов.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}
