@@ -840,25 +840,43 @@ function landCellsAround(x, y, r) {
   return n;
 }
 
-const COMMAND_TYPES = ['add_food', 'set_regrowth', 'clear_food', 'spawn_agent', 'tend_agent'];
+// Поля каждой команды; все — целые числа. need — отдельно.
+const COMMAND_FIELDS = {
+  add_food: ['x', 'y', 'radius', 'units'],
+  set_regrowth: ['percent'],
+  clear_food: ['x', 'y', 'radius'],
+  spawn_agent: ['x', 'y'],
+  tend_agent: ['agent'],
+};
+const NEEDS = ['hunger', 'thirst', 'energy'];
+const NOT_CONTRACT = 'запрос не по договору: проверьте поля и их типы по docs/api-v1.md';
 
+// Форма команды, как её читает сервер genesis до проверки доступа:
+// известный type, все поля, целые числа, need из списка. null — форма верна.
+function commandShapeError(c) {
+  if (!c || typeof c !== 'object' || !Object.hasOwn(COMMAND_FIELDS, c.type)) return NOT_CONTRACT;
+  if (!COMMAND_FIELDS[c.type].every((f) => Number.isInteger(c[f]))) return NOT_CONTRACT;
+  if (c.type === 'tend_agent' && !NEEDS.includes(c.need)) return NOT_CONTRACT;
+  return null;
+}
+
+// Пределы значений, после проверки доступа. Форма уже проверена.
+// Строка — ошибка, объект — команда.
 function validateCommand(c) {
-  if (!c || typeof c !== 'object') return 'Нет команды.';
-  const isInt = (v) => Number.isInteger(v);
-  const cell = () => (!isInt(c.x) || !isInt(c.y) || !inBounds(c.x, c.y) ? `место (${c.x}, ${c.y}) вне карты ${W}×${H}` : null);
+  const cell = () => (!inBounds(c.x, c.y) ? `место (${c.x}, ${c.y}) вне карты ${W}×${H}` : null);
   const square = () => {
-    if (!isInt(c.radius) || c.radius < 0 || c.radius > 16) return 'радиус должен быть от 0 до 16 клеток';
+    if (c.radius < 0 || c.radius > 16) return 'радиус должен быть от 0 до 16 клеток';
     if (landCellsAround(c.x, c.y, c.radius) === 0) return 'в этом месте нет суши: еда бывает только на суше';
     return null;
   };
   if (c.type === 'add_food') {
     const bad = cell() ?? square();
     if (bad) return bad;
-    if (!isInt(c.units) || c.units < 1 || c.units > 250) return 'количество еды должно быть от 1 до 250 единиц';
+    if (c.units < 1 || c.units > 250) return 'количество еды должно быть от 1 до 250 единиц';
     return { type: 'add_food', x: c.x, y: c.y, radius: c.radius, units: c.units };
   }
   if (c.type === 'set_regrowth') {
-    if (!isInt(c.percent) || c.percent < 0 || c.percent > 1000) return 'рост растений должен быть от 0 до 1000 %';
+    if (c.percent < 0 || c.percent > 1000) return 'рост растений должен быть от 0 до 1000 %';
     return { type: 'set_regrowth', percent: c.percent };
   }
   if (c.type === 'clear_food') {
@@ -873,12 +891,8 @@ function validateCommand(c) {
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return `агентов уже слишком много (не больше ${MAX_AGENTS})`;
     return { type: 'spawn_agent', x: c.x, y: c.y };
   }
-  if (c.type === 'tend_agent') {
-    if (!['hunger', 'thirst', 'energy'].includes(c.need)) return 'запрос не по договору: need — hunger, thirst или energy';
-    if (!isInt(c.agent) || !agents.some((a) => a.id === c.agent && a.alive)) return 'такого живого агента нет';
-    return { type: 'tend_agent', agent: c.agent, need: c.need };
-  }
-  return 'запрос не по договору: неизвестный type команды';
+  if (!agents.some((a) => a.id === c.agent && a.alive)) return 'такого живого агента нет';
+  return { type: 'tend_agent', agent: c.agent, need: c.need };
 }
 
 function plural(n, one, few, many) {
@@ -937,17 +951,42 @@ async function handle(req, res) {
       send(res, 403, { error: why, type: 'disabled-by-publication-profile' });
       return true;
     };
-    if (path === '/v1/control' && deny('control_clock')) return undefined;
-    if (/\/reject$/.test(path) && !owner) return fail(res, 401, NEED_KEY);
-    let body;
+    if (!known) return fail(res, 404, 'Нет такого адреса.');
+    // …/confirm и …/reject тело не читают, как у сервера genesis.
+    const m = /^\/v1\/proposals\/(\d+)\/(confirm|reject)$/.exec(path);
+    if (m) {
+      if (m[2] === 'reject' && !owner) return fail(res, 401, NEED_KEY);
+      const p = proposals.find((x) => x.id === Number(m[1]));
+      if (!p) return fail(res, 404, 'Такого предложения нет.');
+      if (m[2] === 'confirm' && deny('confirm', p.command.type)) return undefined;
+      if (p.status !== 'pending') {
+        return fail(res, 409, p.status === 'queued' ? 'Предложение уже подтверждено.' : 'Предложение уже отменено.');
+      }
+      if (m[2] === 'confirm') {
+        p.status = 'queued';
+        p.command_id = nextCommandId++;
+        commandQueue.push({ id: p.command_id, command: p.command });
+      } else {
+        p.status = 'rejected';
+      }
+      return send(res, 200, p);
+    }
+    let raw;
     try {
-      const raw = await readBody(req);
-      body = raw ? JSON.parse(raw) : {};
+      raw = await readBody(req);
     } catch (e) {
       if (e && e.tooBig) return fail(res, 413, 'Тело запроса больше 2 МБ.');
       return fail(res, 400, 'Тело запроса — не JSON.');
     }
-    if (!body || typeof body !== 'object') return fail(res, 422, 'Запрос не по договору: нужен объект JSON.');
+    // У /v1/control доступ проверяется до разбора тела, но после его размера.
+    if (path === '/v1/control' && deny('control_clock')) return undefined;
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return fail(res, 400, 'Тело запроса — не JSON.');
+    }
+    if (!body || typeof body !== 'object') return fail(res, 422, NOT_CONTRACT);
     if (path === '/v1/control') {
       if (body.action === 'pause' || body.action === 'resume') {
         paused = body.action === 'pause';
@@ -966,34 +1005,16 @@ async function handle(req, res) {
       forceFrame = true;
       return send(res, 200, { paused, speed: { requested: speed.requested, max: speed.max } });
     }
-    if (path === '/v1/proposals') {
-      const type = body.command && COMMAND_TYPES.includes(body.command.type) ? body.command.type : null;
-      if (type && deny('propose', type)) return undefined;
-      const cmd = validateCommand(body.command);
-      if (typeof cmd === 'string') return fail(res, 422, cmd);
-      const p = { id: nextProposalId++, command: cmd, summary: summaryOf(cmd), status: 'pending', command_id: null, result: null };
-      proposals.push(p);
-      if (proposals.length > 50) proposals.shift();
-      return send(res, 201, p);
-    }
-    const m = /^\/v1\/proposals\/(\d+)\/(confirm|reject)$/.exec(path);
-    if (m) {
-      const p = proposals.find((x) => x.id === Number(m[1]));
-      if (!p) return fail(res, 404, 'Такого предложения нет.');
-      if (m[2] === 'confirm' && deny('confirm', p.command.type)) return undefined;
-      if (p.status !== 'pending') {
-        return fail(res, 409, p.status === 'queued' ? 'Предложение уже подтверждено.' : 'Предложение уже отменено.');
-      }
-      if (m[2] === 'confirm') {
-        p.status = 'queued';
-        p.command_id = nextCommandId++;
-        commandQueue.push({ id: p.command_id, command: p.command });
-      } else {
-        p.status = 'rejected';
-      }
-      return send(res, 200, p);
-    }
-    return fail(res, 404, 'Нет такого адреса.');
+    // POST /v1/proposals: сначала форма всей команды (422 и без ключа), потом доступ, потом пределы.
+    const shape = commandShapeError(body.command);
+    if (shape) return fail(res, 422, shape);
+    if (deny('propose', body.command.type)) return undefined;
+    const cmd = validateCommand(body.command);
+    if (typeof cmd === 'string') return fail(res, 422, cmd);
+    const p = { id: nextProposalId++, command: cmd, summary: summaryOf(cmd), status: 'pending', command_id: null, result: null };
+    proposals.push(p);
+    if (proposals.length > 50) proposals.shift();
+    return send(res, 201, p);
   }
 
   if (postOnly) return fail(res, 405, NOT_ALLOWED);

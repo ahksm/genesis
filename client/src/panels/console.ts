@@ -374,7 +374,8 @@ export class ConsolePanel {
     if (p.status === 'queued' && p.command_id !== null && (res || waiting)) {
       c.result.hidden = false;
       if (res) {
-        setText(c.result, res.ok ? `выполнено (команда №${p.command_id})` : `отклонено: ${res.text}`);
+        // Текст события уже говорит «команда №N отклонена: …».
+        setText(c.result, res.ok ? `выполнено (команда №${p.command_id})` : res.text);
         c.result.className = `card-result ${res.ok ? 'ok' : 'bad'}`;
       } else {
         setText(c.result, `ждём, когда мир применит команду №${p.command_id}…`);

@@ -676,6 +676,10 @@ pub fn run_loop<B: Brain>(
             }
         }
         let pause_changed = now.paused != control.paused;
+        if pause_changed {
+            // Samples from a pause (or from steps in it) say nothing about the pace.
+            st.speed_window.clear();
+        }
         control = now;
         drain_confirmed(rt, shared);
 

@@ -599,8 +599,14 @@ async fn a_step_runs_exactly_the_asked_ticks_and_stays_paused() {
     w.wait_for("a day", |v| v["tick"] == t0 + 61 + 1440, "/v1/state").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(w.tick().await, t0 + 61 + 1440);
-    // After a resume the world runs on as usual.
+    // After a resume the world runs on as usual, and the speed shown is
+    // not inflated by the ticks of the step.
     w.post("/v1/control", r#"{"action":"resume"}"#).await;
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let actual = w.get("/v1/state").await.1["speed"]["actual"].as_f64().unwrap();
+        assert!(actual < 1800.0, "{actual}");
+    }
     w.wait_for("ticks after resume", |v| v["tick"].as_u64().unwrap_or(0) > t0 + 1600, "/v1/state").await;
     let (root, _guard) = w.finish();
     let report = verify(&root).unwrap();

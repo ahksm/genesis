@@ -183,16 +183,27 @@ pub(crate) fn write(dir: &RunDir, passport: &Passport) -> crate::Result<()> {
     Ok(())
 }
 
+/// A file whose hash matches but whose fields this program does not know.
+const NOT_OURS: &str = "в нём не те поля, что ждёт эта версия программы";
+
 /// A JSON file and the hash of its content.
 fn read_json(path: &Path, file: &'static str) -> Result<(Value, String), PassportError> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(PassportError::Missing(file)),
-        Err(e) => return Err(PassportError::Unreadable(file, e.to_string())),
+        // The OS text is English; the owner reads Russian.
+        Err(_) => {
+            return Err(PassportError::Unreadable(
+                file,
+                "не открывается (может быть, это папка или нет прав на чтение)".into(),
+            ));
+        }
     };
     // Notepad may add a byte order mark; it is not part of the JSON.
     let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let value: Value = serde_json::from_slice(text).map_err(|e| PassportError::Unreadable(file, e.to_string()))?;
+    let value: Value = serde_json::from_slice(text).map_err(|e| {
+        PassportError::Unreadable(file, format!("это не JSON (строка {}, столбец {})", e.line(), e.column()))
+    })?;
     let hash = hash_hex(&value).map_err(|e| PassportError::Unreadable(file, e.to_string()))?;
     Ok((value, hash))
 }
@@ -205,13 +216,13 @@ pub(crate) fn load(dir: &RunDir, header: &RunHeader) -> Result<Passport, Passpor
         return Err(PassportError::Changed("manifest.json"));
     }
     let manifest: Manifest =
-        serde_json::from_value(value).map_err(|e| PassportError::Unreadable("manifest.json", e.to_string()))?;
+        serde_json::from_value(value).map_err(|_| PassportError::Unreadable("manifest.json", NOT_OURS.into()))?;
     let (value, hash) = read_json(&dir.profile_json(), "profile.json")?;
     if hash != manifest.publication_profile.hash {
         return Err(PassportError::Changed("profile.json"));
     }
     let profile: Profile =
-        serde_json::from_value(value).map_err(|e| PassportError::Unreadable("profile.json", e.to_string()))?;
+        serde_json::from_value(value).map_err(|_| PassportError::Unreadable("profile.json", NOT_OURS.into()))?;
     Ok(Passport { manifest, profile })
 }
 

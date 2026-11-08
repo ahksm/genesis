@@ -69,7 +69,7 @@ button, input { font: inherit; color: inherit; }
 .btn.active, .btn.active:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .btn-icon { width: 36px; padding: 6px 0; text-align: center; }
 
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.seg { display: inline-flex; flex-shrink: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .seg-btn {
   background: var(--panel-2);
   border: 0;
@@ -87,6 +87,7 @@ button, input { font: inherit; color: inherit; }
 /* ---- top bar ---- */
 
 .topbar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 22px;
@@ -113,7 +114,20 @@ button, input { font: inherit; color: inherit; }
 .btn-pause.active, .btn-pause.active:hover:not(:disabled) { background: var(--warn); border-color: var(--warn); color: #2a1a00; }
 .step-buttons { display: inline-flex; gap: 6px; }
 .speed-info { color: var(--muted); font-size: 13px; min-width: 250px; font-variant-numeric: tabular-nums; }
-.speed-error { color: var(--bad); font-size: 13px; }
+/* Floats under the bar: a long text must not reflow it. */
+.speed-error {
+  position: absolute;
+  top: 100%;
+  right: 14px;
+  z-index: 5;
+  max-width: 560px;
+  padding: 4px 8px;
+  color: var(--bad);
+  font-size: 13px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
 
 /* ---- main ---- */
 
