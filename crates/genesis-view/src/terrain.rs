@@ -53,7 +53,7 @@ pub fn encode(t: &Terrain) -> Vec<u8> {
             out.extend_from_slice(&t.elevation(x, y).to_le_bytes());
         }
     }
-    out.extend((0..n).map(|i| u8::from(t.is_water_at(i))));
+    out.extend((0..n).map(|i| u8::from(t.is_basin_at(i))));
     out.extend(hillshade(t));
     out.extend((0..n).map(|i| t.food_cap_at(i)));
     out
@@ -62,11 +62,10 @@ pub fn encode(t: &Terrain) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use genesis_core::WorldConfig;
 
     #[test]
     fn layout_matches_the_contract() {
-        let t = Terrain::generate(&WorldConfig::mvp(3));
+        let t = Terrain::generate(&genesis_pack::mvp(3));
         let bytes = encode(&t);
         let n = 128 * 128;
         assert_eq!(bytes.len(), 10 + 5 * n);

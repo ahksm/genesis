@@ -7,7 +7,7 @@ use axum::http::{Request, StatusCode};
 use genesis_access::Profile;
 use genesis_brain::v0::BrainV0;
 use genesis_brain::{Brain, BrainError, BrainInfo};
-use genesis_core::{Action, Decision, EntityId, Need, Observation, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig};
+use genesis_core::{Action, Decision, EntityId, Need, Observation, TICKS_PER_DAY, Tick, WorldCommand};
 use genesis_runtime::{Durability, Options, Pace, Runtime, verify};
 use genesis_view::{Shared, live, server};
 use serde_json::Value;
@@ -51,7 +51,7 @@ fn start<B: Brain + Send + 'static>(brain: B, pace: Pace, until: Option<Tick>) -
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let opts = Options { durability: Durability::Hour, ..Options::default() };
-    let rt = Runtime::create(&root, "test", WorldConfig::mvp(5), Profile::personal(), brain, opts).unwrap();
+    let rt = Runtime::create(&root, "test", genesis_pack::mvp(5), Profile::personal(), brain, opts).unwrap();
     serve(dir, rt, pace, until)
 }
 
@@ -364,7 +364,7 @@ async fn why_tells_what_the_operator_did() {
     let dir = tempfile::tempdir().unwrap();
     let opts = Options { durability: Durability::Hour, ..Options::default() };
     let mut rt =
-        Runtime::create(dir.path(), "test", WorldConfig::mvp(5), Profile::personal(), IdleBrain, opts).unwrap();
+        Runtime::create(dir.path(), "test", genesis_pack::mvp(5), Profile::personal(), IdleBrain, opts).unwrap();
     rt.queue_command(WorldCommand::TendAgent { agent: EntityId(1), need: Need::Thirst });
     let w = serve(dir, rt, Pace::Max, Some(3 * TICKS_PER_DAY));
     let v = w
@@ -373,7 +373,7 @@ async fn why_tells_what_the_operator_did() {
     let death = v["events"].as_array().unwrap().iter().find(|e| e["agent"] == 1).unwrap().clone();
     let (_, why) = w.get(&format!("/v1/events/{}/why", death["id"])).await;
     let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
-    assert!(facts.iter().any(|f| f.starts_with("Оператор напоил агента: год 1, день 1, 00:00, за ")), "{facts:?}");
+    assert!(facts.iter().any(|f| f.starts_with("Оператор напоил агента: 1 апреля, 1-й год, 06:00, за ")), "{facts:?}");
     // Watched since its birth.
     assert!(facts.contains(&"Не пил ни разу за всю жизнь."), "{facts:?}");
     w.finish();

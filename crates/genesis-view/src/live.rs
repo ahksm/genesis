@@ -11,7 +11,7 @@ use crate::model::*;
 use crate::text;
 use genesis_brain::Brain;
 use genesis_core::{
-    Activity, DeathCause, Event, EventKind, NEED_MAX, Need, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, Terrain, Tick,
+    Activity, Calendar, DeathCause, Event, EventKind, NEED_MAX, Need, TICKS_PER_DAY, TICKS_PER_HOUR, Terrain, Tick,
     WorldCommand,
 };
 use genesis_log::chain::hex;
@@ -195,22 +195,23 @@ impl Shared {
             regrowth_percent: world.state().regrowth_percent,
         };
         // Earlier events from disk, so the feed is not empty after a restart.
+        let cal = world.calendar();
         if let Ok(old) = genesis_runtime::read_events(rt.dir().root(), 1) {
             let skip = old.len().saturating_sub(EVENTS_KEPT);
             // Causes reach further back than the feed, as during a run.
             for e in old[..skip].iter().filter(|e| CAUSE_KINDS.contains(&text::event_kind(&e.kind))) {
-                live.causes.insert(e.id.0, event_out(e));
+                live.causes.insert(e.id.0, event_out(&cal, e));
                 if live.causes.len() > CAUSES_KEPT {
                     live.causes.pop_first();
                 }
             }
             for e in &old[skip..] {
-                live.push_event(event_out(e));
+                live.push_event(event_out(&cal, e));
             }
         }
         // The unfinished hour is not on disk yet.
         for e in rt.unflushed_events().iter().filter(|e| e.kind.importance() >= 1) {
-            live.push_event(event_out(e));
+            live.push_event(event_out(&cal, e));
         }
         let (notify, _) = watch::channel(0);
         Self {
@@ -244,11 +245,11 @@ impl Shared {
     }
 }
 
-pub fn event_out(e: &Event) -> EventOut {
+pub fn event_out(cal: &Calendar, e: &Event) -> EventOut {
     EventOut {
         id: e.id.0,
         tick: e.tick,
-        time_text: text::when(e.tick),
+        time_text: text::when(cal, e.tick),
         agent: e.agent.map(|a| a.0),
         kind: text::event_kind(&e.kind),
         importance: e.kind.importance(),
@@ -270,6 +271,7 @@ fn action_name(a: genesis_core::Action) -> &'static str {
         genesis_core::Action::Eat => "eat",
         genesis_core::Action::Drink => "drink",
         genesis_core::Action::Sleep => "sleep",
+        genesis_core::Action::Rest => "rest",
     }
 }
 
@@ -309,6 +311,8 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
     let Some(agent) = e.agent else { return Vec::new() };
     let world = rt.world();
     let t = world.terrain();
+    let cal = world.calendar();
+    let when = |tick: Tick| text::when(&cal, tick);
     let mut facts = Vec::new();
     let Some(dead) = world.state().dead.iter().rev().find(|d| d.id == agent) else { return facts };
     let (x, y) = (dead.pos.x, dead.pos.y);
@@ -317,16 +321,16 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
     let since = if dead.born >= st.started_tick {
         "за всю жизнь".to_string()
     } else {
-        format!("с начала наблюдения ({})", text::when(st.started_tick))
+        format!("с начала наблюдения ({})", when(st.started_tick))
     };
     let last = |map: &BTreeMap<u64, Tick>, verb: &str| match map.get(&agent.0) {
-        Some(at) => format!("Последний раз {verb}: {}, за {} до смерти.", text::when(*at), text::span(e.tick - at)),
+        Some(at) => format!("Последний раз {verb}: {}, за {} до смерти.", when(*at), text::span(e.tick - at)),
         None => format!("Не {verb} ни разу {since}."),
     };
     let tended = |need: Need, what: &str| {
         st.last_tended
             .get(&(agent.0, need))
-            .map(|at| format!("Оператор {what}: {}, за {} до смерти.", text::when(*at), text::span(e.tick - at)))
+            .map(|at| format!("Оператор {what}: {}, за {} до смерти.", when(*at), text::span(e.tick - at)))
     };
     match cause {
         DeathCause::Dehydration => {
@@ -358,6 +362,19 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
         DeathCause::Exhaustion => {
             facts.push(last(&st.last_woke, "просыпался"));
             facts.extend(tended(Need::Energy, "дал агенту отдохнуть"));
+        }
+        DeathCause::Hypothermia | DeathCause::Heatstroke => {
+            let now = world.now();
+            facts.push(format!(
+                "Воздух в момент смерти: {}, погода: {}.",
+                text::temp(i32::from(now.air)),
+                text::weather(now.weather)
+            ));
+            let (need, what) = match cause {
+                DeathCause::Hypothermia => (Need::Cold, "согрел агента"),
+                _ => (Need::Heat, "охладил агента"),
+            };
+            facts.extend(tended(need, what));
         }
     }
     facts.push(format!("Возраст: {}.", text::span(e.tick - dead.born)));
@@ -393,7 +410,7 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
             _ => {}
         }
         if e.kind.importance() >= 1 {
-            st.pending_events.push(event_out(e));
+            st.pending_events.push(event_out(&rt.world().calendar(), e));
         }
     }
     st.pending_track.push(track_tick(rt));
@@ -420,7 +437,8 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     let tick = world.tick();
     let decisions: BTreeMap<u64, &'static str> =
         rt.last_decisions().iter().map(|d| (d.agent.0, action_name(d.action))).collect();
-    let sim = SimTime::from_tick(tick);
+    let cal = world.calendar();
+    let sim = cal.time(tick);
     let agents: Vec<AgentFrame> = state
         .body
         .iter()
@@ -453,7 +471,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         instance: shared.info.instance.clone(),
         tick,
         time: TimeOut { year: sim.year, day: sim.day_of_year, hour: sim.hour, minute: sim.minute },
-        time_text: text::when(tick),
+        time_text: text::when(&cal, tick),
         paused: control.paused,
         speed: SpeedOut { requested, max, actual: st.actual_speed(tick, control.paused) },
         alive: world.alive(),

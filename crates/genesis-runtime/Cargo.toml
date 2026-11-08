@@ -18,4 +18,5 @@ postcard.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+genesis-pack.workspace = true
 tempfile.workspace = true

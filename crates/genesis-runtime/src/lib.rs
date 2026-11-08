@@ -25,11 +25,12 @@ pub mod rundir;
 pub mod runtime;
 pub mod verify;
 
+pub use genesis_core::DayStats;
 pub use passport::{Manifest, Passport, PassportError, read_passport};
 pub use records::{EventBatch, RunHeader, Snapshot, TickHash, WalRecord};
 pub use rundir::RunDir;
 pub use runtime::{Durability, Options, Pace, Pacer, RecoveryReport, RunStats, Runtime, read_run_header};
-pub use verify::{Inspection, Problem, VerifyReport, inspect, read_events, verify};
+pub use verify::{Inspection, Problem, VerifyReport, inspect, read_events, read_stats, verify};
 
 use std::path::PathBuf;
 
@@ -67,6 +68,11 @@ pub enum RuntimeError {
     Profile(genesis_access::ProfileError),
     #[error("мир создан по правилам v{found}, эта версия считает по правилам v{expected}; нужна та версия программы")]
     Rules { found: u32, expected: u32 },
+    #[error(
+        "мир создан старой версией правил (v{found}); создайте новый мир командой genesis new (эта версия программы \
+         считает по правилам v{expected})"
+    )]
+    OldRules { found: u32, expected: u32 },
     #[error("повтор разошёлся с файлом {log} на записи {key}: файл изменён или программа считает иначе")]
     Divergence { log: &'static str, key: u64 },
     #[error("в журнале ввода пропуск: ожидался такт {expected}, найден {found}")]

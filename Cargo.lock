@@ -373,6 +373,7 @@ name = "genesis-brain"
 version = "0.1.0"
 dependencies = [
  "genesis-core",
+ "genesis-pack",
  "postcard",
  "serde",
  "thiserror",
@@ -389,6 +390,7 @@ dependencies = [
  "genesis-brain",
  "genesis-core",
  "genesis-log",
+ "genesis-pack",
  "genesis-runtime",
  "genesis-view",
 ]
@@ -398,6 +400,7 @@ name = "genesis-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "genesis-pack",
  "postcard",
  "rand_chacha",
  "serde",
@@ -415,6 +418,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "genesis-pack"
+version = "0.1.0"
+dependencies = [
+ "genesis-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "genesis-runtime"
 version = "0.1.0"
 dependencies = [
@@ -422,6 +434,7 @@ dependencies = [
  "genesis-brain",
  "genesis-core",
  "genesis-log",
+ "genesis-pack",
  "postcard",
  "serde",
  "serde_json",
@@ -439,6 +452,7 @@ dependencies = [
  "genesis-brain",
  "genesis-core",
  "genesis-log",
+ "genesis-pack",
  "genesis-runtime",
  "getrandom 0.3.4",
  "serde",

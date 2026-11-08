@@ -6,10 +6,11 @@ use genesis_brain::Brain;
 use genesis_brain::v0::BrainV0;
 use genesis_core::{EntityId, EventKind, Need, StateHash, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig};
 use genesis_log::chain::hex;
+use genesis_pack::mvp;
 use genesis_runtime::records::{CHAIN_MAGIC, FORMAT_VERSION, HASHES_MAGIC, WAL_MAGIC, WalRecord};
 use genesis_runtime::{
     Durability, Options, Pace, PassportError, Problem, Runtime, RuntimeError, inspect, read_events, read_passport,
-    read_run_header, verify,
+    read_run_header, read_stats, verify,
 };
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
@@ -28,7 +29,7 @@ fn brain() -> BrainV0 {
 }
 
 fn create(root: &Path) -> Runtime<BrainV0> {
-    Runtime::create(root, "test", WorldConfig::mvp(SEED), Profile::personal(), brain(), opts()).unwrap()
+    Runtime::create(root, "test", mvp(SEED), Profile::personal(), brain(), opts()).unwrap()
 }
 
 fn run_to(rt: &mut Runtime<BrainV0>, tick: Tick) {
@@ -61,8 +62,13 @@ fn a_run_verifies() {
     assert_eq!(report.segments_checked, 72);
     assert_eq!(report.event_batches_checked, 72);
     assert_eq!(report.snapshots_checked, 3);
+    // Calendar days end at 18, 42 and 66 hours after 1 April, 06:00.
+    assert_eq!(report.stats_checked, 3);
     assert_eq!(report.final_hash, hash);
     assert!(report.ahead.is_empty());
+    let stats = read_stats(dir.path()).unwrap();
+    assert_eq!(stats.iter().map(|s| s.day).collect::<Vec<_>>(), [90, 91, 92]);
+    assert_eq!((stats[0].date.month, stats[0].date.day), (4, 1));
 
     let seen = inspect(dir.path()).unwrap();
     assert_eq!(seen.world.state_hash(), hash);
@@ -93,6 +99,11 @@ fn resume_continues_exactly() {
         }
         run_to(&mut rt, target);
         assert_eq!(rt.world().state_hash(), expected, "stop at {stop_at}");
+        // The daily records are all there, in order, after the resume too.
+        let days: Vec<u64> = rt.day_stats().iter().map(|s| s.day).collect();
+        assert_eq!(days, [90, 91]);
+        assert_eq!(rt.stats_range(91, 200).len(), 1);
+        assert_eq!(rt.day_stats(), read_stats(dir.path()).unwrap().as_slice());
         rt.close().unwrap();
         assert!(verify(dir.path()).unwrap().ok());
     }
@@ -197,7 +208,7 @@ fn a_world_opens_only_once() {
     let _rt = create(dir.path());
     assert!(matches!(Runtime::open(dir.path(), brain(), opts()), Err(RuntimeError::Locked(_))));
     assert!(matches!(
-        Runtime::create(dir.path(), "test", WorldConfig::mvp(SEED), Profile::personal(), brain(), opts()),
+        Runtime::create(dir.path(), "test", mvp(SEED), Profile::personal(), brain(), opts()),
         Err(RuntimeError::AlreadyExists(_)) | Err(RuntimeError::Locked(_))
     ));
 }
@@ -224,10 +235,11 @@ fn operator_commands_are_logged_and_replayed() {
 }
 
 fn land_cell(rt: &Runtime<BrainV0>) -> (i32, i32) {
-    let t = rt.world().terrain();
+    let w = rt.world();
+    let t = w.terrain();
     (0..t.height() as i32)
         .flat_map(|y| (0..t.width() as i32).map(move |x| (x, y)))
-        .find(|(x, y)| !t.is_water(*x, *y))
+        .find(|(x, y)| !w.is_water(*x, *y))
         .unwrap()
 }
 
@@ -295,8 +307,7 @@ fn write_value(path: &Path, v: &Value) {
 #[test]
 fn passport_and_profile_are_written() {
     let dir = tempfile::tempdir().unwrap();
-    let mut rt =
-        Runtime::create(dir.path(), "first", WorldConfig::mvp(SEED), Profile::public(), brain(), opts()).unwrap();
+    let mut rt = Runtime::create(dir.path(), "first", mvp(SEED), Profile::public(), brain(), opts()).unwrap();
     assert_eq!(rt.profile(), &Profile::public());
     assert_eq!(rt.manifest().hash(), rt.manifest_hash());
     assert_eq!(rt.manifest().world, "first");
@@ -310,6 +321,12 @@ fn passport_and_profile_are_written() {
     let m = read_value(&dir.path().join("manifest.json"));
     assert_eq!(hash_hex(&m).unwrap(), hash);
     assert_eq!(m["format"], "genesis.manifest.v1");
+    let systems: Vec<&str> = m["systems"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(systems.first(), Some(&"genesis.commands"));
+    assert!(systems.contains(&"genesis.climate") && systems.contains(&"genesis.thermo"));
+    assert_eq!(m["data_packs"][0]["id"], "genesis.base");
+    assert_eq!(m["data_packs"][0]["version"], 1);
+    assert_eq!(m["data_packs"][0]["hash"].as_str().unwrap().len(), 64);
     assert_eq!(m["world"], "first");
     assert_eq!(m["branch"], "main");
     assert_eq!(m["parent"], Value::Null);
@@ -330,7 +347,7 @@ fn passport_and_profile_are_written() {
     let p = read_value(&dir.path().join("profile.json"));
     assert_eq!(m["publication_profile"]["hash"], hash_hex(&p).unwrap());
     assert_eq!(m["publication_profile"]["hash"], Profile::public().hash());
-    for key in ["innate_package", "plugins", "data_packs"] {
+    for key in ["innate_package", "plugins"] {
         assert_eq!(m[key], Value::Array(vec![]), "{key}");
     }
     assert_eq!(read_passport(dir.path()).unwrap().profile, Profile::public());
@@ -416,7 +433,7 @@ fn an_invalid_profile_is_refused_at_creation() {
     let dir = tempfile::tempdir().unwrap();
     let mut profile = Profile::personal();
     profile.min_core_version = "99.0.0".into();
-    match Runtime::create(dir.path(), "test", WorldConfig::mvp(SEED), profile, brain(), opts()) {
+    match Runtime::create(dir.path(), "test", mvp(SEED), profile, brain(), opts()) {
         Err(RuntimeError::Profile(e)) => assert!(e.to_string().contains("99.0.0")),
         other => panic!("expected a profile error, got {:?}", other.map(|_| ())),
     }
@@ -442,7 +459,7 @@ fn an_old_format_world_gets_a_clear_message() {
     let header = RecordV1::Header(HeaderV1 {
         format_version: 1,
         rules_version: genesis_core::RULES_VERSION,
-        config: WorldConfig::mvp(SEED),
+        config: mvp(SEED),
         brain: brain().describe(),
         created_by: "genesis 0.1.0".into(),
     });
@@ -451,11 +468,60 @@ fn an_old_format_world_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldFormat { found: 1, expected: 2 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldFormat { found: 1, expected: FORMAT_VERSION }), "{err}");
     assert!(err.to_string().contains("более старой версией"));
     assert!(err.to_string().contains("genesis new"));
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldFormat { .. })));
     assert!(matches!(read_run_header(dir.path()), Err(RuntimeError::OldFormat { .. })));
+}
+
+#[test]
+fn a_world_with_old_rules_gets_a_clear_message() {
+    // The first fields of a header as rules v1 (format 2) wrote it; the rest is not read.
+    #[derive(serde::Serialize)]
+    struct HeaderStart {
+        format_version: u32,
+        rules_version: u32,
+        rest: Vec<u8>,
+    }
+    #[derive(serde::Serialize)]
+    enum Record {
+        Header(HeaderStart),
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let header = Record::Header(HeaderStart { format_version: 2, rules_version: 1, rest: vec![1, 2, 3] });
+    let mut bytes = WAL_MAGIC.to_vec();
+    bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
+    fs::write(dir.path().join("input.wal"), bytes).unwrap();
+
+    let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
+    assert!(matches!(err, RuntimeError::OldRules { found: 1, expected: 2 }), "{err}");
+    assert!(
+        err.to_string().starts_with("мир создан старой версией правил (v1); создайте новый мир командой genesis new"),
+        "{err}"
+    );
+    assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { .. })));
+    assert!(matches!(read_run_header(dir.path()), Err(RuntimeError::OldRules { .. })));
+}
+
+#[test]
+fn edited_stats_are_detected() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = create(dir.path());
+    // Past the first midnight (the world starts at 06:00) and before the
+    // first snapshot, so resuming replays and rebuilds that day's record.
+    run_to(&mut rt, 1200);
+    rt.close().unwrap();
+    rewrite_frames(&dir.path().join("stats.log"), genesis_runtime::records::STATS_MAGIC, |_, frame| {
+        let mut s: genesis_core::DayStats = postcard::from_bytes(&frame).unwrap();
+        s.alive += 1;
+        postcard::to_allocvec(&s).unwrap()
+    });
+    assert_eq!(verify(dir.path()).unwrap().problem, Some(Problem::Stats { day: 90 }));
+    match Runtime::open(dir.path(), brain(), opts()) {
+        Err(RuntimeError::Divergence { log: "stats.log", key: 90 }) => {}
+        other => panic!("expected divergence, got {:?}", other.map(|_| ())),
+    }
 }
 
 /// The same seed must give the same world on every computer and system.
@@ -468,4 +534,9 @@ fn golden_hash_is_stable_across_machines() {
     assert_eq!(hex(&hash), GOLDEN_DAY_ONE, "детерминизм нарушен или правила изменились");
 }
 
-const GOLDEN_DAY_ONE: &str = "2c004ebc0355dec11761ed6042523684191c0d1179f8e4a5ad9ec7ddf61a66fe";
+// Changed on purpose for rules v2 ("living world", part 1): calendar
+// start date, climate and weather, changing water, plant species from the
+// data pack (the catalog is part of the config), body heat and the rule
+// systems pipeline; brain v0 is version 2. The previous value (rules v1)
+// was 2c004ebc0355dec11761ed6042523684191c0d1179f8e4a5ad9ec7ddf61a66fe.
+const GOLDEN_DAY_ONE: &str = "8a5199e2ad3a11844a8ba4a15ceb042dda3e0449a7c761d631ba2648d1ea49f4";

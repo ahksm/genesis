@@ -68,30 +68,53 @@ impl EventKind {
     }
 }
 
+/// Needs of a body. Part of the stored format: only append.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Need {
     Hunger,
     Thirst,
     Energy,
+    /// The body is cooling down (core temperature below normal).
+    Cold,
+    /// The body is overheating (core temperature above normal).
+    Heat,
 }
 
 impl Need {
-    pub const ALL: [Need; 3] = [Need::Hunger, Need::Thirst, Need::Energy];
+    pub const COUNT: usize = 5;
+    pub const ALL: [Need; Need::COUNT] = [Need::Hunger, Need::Thirst, Need::Energy, Need::Cold, Need::Heat];
 
     pub fn index(self) -> usize {
         match self {
             Need::Hunger => 0,
             Need::Thirst => 1,
             Need::Energy => 2,
+            Need::Cold => 3,
+            Need::Heat => 4,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Causes of death. Part of the stored format: only append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DeathCause {
     Starvation,
     Dehydration,
     Exhaustion,
+    /// Core temperature fell too low.
+    Hypothermia,
+    /// Core temperature rose too high.
+    Heatstroke,
+}
+
+impl DeathCause {
+    pub const ALL: [DeathCause; 5] = [
+        DeathCause::Starvation,
+        DeathCause::Dehydration,
+        DeathCause::Exhaustion,
+        DeathCause::Hypothermia,
+        DeathCause::Heatstroke,
+    ];
 }
 
 /// Why a command was not applied. Part of the stored format: only append.

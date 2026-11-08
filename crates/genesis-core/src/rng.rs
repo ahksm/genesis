@@ -22,6 +22,10 @@ pub enum Subsystem {
     Terrain = 1,
     Spawn = 2,
     Physiology = 3,
+    /// Weather of the days (pure function of the calendar day).
+    Weather = 4,
+    /// Plant placement at generation.
+    Flora = 5,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }

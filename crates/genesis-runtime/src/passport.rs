@@ -2,7 +2,8 @@
 //! (`profile.json`).
 //!
 //! The passport says what a world is made of: program and rules
-//! versions, scenario, seed, brain, profile. Both files are readable JSON
+//! versions, the rule systems in their order, the data packs, scenario,
+//! seed, brain, profile. Both files are readable JSON
 //! for people; their hashes are over canonical JSON (RFC 8785), so
 //! whitespace and key order do not matter. The input log header holds the
 //! passport hash, and the passport holds the profile hash: changing
@@ -12,7 +13,7 @@ use crate::records::{FORMAT_VERSION, RunHeader};
 use crate::{RunDir, RuntimeError};
 use genesis_access::{Profile, ProfileClass, hash_hex};
 use genesis_brain::BrainInfo;
-use genesis_core::{RULES_VERSION, WorldConfig};
+use genesis_core::{Catalog, RULES_VERSION, WorldConfig, system_list};
 use genesis_log::atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -41,6 +42,13 @@ pub struct Scenario {
     pub preset: Option<String>,
     /// The world settings, with 64-bit numbers as decimal strings.
     pub config: Value,
+}
+
+/// A rule system of the core, as run in every tick.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemRef {
+    pub id: String,
+    pub version: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,11 +82,15 @@ pub struct Manifest {
     /// "C": no pretrained language model anywhere in the world.
     pub mode: String,
     pub core: CoreInfo,
+    /// The rule systems of the core, in the order they run in a tick.
+    pub systems: Vec<SystemRef>,
     pub scenario: Scenario,
     pub innate_package: Vec<Value>,
     pub seed: String,
     pub rng: String,
     pub plugins: Vec<Value>,
+    /// `{id, version, hash}` of each data pack; the hash is the BLAKE3
+    /// digest of the parsed catalog (hex), as in the config digest.
     pub data_packs: Vec<Value>,
     pub brain: BrainRef,
     pub publication_profile: ProfileRef,
@@ -88,7 +100,19 @@ pub struct Manifest {
 /// JSON keeps integers only up to 2^53.
 pub fn config_json(config: &WorldConfig) -> Value {
     // Spelled out so that a new field cannot be missed here.
-    let WorldConfig { seed, rng_salt, width, height, agent_count, sight_radius, water_percent, physiology } = config;
+    let WorldConfig {
+        seed,
+        rng_salt,
+        width,
+        height,
+        agent_count,
+        sight_radius,
+        water_percent,
+        start,
+        climate,
+        physiology,
+        catalog,
+    } = config;
     json!({
         "seed": seed.to_string(),
         "rng_salt": rng_salt.to_string(),
@@ -97,9 +121,24 @@ pub fn config_json(config: &WorldConfig) -> Value {
         "agent_count": agent_count,
         "sight_radius": sight_radius,
         "water_percent": water_percent,
+        "start": { "day_of_year": start.day_of_year, "hour": start.hour },
+        "climate": climate,
         // All 32-bit values.
         "physiology": serde_json::to_value(physiology).expect("physiology serializes"),
+        // The catalog itself is in the input log header and in world.json.
+        "catalog": { "packs": data_packs(catalog), "hash": hash_of(catalog) },
     })
+}
+
+/// Lowercase hex of the catalog digest.
+pub fn hash_of(catalog: &Catalog) -> String {
+    catalog.digest().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The data packs of a catalog, as in the passport.
+pub fn data_packs(catalog: &Catalog) -> Vec<Value> {
+    let hash = hash_of(catalog);
+    catalog.packs.iter().map(|p| json!({ "id": p.id, "version": p.version, "hash": hash })).collect()
 }
 
 impl Manifest {
@@ -119,12 +158,13 @@ impl Manifest {
                 det_profile: DET_PROFILE.into(),
                 target: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             },
+            systems: system_list().into_iter().map(|(id, version)| SystemRef { id: id.into(), version }).collect(),
             scenario: Scenario { preset: None, config: config_json(config) },
             innate_package: Vec::new(),
             seed: config.seed.to_string(),
             rng: RNG.into(),
             plugins: Vec::new(),
-            data_packs: Vec::new(),
+            data_packs: data_packs(&config.catalog),
             brain: BrainRef { name: brain.name.clone(), version: brain.version },
             publication_profile: ProfileRef {
                 id: profile.profile_id.clone(),
@@ -235,7 +275,7 @@ mod tests {
 
     #[test]
     fn big_numbers_are_strings() {
-        let mut config = WorldConfig::mvp(u64::MAX);
+        let mut config = genesis_pack::mvp(u64::MAX);
         config.rng_salt = 1 << 60;
         let brain = BrainInfo { name: "test".into(), version: 3, deterministic: true };
         let m = Manifest::new("first", &config, &brain, &Profile::personal());
@@ -249,10 +289,15 @@ mod tests {
         assert_eq!(v["parent"], Value::Null);
         assert_eq!(v["core"]["format_version"], FORMAT_VERSION);
         assert_eq!(m.hash().len(), 64);
+        assert_eq!(v["systems"][0]["id"], "genesis.commands");
+        assert_eq!(v["data_packs"][0]["id"], "genesis.base");
+        assert_eq!(v["data_packs"][0]["hash"], hash_of(&config.catalog));
+        assert_eq!(v["scenario"]["config"]["climate"], "warm_dry_summer");
+        assert_eq!(v["scenario"]["config"]["catalog"]["hash"], hash_of(&config.catalog));
         // The file read back gives the same hash.
         let back: Value = serde_json::from_slice(&pretty(&m)).unwrap();
         assert_eq!(hash_hex(&back).unwrap(), m.hash());
-        let fields = WorldConfig::mvp(1);
+        let fields = genesis_pack::mvp(1);
         let keys = serde_json::to_value(&fields).unwrap();
         let ours = config_json(&fields);
         let names = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();

@@ -10,7 +10,7 @@ use crate::records::*;
 use crate::runtime::{load_snapshot, read_header};
 use crate::{Result, RunDir, RuntimeError, decode};
 use genesis_core::time::{is_segment_end, segment_of};
-use genesis_core::{Event, StateHash, TICKS_PER_HOUR, Tick, World};
+use genesis_core::{DayStats, Event, StateHash, TICKS_PER_HOUR, Tick, World};
 use genesis_log::chain::genesis_link;
 use genesis_log::{ChainLink, FrameReader, ReadOutcome, SegmentHasher};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +26,8 @@ pub enum Problem {
     ChainForged { segment: u64 },
     /// The stored events of this segment differ from the replay.
     Events { segment: u64 },
+    /// The stored daily statistics of this calendar day differ from the replay.
+    Stats { day: u64 },
     /// A snapshot is unreadable or disagrees with the replay.
     Snapshot { tick: Tick, detail: String },
     /// The input log itself is inconsistent at this tick.
@@ -42,6 +44,10 @@ impl std::fmt::Display for Problem {
             Problem::ChainMismatch { segment } => write!(f, "звено цепочки часа {segment} не совпало с повтором"),
             Problem::ChainForged { segment } => write!(f, "звено цепочки часа {segment} изменено вручную"),
             Problem::Events { segment } => write!(f, "события часа {segment} не совпали с повтором"),
+            Problem::Stats { day } => {
+                let t = genesis_core::SimTime::from_calendar_day(*day);
+                write!(f, "статистика дня {} (день года {}, год {}) не совпала с повтором", day, t.day_of_year, t.year)
+            }
             Problem::Snapshot { tick, detail } => write!(f, "снимок на такте {tick}: {detail}"),
             Problem::Input { tick, detail } => write!(f, "журнал ввода на такте {tick}: {detail}"),
             Problem::Passport(e) => write!(f, "паспорт мира или профиль изменены после создания: {e}"),
@@ -56,6 +62,7 @@ pub struct VerifyReport {
     pub hashes_checked: u64,
     pub segments_checked: u64,
     pub event_batches_checked: u64,
+    pub stats_checked: u64,
     pub snapshots_checked: u32,
     /// Bytes of an unfinished last record (normal after a power cut).
     pub torn_bytes: u64,
@@ -102,6 +109,7 @@ pub fn verify(root: &Path) -> Result<VerifyReport> {
     let mut hashes = open_optional(&dir.hashes(), HASHES_MAGIC)?;
     let mut chain = open_optional(&dir.chain(), CHAIN_MAGIC)?;
     let mut events = open_optional(&dir.events(), EVENTS_MAGIC)?;
+    let mut stats = open_optional(&dir.stats(), STATS_MAGIC)?;
     let snapshots = dir.list_snapshots();
     let snapshot_ticks: BTreeSet<Tick> = snapshots.iter().map(|(t, _)| *t).collect();
     let mut hash_at: BTreeMap<Tick, StateHash> = BTreeMap::new();
@@ -143,6 +151,17 @@ pub fn verify(root: &Path) -> Result<VerifyReport> {
         }
         segment_events.extend(step_events);
 
+        if world.calendar().is_day_end(tick)
+            && let Some(stored) = next::<DayStats>(&mut stats, "stats.log")?
+        {
+            let day = world.day_stats();
+            if stored != day {
+                report.problem = Some(Problem::Stats { day: day.day });
+                break;
+            }
+            report.stats_checked += 1;
+        }
+
         if is_segment_end(tick) {
             let seg = segment_of(tick);
             let link = ChainLink::new(prev, seg, seg * TICKS_PER_HOUR, tick, segment.records(), segment.finish(), hash);
@@ -178,7 +197,13 @@ pub fn verify(root: &Path) -> Result<VerifyReport> {
         return Ok(report);
     }
 
-    for (name, reader) in [("state_hashes.log", &mut hashes), ("chain.log", &mut chain), ("events.log", &mut events)] {
+    let logs = [
+        ("state_hashes.log", &mut hashes),
+        ("chain.log", &mut chain),
+        ("events.log", &mut events),
+        ("stats.log", &mut stats),
+    ];
+    for (name, reader) in logs {
         if let Some(r) = reader.as_mut()
             && r.next_frame()?.is_some()
         {
@@ -277,6 +302,17 @@ pub fn read_events(root: &Path, min_importance: u8) -> Result<Vec<Event>> {
     let mut out = Vec::new();
     while let Some(batch) = next::<EventBatch>(&mut reader, "events.log")? {
         out.extend(batch.events.into_iter().filter(|e| e.kind.importance() >= min_importance));
+    }
+    Ok(out)
+}
+
+/// Stored daily statistics, oldest first.
+pub fn read_stats(root: &Path) -> Result<Vec<DayStats>> {
+    let dir = RunDir::new(root);
+    let mut reader = open_optional(&dir.stats(), STATS_MAGIC)?;
+    let mut out = Vec::new();
+    while let Some(day) = next::<DayStats>(&mut reader, "stats.log")? {
+        out.push(day);
     }
     Ok(out)
 }

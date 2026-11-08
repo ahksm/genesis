@@ -338,7 +338,7 @@ fn check_command(s: &Shared, c: &CommandIn, regrowth_now: u16) -> Result<(WorldC
             let r = radius as i32;
             let land = (yi - r..=yi + r)
                 .flat_map(|cy| (xi - r..=xi + r).map(move |cx| (cx, cy)))
-                .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && !t.is_water(*cx, *cy))
+                .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && !t.is_basin(*cx, *cy))
                 .count();
             if land == 0 {
                 return Err("в этом месте нет суши: еда кладётся только на сушу".into());
