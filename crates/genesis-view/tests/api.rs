@@ -4,9 +4,10 @@
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use genesis_access::Profile;
 use genesis_brain::v0::BrainV0;
 use genesis_brain::{Brain, BrainError, BrainInfo};
-use genesis_core::{Action, Decision, Observation, TICKS_PER_DAY, Tick, WorldConfig};
+use genesis_core::{Action, Decision, EntityId, Need, Observation, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig};
 use genesis_runtime::{Durability, Options, Pace, Runtime, verify};
 use genesis_view::{Shared, live, server};
 use serde_json::Value;
@@ -50,7 +51,7 @@ fn start<B: Brain + Send + 'static>(brain: B, pace: Pace, until: Option<Tick>) -
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let opts = Options { durability: Durability::Hour, ..Options::default() };
-    let rt = Runtime::create(&root, WorldConfig::mvp(5), brain, opts).unwrap();
+    let rt = Runtime::create(&root, "test", WorldConfig::mvp(5), Profile::personal(), brain, opts).unwrap();
     serve(dir, rt, pace, until)
 }
 
@@ -355,6 +356,26 @@ async fn pause_holds_the_world_and_speed_changes() {
     assert_eq!(w.post("/v1/control", r#"{"action":"jump"}"#).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     w.post("/v1/control", r#"{"action":"resume"}"#).await;
     w.wait_for("ticks after resume", |v| v["tick"].as_u64().unwrap_or(0) > t1 + 100, "/v1/state").await;
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn why_tells_what_the_operator_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = Options { durability: Durability::Hour, ..Options::default() };
+    let mut rt =
+        Runtime::create(dir.path(), "test", WorldConfig::mvp(5), Profile::personal(), IdleBrain, opts).unwrap();
+    rt.queue_command(WorldCommand::TendAgent { agent: EntityId(1), need: Need::Thirst });
+    let w = serve(dir, rt, Pace::Max, Some(3 * TICKS_PER_DAY));
+    let v = w
+        .wait_for("deaths", |v| v["events"].as_array().is_some_and(|l| l.len() == 10), "/v1/events?min_importance=3")
+        .await;
+    let death = v["events"].as_array().unwrap().iter().find(|e| e["agent"] == 1).unwrap().clone();
+    let (_, why) = w.get(&format!("/v1/events/{}/why", death["id"])).await;
+    let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert!(facts.iter().any(|f| f.starts_with("Оператор напоил агента: год 1, день 1, 00:00, за ")), "{facts:?}");
+    // Watched since its birth.
+    assert!(facts.contains(&"Не пил ни разу за всю жизнь."), "{facts:?}");
     w.finish();
 }
 

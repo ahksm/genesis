@@ -11,7 +11,7 @@ use crate::model::*;
 use crate::text;
 use genesis_brain::Brain;
 use genesis_core::{
-    Activity, DeathCause, Event, EventKind, NEED_MAX, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, Terrain, Tick,
+    Activity, DeathCause, Event, EventKind, NEED_MAX, Need, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, Terrain, Tick,
     WorldCommand,
 };
 use genesis_log::chain::hex;
@@ -279,6 +279,8 @@ struct LoopState {
     last_ate: BTreeMap<u64, Tick>,
     last_drank: BTreeMap<u64, Tick>,
     last_woke: BTreeMap<u64, Tick>,
+    /// When the operator last relieved a need of an agent.
+    last_tended: BTreeMap<(u64, Need), Tick>,
     pending_events: Vec<EventOut>,
     pending_track: Vec<TrackTick>,
     pending_facts: Vec<(u64, Vec<String>)>,
@@ -311,10 +313,20 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
     let Some(dead) = world.state().dead.iter().rev().find(|d| d.id == agent) else { return facts };
     let (x, y) = (dead.pos.x, dead.pos.y);
     let memory = rt.brain().memory_summary(agent);
-    let since = format!("с начала наблюдения ({})", text::when(st.started_tick));
+    // Born while watched: its whole life was seen.
+    let since = if dead.born >= st.started_tick {
+        "за всю жизнь".to_string()
+    } else {
+        format!("с начала наблюдения ({})", text::when(st.started_tick))
+    };
     let last = |map: &BTreeMap<u64, Tick>, verb: &str| match map.get(&agent.0) {
         Some(at) => format!("Последний раз {verb}: {}, за {} до смерти.", text::when(*at), text::span(e.tick - at)),
         None => format!("Не {verb} ни разу {since}."),
+    };
+    let tended = |need: Need, what: &str| {
+        st.last_tended
+            .get(&(agent.0, need))
+            .map(|at| format!("Оператор {what}: {}, за {} до смерти.", text::when(*at), text::span(e.tick - at)))
     };
     match cause {
         DeathCause::Dehydration => {
@@ -324,6 +336,7 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
                 facts.push(format!("Агент помнил мест с водой: {}.", m.water_places));
             }
             facts.push(last(&st.last_drank, "пил"));
+            facts.extend(tended(Need::Thirst, "напоил агента"));
         }
         DeathCause::Starvation => {
             let near = (1..=40).find(|r| {
@@ -340,9 +353,11 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
                 facts.push(format!("Агент помнил мест с едой: {}.", m.food_places));
             }
             facts.push(last(&st.last_ate, "ел"));
+            facts.extend(tended(Need::Hunger, "накормил агента"));
         }
         DeathCause::Exhaustion => {
             facts.push(last(&st.last_woke, "просыпался"));
+            facts.extend(tended(Need::Energy, "дал агенту отдохнуть"));
         }
     }
     facts.push(format!("Возраст: {}.", text::span(e.tick - dead.born)));
@@ -350,6 +365,15 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
 }
 
 fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
+    for c in rt.last_commands() {
+        let WorldCommand::TendAgent { agent, need } = c.command else { continue };
+        let applied = events
+            .iter()
+            .find(|e| matches!(e.kind, EventKind::CommandApplied { command_id, .. } if command_id == c.id));
+        if let Some(e) = applied {
+            st.last_tended.insert((agent.0, need), e.tick);
+        }
+    }
     for e in events {
         let agent = e.agent.map(|a| a.0);
         match (&e.kind, agent) {
@@ -585,6 +609,7 @@ pub fn run_loop<B: Brain>(
         last_ate: BTreeMap::new(),
         last_drank: BTreeMap::new(),
         last_woke: BTreeMap::new(),
+        last_tended: BTreeMap::new(),
         pending_events: Vec::new(),
         pending_track: vec![track_tick(rt)],
         pending_facts: Vec::new(),

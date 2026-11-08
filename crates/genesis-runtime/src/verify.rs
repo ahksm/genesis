@@ -5,6 +5,7 @@
 //! batch and snapshot with what the replay produces. It stops at the
 //! first difference and names the tick.
 
+use crate::passport::{self, Passport, PassportError};
 use crate::records::*;
 use crate::runtime::{load_snapshot, read_header};
 use crate::{Result, RunDir, RuntimeError, decode};
@@ -29,6 +30,9 @@ pub enum Problem {
     Snapshot { tick: Tick, detail: String },
     /// The input log itself is inconsistent at this tick.
     Input { tick: Tick, detail: String },
+    /// `manifest.json` or `profile.json` is missing or differs from the
+    /// hashes recorded at creation.
+    Passport(PassportError),
 }
 
 impl std::fmt::Display for Problem {
@@ -40,6 +44,7 @@ impl std::fmt::Display for Problem {
             Problem::Events { segment } => write!(f, "события часа {segment} не совпали с повтором"),
             Problem::Snapshot { tick, detail } => write!(f, "снимок на такте {tick}: {detail}"),
             Problem::Input { tick, detail } => write!(f, "журнал ввода на такте {tick}: {detail}"),
+            Problem::Passport(e) => write!(f, "паспорт мира или профиль изменены после создания: {e}"),
         }
     }
 }
@@ -81,7 +86,8 @@ fn next<T: serde::de::DeserializeOwned>(reader: &mut Option<FrameReader>, what: 
     }
 }
 
-/// Replays the whole history and checks every recorded hash.
+/// Replays the whole history and checks every recorded hash, then the
+/// passport and the profile.
 pub fn verify(root: &Path) -> Result<VerifyReport> {
     let dir = RunDir::new(root);
     if !dir.wal().exists() {
@@ -197,12 +203,19 @@ pub fn verify(root: &Path) -> Result<VerifyReport> {
             }
         }
     }
+    if report.problem.is_none()
+        && let Err(e) = passport::load(&dir, &header)
+    {
+        report.problem = Some(Problem::Passport(e));
+    }
     Ok(report)
 }
 
 /// A world read from disk without running it or taking its lock.
 pub struct Inspection {
     pub header: RunHeader,
+    /// The passport and the profile, or why they cannot be trusted.
+    pub passport: std::result::Result<Passport, PassportError>,
     pub world: World,
     /// Ticks in the input log.
     pub ticks_logged: u64,
@@ -253,7 +266,8 @@ pub fn inspect(root: &Path) -> Result<Inspection> {
             last_link = Some(link);
         }
     }
-    Ok(Inspection { header, world, ticks_logged: end, snapshot_used, last_link, snapshots: snapshots.len() })
+    let passport = passport::load(&dir, &header);
+    Ok(Inspection { header, passport, world, ticks_logged: end, snapshot_used, last_link, snapshots: snapshots.len() })
 }
 
 /// Stored events with importance at least `min_importance`, oldest first.

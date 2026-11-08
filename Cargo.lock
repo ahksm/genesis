@@ -360,6 +360,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "genesis-access"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "genesis-brain"
 version = "0.1.0"
 dependencies = [
@@ -376,6 +385,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "genesis-access",
  "genesis-brain",
  "genesis-core",
  "genesis-log",
@@ -408,6 +418,7 @@ dependencies = [
 name = "genesis-runtime"
 version = "0.1.0"
 dependencies = [
+ "genesis-access",
  "genesis-brain",
  "genesis-core",
  "genesis-log",
@@ -424,6 +435,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-util",
+ "genesis-access",
  "genesis-brain",
  "genesis-core",
  "genesis-log",

@@ -19,11 +19,13 @@
 #![forbid(unsafe_code)]
 
 mod derived;
+pub mod passport;
 pub mod records;
 pub mod rundir;
 pub mod runtime;
 pub mod verify;
 
+pub use passport::{Manifest, Passport, PassportError, read_passport};
 pub use records::{EventBatch, RunHeader, Snapshot, TickHash, WalRecord};
 pub use rundir::RunDir;
 pub use runtime::{Durability, Options, Pace, Pacer, RecoveryReport, RunStats, Runtime, read_run_header};
@@ -51,8 +53,18 @@ pub enum RuntimeError {
     Decode { what: &'static str, detail: String },
     #[error("журнал ввода не начинается с заголовка мира")]
     NoHeader,
-    #[error("мир записан в формате v{found}, эта версия понимает v{expected}")]
+    #[error("мир записан в формате v{found}, эта версия понимает v{expected}; нужна более новая версия программы")]
     Format { found: u32, expected: u32 },
+    #[error(
+        "мир создан более старой версией Genesis (формат файлов v{found}), а эта версия открывает только формат \
+         v{expected}. Создайте новый мир командой «genesis new» в новой папке или откройте этот мир прежней версией \
+         программы"
+    )]
+    OldFormat { found: u32, expected: u32 },
+    #[error("паспорт мира или профиль изменены после создания: {0}")]
+    Passport(passport::PassportError),
+    #[error("профиль публикации не подходит: {0}")]
+    Profile(genesis_access::ProfileError),
     #[error("мир создан по правилам v{found}, эта версия считает по правилам v{expected}; нужна та версия программы")]
     Rules { found: u32, expected: u32 },
     #[error("повтор разошёлся с файлом {log} на записи {key}: файл изменён или программа считает иначе")]
@@ -62,6 +74,19 @@ pub enum RuntimeError {
 }
 
 pub type Result<T> = std::result::Result<T, RuntimeError>;
+
+/// The console command a world command is, for [`genesis_access::authorize`].
+pub fn command_kind(command: &genesis_core::WorldCommand) -> genesis_access::CommandKind {
+    use genesis_access::CommandKind;
+    use genesis_core::WorldCommand;
+    match command {
+        WorldCommand::AddFood { .. } => CommandKind::AddFood,
+        WorldCommand::SetRegrowth { .. } => CommandKind::SetRegrowth,
+        WorldCommand::ClearFood { .. } => CommandKind::ClearFood,
+        WorldCommand::SpawnAgent { .. } => CommandKind::SpawnAgent,
+        WorldCommand::TendAgent { .. } => CommandKind::TendAgent,
+    }
+}
 
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(what: &'static str, bytes: &[u8]) -> Result<T> {
     postcard::from_bytes(bytes).map_err(|e| RuntimeError::Decode { what, detail: e.to_string() })

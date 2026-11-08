@@ -36,7 +36,7 @@ pub use obs::{AgentObs, CellObs, Observation};
 pub use params::{NEED_MAX, Physiology, WorldConfig};
 pub use terrain::Terrain;
 pub use time::{SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick};
-pub use world::{Activity, Body, Life, Pos, StateHash, World, WorldState};
+pub use world::{Activity, Body, Life, MAX_AGENTS, Pos, StateHash, World, WorldState};
 
 /// Version of the simulation rules. Bump it whenever a change alters the
 /// outcome of any tick, so old runs are never replayed with new rules.

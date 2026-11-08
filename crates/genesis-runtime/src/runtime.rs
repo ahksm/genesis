@@ -1,8 +1,10 @@
 //! Running a world: create, resume after a shutdown, step, pace, stop.
 
 use crate::derived::Derived;
+use crate::passport::{self, CORE_VERSION, Manifest, Passport};
 use crate::records::*;
 use crate::{Result, RuntimeError, decode, encode};
+use genesis_access::Profile;
 use genesis_brain::Brain;
 use genesis_core::time::{is_segment_end, segment_of};
 use genesis_core::{
@@ -145,6 +147,7 @@ pub struct Runtime<B: Brain> {
     dir: RunDir,
     _lock: File,
     header: RunHeader,
+    passport: Passport,
     world: World,
     brain: B,
     wal: FrameWriter,
@@ -161,6 +164,7 @@ pub struct Runtime<B: Brain> {
     replaying: bool,
     brain_divergences: u64,
     last_decisions: Vec<Decision>,
+    last_commands: Vec<CommandEnvelope>,
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> RuntimeError + '_ {
@@ -177,13 +181,30 @@ fn lock(dir: &RunDir) -> Result<File> {
     }
 }
 
+/// The first field of a header, the same in every format version.
+#[derive(serde::Deserialize)]
+struct HeaderStart {
+    format_version: u32,
+}
+
+#[derive(serde::Deserialize)]
+enum RecordStart {
+    Header(HeaderStart),
+}
+
 /// Reads and checks the header frame of an input log.
 pub(crate) fn read_header(reader: &mut FrameReader) -> Result<(RunHeader, Vec<u8>)> {
     let bytes = reader.next_frame()?.ok_or(RuntimeError::NoHeader)?;
-    let WalRecord::Header(header) = decode("заголовок", &bytes)? else { return Err(RuntimeError::NoHeader) };
-    if header.format_version != FORMAT_VERSION {
-        return Err(RuntimeError::Format { found: header.format_version, expected: FORMAT_VERSION });
+    // The version comes first: older headers have fewer fields.
+    let RecordStart::Header(start) = decode("заголовок", &bytes).map_err(|_| RuntimeError::NoHeader)?;
+    let found = start.format_version;
+    if found < FORMAT_VERSION {
+        return Err(RuntimeError::OldFormat { found, expected: FORMAT_VERSION });
     }
+    if found > FORMAT_VERSION {
+        return Err(RuntimeError::Format { found, expected: FORMAT_VERSION });
+    }
+    let WalRecord::Header(header) = decode("заголовок", &bytes)? else { return Err(RuntimeError::NoHeader) };
     if header.rules_version != RULES_VERSION {
         return Err(RuntimeError::Rules { found: header.rules_version, expected: RULES_VERSION });
     }
@@ -220,8 +241,17 @@ pub(crate) fn load_snapshot(path: &Path, config: &WorldConfig) -> Result<(Snapsh
 }
 
 impl<B: Brain> Runtime<B> {
-    /// Creates a new world in an empty (or missing) folder.
-    pub fn create(root: &Path, config: WorldConfig, brain: B, opts: Options) -> Result<Self> {
+    /// Creates a new world in an empty (or missing) folder. `name` goes
+    /// into the passport; the profile says what the world may use.
+    pub fn create(
+        root: &Path,
+        name: &str,
+        config: WorldConfig,
+        profile: Profile,
+        brain: B,
+        opts: Options,
+    ) -> Result<Self> {
+        profile.validate(CORE_VERSION).map_err(RuntimeError::Profile)?;
         let dir = RunDir::new(root);
         fs::create_dir_all(dir.snapshots()).map_err(io(root))?;
         if dir.wal().exists() {
@@ -239,14 +269,18 @@ impl<B: Brain> Runtime<B> {
             fs::remove_file(&snap).map_err(io(&snap))?;
         }
         let (world, genesis_events) = World::genesis(config.clone())?;
+        let manifest = Manifest::new(name, &config, &brain.describe(), &profile);
         let header = RunHeader {
             format_version: FORMAT_VERSION,
             rules_version: RULES_VERSION,
             config,
             brain: brain.describe(),
-            created_by: format!("genesis {}", env!("CARGO_PKG_VERSION")),
+            created_by: format!("genesis {CORE_VERSION}"),
+            manifest_hash: manifest.hash(),
         };
         let header_bytes = encode(&WalRecord::Header(header.clone()));
+        let passport = Passport { manifest, profile };
+        passport::write(&dir, &passport)?;
         let json = serde_json::to_vec_pretty(&header).expect("header serializes");
         atomic::write(&dir.world_json(), &json)?;
         // Derived logs first: a folder with input.wal is a complete world.
@@ -261,6 +295,7 @@ impl<B: Brain> Runtime<B> {
             dir,
             _lock: lock,
             header,
+            passport,
             world,
             brain,
             wal,
@@ -276,6 +311,7 @@ impl<B: Brain> Runtime<B> {
             replaying: false,
             brain_divergences: 0,
             last_decisions: Vec::new(),
+            last_commands: Vec::new(),
         })
     }
 
@@ -291,6 +327,8 @@ impl<B: Brain> Runtime<B> {
         // Pass 1: how far does the input log go?
         let mut reader = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
         let (header, header_bytes) = read_header(&mut reader)?;
+        // The profile decides what may happen in the world: a changed one is not trusted.
+        let passport = passport::open(&dir, &header)?;
         let mut end_tick: Tick = 0; // first tick not in the log
         while let Some(bytes) = reader.next_frame()? {
             let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else {
@@ -344,6 +382,7 @@ impl<B: Brain> Runtime<B> {
             dir,
             _lock: lock,
             header,
+            passport,
             world,
             brain,
             wal,
@@ -360,6 +399,7 @@ impl<B: Brain> Runtime<B> {
             replaying: true,
             brain_divergences: 0,
             last_decisions: Vec::new(),
+            last_commands: Vec::new(),
         };
 
         // Pass 2: replay the log from the snapshot on.
@@ -402,6 +442,21 @@ impl<B: Brain> Runtime<B> {
 
     pub fn header(&self) -> &RunHeader {
         &self.header
+    }
+
+    /// The publication profile of the world, checked at create or open.
+    pub fn profile(&self) -> &Profile {
+        &self.passport.profile
+    }
+
+    /// The world passport (`manifest.json`).
+    pub fn manifest(&self) -> &Manifest {
+        &self.passport.manifest
+    }
+
+    /// Hash of the passport, as in the input log header.
+    pub fn manifest_hash(&self) -> &str {
+        &self.header.manifest_hash
     }
 
     pub fn dir(&self) -> &RunDir {
@@ -459,6 +514,7 @@ impl<B: Brain> Runtime<B> {
         }
         let events = self.apply(&inputs, &bytes)?;
         self.last_decisions = inputs.decisions;
+        self.last_commands = inputs.commands;
         Ok(events)
     }
 
@@ -574,6 +630,11 @@ impl<B: Brain> Runtime<B> {
     /// Decisions applied in the last tick run by [`Runtime::step`].
     pub fn last_decisions(&self) -> &[Decision] {
         &self.last_decisions
+    }
+
+    /// Operator commands of the last tick run by [`Runtime::step`].
+    pub fn last_commands(&self) -> &[CommandEnvelope] {
+        &self.last_commands
     }
 
     /// Stops cleanly: everything written so far reaches the disk.

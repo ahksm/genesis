@@ -17,6 +17,11 @@ pub type StateHash = [u8; 32];
 
 /// Most food one cell can hold, including food added by the operator.
 pub const MAX_CELL_FOOD: u16 = 250;
+/// Most living agents for [`WorldCommand::SpawnAgent`]: the operator adds
+/// none beyond it. Founders follow the config and may be more.
+pub const MAX_AGENTS: usize = 1000;
+/// Largest radius of the food commands.
+const MAX_FOOD_RADIUS: u8 = 16;
 /// A need must fall this far below the critical level to count as relieved.
 const RELIEF_MARGIN: u32 = 100_000;
 
@@ -332,21 +337,14 @@ impl World {
                 if !self.terrain.in_bounds(x, y) {
                     return reject(ev, RejectReason::OutOfBounds);
                 }
-                if radius > 16 || units == 0 || units > MAX_CELL_FOOD {
+                if radius > MAX_FOOD_RADIUS || units == 0 || units > MAX_CELL_FOOD {
                     return reject(ev, RejectReason::OutOfRange);
                 }
-                let r = i32::from(radius);
                 let mut cells = 0;
-                for cy in y - r..=y + r {
-                    for cx in x - r..=x + r {
-                        if !self.terrain.in_bounds(cx, cy) || self.terrain.is_water(cx, cy) {
-                            continue;
-                        }
-                        let idx = self.terrain.idx(cx, cy);
-                        let value = self.food_value(idx).saturating_add(units).min(MAX_CELL_FOOD);
-                        self.set_food(idx, value);
-                        cells += 1;
-                    }
+                for idx in self.land_around(x, y, radius) {
+                    let value = self.food_value(idx).saturating_add(units).min(MAX_CELL_FOOD);
+                    self.set_food(idx, value);
+                    cells += 1;
                 }
                 ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells }, None);
             }
@@ -363,7 +361,70 @@ impl World {
                 self.state.regrowth_percent = percent;
                 ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
             }
+            WorldCommand::ClearFood { x, y, radius } => {
+                if !self.terrain.in_bounds(x, y) {
+                    return reject(ev, RejectReason::OutOfBounds);
+                }
+                if radius > MAX_FOOD_RADIUS {
+                    return reject(ev, RejectReason::OutOfRange);
+                }
+                let mut cells = 0;
+                // Plants regrow from nothing, as after eating.
+                for idx in self.land_around(x, y, radius) {
+                    self.set_food(idx, 0);
+                    cells += 1;
+                }
+                ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells }, None);
+            }
+            WorldCommand::SpawnAgent { x, y } => {
+                if !self.terrain.in_bounds(x, y) {
+                    return reject(ev, RejectReason::OutOfBounds);
+                }
+                if self.terrain.is_water(x, y) {
+                    return reject(ev, RejectReason::NotLand);
+                }
+                if self.state.body.len() >= MAX_AGENTS {
+                    return reject(ev, RejectReason::TooMany);
+                }
+                let id = EntityId(self.state.next_entity);
+                self.state.next_entity += 1;
+                let body =
+                    Body { hunger: 200_000, thirst: 200_000, energy: 900_000, health: NEED_MAX, critical: [None; 3] };
+                self.state.pos.insert(id, Pos { x, y });
+                self.state.body.insert(id, body);
+                self.state.life.insert(id, Life { born: self.state.tick, generation: 0 });
+                self.state.activity.insert(id, Activity::Awake);
+                ev.emit(Some(id), EventKind::Spawned { x, y }, None);
+                ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
+            }
+            WorldCommand::TendAgent { agent, need } => {
+                let Some(body) = self.state.body.get_mut(agent) else {
+                    return reject(ev, RejectReason::NoSuchAgent);
+                };
+                // A sleeping agent keeps sleeping; it wakes up on its own.
+                match need {
+                    Need::Hunger => body.hunger = 0,
+                    Need::Thirst => body.thirst = 0,
+                    Need::Energy => body.energy = NEED_MAX,
+                }
+                // The need is far below critical now: close it as metabolism would.
+                if body.critical[need.index()].take().is_some() {
+                    ev.emit(Some(agent), EventKind::NeedRelieved { need }, None);
+                }
+                ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
+            }
         }
+    }
+
+    /// Land cells within `radius` of `(x, y)` (a square), row by row.
+    fn land_around(&self, x: i32, y: i32, radius: u8) -> Vec<usize> {
+        let r = i32::from(radius);
+        let t = &self.terrain;
+        (y - r..=y + r)
+            .flat_map(|cy| (x - r..=x + r).map(move |cx| (cx, cy)))
+            .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && !t.is_water(*cx, *cy))
+            .map(|(cx, cy)| t.idx(cx, cy))
+            .collect()
     }
 
     fn act(&mut self, id: EntityId, action: Action, ev: &mut Events<'_>) {
@@ -680,6 +741,161 @@ mod tests {
             assert!(w.terrain().in_bounds(p.x, p.y));
             assert!(!w.terrain().is_water(p.x, p.y));
         }
+    }
+
+    fn with_command(w: &World, id: u64, command: WorldCommand) -> TickInputs {
+        TickInputs { tick: w.tick(), commands: vec![CommandEnvelope { id, command }], ..Default::default() }
+    }
+
+    fn rejected(events: &[Event], id: u64) -> Option<RejectReason> {
+        events.iter().find_map(|e| match e.kind {
+            EventKind::CommandRejected { command_id, reason } if command_id == id => Some(reason),
+            _ => None,
+        })
+    }
+
+    fn applied_cells(events: &[Event], id: u64) -> Option<u32> {
+        events.iter().find_map(|e| match e.kind {
+            EventKind::CommandApplied { command_id, cells } if command_id == id => Some(cells),
+            _ => None,
+        })
+    }
+
+    fn land_and_water(w: &World) -> ((i32, i32), (i32, i32)) {
+        let t = w.terrain();
+        let cells: Vec<(i32, i32)> =
+            (0..t.height() as i32).flat_map(|y| (0..t.width() as i32).map(move |x| (x, y))).collect();
+        let land = *cells.iter().find(|(x, y)| !t.is_water(*x, *y)).unwrap();
+        let water = *cells.iter().find(|(x, y)| t.is_water(*x, *y)).unwrap();
+        (land, water)
+    }
+
+    #[test]
+    fn clear_food_empties_land_cells() {
+        let (mut w, _) = World::genesis(WorldConfig::mvp(5)).unwrap();
+        let p = *w.state().pos.get(EntityId(1)).unwrap();
+        w.step(&with_command(&w, 1, WorldCommand::AddFood { x: p.x, y: p.y, radius: 3, units: 40 })).unwrap();
+        let events = w.step(&with_command(&w, 2, WorldCommand::ClearFood { x: p.x, y: p.y, radius: 3 })).unwrap();
+        let land = w.land_around(p.x, p.y, 3);
+        assert!(!land.is_empty());
+        assert_eq!(applied_cells(&events, 2), Some(land.len() as u32));
+        for dy in -3..=3 {
+            for dx in -3..=3 {
+                let (x, y) = (p.x + dx, p.y + dy);
+                if w.terrain().in_bounds(x, y) && !w.terrain().is_water(x, y) {
+                    assert_eq!(w.food_at(x, y), 0, "({x}, {y})");
+                }
+            }
+        }
+        // Plants grow back from nothing.
+        for _ in 0..200 {
+            w.step(&idle(&w)).unwrap();
+        }
+        assert!(land.iter().any(|i| w.food_value(*i) > 0));
+
+        let events = w.step(&with_command(&w, 3, WorldCommand::ClearFood { x: p.x, y: p.y, radius: 17 })).unwrap();
+        assert_eq!(rejected(&events, 3), Some(RejectReason::OutOfRange));
+        let events = w.step(&with_command(&w, 4, WorldCommand::ClearFood { x: 999, y: 0, radius: 1 })).unwrap();
+        assert_eq!(rejected(&events, 4), Some(RejectReason::OutOfBounds));
+    }
+
+    #[test]
+    fn spawn_agent_adds_a_founder_like_body() {
+        let (mut w, _) = World::genesis(WorldConfig::mvp(5)).unwrap();
+        for _ in 0..30 {
+            w.step(&idle(&w)).unwrap();
+        }
+        let ((x, y), water) = land_and_water(&w);
+        let id = EntityId(w.state().next_entity);
+        let tick = w.tick();
+        let events = w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y })).unwrap();
+        let spawned = events.iter().find(|e| e.kind == EventKind::Spawned { x, y }).unwrap();
+        assert_eq!((spawned.agent, spawned.cause), (Some(id), None));
+        assert_eq!(applied_cells(&events, 1), Some(0));
+        let applied = events.iter().position(|e| matches!(e.kind, EventKind::CommandApplied { .. })).unwrap();
+        assert!(events.iter().position(|e| e.id == spawned.id).unwrap() < applied);
+        assert_eq!(w.alive(), 11);
+        assert_eq!(*w.state().pos.get(id).unwrap(), Pos { x, y });
+        assert_eq!(*w.state().life.get(id).unwrap(), Life { born: tick, generation: 0 });
+        assert_eq!(w.state().activity.get(id), Some(&Activity::Awake));
+        let phys = &w.config().physiology;
+        let body = w.state().body.get(id).unwrap();
+        // One tick of metabolism has passed.
+        assert_eq!(body.hunger, 200_000 + phys.hunger_per_tick);
+        assert_eq!(body.thirst, 200_000 + phys.thirst_per_tick);
+        assert_eq!(body.energy, 900_000 - phys.energy_awake_per_tick);
+        assert_eq!(body.health, NEED_MAX);
+        assert!(w.observe(id).is_some());
+
+        let events = w.step(&with_command(&w, 2, WorldCommand::SpawnAgent { x: water.0, y: water.1 })).unwrap();
+        assert_eq!(rejected(&events, 2), Some(RejectReason::NotLand));
+        let events = w.step(&with_command(&w, 3, WorldCommand::SpawnAgent { x: -1, y: 5 })).unwrap();
+        assert_eq!(rejected(&events, 3), Some(RejectReason::OutOfBounds));
+        assert_eq!(w.alive(), 11);
+        assert_eq!(w.state().next_entity, id.0 + 1);
+    }
+
+    #[test]
+    fn spawn_agent_stops_at_the_limit() {
+        let mut config = WorldConfig::mvp(5);
+        config.agent_count = MAX_AGENTS as u32;
+        let (mut w, _) = World::genesis(config).unwrap();
+        let ((x, y), _) = land_and_water(&w);
+        let events = w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y })).unwrap();
+        assert_eq!(rejected(&events, 1), Some(RejectReason::TooMany));
+        assert_eq!(w.alive(), MAX_AGENTS);
+    }
+
+    #[test]
+    fn tend_agent_relieves_a_need() {
+        let (mut w, _) = World::genesis(WorldConfig::mvp(3)).unwrap();
+        let id = EntityId(1);
+        // Idle agents get critically thirsty within a day.
+        let mut critical = None;
+        while critical.is_none() {
+            let events = w.step(&idle(&w)).unwrap();
+            critical = events
+                .iter()
+                .find(|e| e.agent == Some(id) && e.kind == EventKind::NeedCritical { need: Need::Thirst })
+                .map(|e| e.id);
+        }
+        assert_eq!(w.state().body.get(id).unwrap().critical[Need::Thirst.index()], critical);
+
+        let tend = |need| WorldCommand::TendAgent { agent: id, need };
+        let events = w.step(&with_command(&w, 1, tend(Need::Thirst))).unwrap();
+        let relieved = events.iter().find(|e| e.kind == EventKind::NeedRelieved { need: Need::Thirst }).unwrap();
+        assert_eq!((relieved.agent, relieved.cause), (Some(id), None));
+        assert_eq!(applied_cells(&events, 1), Some(0));
+        let phys = w.config().physiology.clone();
+        let body = w.state().body.get(id).unwrap();
+        assert_eq!(body.thirst, phys.thirst_per_tick);
+        assert_eq!(body.critical[Need::Thirst.index()], None);
+
+        // A need that is not critical is relieved quietly.
+        let events = w.step(&with_command(&w, 2, tend(Need::Hunger))).unwrap();
+        assert!(!events.iter().any(|e| matches!(e.kind, EventKind::NeedRelieved { .. })));
+        assert_eq!(w.state().body.get(id).unwrap().hunger, phys.hunger_per_tick);
+
+        // Rested while asleep: it keeps sleeping.
+        let sleep = Decision { agent: id, action: Action::Sleep };
+        w.step(&TickInputs { tick: w.tick(), decisions: vec![sleep], ..Default::default() }).unwrap();
+        let mut inputs = with_command(&w, 3, tend(Need::Energy));
+        inputs.decisions = vec![sleep];
+        w.step(&inputs).unwrap();
+        let body = w.state().body.get(id).unwrap();
+        assert_eq!(body.energy, NEED_MAX);
+        assert!(matches!(w.state().activity.get(id), Some(Activity::Asleep { .. })));
+
+        let events =
+            w.step(&with_command(&w, 4, WorldCommand::TendAgent { agent: EntityId(999), need: Need::Hunger })).unwrap();
+        assert_eq!(rejected(&events, 4), Some(RejectReason::NoSuchAgent));
+        // The dead cannot be tended.
+        while w.alive() > 1 {
+            w.step(&idle(&w)).unwrap();
+        }
+        let dead = w.state().dead[0].id;
+        let events = w.step(&with_command(&w, 5, WorldCommand::TendAgent { agent: dead, need: Need::Thirst })).unwrap();
+        assert_eq!(rejected(&events, 5), Some(RejectReason::NoSuchAgent));
     }
 
     #[test]

@@ -1,11 +1,17 @@
 //! End-to-end checks of the shell: determinism, resume, crash recovery,
-//! tamper detection.
+//! tamper detection, the passport.
 
+use genesis_access::{Profile, hash_hex};
+use genesis_brain::Brain;
 use genesis_brain::v0::BrainV0;
-use genesis_core::{EventKind, StateHash, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig};
+use genesis_core::{EntityId, EventKind, Need, StateHash, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig};
 use genesis_log::chain::hex;
-use genesis_runtime::records::{CHAIN_MAGIC, HASHES_MAGIC, WAL_MAGIC, WalRecord};
-use genesis_runtime::{Durability, Options, Pace, Problem, Runtime, RuntimeError, inspect, read_events, verify};
+use genesis_runtime::records::{CHAIN_MAGIC, FORMAT_VERSION, HASHES_MAGIC, WAL_MAGIC, WalRecord};
+use genesis_runtime::{
+    Durability, Options, Pace, PassportError, Problem, Runtime, RuntimeError, inspect, read_events, read_passport,
+    read_run_header, verify,
+};
+use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -21,6 +27,10 @@ fn brain() -> BrainV0 {
     BrainV0::new(SEED, 0)
 }
 
+fn create(root: &Path) -> Runtime<BrainV0> {
+    Runtime::create(root, "test", WorldConfig::mvp(SEED), Profile::personal(), brain(), opts()).unwrap()
+}
+
 fn run_to(rt: &mut Runtime<BrainV0>, tick: Tick) {
     rt.run(Pace::Max, Some(tick), &AtomicBool::new(false), |_, _| {}).unwrap();
     assert_eq!(rt.world().tick(), tick);
@@ -29,7 +39,7 @@ fn run_to(rt: &mut Runtime<BrainV0>, tick: Tick) {
 /// Hash of a world that ran `ticks` ticks without interruption.
 fn uninterrupted(ticks: Tick) -> StateHash {
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = Runtime::create(dir.path(), WorldConfig::mvp(SEED), brain(), opts()).unwrap();
+    let mut rt = create(dir.path());
     run_to(&mut rt, ticks);
     let h = rt.world().state_hash();
     rt.close().unwrap();
@@ -39,7 +49,7 @@ fn uninterrupted(ticks: Tick) -> StateHash {
 #[test]
 fn a_run_verifies() {
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = Runtime::create(dir.path(), WorldConfig::mvp(SEED), brain(), opts()).unwrap();
+    let mut rt = create(dir.path());
     run_to(&mut rt, 3 * TICKS_PER_DAY + 30);
     let hash = rt.world().state_hash();
     rt.close().unwrap();
@@ -66,7 +76,7 @@ fn resume_continues_exactly() {
     // Stop before the first snapshot and after it.
     for stop_at in [1000, TICKS_PER_DAY + 300] {
         let dir = tempfile::tempdir().unwrap();
-        let mut rt = Runtime::create(dir.path(), WorldConfig::mvp(SEED), brain(), opts()).unwrap();
+        let mut rt = create(dir.path());
         run_to(&mut rt, stop_at);
         rt.close().unwrap();
 
@@ -93,7 +103,7 @@ fn power_cut_with_torn_record_recovers() {
     let target = 3000;
     let expected = uninterrupted(target);
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = Runtime::create(dir.path(), WorldConfig::mvp(SEED), brain(), opts()).unwrap();
+    let mut rt = create(dir.path());
     run_to(&mut rt, 2000);
     rt.simulate_crash();
     // Half a record reached the disk.
@@ -127,7 +137,7 @@ fn rewrite_frames(path: &Path, magic: &[u8; 8], mut edit: impl FnMut(usize, Vec<
 #[test]
 fn edited_history_is_detected() {
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = Runtime::create(dir.path(), WorldConfig::mvp(SEED), brain(), opts()).unwrap();
+    let mut rt = create(dir.path());
     run_to(&mut rt, 300);
     rt.close().unwrap();
     let wal = dir.path().join("input.wal");
@@ -184,10 +194,10 @@ fn edited_history_is_detected() {
 #[test]
 fn a_world_opens_only_once() {
     let dir = tempfile::tempdir().unwrap();
-    let _rt = Runtime::create(dir.path(), WorldConfig::mvp(SEED), brain(), opts()).unwrap();
+    let _rt = create(dir.path());
     assert!(matches!(Runtime::open(dir.path(), brain(), opts()), Err(RuntimeError::Locked(_))));
     assert!(matches!(
-        Runtime::create(dir.path(), WorldConfig::mvp(SEED), brain(), opts()),
+        Runtime::create(dir.path(), "test", WorldConfig::mvp(SEED), Profile::personal(), brain(), opts()),
         Err(RuntimeError::AlreadyExists(_)) | Err(RuntimeError::Locked(_))
     ));
 }
@@ -195,7 +205,7 @@ fn a_world_opens_only_once() {
 #[test]
 fn operator_commands_are_logged_and_replayed() {
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = Runtime::create(dir.path(), WorldConfig::mvp(SEED), brain(), opts()).unwrap();
+    let mut rt = create(dir.path());
     run_to(&mut rt, 10);
     let id = rt.queue_command(WorldCommand::AddFood { x: 64, y: 64, radius: 3, units: 20 });
     let bad = rt.queue_command(WorldCommand::SetRegrowth { percent: 5000 });
@@ -211,6 +221,241 @@ fn operator_commands_are_logged_and_replayed() {
     // Command ids keep counting after a resume.
     let (mut rt, _) = Runtime::open(dir.path(), brain(), opts()).unwrap();
     assert_eq!(rt.queue_command(WorldCommand::SetRegrowth { percent: 50 }), bad + 1);
+}
+
+fn land_cell(rt: &Runtime<BrainV0>) -> (i32, i32) {
+    let t = rt.world().terrain();
+    (0..t.height() as i32)
+        .flat_map(|y| (0..t.width() as i32).map(move |x| (x, y)))
+        .find(|(x, y)| !t.is_water(*x, *y))
+        .unwrap()
+}
+
+/// A world that gets the newer console commands at tick 10, stopped at
+/// `stop_at`. Returns the command ids and the spawned agent.
+fn run_new_commands(root: &Path, stop_at: Tick) -> ([u64; 3], EntityId) {
+    let mut rt = create(root);
+    run_to(&mut rt, 10);
+    let (x, y) = land_cell(&rt);
+    let p = *rt.world().state().pos.get(EntityId(1)).unwrap();
+    let born = EntityId(rt.world().state().next_entity);
+    let ids = [
+        rt.queue_command(WorldCommand::ClearFood { x: p.x, y: p.y, radius: 4 }),
+        rt.queue_command(WorldCommand::SpawnAgent { x, y }),
+        rt.queue_command(WorldCommand::TendAgent { agent: EntityId(2), need: Need::Thirst }),
+    ];
+    run_to(&mut rt, 11);
+    assert_eq!(rt.last_commands().iter().map(|c| c.id).collect::<Vec<_>>(), ids);
+    run_to(&mut rt, 12);
+    // The brain decides for an agent it has never seen.
+    assert!(rt.last_decisions().iter().any(|d| d.agent == born));
+    run_to(&mut rt, stop_at);
+    rt.close().unwrap();
+    (ids, born)
+}
+
+#[test]
+fn newer_commands_are_logged_and_replayed() {
+    let target = TICKS_PER_DAY + 120;
+    let a = tempfile::tempdir().unwrap();
+    let (ids, born) = run_new_commands(a.path(), target);
+    let report = verify(a.path()).unwrap();
+    assert!(report.ok(), "{:?}", report.problem);
+    assert_eq!(report.hashes_checked, target);
+    let events = read_events(a.path(), 1).unwrap();
+    for id in ids {
+        assert!(
+            events.iter().any(|e| matches!(e.kind, EventKind::CommandApplied { command_id, .. } if command_id == id)),
+            "command {id}"
+        );
+    }
+    assert!(events.iter().any(|e| e.agent == Some(born) && matches!(e.kind, EventKind::Spawned { .. })));
+    let expected = report.final_hash;
+
+    // Stopped after the first snapshot and resumed: the same world.
+    let b = tempfile::tempdir().unwrap();
+    run_new_commands(b.path(), TICKS_PER_DAY + 50);
+    let (mut rt, report) = Runtime::open(b.path(), brain(), opts()).unwrap();
+    assert_eq!(report.snapshot, Some(TICKS_PER_DAY));
+    assert_eq!(report.brain_divergences, 0, "{report:?}");
+    run_to(&mut rt, target);
+    assert_eq!(rt.world().state_hash(), expected);
+    rt.close().unwrap();
+    assert!(verify(b.path()).unwrap().ok());
+}
+
+fn read_value(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+fn write_value(path: &Path, v: &Value) {
+    fs::write(path, serde_json::to_vec_pretty(v).unwrap()).unwrap();
+}
+
+#[test]
+fn passport_and_profile_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt =
+        Runtime::create(dir.path(), "first", WorldConfig::mvp(SEED), Profile::public(), brain(), opts()).unwrap();
+    assert_eq!(rt.profile(), &Profile::public());
+    assert_eq!(rt.manifest().hash(), rt.manifest_hash());
+    assert_eq!(rt.manifest().world, "first");
+    run_to(&mut rt, 70);
+    let hash = rt.manifest_hash().to_string();
+    rt.close().unwrap();
+
+    let header = read_run_header(dir.path()).unwrap();
+    assert_eq!(header.format_version, FORMAT_VERSION);
+    assert_eq!(header.manifest_hash, hash);
+    let m = read_value(&dir.path().join("manifest.json"));
+    assert_eq!(hash_hex(&m).unwrap(), hash);
+    assert_eq!(m["format"], "genesis.manifest.v1");
+    assert_eq!(m["world"], "first");
+    assert_eq!(m["branch"], "main");
+    assert_eq!(m["parent"], Value::Null);
+    assert_eq!(m["seed"], SEED.to_string());
+    assert_eq!(m["rng_salt"], "0");
+    assert_eq!(m["lineage_class"], "research");
+    assert_eq!(m["mode"], "C");
+    assert_eq!(m["core"]["rules_version"], genesis_core::RULES_VERSION);
+    assert_eq!(m["core"]["format_version"], FORMAT_VERSION);
+    assert_eq!(m["core"]["det_profile"], "det-v1");
+    assert_eq!(m["scenario"]["preset"], Value::Null);
+    assert_eq!(m["scenario"]["config"]["seed"], SEED.to_string());
+    assert_eq!(m["rng"], "chacha8/rand_chacha-0.10/derive-v1");
+    assert_eq!(m["brain"]["name"], brain().describe().name);
+    assert_eq!(m["publication_profile"]["id"], "public");
+    assert_eq!(m["publication_profile"]["class"], "public");
+    assert_eq!(m["publication_profile"]["version"], 1);
+    let p = read_value(&dir.path().join("profile.json"));
+    assert_eq!(m["publication_profile"]["hash"], hash_hex(&p).unwrap());
+    assert_eq!(m["publication_profile"]["hash"], Profile::public().hash());
+    for key in ["innate_package", "plugins", "data_packs"] {
+        assert_eq!(m[key], Value::Array(vec![]), "{key}");
+    }
+    assert_eq!(read_passport(dir.path()).unwrap().profile, Profile::public());
+    assert!(inspect(dir.path()).unwrap().passport.is_ok());
+    assert!(verify(dir.path()).unwrap().ok());
+
+    // Spacing, key order and a byte order mark do not change the hash.
+    let manifest = dir.path().join("manifest.json");
+    let original = fs::read(&manifest).unwrap();
+    let mut compact = b"\xef\xbb\xbf".to_vec();
+    compact.extend(serde_json::to_vec(&m).unwrap());
+    fs::write(&manifest, compact).unwrap();
+    assert!(verify(dir.path()).unwrap().ok());
+    let (rt, _) = Runtime::open(dir.path(), brain(), opts()).unwrap();
+    assert_eq!(rt.profile(), &Profile::public());
+    rt.close().unwrap();
+    fs::write(&manifest, original).unwrap();
+}
+
+#[test]
+fn changed_passport_or_profile_is_detected() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = create(dir.path());
+    run_to(&mut rt, 70);
+    rt.close().unwrap();
+    let manifest = dir.path().join("manifest.json");
+    let profile = dir.path().join("profile.json");
+    let (m0, p0) = (fs::read(&manifest).unwrap(), fs::read(&profile).unwrap());
+    let restore = || {
+        fs::write(&manifest, &m0).unwrap();
+        fs::write(&profile, &p0).unwrap();
+        assert!(verify(dir.path()).unwrap().ok());
+    };
+    let expect = |e: PassportError| {
+        assert_eq!(verify(dir.path()).unwrap().problem, Some(Problem::Passport(e.clone())));
+        match Runtime::open(dir.path(), brain(), opts()) {
+            Err(RuntimeError::Passport(got)) => assert_eq!(got, e),
+            other => panic!("expected a passport error, got {:?}", other.map(|_| ())),
+        }
+        assert_eq!(inspect(dir.path()).unwrap().passport.unwrap_err(), e);
+    };
+
+    // A feature switched off by hand.
+    let mut p = read_value(&profile);
+    p["features"]["console.add_food"] = "off".into();
+    write_value(&profile, &p);
+    expect(PassportError::Changed("profile.json"));
+    let problem = verify(dir.path()).unwrap().problem.unwrap();
+    assert_eq!(
+        problem.to_string(),
+        "паспорт мира или профиль изменены после создания: файл profile.json не совпадает с записанным при создании \
+         мира"
+    );
+
+    // The passport updated to the new profile: the input log header still knows.
+    let mut m = read_value(&manifest);
+    m["publication_profile"]["hash"] = hash_hex(&p).unwrap().into();
+    write_value(&manifest, &m);
+    expect(PassportError::Changed("manifest.json"));
+    restore();
+
+    // Any field of the passport.
+    let mut m = read_value(&manifest);
+    m["world"] = "other".into();
+    write_value(&manifest, &m);
+    expect(PassportError::Changed("manifest.json"));
+    restore();
+
+    // Missing or broken files.
+    fs::remove_file(&profile).unwrap();
+    expect(PassportError::Missing("profile.json"));
+    restore();
+    fs::remove_file(&manifest).unwrap();
+    expect(PassportError::Missing("manifest.json"));
+    restore();
+    fs::write(&manifest, b"{ not json").unwrap();
+    assert!(matches!(verify(dir.path()).unwrap().problem, Some(Problem::Passport(PassportError::Unreadable(..)))));
+    restore();
+}
+
+#[test]
+fn an_invalid_profile_is_refused_at_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut profile = Profile::personal();
+    profile.min_core_version = "99.0.0".into();
+    match Runtime::create(dir.path(), "test", WorldConfig::mvp(SEED), profile, brain(), opts()) {
+        Err(RuntimeError::Profile(e)) => assert!(e.to_string().contains("99.0.0")),
+        other => panic!("expected a profile error, got {:?}", other.map(|_| ())),
+    }
+    assert!(!dir.path().join("input.wal").exists());
+}
+
+#[test]
+fn an_old_format_world_gets_a_clear_message() {
+    // The header as format 1 wrote it.
+    #[derive(serde::Serialize)]
+    struct HeaderV1 {
+        format_version: u32,
+        rules_version: u32,
+        config: WorldConfig,
+        brain: genesis_brain::BrainInfo,
+        created_by: String,
+    }
+    #[derive(serde::Serialize)]
+    enum RecordV1 {
+        Header(HeaderV1),
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let header = RecordV1::Header(HeaderV1 {
+        format_version: 1,
+        rules_version: genesis_core::RULES_VERSION,
+        config: WorldConfig::mvp(SEED),
+        brain: brain().describe(),
+        created_by: "genesis 0.1.0".into(),
+    });
+    let mut bytes = WAL_MAGIC.to_vec();
+    bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
+    fs::write(dir.path().join("input.wal"), bytes).unwrap();
+
+    let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
+    assert!(matches!(err, RuntimeError::OldFormat { found: 1, expected: 2 }), "{err}");
+    assert!(err.to_string().contains("более старой версией"));
+    assert!(err.to_string().contains("genesis new"));
+    assert!(matches!(verify(dir.path()), Err(RuntimeError::OldFormat { .. })));
+    assert!(matches!(read_run_header(dir.path()), Err(RuntimeError::OldFormat { .. })));
 }
 
 /// The same seed must give the same world on every computer and system.

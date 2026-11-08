@@ -2,6 +2,7 @@
 //! enters the core here, and the shell writes it to the log before it is
 //! applied. Variants are part of the stored format: only append.
 
+use crate::event::Need;
 use crate::ids::EntityId;
 use crate::time::Tick;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,12 @@ pub enum WorldCommand {
     AddFood { x: i32, y: i32, radius: u8, units: u16 },
     /// Plant growth as a percentage of normal (100). 0 is a drought.
     SetRegrowth { percent: u16 },
+    /// Remove all food on land cells within `radius` of `(x, y)`.
+    ClearFood { x: i32, y: i32, radius: u8 },
+    /// A new agent on the land cell `(x, y)`.
+    SpawnAgent { x: i32, y: i32 },
+    /// Relieve one need of a living agent at once.
+    TendAgent { agent: EntityId, need: Need },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
