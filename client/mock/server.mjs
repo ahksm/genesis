@@ -875,8 +875,6 @@ function makeAgent(id, x, y, body) {
     home: null,
     lastDrank: null,
     lastAte: null,
-    lastAteEvent: null,
-    lastDrankEvent: null,
     lastTended: {},
     critical: Object.fromEntries(NEEDS.map((n) => [n, null])),
     criticalSince: {},
@@ -1171,8 +1169,8 @@ const RELIEVED_WORD = { hunger: 'утолил голод', thirst: 'утолил
 function checkCritical(a, need) {
   const level = levelOf(a, need);
   if (level >= CRITICAL && a.critical[need] === null) {
-    const cause = need === 'thirst' ? a.lastDrankEvent ?? a.spawnEvent : need === 'hunger' ? a.lastAteEvent ?? a.spawnEvent : a.spawnEvent;
-    a.critical[need] = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`, cause).id;
+    // У need_critical причины нет: это первое звено цепочки (как в ядре).
+    a.critical[need] = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`).id;
     a.criticalSince[need] = tick;
   } else if (level < 500000 && a.critical[need] !== null) {
     emit(a, 'need_relieved', 1, `агент A${a.id} ${RELIEVED_WORD[need]}`, a.critical[need]);
@@ -1333,7 +1331,7 @@ function eat(a, i) {
   }
   food[i] = Math.min(MAX_CELL_FOOD, plant[i] + opFood[i]);
   a.lastAte = tick;
-  a.lastAteEvent = emit(a, 'ate', 0, `агент A${a.id} поел`).id;
+  emit(a, 'ate', 0, `агент A${a.id} поел`);
   if (a.foodMem.size < 400) a.foodMem.add(i);
 }
 
@@ -1400,7 +1398,7 @@ function stepAgent(a) {
       a.thirst = Math.max(0, a.thirst - 220000);
       a.action = 'drink';
       a.lastDrank = tick;
-      a.lastDrankEvent = emit(a, 'drank', 0, `агент A${a.id} попил`).id;
+      emit(a, 'drank', 0, `агент A${a.id} попил`);
       if (!drinkable(i)) {
         for (const [dx, dy] of DIRS()) {
           const j = idx(clamp(a.x + dx, 0, W - 1), clamp(a.y + dy, 0, H - 1));
