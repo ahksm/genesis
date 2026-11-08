@@ -48,6 +48,9 @@ pub fn router(shared: AppState) -> Router {
         .route("/v1/proposals/{id}/confirm", post(confirm))
         .route("/v1/proposals/{id}/reject", post(reject))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "нет такого адреса") })
+        .method_not_allowed_fallback(|| async {
+            error(StatusCode::METHOD_NOT_ALLOWED, "этот адрес не принимает такой запрос")
+        })
         .layer(middleware::from_fn_with_state(shared.clone(), guard))
         .with_state(shared)
 }
@@ -73,6 +76,10 @@ async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response 
         }
     }
     let mut resp = next.run(req).await;
+    // The body limit answers in plain English text; errors are JSON.
+    if resp.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        resp = error(StatusCode::PAYLOAD_TOO_LARGE, "тело запроса больше 2 МБ");
+    }
     let h = resp.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
@@ -245,24 +252,37 @@ async fn track(State(s): State<AppState>, Query(q): Query<HashMap<String, String
     let mut agents: Vec<u64> = ticks.iter().flat_map(|t| t.agents.iter().map(|a| a.0)).collect();
     agents.sort_unstable();
     agents.dedup();
+    // Each tick lists its agents by ascending id.
     let frames = ticks
         .iter()
         .map(|t| {
             agents
                 .iter()
-                .map(|id| match t.agents.iter().find(|a| a.0 == *id) {
-                    Some(&(_, x, y, asleep)) => [x, y, i32::from(asleep)],
-                    None => [0, 0, 2],
+                .map(|id| match t.agents.binary_search_by_key(id, |a| a.0) {
+                    Ok(i) => {
+                        let (_, x, y, asleep) = t.agents[i];
+                        [x, y, i32::from(asleep)]
+                    }
+                    Err(_) => [0, 0, 2],
                 })
                 .collect()
         })
         .collect();
+    // The simulation needs the lock every tick: megabytes of JSON are
+    // written without it.
+    drop(live);
     Json(TrackOut { from, to, agents, frames }).into_response()
 }
 
+/// Not JSON at all is 400; JSON of the wrong shape (unknown type, missing
+/// field, a fraction instead of an integer) is 422, like other wrong values.
 #[allow(clippy::result_large_err)] // an early-return response
 fn parse_json<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Result<T, Response> {
-    serde_json::from_slice(body).map_err(|e| error(StatusCode::BAD_REQUEST, &format!("неверный JSON: {e}")))
+    let v: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| error(StatusCode::BAD_REQUEST, "тело запроса — не JSON"))?;
+    serde_json::from_value(v).map_err(|_| {
+        error(StatusCode::UNPROCESSABLE_ENTITY, "запрос не по договору: проверьте поля и их типы по docs/api-v1.md")
+    })
 }
 
 async fn control(State(s): State<AppState>, body: Bytes) -> Response {
@@ -324,6 +344,9 @@ fn check_command(s: &Shared, c: &CommandIn, regrowth_now: u16) -> Result<(WorldC
                 return Err("в этом месте нет суши: еда кладётся только на сушу".into());
             }
             let cmd = WorldCommand::AddFood { x: xi, y: yi, radius: radius as u8, units: units as u16 };
+            if radius == 0 {
+                return Ok((cmd, format!("Добавить {units} ед. еды на клетку ({x}, {y})")));
+            }
             let cells = text::plural(land as u64, "клетку", "клетки", "клеток");
             Ok((cmd, format!("Добавить по {units} ед. еды на {land} {cells} суши вокруг ({x}, {y})")))
         }

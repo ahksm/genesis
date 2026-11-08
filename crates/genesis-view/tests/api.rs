@@ -50,13 +50,30 @@ fn start<B: Brain + Send + 'static>(brain: B, pace: Pace, until: Option<Tick>) -
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let opts = Options { durability: Durability::Hour, ..Options::default() };
-    let mut rt = Runtime::create(&root, WorldConfig::mvp(5), brain, opts).unwrap();
+    let rt = Runtime::create(&root, WorldConfig::mvp(5), brain, opts).unwrap();
+    serve(dir, rt, pace, until)
+}
+
+/// Opens a world again, as after a restart of the program.
+fn reopen<B: Brain + Send + 'static>(dir: tempfile::TempDir, brain: B, pace: Pace) -> World<B> {
+    let opts = Options { durability: Durability::Hour, ..Options::default() };
+    let (rt, _) = Runtime::open(dir.path(), brain, opts).unwrap();
+    serve(dir, rt, pace, None)
+}
+
+fn serve<B: Brain + Send + 'static>(
+    dir: tempfile::TempDir,
+    mut rt: Runtime<B>,
+    pace: Pace,
+    until: Option<Tick>,
+) -> World<B> {
+    let root = dir.path().to_path_buf();
     let shared = Arc::new(Shared::new(&rt, "test".into(), pace, TOKEN.into(), 7878));
     let app = server::router(shared.clone());
     let stop = Arc::new(AtomicBool::new(false));
     let (s, st) = (shared.clone(), stop.clone());
     let thread = std::thread::spawn(move || {
-        live::run_loop(&mut rt, &s, until, &st, |_, _| {}).unwrap();
+        live::run_loop(&mut rt, &s, until, &st, false, |_, _| {}).unwrap();
         rt
     });
     World { _dir: dir, root, shared, app, stop, thread: Some(thread) }
@@ -130,7 +147,94 @@ async fn only_this_computer_and_only_with_the_key() {
     let (code, body) = w.get("/v1/nowhere").await;
     assert_eq!(code, StatusCode::NOT_FOUND);
     assert!(body["error"].is_string());
+    // The launch id is in the world and in every frame, and it is not the key.
+    let (_, world) = w.get("/v1/world").await;
+    let instance = world["instance"].as_str().unwrap().to_string();
+    assert_eq!(instance.len(), 16);
+    assert!(!TOKEN.contains(&instance));
+    assert_eq!(w.get("/v1/state").await.1["instance"], instance.as_str());
+    // A new world: the genesis events of the unfinished hour are in the feed.
+    let (_, ev) = w.get("/v1/events?min_importance=2").await;
+    let spawned = ev["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "spawned").count();
+    assert_eq!(spawned, 10);
     w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn errors_are_json_with_the_documented_codes() {
+    let w = start(BrainV0::new(5, 0), Pace::Speed(60.0), None);
+    let raw = |method: &'static str, path: &'static str, body: String| {
+        let w = &w;
+        async move {
+            let (code, b) = w.call(method, path, Some(HOST), Some(TOKEN), &body).await;
+            (code, serde_json::from_slice::<Value>(&b).unwrap_or(Value::Null))
+        }
+    };
+    let (code, v) = raw("GET", "/v1/control", String::new()).await;
+    assert_eq!(code, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(v["error"].is_string());
+    let (code, v) = raw("POST", "/v1/control", "not json".into()).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(!v["error"].as_str().unwrap().is_ascii());
+    for bad in [
+        r#"{"command":{"type":"nuke"}}"#,
+        r#"{"command":{"type":"add_food","x":1,"y":1,"radius":1}}"#,
+        r#"{"command":{"type":"add_food","x":1.5,"y":1,"radius":1,"units":5}}"#,
+        r#"{"command":{"type":"add_food","x":"1","y":1,"radius":1,"units":5}}"#,
+    ] {
+        let (code, v) = raw("POST", "/v1/proposals", bad.into()).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert!(!v["error"].as_str().unwrap().contains("invalid"), "{v}");
+    }
+    let (code, v) = raw("POST", "/v1/control", format!(r#"{{"action":"pause","x":"{}"}}"#, "a".repeat(3 << 20))).await;
+    assert_eq!(code, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(v["error"].is_string());
+    // An agent stands on land.
+    let f = w.wait_for("agents", |v| v["agents"].as_array().is_some_and(|a| !a.is_empty()), "/v1/state").await;
+    let (x, y) = (&f["agents"][0]["x"], &f["agents"][0]["y"]);
+    let body = format!(r#"{{"command":{{"type":"add_food","x":{x},"y":{y},"radius":0,"units":5}}}}"#);
+    let (code, p) = w.post("/v1/proposals", &body).await;
+    assert_eq!(code, StatusCode::CREATED);
+    assert_eq!(p["summary"], format!("Добавить 5 ед. еды на клетку ({x}, {y})"));
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_speed_change_shows_at_once_even_at_slow_speed() {
+    let w = start(BrainV0::new(5, 0), Pace::Speed(1.0), None);
+    w.wait_for("first frame", |v| v["speed"]["requested"] == 1.0, "/v1/state").await;
+    w.post("/v1/control", r#"{"action":"speed","speed":2}"#).await;
+    let v = w.wait_for("the new speed", |v| v["speed"]["requested"] == 2.0, "/v1/state").await;
+    assert_eq!(v["tick"], 0);
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_confirmed_while_paused_is_applied_before_stopping() {
+    let w = start(BrainV0::new(5, 0), Pace::Speed(600.0), None);
+    w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 2, "/v1/state").await;
+    w.post("/v1/control", r#"{"action":"pause"}"#).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let paused_at = w.get("/v1/state").await.1["tick"].as_u64().unwrap();
+    let (_, p) = w.post("/v1/proposals", r#"{"command":{"type":"set_regrowth","percent":50}}"#).await;
+    let (_, c) = w.post(&format!("/v1/proposals/{}/confirm", p["id"]), "").await;
+    let command_id = c["command_id"].as_u64().expect("command number");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(w.get("/v1/state").await.1["tick"].as_u64().unwrap(), paused_at, "still paused");
+    let (root, dir) = w.finish();
+    assert!(verify(&root).unwrap().ok());
+    // In the input log: a resume replays it.
+    let opts = Options { durability: Durability::Hour, ..Options::default() };
+    let (rt, _) = Runtime::open(&root, BrainV0::new(5, 0), opts).unwrap();
+    assert_eq!(rt.world().tick(), paused_at + 1);
+    assert_eq!(rt.world().state().regrowth_percent, 50);
+    let applied = rt
+        .unflushed_events()
+        .iter()
+        .any(|e| matches!(e.kind, genesis_core::EventKind::CommandApplied { command_id: id, .. } if id == command_id));
+    assert!(applied);
+    drop(rt);
+    drop(dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -273,9 +377,22 @@ async fn why_explains_a_death() {
     let (_, a) = w.get(&format!("/v1/agents/{agent}")).await;
     assert_eq!(a["alive"], false);
     assert_eq!(a["death"]["cause"], "dehydration");
+    // The body of the dead is not kept.
+    assert!(a["hunger"].is_null() && a["thirst"].is_null() && a["energy"].is_null(), "{a}");
+    assert_eq!(a["health"], 0);
+    assert_eq!(a["generation"], 0);
     let (_, s) = w.get("/v1/state").await;
     assert_eq!(s["alive"], 0);
     assert_eq!(s["dead"], 10);
     assert_eq!(w.get("/v1/events/999999999/why").await.0, StatusCode::NOT_FOUND);
+    let (_, guard) = w.finish();
+
+    // After a restart: the same death, its cause, and nothing made up.
+    let w = reopen(guard, IdleBrain, Pace::Max);
+    let a = w.wait_for("the dead agent", |v| v["alive"] == false, &format!("/v1/agents/{agent}")).await;
+    assert!(a["hunger"].is_null() && a["generation"].is_null(), "{a}");
+    assert_eq!(a["death"]["cause"], "dehydration");
+    let (_, why) = w.get(&format!("/v1/events/{id}/why")).await;
+    assert_eq!(why["chain"][0]["kind"], "need_critical");
     w.finish();
 }

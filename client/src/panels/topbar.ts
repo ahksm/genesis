@@ -45,6 +45,10 @@ export class TopBar {
     store.on('frame', (f) => this.renderFrame(f));
     store.on('connection', (c) => this.renderConnection(c));
     store.on('auth', () => this.renderEnabled());
+    store.on('offline', () => {
+      this.renderEnabled();
+      if (store.frame) this.renderFrame(store.frame);
+    });
     this.renderConnection(false);
     this.renderEnabled();
   }
@@ -76,11 +80,14 @@ export class TopBar {
       const current = value === 'max' ? f.speed.max : !f.speed.max && Math.abs(f.speed.requested - value) < 1e-6;
       btn.classList.toggle('active', current);
     }
-    const actual = formatSpeed(f.speed.actual);
     let info: string;
-    if (f.paused) info = `на паузе · запрошено ${f.speed.max ? 'максимум' : formatSpeed(f.speed.requested)}`;
-    else if (f.speed.max) info = `скорость: максимальная, факт ${actual}`;
-    else info = `скорость: запрошено ${formatSpeed(f.speed.requested)}, факт ${actual}`;
+    if (store.offline) info = 'нет связи с программой';
+    else if (f.paused) info = `на паузе · запрошено ${f.speed.max ? 'максимум' : formatSpeed(f.speed.requested)}`;
+    else {
+      const asked = f.speed.max ? 'скорость: максимальная' : `скорость: запрошено ${formatSpeed(f.speed.requested)}`;
+      // Сразу после запуска или смены скорости замера ещё нет: actual = 0.
+      info = f.speed.actual > 0 ? `${asked}, на деле ${formatSpeed(f.speed.actual)}` : asked;
+    }
     setText(this.infoEl, info);
   }
 

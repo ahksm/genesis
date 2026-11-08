@@ -30,6 +30,9 @@ pub struct ViewOptions {
     pub pace: Pace,
     /// First port to try; the next ten are tried if it is busy.
     pub port: u16,
+    /// True when no `--fsync` was given: then a speed change from the page
+    /// also changes when logs are forced to disk.
+    pub durability_follows_pace: bool,
 }
 
 #[derive(Debug)]
@@ -99,8 +102,11 @@ pub fn run_with_view<B: Brain>(
         })
         .map_err(ViewError::Io)?;
     ready(&format!("http://127.0.0.1:{port}/#token={token}"));
-    let stats = live::run_loop(rt, &shared, until, stop, on_tick).map_err(ViewError::Runtime);
-    // The server thread ends with the process.
+    let stats =
+        live::run_loop(rt, &shared, until, stop, opts.durability_follows_pace, on_tick).map_err(ViewError::Runtime);
+    // Let the last frame reach open pages (the stream sends at most every
+    // 100 ms); the server thread ends with the process.
+    std::thread::sleep(std::time::Duration::from_millis(250));
     drop(server);
     stats
 }

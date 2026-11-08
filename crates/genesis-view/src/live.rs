@@ -15,7 +15,7 @@ use genesis_core::{
     WorldCommand,
 };
 use genesis_log::chain::hex;
-use genesis_runtime::{Pace, Pacer, RunStats, Runtime};
+use genesis_runtime::{Durability, Pace, Pacer, RunStats, Runtime};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -161,6 +161,7 @@ impl Shared {
         let cfg = world.config();
         let terrain = world.terrain().clone();
         let info = WorldInfo {
+            instance: crate::new_token()[..16].to_string(),
             name,
             seed: cfg.seed,
             salt: cfg.rng_salt,
@@ -178,7 +179,7 @@ impl Shared {
         };
         let n = terrain.cells();
         let mut live = Live {
-            frame: Frame::default(),
+            frame: Frame { instance: info.instance.clone(), ..Frame::default() },
             food: vec![0; n],
             trail: vec![0; n],
             trail_counts: vec![0; n],
@@ -196,9 +197,20 @@ impl Shared {
         // Earlier events from disk, so the feed is not empty after a restart.
         if let Ok(old) = genesis_runtime::read_events(rt.dir().root(), 1) {
             let skip = old.len().saturating_sub(EVENTS_KEPT);
+            // Causes reach further back than the feed, as during a run.
+            for e in old[..skip].iter().filter(|e| CAUSE_KINDS.contains(&text::event_kind(&e.kind))) {
+                live.causes.insert(e.id.0, event_out(e));
+                if live.causes.len() > CAUSES_KEPT {
+                    live.causes.pop_first();
+                }
+            }
             for e in &old[skip..] {
                 live.push_event(event_out(e));
             }
+        }
+        // The unfinished hour is not on disk yet.
+        for e in rt.unflushed_events().iter().filter(|e| e.kind.importance() >= 1) {
+            live.push_event(event_out(e));
         }
         let (notify, _) = watch::channel(0);
         Self {
@@ -393,12 +405,14 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             let asleep = matches!(state.activity.get(id), Some(Activity::Asleep { .. }));
             let levels = [("hunger", b.hunger), ("thirst", b.thirst), ("energy", NEED_MAX - b.energy)];
             let need = levels.iter().filter(|(_, v)| *v >= NEED_MAX / 2).max_by_key(|(_, v)| *v).map(|(n, _)| *n);
+            // Before the first tick of a launch there are no decisions yet.
+            let fallback = if asleep { "sleep" } else { "idle" };
             Some(AgentFrame {
                 id: id.0,
                 x: p.x,
                 y: p.y,
                 asleep,
-                action: decisions.get(&id.0).copied().unwrap_or("idle"),
+                action: decisions.get(&id.0).copied().unwrap_or(fallback),
                 hunger: b.hunger,
                 thirst: b.thirst,
                 energy: b.energy,
@@ -412,6 +426,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         Pace::Speed(s) => (s, false),
     };
     let frame = Frame {
+        instance: shared.info.instance.clone(),
         tick,
         time: TimeOut { year: sim.year, day: sim.day_of_year, hour: sim.hour, minute: sim.minute },
         time_text: text::when(tick),
@@ -464,13 +479,13 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             x: a.x,
             y: a.y,
             asleep: a.asleep,
-            hunger: a.hunger,
-            thirst: a.thirst,
-            energy: a.energy,
+            hunger: Some(a.hunger),
+            thirst: Some(a.thirst),
+            energy: Some(a.energy),
             health: a.health,
             born_tick: born,
             age_text: text::span(tick - born),
-            generation: life.map_or(0, |l| l.generation),
+            generation: life.map(|l| l.generation),
             memory: rt
                 .brain()
                 .memory_summary(genesis_core::EntityId(a.id))
@@ -492,27 +507,33 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             .and_then(|l| l.iter().rev().find(|e| e.kind == "died"))
             .map(|e| e.text.clone())
             .unwrap_or_else(|| format!("агент {} умер", d.id));
+        // Not seen alive in this launch: what is not known stays unknown.
         let entry = live.agents.entry(d.id.0).or_insert_with(|| AgentDetail {
             id: d.id.0,
             alive: false,
             x: d.pos.x,
             y: d.pos.y,
             asleep: false,
-            hunger: 0,
-            thirst: 0,
-            energy: 0,
+            hunger: None,
+            thirst: None,
+            energy: None,
             health: 0,
             born_tick: d.born,
             age_text: String::new(),
-            generation: 0,
+            generation: None,
             memory: None,
             recent_events: Vec::new(),
             death: None,
         });
+        // The core does not keep the body of the dead; the last published
+        // one may be from well before the death.
         entry.alive = false;
         entry.x = d.pos.x;
         entry.y = d.pos.y;
         entry.asleep = false;
+        entry.hunger = None;
+        entry.thirst = None;
+        entry.energy = None;
         entry.health = 0;
         entry.age_text = text::span(d.died - d.born);
         entry.death = Some(DeathOut { tick: d.died, cause: code, text });
@@ -547,11 +568,14 @@ pub fn drain_confirmed<B: Brain>(rt: &mut Runtime<B>, shared: &Shared) {
 
 /// Runs the world and keeps the shared view up to date until `stop` is
 /// set or the world reaches `until`. `on_tick` sees every tick, as in [`Runtime::run`].
+/// With `durability_follows_pace`, a speed change from the page also
+/// changes when logs are forced to disk, as `genesis run` picks it.
 pub fn run_loop<B: Brain>(
     rt: &mut Runtime<B>,
     shared: &Shared,
     until: Option<Tick>,
     stop: &AtomicBool,
+    durability_follows_pace: bool,
     mut on_tick: impl FnMut(&Runtime<B>, &[Event]),
 ) -> genesis_runtime::Result<RunStats> {
     let started = Instant::now();
@@ -576,22 +600,29 @@ pub fn run_loop<B: Brain>(
     while !stop.load(Ordering::Relaxed) && until.is_none_or(|u| rt.world().tick() < u) {
         let seen = shared.wake.load(Ordering::SeqCst);
         let now = shared.control();
-        if now.pace != control.pace {
+        let pace_changed = now.pace != control.pace;
+        if pace_changed {
             pacer.set_pace(now.pace);
+            // The old pace says nothing about the new one.
+            st.speed_window.clear();
+            if durability_follows_pace {
+                rt.set_durability(if now.pace == Pace::Max { Durability::Hour } else { Durability::Tick });
+            }
         }
         let pause_changed = now.paused != control.paused;
         control = now;
         drain_confirmed(rt, shared);
 
         if control.paused {
-            if pause_changed || st.last_publish.elapsed() >= Duration::from_secs(1) {
+            if pause_changed || pace_changed || st.last_publish.elapsed() >= Duration::from_secs(1) {
                 publish(rt, shared, &mut st, control);
             }
             std::thread::sleep(Duration::from_millis(50));
             pacer.reset();
             continue;
         }
-        if pause_changed {
+        // Show the change now, not after the next tick (a minute away at 1×).
+        if pause_changed || pace_changed {
             publish(rt, shared, &mut st, control);
         }
         let interrupted = || stop.load(Ordering::Relaxed) || shared.wake.load(Ordering::SeqCst) != seen;
@@ -606,6 +637,16 @@ pub fn run_loop<B: Brain>(
         if slow || st.last_publish.elapsed() >= PUBLISH_EVERY {
             publish(rt, shared, &mut st, control);
         }
+    }
+    // A confirmed command lives only in memory until a tick writes it to
+    // the input log. Stopping while paused, or between two slow ticks,
+    // would lose it: one more tick applies it.
+    drain_confirmed(rt, shared);
+    if rt.has_queued() {
+        let events = rt.step()?;
+        ticks += 1;
+        after_tick(rt, &mut st, &events);
+        on_tick(rt, &events);
     }
     publish(rt, shared, &mut st, control);
     Ok(RunStats { ticks, elapsed: started.elapsed() })

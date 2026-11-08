@@ -140,7 +140,9 @@ button, input { font: inherit; color: inherit; }
 .top-right { top: 10px; right: 10px; padding: 4px; }
 .tools-title { color: var(--muted); font-size: 13px; }
 .layers-box { flex-direction: column; align-items: stretch; gap: 6px; }
-.layers-row { display: flex; align-items: center; gap: 12px; }
+/* Only the switches take the mouse: clicks on the legends reach the map. */
+.layers-box { pointer-events: none; }
+.layers-row { display: flex; align-items: center; gap: 12px; pointer-events: auto; }
 .layer-legends {
   display: grid;
   grid-template-columns: auto auto;
@@ -375,7 +377,7 @@ button, input { font: inherit; color: inherit; }
 .card[data-status="queued"] { border-left-color: var(--accent); }
 .card[data-status="rejected"] { border-left-color: #59636e; opacity: 0.8; }
 .card-head { display: flex; gap: 8px; align-items: baseline; }
-.card-id { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.card-id { flex: none; white-space: nowrap; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .card-summary { line-height: 1.35; }
 .card-status { color: var(--muted); font-size: 13px; margin-top: 4px; }
 .card-result { font-size: 13px; margin-top: 4px; font-weight: 600; }

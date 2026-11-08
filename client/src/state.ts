@@ -32,6 +32,7 @@ interface StoreEvents {
   select: { id: number | null; center: boolean };
   auth: AuthState;
   connection: boolean;
+  offline: boolean;
   events: WorldEvent[];
   tab: TabName;
   replay: { active: boolean; tick: number };
@@ -47,6 +48,8 @@ export class Store extends Emitter<StoreEvents> {
   selected: number | null = null;
   auth: AuthState = 'missing';
   connected = false;
+  /** Ни поток, ни опрос не отвечают: программа, видимо, остановлена. */
+  offline = false;
   tab: TabName = 'agent';
   replay = { active: false, tick: 0 };
 
@@ -60,7 +63,7 @@ export class Store extends Emitter<StoreEvents> {
   private pollBehind: number | null = null;
 
   get controlsEnabled(): boolean {
-    return this.auth === 'ok';
+    return this.auth === 'ok' && !this.offline;
   }
 
   /**
@@ -105,6 +108,12 @@ export class Store extends Emitter<StoreEvents> {
     if (this.connected === connected) return;
     this.connected = connected;
     this.emit('connection', connected);
+  }
+
+  setOffline(offline: boolean): void {
+    if (this.offline === offline) return;
+    this.offline = offline;
+    this.emit('offline', offline);
   }
 
   setTab(tab: TabName): void {

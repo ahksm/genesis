@@ -9,6 +9,7 @@
 // а последний такт дорожки равен такту последнего кадра.
 
 import http from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +33,11 @@ const TRACK = 1440;
 const MAX_EVENTS = 5000;
 const NEED_MAX = 1_000_000;
 
+// Новый при каждом запуске, как у сервера genesis: так страница узнаёт о перезапуске.
+const INSTANCE = randomBytes(8).toString('hex');
+
 const WORLD = {
+  instance: INSTANCE,
   name: 'first',
   seed: 42,
   salt: 0,
@@ -519,6 +524,7 @@ function actualSpeed() {
 function frame() {
   const alive = agents.filter((a) => a.alive);
   return {
+    instance: INSTANCE,
     tick,
     time: timeOf(tick),
     time_text: timeText(tick),
@@ -634,6 +640,20 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
 }
 
 const fail = (res, status, error) => send(res, status, { error });
+const NOT_ALLOWED = 'Этот адрес не принимает такой запрос.';
+const GET_PATHS = new Set([
+  '/v1/health',
+  '/v1/world',
+  '/v1/terrain',
+  '/v1/layers/food',
+  '/v1/layers/trail',
+  '/v1/state',
+  '/v1/stream',
+  '/v1/events',
+  '/v1/track',
+]);
+
+const MAX_BODY = 2 * 1024 * 1024;
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -641,9 +661,9 @@ function readBody(req) {
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 65536) {
-        reject(new Error('too big'));
-        req.destroy();
+      if (size > MAX_BODY) {
+        reject(Object.assign(new Error('too big'), { tooBig: true }));
+        req.pause();
       } else chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
@@ -694,6 +714,7 @@ function validateCommand(c) {
     if (!isInt(c.x) || !isInt(c.y) || !inBounds(c.x, c.y)) return `Клетка (${c.x}, ${c.y}) не на карте ${W}×${H}.`;
     if (!isInt(c.radius) || c.radius < 0 || c.radius > 16) return 'Радиус должен быть от 0 до 16.';
     if (!isInt(c.units) || c.units < 1 || c.units > 250) return 'Еды на клетку должно быть от 1 до 250 ед.';
+    if (landCellsAround(c.x, c.y, c.radius) === 0) return 'В этом месте нет суши: еда кладётся только на сушу.';
     return { type: 'add_food', x: c.x, y: c.y, radius: c.radius, units: c.units };
   }
   if (c.type === 'set_regrowth') {
@@ -703,9 +724,20 @@ function validateCommand(c) {
   return 'Неизвестная команда.';
 }
 
+function plural(n, one, few, many) {
+  const d = n % 10;
+  const h = n % 100;
+  if (h >= 11 && h <= 14) return many;
+  if (d === 1) return one;
+  if (d >= 2 && d <= 4) return few;
+  return many;
+}
+
 function summaryOf(c) {
   if (c.type === 'add_food') {
-    return `Добавить по ${c.units} ед. еды на ${landCellsAround(c.x, c.y, c.radius)} клеток суши вокруг (${c.x}, ${c.y})`;
+    if (c.radius === 0) return `Добавить ${c.units} ед. еды на клетку (${c.x}, ${c.y})`;
+    const n = landCellsAround(c.x, c.y, c.radius);
+    return `Добавить по ${c.units} ед. еды на ${n} ${plural(n, 'клетку', 'клетки', 'клеток')} суши вокруг (${c.x}, ${c.y})`;
   }
   if (c.percent === 0) return 'Остановить рост растений (засуха)';
   return `Рост растений: ${c.percent} % от обычного`;
@@ -720,15 +752,22 @@ async function handle(req, res) {
   const path = url.pathname;
   const q = url.searchParams;
 
-  if (req.method === 'POST') {
+  // Как у сервера genesis: известный адрес с чужим методом — 405, неизвестный — 404.
+  const postOnly = path === '/v1/control' || /^\/v1\/proposals\/\d+\/(confirm|reject)$/.test(path);
+  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+)$/.test(path);
+  const known = postOnly || getOnly || path === '/v1/proposals';
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
     if (req.headers['x-genesis-token'] !== TOKEN) return fail(res, 401, 'Нет ключа доступа или ключ не подошёл.');
+    if (req.method !== 'POST' || getOnly) return fail(res, known ? 405 : 404, known ? NOT_ALLOWED : 'Нет такого адреса.');
     let body;
     try {
       const raw = await readBody(req);
       body = raw ? JSON.parse(raw) : {};
-    } catch {
+    } catch (e) {
+      if (e && e.tooBig) return fail(res, 413, 'Тело запроса больше 2 МБ.');
       return fail(res, 400, 'Тело запроса — не JSON.');
     }
+    if (!body || typeof body !== 'object') return fail(res, 422, 'Запрос не по договору: нужен объект JSON.');
     if (path === '/v1/control') {
       if (body.action === 'pause') paused = true;
       else if (body.action === 'resume') paused = false;
@@ -768,7 +807,7 @@ async function handle(req, res) {
     return fail(res, 404, 'Нет такого адреса.');
   }
 
-  if (req.method !== 'GET' && req.method !== 'HEAD') return fail(res, 404, 'Нет такого адреса.');
+  if (postOnly) return fail(res, 405, NOT_ALLOWED);
 
   if (STATIC[path]) {
     const [file, type] = STATIC[path];
@@ -849,10 +888,11 @@ async function handle(req, res) {
       x: a.x,
       y: a.y,
       asleep: a.asleep,
-      hunger: a.hunger,
-      thirst: a.thirst,
-      energy: a.energy,
-      health: a.health,
+      // Тело умершего не хранится.
+      hunger: a.alive ? a.hunger : null,
+      thirst: a.alive ? a.thirst : null,
+      energy: a.alive ? a.energy : null,
+      health: a.alive ? a.health : 0,
       born_tick: a.born,
       age_text: spanText((a.death ? a.death.tick : tick) - a.born),
       generation: a.generation,

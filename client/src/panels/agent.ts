@@ -39,6 +39,7 @@ interface View {
   gen: HTMLElement;
   action: HTMLElement;
   bars: Record<BodyKey, Bar>;
+  barsBox: HTMLElement;
   memory: HTMLElement;
   death: HTMLElement;
   events: HTMLElement;
@@ -100,6 +101,7 @@ export class AgentPanel {
       gen: el('span', { text: '—' }),
       action: el('span', { text: '—' }),
       bars,
+      barsBox,
       memory: el('div', { class: 'memory', text: '…' }),
       death: el('div', { class: 'death', hidden: true }),
       events: el('ol', { class: 'recent' }),
@@ -184,8 +186,12 @@ export class AgentPanel {
     v.token.className = `agent-token need-${live?.need ?? 'none'}${!alive ? ' dead' : src.asleep ? ' asleep' : ''}`;
     v.token.title = live?.need ? `самая острая потребность: ${NEED_WORDS[live.need]}` : 'острых потребностей нет';
     setText(v.action, !alive ? '—' : live ? (ACTIONS[live.action] ?? live.action) : src.asleep ? 'спит' : '—');
+    // Тело умершего не хранится: о нём говорит причина смерти.
+    v.barsBox.hidden = !alive;
+    if (!alive) return;
     for (const b of BARS) {
       const value = src[b.key];
+      if (value === null) continue;
       const bar = v.bars[b.key];
       bar.fill.style.width = `${toPercent(value)}%`;
       setText(bar.value, formatPercent(value));
@@ -195,7 +201,7 @@ export class AgentPanel {
 
   private renderDetail(v: View, d: AgentDetail): void {
     setText(v.age, d.age_text);
-    setText(v.gen, formatInt(d.generation));
+    setText(v.gen, d.generation === null ? '—' : formatInt(d.generation));
     if (d.memory) {
       setText(v.memory, `мест с водой: ${formatInt(d.memory.water_places)} · мест с едой: ${formatInt(d.memory.food_places)}`);
     } else {

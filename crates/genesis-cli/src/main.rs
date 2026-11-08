@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use genesis_brain::v0::BrainV0;
-use genesis_core::{Activity, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+use genesis_core::{Activity, EventKind, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Options, Pace, Runtime, inspect, read_events, read_run_header, verify};
 use genesis_view::{ViewOptions, text};
@@ -59,12 +59,13 @@ enum Command {
         /// Порт для браузера (с --view)
         #[arg(long, default_value_t = 7878)]
         port: u16,
-        /// Не открывать браузер самому (с --view)
+        /// Не открывать браузер (с --view)
         #[arg(long)]
         no_open: bool,
     },
     /// Запустить мир и открыть его в браузере (то же, что run --view)
     View {
+        /// Папка мира
         dir: PathBuf,
         /// Скорость: 365 (год за сутки), 1 (реальное время) или max
         #[arg(long, default_value = "365")]
@@ -72,7 +73,7 @@ enum Command {
         /// Порт для браузера
         #[arg(long, default_value_t = 7878)]
         port: u16,
-        /// Не открывать браузер самому
+        /// Не открывать браузер
         #[arg(long)]
         no_open: bool,
         /// Когда сбрасывать журналы на диск: tick, hour или day
@@ -264,10 +265,12 @@ fn run(
     let report_every = if pace == Pace::Max || view.is_some() { TICKS_PER_DAY } else { TICKS_PER_HOUR };
     let mut window = (Instant::now(), start);
     let mut on_tick = |rt: &Runtime<BrainV0>, events: &[genesis_core::Event]| {
-        if !quiet {
-            for e in events.iter().filter(|e| e.kind.importance() >= 2) {
-                println!("{}", text::event(e));
-            }
+        // Operator commands are rare: they are printed even when quiet.
+        let command = |e: &genesis_core::Event| {
+            matches!(e.kind, EventKind::CommandApplied { .. } | EventKind::CommandRejected { .. })
+        };
+        for e in events.iter().filter(|e| e.kind.importance() >= 2 && (!quiet || command(e))) {
+            println!("{}", text::event(e));
         }
         let tick = rt.world().tick();
         if tick.is_multiple_of(report_every) {
@@ -277,6 +280,7 @@ fn run(
             window = (Instant::now(), tick);
         }
     };
+    let continue_with = if view.is_some() { "genesis view" } else { "genesis run" };
     let stats = match view {
         None => rt.run(pace, until, &stop, on_tick)?,
         Some(v) => {
@@ -292,7 +296,7 @@ fn run(
             };
             genesis_view::run_with_view(
                 &mut rt,
-                ViewOptions { name, pace, port: v.port },
+                ViewOptions { name, pace, port: v.port, durability_follows_pace: fsync.is_none() },
                 until,
                 &stop,
                 ready,
@@ -311,7 +315,7 @@ fn run(
         text::speed(stats.speed()),
         alive
     );
-    println!("Продолжить: genesis run {}", dir.display());
+    println!("Продолжить: {continue_with} {}", dir.display());
     Ok(())
 }
 

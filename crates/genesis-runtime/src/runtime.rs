@@ -421,6 +421,24 @@ impl<B: Brain> Runtime<B> {
         id
     }
 
+    /// True while queued commands wait for the next tick; they are lost
+    /// unless one more tick runs before [`Runtime::close`].
+    pub fn has_queued(&self) -> bool {
+        !self.inbox.is_empty()
+    }
+
+    /// Changes when logs are forced to disk, for example when the speed
+    /// changes during a run.
+    pub fn set_durability(&mut self, durability: Durability) {
+        self.opts.durability = durability;
+    }
+
+    /// Events of the current, unfinished hour: they reach `events.log`
+    /// only when the hour closes.
+    pub fn unflushed_events(&self) -> &[Event] {
+        &self.segment_events
+    }
+
     /// Runs one tick and returns its events.
     pub fn step(&mut self) -> Result<Vec<Event>> {
         let tick = self.world.tick();
@@ -435,7 +453,8 @@ impl<B: Brain> Runtime<B> {
         let inputs = TickInputs { tick, decisions, commands };
         let bytes = encode(&WalRecord::Tick(inputs.clone()));
         self.wal.append(&bytes)?;
-        if self.opts.durability == Durability::Tick {
+        // An operator command is on disk before it is applied, in any mode.
+        if self.opts.durability == Durability::Tick || !inputs.commands.is_empty() {
             self.wal.sync()?;
         }
         let events = self.apply(&inputs, &bytes)?;

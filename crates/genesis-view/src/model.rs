@@ -10,6 +10,8 @@ pub struct BrainOut {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct WorldInfo {
+    /// Random id of this launch of the program; not the access key.
+    pub instance: String,
     pub name: String,
     pub seed: u64,
     pub salt: u64,
@@ -63,6 +65,8 @@ pub struct AgentFrame {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Frame {
+    /// The same as in [`WorldInfo`]: a page sees when the program was restarted.
+    pub instance: String,
     pub tick: u64,
     pub time: TimeOut,
     pub time_text: String,
@@ -115,13 +119,15 @@ pub struct AgentDetail {
     pub x: i32,
     pub y: i32,
     pub asleep: bool,
-    pub hunger: u32,
-    pub thirst: u32,
-    pub energy: u32,
+    /// `None` for the dead: the body is not kept after death.
+    pub hunger: Option<u32>,
+    pub thirst: Option<u32>,
+    pub energy: Option<u32>,
     pub health: u32,
     pub born_tick: u64,
     pub age_text: String,
-    pub generation: u32,
+    /// `None` for an agent that died before this launch.
+    pub generation: Option<u32>,
     pub memory: Option<MemoryOut>,
     pub recent_events: Vec<EventOut>,
     pub death: Option<DeathOut>,

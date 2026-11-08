@@ -26,6 +26,7 @@ const STATUS_TEXT: Record<string, string> = {
   queued: 'подтверждено, будет применено на следующем такте',
   rejected: 'отменено',
 };
+const QUEUED_PAUSED = 'подтверждено, будет применено, когда мир продолжит';
 
 export interface PickControl {
   start(radius: number, onPick: (x: number, y: number) => void, onCancel: () => void): void;
@@ -57,6 +58,7 @@ export class ConsolePanel {
   private readonly noTokenNote: HTMLElement;
   private readonly pick: PickControl;
   private picking = false;
+  private paused = false;
 
   constructor(root: HTMLElement, pick: PickControl) {
     this.pick = pick;
@@ -106,7 +108,13 @@ export class ConsolePanel {
     this.renderRegrowth();
     this.renderEnabled();
     store.on('auth', () => this.renderEnabled());
+    store.on('offline', () => this.renderEnabled());
     store.on('events', (evs) => this.onEvents(evs));
+    store.on('frame', (f) => {
+      if (f.paused === this.paused) return;
+      this.paused = f.paused;
+      for (const c of this.cards.values()) this.renderCard(c);
+    });
     store.on('tab', (t) => {
       if (t === 'console') void this.loadList();
       else this.stopPick();
@@ -122,7 +130,8 @@ export class ConsolePanel {
   private renderEnabled(): void {
     const on = store.controlsEnabled;
     for (const c of [this.radius, this.units, this.pickBtn, this.regrowth, this.proposeBtn]) c.disabled = !on;
-    this.noTokenNote.hidden = on;
+    // Без связи команды тоже выключены, но о том говорит полоса сверху, а не ключ.
+    this.noTokenNote.hidden = store.auth === 'ok';
     for (const card of this.cards.values()) this.renderCard(card);
     if (!on) this.stopPick();
   }
@@ -222,7 +231,7 @@ export class ConsolePanel {
     const root = el(
       'div',
       { class: 'card' },
-      el('div', { class: 'card-head' }, el('span', { class: 'card-id', text: `№${p.id}` }), el('span', { class: 'card-summary', text: p.summary })),
+      el('div', { class: 'card-head' }, el('span', { class: 'card-id', text: `Предложение №${p.id}` }), el('span', { class: 'card-summary', text: p.summary })),
       status,
       result,
       error,
@@ -236,7 +245,8 @@ export class ConsolePanel {
     const res = this.resultFor(p);
     // «Будет применено…» и «ждём…» — только для подтверждённых здесь и сейчас.
     const waiting = p.status === 'queued' && p.command_id !== null && !res && this.confirmedHere.has(p.id);
-    const statusText = p.status === 'queued' && !waiting ? 'подтверждено' : (STATUS_TEXT[p.status] ?? p.status);
+    const queued = this.paused ? QUEUED_PAUSED : STATUS_TEXT['queued'];
+    const statusText = p.status !== 'queued' ? (STATUS_TEXT[p.status] ?? p.status) : waiting ? queued : 'подтверждено';
     setText(c.status, `Статус: ${statusText}`);
     c.root.dataset['status'] = p.status;
     const pending = p.status === 'pending';
@@ -246,7 +256,7 @@ export class ConsolePanel {
     if (p.status === 'queued' && p.command_id !== null && (res || waiting)) {
       c.result.hidden = false;
       if (res) {
-        setText(c.result, res.ok ? 'выполнено' : `отклонено: ${res.text}`);
+        setText(c.result, res.ok ? `выполнено (команда №${p.command_id})` : `отклонено: ${res.text}`);
         c.result.className = `card-result ${res.ok ? 'ok' : 'bad'}`;
       } else {
         setText(c.result, `ждём, когда мир применит команду №${p.command_id}…`);
@@ -292,6 +302,8 @@ export class ConsolePanel {
   private onEvents(evs: WorldEvent[]): void {
     if (!this.collectResults(evs)) return;
     for (const c of this.cards.values()) if (c.proposal.command_id !== null) this.renderCard(c);
+    // Команду могли подтвердить в другой вкладке: обновим список.
+    void this.loadList();
   }
 
   private async act(id: number, what: 'confirm' | 'reject'): Promise<void> {

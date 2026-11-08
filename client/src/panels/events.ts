@@ -12,7 +12,8 @@ const FILTERS: Array<{ key: Filter; label: string; title: string }> = [
   { key: 'deaths', label: 'Смерти', title: 'Только смерти' },
 ];
 
-const WHY_KINDS = new Set(['died', 'need_critical', 'collapsed']);
+// У need_critical причин не бывает (это первое звено цепочки), поэтому без кнопки.
+const WHY_KINDS = new Set(['died', 'collapsed']);
 const MAX_ROWS = 2000;
 
 function passes(e: WorldEvent, f: Filter): boolean {
@@ -135,7 +136,7 @@ export class EventsPanel {
       );
       box.append(el('h4', { text: 'Причины (сначала ближайшая)' }));
       if (why.chain.length === 0) {
-        box.append(el('div', { class: 'muted', text: 'Причин в памяти нет.' }));
+        box.append(el('div', { class: 'muted', text: 'Более ранних причин программа не записала.' }));
       } else {
         const ol = el('ol', { class: 'why-chain' });
         for (const c of why.chain) {

@@ -4,6 +4,8 @@ export type Need = 'hunger' | 'thirst' | 'energy';
 export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep';
 
 export interface WorldInfo {
+  /** Случайный номер этого запуска программы (не ключ доступа). */
+  instance: string;
   name: string;
   seed: number;
   salt: number;
@@ -47,6 +49,8 @@ export interface FrameAgent {
 }
 
 export interface Frame {
+  /** Тот же номер запуска, что в WorldInfo: другой — программа перезапущена. */
+  instance: string;
   tick: number;
   time: WorldTime;
   time_text: string;
@@ -96,13 +100,15 @@ export interface AgentDetail {
   x: number;
   y: number;
   asleep: boolean;
-  hunger: number;
-  thirst: number;
-  energy: number;
+  /** null у умершего: тело после смерти не хранится. */
+  hunger: number | null;
+  thirst: number | null;
+  energy: number | null;
   health: number;
   born_tick: number;
   age_text: string;
-  generation: number;
+  /** null у агента, умершего до этого запуска программы. */
+  generation: number | null;
   memory: { water_places: number; food_places: number } | null;
   recent_events: WorldEvent[];
   death: { tick: number; cause: string; text: string } | null;
@@ -227,7 +233,15 @@ async function errorFrom(res: Response): Promise<ApiError> {
   return new ApiError(res.status, text);
 }
 
+/** Вкладка устарела (программа перезапущена): больше никаких запросов. */
+let retired = false;
+
+export function retire(): void {
+  retired = true;
+}
+
 async function send(path: string, init: RequestInit): Promise<Response> {
+  if (retired) throw new ApiError(0, 'Эта вкладка устарела.');
   let res: Response;
   try {
     res = await fetch(path, { cache: 'no-store', ...init });
@@ -310,6 +324,9 @@ const POLL_EVERY_MS = 2000;
 export class Stream {
   private es: EventSource | null = null;
   private broken = false;
+  private stopped = false;
+  /** Поток закрывали, пока вкладка была скрыта: после открытия дозапросить пропущенное. */
+  private resumed = false;
   private downSince: number | null = null;
   private watchdog: number | null = null;
   private lastPoll = 0;
@@ -321,7 +338,8 @@ export class Stream {
   }
 
   start(): void {
-    this.open();
+    document.addEventListener('visibilitychange', this.onVisibility);
+    if (document.visibilityState !== 'hidden') this.open();
     this.watchdog = window.setInterval(() => this.tick(), 500);
   }
 
@@ -329,26 +347,55 @@ export class Stream {
     return this.es?.readyState === EventSource.OPEN && !this.broken;
   }
 
+  /**
+   * Скрытая вкладка не держит поток: браузер даёт на один адрес всего 6
+   * соединений на все вкладки, и забытые вкладки не дали бы открыться новой.
+   */
+  private readonly onVisibility = (): void => {
+    if (this.stopped) return;
+    if (document.visibilityState === 'hidden') {
+      this.close();
+      this.handlers.status(false);
+    } else if (this.es === null && this.reopenTimer === null) {
+      this.resumed = true;
+      this.open();
+    }
+  };
+
+  private close(): void {
+    this.es?.close();
+    this.es = null;
+    if (this.reopenTimer !== null) clearTimeout(this.reopenTimer);
+    this.reopenTimer = null;
+    this.broken = false;
+    this.downSince = null;
+  }
+
   private open(): void {
     this.reopenTimer = null;
     const es = new EventSource('/v1/stream');
     this.es = es;
     es.addEventListener('open', () => {
-      const wasBroken = this.broken;
+      if (this.es !== es) return;
+      const again = this.broken || this.resumed;
       this.broken = false;
+      this.resumed = false;
       this.downSince = null;
       this.handlers.status(true);
-      if (wasBroken) this.handlers.reconnected();
+      if (again) this.handlers.reconnected();
     });
     es.addEventListener('frame', (ev) => {
+      if (this.es !== es) return;
       const data = parseJson<Frame>((ev as MessageEvent<string>).data);
       if (data && typeof data.tick === 'number') this.handlers.frame(data);
     });
     es.addEventListener('events', (ev) => {
+      if (this.es !== es) return;
       const data = parseJson<WorldEvent[]>((ev as MessageEvent<string>).data);
       if (Array.isArray(data) && data.length > 0) this.handlers.events(data);
     });
     es.addEventListener('error', () => {
+      if (this.es !== es) return;
       if (!this.broken) {
         this.broken = true;
         this.downSince = performance.now();
@@ -371,10 +418,13 @@ export class Stream {
     this.handlers.poll();
   }
 
+  /** Насовсем: например, вкладка устарела после перезапуска программы. */
   stop(): void {
-    this.es?.close();
+    this.stopped = true;
+    this.close();
+    document.removeEventListener('visibilitychange', this.onVisibility);
     if (this.watchdog !== null) clearInterval(this.watchdog);
-    if (this.reopenTimer !== null) clearTimeout(this.reopenTimer);
+    this.watchdog = null;
   }
 }
 

@@ -124,6 +124,8 @@ export class MapView {
   private viewH = 1;
   private cam = { s: 1, x: 0, y: 0 };
   private autoFit = true;
+  /** Что лежит поверх карты сверху: fit() кладёт карту так, чтобы оно её не закрывало. */
+  private overlays: { left: HTMLElement; right: HTMLElement } | null = null;
 
   private lastFrameAt = 0;
   private dirty = true;
@@ -325,14 +327,66 @@ export class MapView {
 
   // ---- камера ----
 
+  /**
+   * fit() не прячет карту под тем, что лежит поверх неё сверху: слева
+   * переключатели слоёв, справа кнопка. Меняют размер — подгоняем снова.
+   */
+  avoid(left: HTMLElement, right: HTMLElement): void {
+    this.overlays = { left, right };
+    const ro = new ResizeObserver(() => {
+      if (this.autoFit) this.fit();
+    });
+    ro.observe(left);
+    ro.observe(right);
+  }
+
   fit(): void {
     const pad = 12;
-    const s = Math.max(0.05, Math.min((this.viewW - pad * 2) / this.W, (this.viewH - pad * 2) / this.H));
+    const { W, H, viewW, viewH } = this;
+    let s = Math.max(0.05, Math.min((viewW - pad * 2) / W, (viewH - pad * 2) / H));
+    let x = (viewW - W * s) / 2;
+    let y = (viewH - H * s) / 2;
+    const o = this.overlayRects();
+    if (o) {
+      const from = y < o.left.bottom ? o.left.right + 8 : pad;
+      const to = y < o.right.bottom ? o.right.left - 8 : viewW - pad;
+      if (x < from || x + W * s > to) {
+        if (to - from >= W * s) {
+          // Помещается между ними: только сдвигаем.
+          x = Math.min(Math.max(x, from), to - W * s);
+        } else {
+          // Уменьшаем: между ними или под ними — где карта выйдет крупнее.
+          const top = Math.max(o.left.bottom, o.right.bottom) + 8;
+          const beside = Math.min((to - from) / W, (viewH - pad * 2) / H);
+          const below = Math.min((viewW - pad * 2) / W, (viewH - top - pad) / H);
+          s = Math.max(0.05, beside, below);
+          if (beside >= below) {
+            x = from + (to - from - W * s) / 2;
+            y = (viewH - H * s) / 2;
+          } else {
+            x = (viewW - W * s) / 2;
+            y = top + (viewH - top - pad - H * s) / 2;
+          }
+        }
+      }
+    }
     this.cam.s = s;
-    this.cam.x = (this.viewW - this.W * s) / 2;
-    this.cam.y = (this.viewH - this.H * s) / 2;
+    this.cam.x = x;
+    this.cam.y = y;
     this.autoFit = true;
     this.applyCamera();
+  }
+
+  /** Края того, что лежит поверх карты, в координатах карты; null — нечего обходить. */
+  private overlayRects(): { left: DOMRect; right: DOMRect } | null {
+    if (!this.overlays) return null;
+    const host = this.host.getBoundingClientRect();
+    const rel = (e: HTMLElement): DOMRect => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 ? new DOMRect(r.x - host.x, r.y - host.y, r.width, r.height) : new DOMRect(0, -1, 0, 0);
+    };
+    // Скрытый элемент (нижний край выше карты) ничего не закрывает.
+    return { left: rel(this.overlays.left), right: rel(this.overlays.right) };
   }
 
   private get fitScale(): number {
