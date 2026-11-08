@@ -1,17 +1,22 @@
 // Точка входа: связывает API, карту, панели и перемотку.
 
-import { api, ApiError, hasToken, initToken, onUnauthorized, retire, Stream, type Frame, type WorldInfo } from './api';
-import { button, byId, clear, el } from './dom';
-import { agentName, shortPercent } from './format';
+import { api, ApiError, hasToken, initToken, NO_PLANT, onUnauthorized, retire, Stream, WATER_FROZEN, WATER_SNOW, WATER_STAGNANT, type Frame, type WorldInfo } from './api';
+import { WorldCalendar } from './calendar';
+import { button, byId, clear, el, setText } from './dom';
+import { agentName, formatInt, formatTemp, shortPercent } from './format';
+import { PlantGlyphs } from './glyphs';
+import { Ground } from './ground';
 import { Layers } from './layers';
 import { MapView, type MapAgent } from './map';
 import { AgentPanel } from './panels/agent';
 import { ConsolePanel, type PickControl } from './panels/console';
 import { EventsPanel } from './panels/events';
+import { StatsPanel } from './panels/stats';
 import { TopBar } from './panels/topbar';
 import { store, type TabName } from './state';
-import { colourTerrain, parseTerrain, TerrainError } from './terrain';
+import { cellAir } from './terrain';
 import { Timeline, type ReplayAgent } from './timeline';
+import { WorldData } from './worlddata';
 
 const NO_TOKEN_TEXT = 'Откройте ссылку из окна программы genesis: в ней есть ключ доступа.';
 const OFFLINE_TEXT = 'Нет связи с программой genesis: возможно, она остановлена. Запустите её снова.';
@@ -49,6 +54,8 @@ function setupAuth(): void {
 function setupTabs(): void {
   const buttons = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
   const show = (tab: TabName): void => {
+    // Графикам нужно место: на вкладке «Статистика» боковая панель шире.
+    document.body.classList.toggle('wide-side', tab === 'stats');
     for (const b of buttons) {
       const on = b.dataset['tab'] === tab;
       b.classList.toggle('active', on);
@@ -117,10 +124,66 @@ async function main(): Promise<void> {
   const world = await loadWorld();
   if (!world) return;
   store.world = world;
-  topbar.setWorld(world);
+  const calendar = new WorldCalendar(world.calendar);
+  topbar.setWorld(world, calendar);
+  const data = new WorldData(world);
 
   // ---- карта ----
   let pickHandlers: { onPick: (x: number, y: number) => void; onCancel: () => void } | null = null;
+  let hovered: { x: number; y: number } | null = null;
+  const cellInfo = byId('cell-info');
+  /** Подпись клетки под мышью: что растёт, сколько еды, вода, воздух. */
+  const renderCellInfo = (): void => {
+    const t = data.terrain;
+    if (!hovered || !t) {
+      cellInfo.hidden = true;
+      return;
+    }
+    const { x, y } = hovered;
+    const i = y * world.width + x;
+    const parts = [`(${x}, ${y})`, `высота ${formatInt(Math.round((t.elevation[i] ?? 0) / 10))} м`];
+    const depth = data.water ? (data.water.depth[i] ?? 0) : t.water[i] ? 1 : 0;
+    const flags = data.water ? (data.water.flags[i] ?? 0) : 0;
+    const sp = data.plants ? (data.plants.species[i] ?? NO_PLANT) : NO_PLANT;
+    const plant = world.plants.find((p) => p.index === sp);
+    if (depth > 0) {
+      if (flags & WATER_FROZEN) parts.push(`лёд, вода ${formatInt(depth)} дм`);
+      else {
+        let w = `вода ${formatInt(depth)} дм`;
+        if (depth <= world.water.wade_depth) w += ', брод';
+        if (flags & WATER_STAGNANT) w += ', стоячая';
+        parts.push(w);
+      }
+    } else {
+      if (t.water[i]) parts.push('пересохший пруд');
+      if (plant) {
+        const units = data.food ? (data.food[i] ?? 0) : null;
+        const eats = plant.kind !== 'none' && plant.hunger_relief > 0;
+        parts.push(!eats || units === null ? plant.name : units > 0 ? `${plant.name}: еды ${formatInt(units)} ед.` : `${plant.name}: еды нет`);
+      } else if (data.food && (data.food[i] ?? 0) > 0) {
+        parts.push(`еда оператора: ${formatInt(data.food[i] ?? 0)} ед.`);
+      }
+      if (flags & WATER_SNOW) parts.push('снег');
+    }
+    const f = store.frame;
+    if (f && depth === 0) {
+      const tr = world.temperature;
+      const shadeOf = new Int16Array(256);
+      for (const p of world.plants) if (p.index >= 0 && p.index < 255) shadeOf[p.index] = p.shade;
+      const air = cellAir(t.elevation[i] ?? 0, sp, shadeOf, {
+        air: f.weather.air,
+        light: f.weather.light,
+        lapsePerKm: tr.lapse_per_km,
+        comfortLow: tr.comfort_low,
+        comfortHigh: tr.comfort_high,
+        shadeLight: tr.shade_light,
+        shadeAir: tr.shade_air,
+      });
+      parts.push(air < f.weather.air - Math.floor((Math.max(0, t.elevation[i] ?? 0) * tr.lapse_per_km) / 10000) ? `${formatTemp(air)} в тени` : formatTemp(air));
+    }
+    setText(cellInfo, parts.join(' · '));
+    cellInfo.hidden = false;
+  };
   let replayAgents = new Map<number, ReplayAgent>();
   const map = new MapView(byId('map-host'), byId('tooltip'), {
     select: (id) => {
@@ -129,6 +192,11 @@ async function main(): Promise<void> {
     },
     pick: (x, y) => pickHandlers?.onPick(x, y),
     cancelPick: () => pickHandlers?.onCancel(),
+    hoverCell: (c) => {
+      hovered = c;
+      data.needFood('hover', c !== null);
+      renderCellInfo();
+    },
     tooltip: (id) => {
       if (store.replay.active) {
         const r = replayAgents.get(id);
@@ -151,26 +219,62 @@ async function main(): Promise<void> {
   map.setWorldSize(world.width, world.height);
   byId('btn-fit').addEventListener('click', () => map.fit());
 
-  const layers = new Layers(map, world, byId('layer-toggles'), byId('map-legend'));
+  const layers = new Layers(map, world, data, byId('layer-toggles'), byId('map-legend'));
   // Карта «по размеру окна» не прячется под переключателями слоёв и кнопкой.
   map.avoid(byId('layer-toggles'), byId('btn-fit').parentElement ?? byId('btn-fit'));
 
-  void api
-    .terrain()
-    .then((buf) => {
-      const t = parseTerrain(buf);
-      if (t.width !== world.width || t.height !== world.height) {
-        throw new TerrainError(`размер ${t.width}×${t.height}, а мир ${world.width}×${world.height}`);
-      }
-      const coloured = colourTerrain(t, world.sea_level, world.max_elevation);
-      map.setTerrain(coloured.rgba, t.width, t.height);
-      map.setWater(t.water);
-      layers.setTerrainInfo(coloured);
-    })
-    .catch((e: unknown) => {
-      const why = e instanceof Error ? e.message : String(e);
-      showMapMessage(`Карта рельефа пришла с ошибкой: ${why}.`, true);
-    });
+  // ---- земля: время года, вода этого дня, снег; значки растений ----
+  let ground: Ground | null = null;
+  let glyphs: PlantGlyphs | null = null;
+  let groundDay = -1;
+  let groundTimer: number | null = null;
+  let groundAt = 0;
+  const dayOfYear = (): number => (store.frame?.date?.day_of_year ?? calendar.date(world.calendar.start.calendar_day).doy + 1) - 1;
+  const paintGround = (): void => {
+    groundTimer = null;
+    if (!ground) return;
+    groundAt = performance.now();
+    groundDay = dayOfYear();
+    ground.paint({ doy: groundDay, water: data.water });
+    map.setGround(ground.rgba, ground.width, ground.height);
+  };
+  /** Не чаще 4 раз в секунду: на «Макс» дни мира летят быстро. */
+  const schedulePaint = (): void => {
+    if (groundTimer !== null) return;
+    groundTimer = window.setTimeout(paintGround, Math.max(0, groundAt + 250 - performance.now()));
+  };
+  data.on('terrain', (t) => {
+    ground = new Ground(t, world.sea_level, world.max_elevation, calendar.daysPerYear);
+    map.setWater(t.water);
+    paintGround();
+  });
+  data.on('plants', (p) => {
+    const t = data.terrain;
+    if (!ground || !t) return;
+    ground.setPlants(p, world.plants);
+    glyphs = new PlantGlyphs(world.width, world.height, p, world.plants, t.foodCap, calendar.daysPerYear);
+    glyphs.setDay(dayOfYear());
+    glyphs.setSnow(data.water?.flags ?? null);
+    if (data.food) glyphs.setFood(data.food);
+    map.setGlyphs(glyphs);
+    paintGround();
+  });
+  data.on('water', (w) => {
+    map.setWater(w.depth);
+    glyphs?.setSnow(w.flags);
+    schedulePaint();
+    renderCellInfo();
+  });
+  data.on('food', (f) => {
+    glyphs?.setFood(f);
+    renderCellInfo();
+  });
+  // Еда для значков нужна, только когда их видно (карта приближена).
+  window.setInterval(() => data.needFood('glyphs', map.glyphsVisible), 1000);
+  void data.load().catch((e: unknown) => {
+    const why = e instanceof Error ? e.message : String(e);
+    showMapMessage(`Карта рельефа пришла с ошибкой: ${why}.`, true);
+  });
 
   // ---- выбор места для команд консоли ----
   const pickHint = byId('pick-hint');
@@ -206,8 +310,14 @@ async function main(): Promise<void> {
       .catch(() => undefined);
   };
   new EventsPanel(byId('tab-events'), (id) => store.select(id, true));
+  new StatsPanel(byId('tab-stats'), world, calendar);
   const consolePanel = new ConsolePanel(byId('tab-console'), pick);
-  new AgentPanel(byId('tab-agent'), centerOn, (agent, need) => consolePanel.proposeAndShow({ type: 'tend_agent', agent, need }));
+  new AgentPanel(
+    byId('tab-agent'),
+    centerOn,
+    (agent, need) => consolePanel.proposeAndShow({ type: 'tend_agent', agent, need }),
+    (x, y) => map.centerOn(x, y),
+  );
 
   store.on('select', ({ id, center }) => {
     map.setSelected(id);
@@ -231,6 +341,17 @@ async function main(): Promise<void> {
   });
 
   store.on('frame', (f) => {
+    data.onFrame(f);
+    layers.onFrame(f);
+    if (f.weather) {
+      map.setSky(f.weather.light, { kind: f.weather.kind, raining: f.weather.raining, snowing: f.weather.snowing, storm: f.weather.storm });
+    }
+    const doy = (f.date?.day_of_year ?? 1) - 1;
+    if (doy !== groundDay) schedulePaint();
+    glyphs?.setDay(doy);
+    // Шаг на паузе: еда поменялась сразу.
+    if (f.paused) data.refreshFood();
+    if (hovered) renderCellInfo();
     if (timeline.active) return;
     map.updateAgents(frameAgents(f), f.paused);
     map.refreshTooltip();

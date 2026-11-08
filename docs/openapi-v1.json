@@ -242,7 +242,7 @@
     "/v1/terrain": {
       "get": {
         "summary": "Рельеф",
-        "description": "Двоичный ответ, little-endian: «GNTR», версия u16 = 1, ширина W u16, высота H u16, затем высоты i16 (W·H), вода (W·H байт: 1 вода, 0 суша), отмывка рельефа (W·H байт), ёмкость еды (W·H байт). Клетка (x, y) — по индексу y·W + x.",
+        "description": "Двоичный ответ, little-endian: «GNTR», версия u16 = 1, ширина W u16, высота H u16, затем высоты i16 (W·H), котловины (W·H байт: 1 — под водой в самый влажный день, 0 — всегда суша), отмывка рельефа (W·H байт), сколько еды держит растение клетки в разгар сезона в обычный год (W·H байт). Клетка (x, y) — по индексу y·W + x. Воду этого дня даёт /v1/layers/water.",
         "tags": [
           "мир"
         ],
@@ -263,7 +263,7 @@
     "/v1/layers/food": {
       "get": {
         "summary": "Слой «Еда»",
-        "description": "W·H байт: сколько еды на клетке сейчас, 0–250.",
+        "description": "W·H байт: сколько единиц еды на клетке в этот такт (растение и еда оператора), 0–250. Снимается раз в секунду и после шага на паузе.",
         "tags": [
           "мир"
         ],
@@ -271,6 +271,66 @@
         "responses": {
           "200": {
             "description": "Еда по клеткам.",
+            "content": {
+              "application/octet-stream": {}
+            },
+            "headers": {
+              "X-Genesis-Tick": {
+                "description": "После какого такта снят слой.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/layers/water": {
+      "get": {
+        "summary": "Слой «Вода»",
+        "description": "2·W·H байт: глубина воды на клетке сегодня, дм (0 — сухо; вода подо льдом тоже), затем отметки (бит 0 — лёд, бит 1 — стоячая вода, бит 2 — суша под снегом). Меняется вместе с water.version кадра, не чаще раза в день мира.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Вода этого дня.",
+            "content": {
+              "application/octet-stream": {}
+            },
+            "headers": {
+              "X-Genesis-Water-Version": {
+                "description": "Какую версию water.version показывает ответ.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/layers/plants": {
+      "get": {
+        "summary": "Слой «Растения»",
+        "description": "2·W·H байт, за жизнь мира не меняется: номер вида растения на клетке (index из plants в /v1/world; 255 — растения нет), затем богатство клетки 1–255 (0 — растения нет).",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Растения по клеткам.",
             "content": {
               "application/octet-stream": {}
             }
@@ -355,7 +415,7 @@
     "/v1/events": {
       "get": {
         "summary": "События",
-        "description": "События с id > after, по возрастанию id. Если их больше limit, отдаются последние.",
+        "description": "События с id > after, по возрастанию id. Если их больше limit, отдаются последние. Сервер хранит последние 5 000 событий с важностью от 1, а смерти — за всё время мира: смерти старше этих 5 000 тоже входят в ответ.",
         "tags": [
           "мир"
         ],
@@ -546,6 +606,56 @@
             }
           }
         ]
+      }
+    },
+    "/v1/stats": {
+      "get": {
+        "summary": "Сводка по дням",
+        "description": "Одна запись на каждый прожитый календарный день мира (stats.log). Без параметров — последние max_days (730) дней; только to_day — 730 дней, которыми он кончается; только from_day — 730 дней с него; если между ними больше 730 дней — первые 730 с from_day.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "from_day",
+            "in": "query",
+            "required": false,
+            "description": "Первый календарный день, включительно.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to_day",
+            "in": "query",
+            "required": false,
+            "description": "Последний календарный день, включительно.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stats"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
       }
     },
     "/v1/control": {
@@ -897,12 +1007,12 @@
           "max_food_cap": {
             "type": "integer",
             "minimum": 0,
-            "description": "Сколько еды держит самая богатая клетка, когда полностью отросла."
+            "description": "Сколько еды держит самая богатая клетка в разгар своего сезона в обычный год (наибольшее в последней части /v1/terrain)."
           },
           "rules_version": {
             "type": "integer",
             "minimum": 1,
-            "description": "Версия правил мира."
+            "description": "Версия правил мира (сейчас 2)."
           },
           "brain": {
             "$ref": "#/components/schemas/BrainRef"
@@ -930,6 +1040,97 @@
           "manifest_hash": {
             "type": "string",
             "description": "Хеш паспорта мира: BLAKE3 канонического JSON (RFC 8785) из /v1/manifest, 64 шестнадцатеричных знака."
+          },
+          "calendar": {
+            "$ref": "#/components/schemas/Calendar"
+          },
+          "climate": {
+            "$ref": "#/components/schemas/Climate"
+          },
+          "plants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Plant"
+            },
+            "description": "Виды растений каталога по порядку номеров."
+          },
+          "weather_kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Kind"
+            },
+            "description": "Все виды погоды и их слова."
+          },
+          "temperature": {
+            "type": "object",
+            "properties": {
+              "lapse_per_km": {
+                "type": "integer",
+                "description": "Насколько холоднее на километр высоты, десятые °C. Воздух в клетке = weather.air − ⌊высота (дм, не меньше 0) × lapse_per_km / 10 000⌋."
+              },
+              "comfort_low": {
+                "type": "integer",
+                "description": "Нижняя граница удобной ощущаемой температуры, десятые °C."
+              },
+              "comfort_high": {
+                "type": "integer",
+                "description": "Верхняя граница, десятые °C."
+              },
+              "shade_light": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000,
+                "description": "Тень холодит при свете не меньше этого…"
+              },
+              "shade_air": {
+                "type": "integer",
+                "description": "…и воздухе в клетке не ниже этого, десятые °C."
+              }
+            },
+            "required": [
+              "lapse_per_km",
+              "comfort_low",
+              "comfort_high",
+              "shade_light",
+              "shade_air"
+            ],
+            "description": "Как считать температуру по клеткам (отдельного слоя нет)."
+          },
+          "water": {
+            "type": "object",
+            "properties": {
+              "wade_depth": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Вода до этой глубины (дм) — брод."
+              },
+              "freeze_depth": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "В мороз вода мельче этого (дм) замерзает."
+              },
+              "stagnant_depth": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Вода до этой глубины (дм) — стоячая…"
+              },
+              "stagnant_temp": {
+                "type": "integer",
+                "description": "…когда средняя температура дня выше этой, десятые °C."
+              }
+            },
+            "required": [
+              "wade_depth",
+              "freeze_depth",
+              "stagnant_depth",
+              "stagnant_temp"
+            ],
+            "description": "Пороги воды."
+          },
+          "stats_max_days": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Сколько дней самое большее в одном ответе /v1/stats."
           }
         },
         "required": [
@@ -949,7 +1150,14 @@
           "ticks_per_day",
           "track_ticks",
           "profile",
-          "manifest_hash"
+          "manifest_hash",
+          "calendar",
+          "climate",
+          "plants",
+          "weather_kinds",
+          "temperature",
+          "water",
+          "stats_max_days"
         ],
         "description": "Постоянные сведения о мире."
       },
@@ -1034,6 +1242,26 @@
               "det_profile",
               "target"
             ]
+          },
+          "systems": {
+            "type": "array",
+            "description": "Системы правил мира в том порядке, в каком они работают в такте.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "id",
+                "version"
+              ]
+            }
           },
           "scenario": {
             "type": "object",
@@ -1123,6 +1351,7 @@
           "lineage_class",
           "mode",
           "core",
+          "systems",
           "scenario",
           "innate_package",
           "seed",
@@ -1144,7 +1373,8 @@
           "day": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 365
+            "maximum": 365,
+            "description": "День года, от 1."
           },
           "hour": {
             "type": "integer",
@@ -1248,9 +1478,11 @@
               "hunger",
               "thirst",
               "energy",
+              "cold",
+              "heat",
               null
             ],
-            "description": "Самая острая потребность, если она выше 500 000."
+            "description": "Самая острая потребность, если она выше 500 000: голод, жажда, усталость, холод (ядро ниже +35,75 °C) или жара (ядро выше +38,56 °C)."
           }
         },
         "required": [
@@ -1300,7 +1532,16 @@
           },
           "time_text": {
             "type": "string",
-            "description": "Например «год 1, день 4, 07:15»."
+            "description": "Дата словами, как date.text: «4 апреля, 1-й год, 13:15»."
+          },
+          "date": {
+            "$ref": "#/components/schemas/Date"
+          },
+          "weather": {
+            "$ref": "#/components/schemas/Weather"
+          },
+          "water": {
+            "$ref": "#/components/schemas/WaterNow"
           },
           "paused": {
             "type": "boolean"
@@ -1339,6 +1580,9 @@
           "tick",
           "time",
           "time_text",
+          "date",
+          "weather",
+          "water",
           "paused",
           "speed",
           "alive",
@@ -1520,6 +1764,74 @@
             "minimum": 0,
             "maximum": 1000000
           },
+          "action": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "idle",
+              "move",
+              "eat",
+              "drink",
+              "sleep",
+              "rest",
+              null
+            ],
+            "description": "Что агент сделал на последнем такте; null у умершего."
+          },
+          "action_text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "То же словами: «стоит на месте», «идёт», «ест», «пьёт», «спит», «отдыхает»."
+          },
+          "core_temp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Температура тела (ядра), десятые °C; норма 370. null у умершего."
+          },
+          "felt_temp": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Ощущаемая температура, десятые °C. null у умершего."
+          },
+          "wet": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Насколько мокрый, ‰. null у умершего."
+          },
+          "feels": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "freezing",
+              "cool",
+              "comfortable",
+              "hot",
+              "overheating",
+              null
+            ],
+            "description": "Как ему: мёрзнет, прохладно, комфортно, жарко, перегрев."
+          },
+          "feels_text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "То же словом."
+          },
           "born_tick": {
             "type": "integer",
             "minimum": 0
@@ -1547,11 +1859,82 @@
                   "food_places": {
                     "type": "integer",
                     "minimum": 0
+                  },
+                  "water_dried": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Сколько раз с рождения агент находил запомненное место с водой сухим (такое место он забывает)."
+                  },
+                  "home": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "y": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Где агент последний раз заснул."
+                  },
+                  "foods": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "species": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Номер вида, как index в plants."
+                        },
+                        "id": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "relief": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 1000000,
+                          "description": "Сколько голода на самом деле уходит за кусок (среднее по последним кускам)."
+                        },
+                        "bites": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "По скольким кускам агент это узнал."
+                        }
+                      },
+                      "required": [
+                        "species",
+                        "id",
+                        "name",
+                        "relief",
+                        "bites"
+                      ]
+                    },
+                    "description": "Виды, которые агент знает на вкус, самые сытные первыми."
                   }
                 },
                 "required": [
                   "water_places",
-                  "food_places"
+                  "food_places",
+                  "water_dried",
+                  "home",
+                  "foods"
                 ]
               },
               {
@@ -1610,6 +1993,13 @@
           "thirst",
           "energy",
           "health",
+          "action",
+          "action_text",
+          "core_temp",
+          "felt_temp",
+          "wet",
+          "feels",
+          "feels_text",
           "born_tick",
           "age_text",
           "generation",
@@ -1881,9 +2271,11 @@
             "enum": [
               "hunger",
               "thirst",
-              "energy"
+              "energy",
+              "cold",
+              "heat"
             ],
-            "description": "hunger — накормить, thirst — напоить, energy — дать отдохнуть."
+            "description": "hunger — накормить, thirst — напоить, energy — дать отдохнуть, cold — согреть (тело +37 °C и сухое), heat — охладить (тело +37 °C)."
           }
         },
         "required": [
@@ -2024,6 +2416,837 @@
         "required": [
           "proposals"
         ]
+      },
+      "Kind": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Машинное имя."
+          },
+          "name": {
+            "type": "string",
+            "description": "Слово по-русски."
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "description": "Машинное имя и слово."
+      },
+      "Plant": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Номер вида: так он записан в /v1/layers/plants и в массивах /v1/stats."
+          },
+          "id": {
+            "type": "string",
+            "description": "Имя вида в каталоге, например berry_bush."
+          },
+          "name": {
+            "type": "string",
+            "description": "Название по-русски."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fruiting",
+              "vegetative",
+              "none"
+            ],
+            "description": "fruiting — урожай за сезон (ягоды, плоды, орехи), vegetative — отрастает после еды (злаки, зелень, корни), none — еды нет."
+          },
+          "hunger_relief": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Сколько голода снимает единица еды; стандартная единица — 25 000."
+          },
+          "thirst_relief": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Сколько жажды снимает единица еды."
+          },
+          "shade": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Насколько прохладнее в тени на ярком солнце, десятые °C."
+          }
+        },
+        "required": [
+          "index",
+          "id",
+          "name",
+          "kind",
+          "hunger_relief",
+          "thirst_relief",
+          "shade"
+        ],
+        "description": "Вид растения каталога."
+      },
+      "Calendar": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "object",
+            "properties": {
+              "calendar_day": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Календарный день такта 0 (дней с 1 января 1-го года)."
+              },
+              "hour": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 23
+              },
+              "text": {
+                "type": "string",
+                "description": "Например «1 апреля, 1-й год, 06:00»."
+              }
+            },
+            "required": [
+              "calendar_day",
+              "hour",
+              "text"
+            ],
+            "description": "Дата и час такта 0."
+          },
+          "days_per_year": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "months": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "Например «апрель»."
+                },
+                "genitive": {
+                  "type": "string",
+                  "description": "Как в дате: «апреля»."
+                },
+                "days": {
+                  "type": "integer",
+                  "minimum": 28,
+                  "maximum": 31
+                },
+                "season": {
+                  "type": "string",
+                  "enum": [
+                    "spring",
+                    "summer",
+                    "autumn",
+                    "winter"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "genitive",
+                "days",
+                "season"
+              ]
+            },
+            "description": "12 месяцев с января."
+          },
+          "seasons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "enum": [
+                    "spring",
+                    "summer",
+                    "autumn",
+                    "winter"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "description": "весна, лето, осень, зима."
+                },
+                "months": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 12
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "months"
+              ]
+            },
+            "description": "Времена года по месяцам."
+          }
+        },
+        "required": [
+          "start",
+          "days_per_year",
+          "months",
+          "seasons"
+        ],
+        "description": "Календарь мира."
+      },
+      "Climate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Например warm_dry_summer."
+          },
+          "name": {
+            "type": "string",
+            "description": "Например «тёплый, сухое лето»."
+          },
+          "freezes": {
+            "type": "boolean",
+            "description": "Бывает ли мороз: лёд на мелкой воде, снег на земле."
+          },
+          "monthly_mean": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Средняя температура воздуха в середине каждого месяца с января, десятые °C."
+          },
+          "diurnal_swing": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Размах суточного хода в ясный день, ±десятые °C."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "freezes",
+          "monthly_mean",
+          "diurnal_swing"
+        ],
+        "description": "Климат мира."
+      },
+      "Date": {
+        "type": "object",
+        "properties": {
+          "year": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "month": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12
+          },
+          "day": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 31,
+            "description": "День месяца."
+          },
+          "hour": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 23
+          },
+          "minute": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 59
+          },
+          "day_of_year": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365
+          },
+          "calendar_day": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Дней с 1 января 1-го года, как в /v1/stats."
+          },
+          "season": {
+            "type": "string",
+            "enum": [
+              "spring",
+              "summer",
+              "autumn",
+              "winter"
+            ]
+          },
+          "season_text": {
+            "type": "string",
+            "description": "весна, лето, осень или зима."
+          },
+          "text": {
+            "type": "string",
+            "description": "Например «4 апреля, 1-й год, 13:15»."
+          }
+        },
+        "required": [
+          "year",
+          "month",
+          "day",
+          "hour",
+          "minute",
+          "day_of_year",
+          "calendar_day",
+          "season",
+          "season_text",
+          "text"
+        ],
+        "description": "Дата по календарю мира."
+      },
+      "Weather": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "clear",
+              "cloudy",
+              "rain",
+              "storm",
+              "snow",
+              "fog",
+              "heat"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "Слово: ясно, облачно, дождь, гроза, снег, туман, жара."
+          },
+          "air": {
+            "type": "integer",
+            "description": "Воздух на высоте 0, десятые °C."
+          },
+          "light": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "Свет: 0 — тёмная ночь, 1000 — полный день."
+          },
+          "raining": {
+            "type": "boolean",
+            "description": "Идёт дождь (и в грозу)."
+          },
+          "snowing": {
+            "type": "boolean",
+            "description": "Идёт снег."
+          },
+          "storm": {
+            "type": "boolean",
+            "description": "Гроза с ветром."
+          }
+        },
+        "required": [
+          "kind",
+          "text",
+          "air",
+          "light",
+          "raining",
+          "snowing",
+          "storm"
+        ],
+        "description": "Погода сейчас."
+      },
+      "WaterNow": {
+        "type": "object",
+        "properties": {
+          "drop": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "На сколько дециметров уровень воды ниже самого влажного."
+          },
+          "frost": {
+            "type": "boolean",
+            "description": "Мороз: мелкая вода подо льдом."
+          },
+          "snow_cover": {
+            "type": "boolean",
+            "description": "На суше снег."
+          },
+          "stagnant": {
+            "type": "boolean",
+            "description": "Мелкая вода стоит и прогревается."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Растёт, когда меняется /v1/layers/water."
+          }
+        },
+        "required": [
+          "drop",
+          "frost",
+          "snow_cover",
+          "stagnant",
+          "version"
+        ],
+        "description": "Вода этого дня."
+      },
+      "Stats": {
+        "type": "object",
+        "properties": {
+          "first_day": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Первый день всей сводки мира; null, пока не кончился первый день."
+          },
+          "last_day": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Последний день всей сводки мира."
+          },
+          "from_day": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Первый день этого ответа; null, если дней нет."
+          },
+          "to_day": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Последний день этого ответа."
+          },
+          "max_days": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Сколько дней самое большее в одном ответе."
+          },
+          "species": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Plant"
+            },
+            "description": "Виды растений: food[i] и eaten[i] — про вид с index = i."
+          },
+          "weather_kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Kind"
+            },
+            "description": "Слова для weather."
+          },
+          "day": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Календарный день (дней с 1 января 1-го года)."
+          },
+          "date_text": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Дата словами: «4 апреля, 1-й год»."
+          },
+          "year": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "month": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            }
+          },
+          "day_of_month": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 31
+            }
+          },
+          "alive": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Живых в конце дня."
+          },
+          "births": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Рождений за день."
+          },
+          "deaths": {
+            "type": "object",
+            "properties": {
+              "dehydration": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "exhaustion": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "heatstroke": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "hypothermia": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "starvation": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "required": [
+              "dehydration",
+              "exhaustion",
+              "heatstroke",
+              "hypothermia",
+              "starvation"
+            ],
+            "description": "Смертей за день по причинам; все причины, нули тоже."
+          },
+          "critical": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Агентов в конце дня с хотя бы одной критической потребностью."
+          },
+          "hunger": {
+            "type": "object",
+            "properties": {
+              "mean": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "min": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "max": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "required": [
+              "mean",
+              "min",
+              "max"
+            ],
+            "description": "Голод по живым в конце дня: среднее, наименьший, наибольший (0–1 000 000)."
+          },
+          "thirst": {
+            "type": "object",
+            "properties": {
+              "mean": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "min": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "max": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "required": [
+              "mean",
+              "min",
+              "max"
+            ],
+            "description": "Жажда, так же."
+          },
+          "energy": {
+            "type": "object",
+            "properties": {
+              "mean": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "min": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "max": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "required": [
+              "mean",
+              "min",
+              "max"
+            ],
+            "description": "Силы, так же."
+          },
+          "health": {
+            "type": "object",
+            "properties": {
+              "mean": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "min": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "max": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "required": [
+              "mean",
+              "min",
+              "max"
+            ],
+            "description": "Здоровье, так же."
+          },
+          "core_temp": {
+            "type": "object",
+            "properties": {
+              "mean": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "min": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "max": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "required": [
+              "mean",
+              "min",
+              "max"
+            ],
+            "description": "Температура ядра, десятые °C."
+          },
+          "food": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "description": "food[вид][день]: единиц еды вида на карте в конце дня."
+          },
+          "food_operator": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Еда оператора на карте."
+          },
+          "eaten": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "description": "eaten[вид][день]: съедено единиц вида за день."
+          },
+          "eaten_operator": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Съедено еды оператора за день."
+          },
+          "water_cells": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Клеток с водой (и подо льдом)."
+          },
+          "frozen_cells": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Клеток подо льдом."
+          },
+          "snow_cover": {
+            "type": "array",
+            "items": {
+              "type": "boolean"
+            },
+            "description": "Лежал ли снег."
+          },
+          "temp_min": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Воздух за день на высоте 0, десятые °C."
+          },
+          "temp_mean": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "temp_max": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "rain_mm": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Дождь за день, мм."
+          },
+          "weather": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "clear",
+                "cloudy",
+                "rain",
+                "storm",
+                "snow",
+                "fog",
+                "heat"
+              ]
+            },
+            "description": "Погода дня."
+          }
+        },
+        "required": [
+          "first_day",
+          "last_day",
+          "from_day",
+          "to_day",
+          "max_days",
+          "species",
+          "weather_kinds",
+          "day",
+          "date_text",
+          "year",
+          "month",
+          "day_of_month",
+          "alive",
+          "births",
+          "deaths",
+          "critical",
+          "hunger",
+          "thirst",
+          "energy",
+          "health",
+          "core_temp",
+          "food",
+          "food_operator",
+          "eaten",
+          "eaten_operator",
+          "water_cells",
+          "frozen_cells",
+          "snow_cover",
+          "temp_min",
+          "temp_mean",
+          "temp_max",
+          "rain_mm",
+          "weather"
+        ],
+        "description": "Сводка по дням: в каждом массиве с днями — одно значение на день, в порядке day."
       }
     },
     "responses": {

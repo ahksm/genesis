@@ -2,8 +2,8 @@
 //! command line and the browser view.
 
 use genesis_core::{
-    Calendar, DeathCause, Event, EventKind, MAX_AGENTS, Need, RejectReason, Season, SimTime, TICKS_PER_DAY,
-    TICKS_PER_HOUR, Tick, WeatherKind,
+    Calendar, DeathCause, Event, EventKind, Growth, MAX_AGENTS, Need, Physiology, RejectReason, Season, SimTime,
+    TICKS_PER_DAY, TICKS_PER_HOUR, Tick, WeatherKind,
 };
 
 /// Month names in the genitive case, as in a date: «12 апреля».
@@ -67,6 +67,29 @@ pub fn season(s: Season) -> &'static str {
     }
 }
 
+/// Stable machine name of a season, as in the API.
+pub fn season_id(s: Season) -> &'static str {
+    match s {
+        Season::Spring => "spring",
+        Season::Summer => "summer",
+        Season::Autumn => "autumn",
+        Season::Winter => "winter",
+    }
+}
+
+/// Stable machine name of a kind of weather, as in the API.
+pub fn weather_id(k: WeatherKind) -> &'static str {
+    match k {
+        WeatherKind::Clear => "clear",
+        WeatherKind::Cloudy => "cloudy",
+        WeatherKind::Rain => "rain",
+        WeatherKind::Storm => "storm",
+        WeatherKind::Snow => "snow",
+        WeatherKind::Fog => "fog",
+        WeatherKind::Heat => "heat",
+    }
+}
+
 pub fn weather(k: WeatherKind) -> &'static str {
     match k {
         WeatherKind::Clear => "ясно",
@@ -84,6 +107,49 @@ pub fn temp(deci: i32) -> String {
     let sign = if deci < 0 { "−" } else { "+" };
     let a = deci.unsigned_abs();
     format!("{sign}{},{} °C", a / 10, a % 10)
+}
+
+/// How warm an agent feels: machine name and Russian word. Freezing: the
+/// core is below 36.5 °C or the felt temperature 10 °C below the comfort
+/// band; overheating: the core is above 37.5 °C.
+pub fn feels(core_milli: i32, felt: i16, phys: &Physiology) -> (&'static str, &'static str) {
+    if core_milli < 36_500 || felt < phys.comfort_low - 100 {
+        ("freezing", "мёрзнет")
+    } else if core_milli > 37_500 {
+        ("overheating", "перегрев")
+    } else if felt < phys.comfort_low {
+        ("cool", "прохладно")
+    } else if felt > phys.comfort_high {
+        ("hot", "жарко")
+    } else {
+        ("comfortable", "комфортно")
+    }
+}
+
+/// What an action of the frame means, in words.
+pub fn action_text(action: &str) -> &'static str {
+    match action {
+        "move" => "идёт",
+        "eat" => "ест",
+        "drink" => "пьёт",
+        "sleep" => "спит",
+        "rest" => "отдыхает",
+        _ => "стоит на месте",
+    }
+}
+
+/// How a plant species grows: `fruiting`, `vegetative` or `none`.
+pub fn plant_kind(g: &Growth) -> &'static str {
+    match g {
+        Growth::None => "none",
+        Growth::Fruiting(_) => "fruiting",
+        Growth::Vegetative(_) => "vegetative",
+    }
+}
+
+/// A need value as a whole percentage: «97 %».
+pub fn need_percent(v: u32) -> String {
+    format!("{} %", v / 10_000)
 }
 
 pub fn span(ticks: u64) -> String {
@@ -254,6 +320,19 @@ mod tests {
         assert_eq!(temp(-5), "−0,5 °C");
         assert_eq!(span(61), "1 ч 1 мин");
         assert_eq!(span(TICKS_PER_DAY * 2 + 120), "2 дн 2 ч");
+        assert_eq!(need_percent(973_000), "97 %");
+    }
+
+    #[test]
+    fn how_warm_it_feels() {
+        let p = Physiology::default();
+        assert_eq!(feels(37_000, 200, &p).1, "комфортно");
+        assert_eq!(feels(37_000, 120, &p).1, "прохладно");
+        assert_eq!(feels(37_000, 40, &p).1, "мёрзнет");
+        assert_eq!(feels(36_000, 200, &p).1, "мёрзнет");
+        assert_eq!(feels(37_000, 300, &p).1, "жарко");
+        assert_eq!(feels(38_100, 350, &p).1, "перегрев");
+        assert_eq!(feels(37_000, 50, &p).0, "cool");
     }
 
     #[test]

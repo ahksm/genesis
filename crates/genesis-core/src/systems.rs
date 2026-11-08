@@ -7,7 +7,7 @@
 
 use crate::catalog::Growth;
 use crate::climate::Now;
-use crate::env::Env;
+use crate::env::{Env, SHADE_AIR, SHADE_LIGHT};
 use crate::event::{DeathCause, Event, EventKind, Need, RejectReason};
 use crate::flora::{Eaten, PlantRecord};
 use crate::ids::{EntityId, EventId};
@@ -465,7 +465,7 @@ impl RuleSystem for Thermo {
             if now.storm {
                 felt -= i32::from(phys.felt_wind);
             }
-            if shade > 0 && now.light >= 600 && air >= 200 {
+            if shade > 0 && now.light >= SHADE_LIGHT && air >= SHADE_AIR {
                 felt -= i32::from(shade);
             }
             felt += i32::from((neighbours.max(0) * phys.felt_per_neighbour).min(phys.felt_huddle_max));

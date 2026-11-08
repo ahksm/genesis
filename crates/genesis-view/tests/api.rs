@@ -7,7 +7,9 @@ use axum::http::{Method, Request, StatusCode};
 use genesis_access::{FeatureState, Profile, hash_hex};
 use genesis_brain::v0::BrainV0;
 use genesis_brain::{Brain, BrainError, BrainInfo};
-use genesis_core::{Action, Decision, EntityId, Need, Observation, TICKS_PER_DAY, Tick, WorldCommand};
+use genesis_core::{
+    Action, CalendarStart, Decision, EntityId, Need, Observation, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig,
+};
 use genesis_runtime::{Durability, Options, Pace, Runtime, verify};
 use genesis_view::{Shared, live, server};
 use serde_json::Value;
@@ -38,6 +40,27 @@ impl Brain for IdleBrain {
     }
 }
 
+/// A brain whose agents fall asleep and wake up every tick: a notable
+/// event per agent per tick, and they die of thirst like idle ones.
+struct FlipBrain;
+
+impl Brain for FlipBrain {
+    fn describe(&self) -> BrainInfo {
+        BrainInfo { name: "test.flip".into(), version: 1, deterministic: true }
+    }
+    fn decide_batch(&mut self, _: Tick, obs: &[Observation]) -> Vec<Decision> {
+        obs.iter()
+            .map(|o| Decision { agent: o.agent, action: if o.asleep { Action::Idle } else { Action::Sleep } })
+            .collect()
+    }
+    fn checkpoint(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn restore(&mut self, _: &[u8]) -> Result<(), BrainError> {
+        Ok(())
+    }
+}
+
 struct World<B: Brain + Send + 'static> {
     _dir: tempfile::TempDir,
     root: std::path::PathBuf,
@@ -52,11 +75,29 @@ fn start<B: Brain + Send + 'static>(brain: B, pace: Pace, until: Option<Tick>) -
 }
 
 fn start_with<B: Brain + Send + 'static>(profile: Profile, brain: B, pace: Pace, until: Option<Tick>) -> World<B> {
+    start_config(genesis_pack::mvp(5), profile, brain, pace, until)
+}
+
+fn start_config<B: Brain + Send + 'static>(
+    config: WorldConfig,
+    profile: Profile,
+    brain: B,
+    pace: Pace,
+    until: Option<Tick>,
+) -> World<B> {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let opts = Options { durability: Durability::Hour, ..Options::default() };
-    let rt = Runtime::create(&root, "test", genesis_pack::mvp(5), profile, brain, opts).unwrap();
+    let rt = Runtime::create(&root, "test", config, profile, brain, opts).unwrap();
     serve(dir, rt, pace, until)
+}
+
+/// A world of seed 5 that starts on `day_of_year` (0-based) at `hour`, in `climate`.
+fn dated(day_of_year: u16, hour: u8, climate: &str) -> WorldConfig {
+    let mut c = genesis_pack::mvp(5);
+    c.start = CalendarStart { day_of_year, hour };
+    c.climate = climate.to_string();
+    c
 }
 
 /// Opens a world again, as after a restart of the program.
@@ -121,6 +162,14 @@ impl<B: Brain + Send + 'static> World<B> {
             req = req.header("x-genesis-token", t);
         }
         self.app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().status()
+    }
+
+    /// A GET with the headers of the answer.
+    async fn get_raw(&self, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let req = Request::builder().method("GET").uri(path).header("host", HOST).body(Body::empty()).unwrap();
+        let resp = self.app.clone().oneshot(req).await.unwrap();
+        let (status, headers) = (resp.status(), resp.headers().clone());
+        (status, headers, to_bytes(resp.into_body(), 1 << 26).await.unwrap().to_vec())
     }
 
     async fn get(&self, path: &str) -> (StatusCode, Value) {
@@ -461,6 +510,54 @@ async fn why_explains_a_death() {
     w.finish();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn deaths_outlive_the_event_memory() {
+    let w = start(FlipBrain, Pace::Max, None);
+    let (_, x, y) = first_agent(&w).await;
+    let v = w
+        .wait_for("deaths", |v| v["events"].as_array().is_some_and(|l| l.len() == 10), "/v1/events?min_importance=3")
+        .await;
+    let death = v["events"][0].clone();
+    let id = death["id"].as_u64().unwrap();
+    let agent = death["agent"].as_u64().unwrap();
+    // Newcomers who fall asleep and wake up every tick push the death out of the feed.
+    for _ in 0..4 {
+        let (code, p) =
+            w.post("/v1/proposals", &format!(r#"{{"command":{{"type":"spawn_agent","x":{x},"y":{y}}}}}"#)).await;
+        assert_eq!(code, StatusCode::CREATED, "{p}");
+        assert_eq!(w.post(&format!("/v1/proposals/{}/confirm", p["id"]), "").await.0, StatusCode::OK);
+    }
+    for _ in 0..600 {
+        if w.shared.live().events.front().is_some_and(|e| e.id > id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(w.shared.live().events.front().is_some_and(|e| e.id > id), "the feed still holds the death");
+    let listed = |v: &Value| v["events"].as_array().unwrap().iter().any(|e| e["id"] == id);
+    let (_, v) = w.get("/v1/events?min_importance=3").await;
+    assert!(listed(&v), "{v}");
+    assert!(!listed(&w.get(&format!("/v1/events?min_importance=3&after={id}")).await.1));
+    let (code, why) = w.get(&format!("/v1/events/{id}/why")).await;
+    assert_eq!(code, StatusCode::OK, "{why}");
+    assert_eq!(why["event"]["kind"], "died");
+    assert_eq!(why["chain"][0]["kind"], "need_critical");
+    assert!(!why["facts"].as_array().unwrap().is_empty(), "{why}");
+    let (_, guard) = w.finish();
+
+    // After a restart the death is read back from disk with the rest.
+    let w = reopen(guard, FlipBrain, Pace::Speed(1.0));
+    let (_, v) = w.get("/v1/events?min_importance=3").await;
+    assert!(listed(&v), "{v}");
+    let (code, why) = w.get(&format!("/v1/events/{id}/why")).await;
+    assert_eq!(code, StatusCode::OK, "{why}");
+    assert_eq!(why["chain"][0]["kind"], "need_critical");
+    // The dead agent's card still tells of the death.
+    let has_death = |v: &Value| v["recent_events"].as_array().is_some_and(|l| l.iter().any(|e| e["id"] == id));
+    w.wait_for("the dead agent", has_death, &format!("/v1/agents/{agent}")).await;
+    w.finish();
+}
+
 /// The first living agent of the frame and where it stands.
 async fn first_agent<B: Brain + Send + 'static>(w: &World<B>) -> (u64, i64, i64) {
     let f = w.wait_for("agents", |v| v["agents"].as_array().is_some_and(|a| !a.is_empty()), "/v1/state").await;
@@ -468,11 +565,13 @@ async fn first_agent<B: Brain + Send + 'static>(w: &World<B>) -> (u64, i64, i64)
     (a["id"].as_u64().unwrap(), a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap())
 }
 
+/// A cell with water today, as `/v1/layers/water` shows it.
 fn water_cell(w: &Shared) -> (i32, i32) {
     let t = &w.terrain;
+    let water = w.live().water.clone();
     (0..t.height() as i32)
         .flat_map(|y| (0..t.width() as i32).map(move |x| (x, y)))
-        .find(|(x, y)| t.is_basin(*x, *y))
+        .find(|(x, y)| water[t.idx(*x, *y)] > 0)
         .unwrap()
 }
 
@@ -622,9 +721,10 @@ async fn the_new_commands_go_through_the_input_log() {
     let (wx, wy) = water_cell(&w.shared);
 
     let t = &w.shared.terrain;
+    let water = w.shared.live().water.clone();
     let land = (y - 2..=y + 2)
         .flat_map(|cy| (x - 2..=x + 2).map(move |cx| (cx as i32, cy as i32)))
-        .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && !t.is_basin(*cx, *cy))
+        .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && water[t.idx(*cx, *cy)] == 0)
         .count();
     let cells = if land % 10 == 1 && land % 100 != 11 { "клетки" } else { "клеток" };
     let commands = [
@@ -640,6 +740,8 @@ async fn the_new_commands_go_through_the_input_log() {
             format!(r#"{{"type":"tend_agent","agent":{agent},"need":"energy"}}"#),
             format!("Дать отдохнуть агенту A{agent}"),
         ),
+        (format!(r#"{{"type":"tend_agent","agent":{agent},"need":"cold"}}"#), format!("Согреть агента A{agent}")),
+        (format!(r#"{{"type":"tend_agent","agent":{agent},"need":"heat"}}"#), format!("Охладить агента A{agent}")),
     ];
     let mut ids = Vec::new();
     for (command, summary) in &commands {
@@ -757,5 +859,311 @@ async fn the_openapi_document_lists_every_route() {
     let (code, served) = w.get("/v1/openapi.json").await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(served, doc);
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_world_tells_its_calendar_climate_and_plants() {
+    let w = start(BrainV0::new(5, 0), Pace::Speed(60.0), None);
+    let (_, world) = w.get("/v1/world").await;
+    let cal = &world["calendar"];
+    assert_eq!(cal["start"], serde_json::json!({"calendar_day": 90, "hour": 6, "text": "1 апреля, 1-й год, 06:00"}));
+    assert_eq!(cal["days_per_year"], 365);
+    let months = cal["months"].as_array().unwrap();
+    assert_eq!(months.len(), 12);
+    assert_eq!(months[3], serde_json::json!({"name": "апрель", "genitive": "апреля", "days": 30, "season": "spring"}));
+    assert_eq!(months.iter().map(|m| m["days"].as_u64().unwrap()).sum::<u64>(), 365);
+    assert_eq!(cal["seasons"][3], serde_json::json!({"id": "winter", "name": "зима", "months": [1, 2, 12]}));
+    assert_eq!(world["climate"]["id"], "warm_dry_summer");
+    assert_eq!(world["climate"]["name"], "тёплый, сухое лето");
+    assert_eq!(world["climate"]["monthly_mean"].as_array().unwrap().len(), 12);
+    let plants = world["plants"].as_array().unwrap();
+    let catalog = genesis_pack::base();
+    assert_eq!(plants.len(), catalog.plants.len());
+    for (i, (p, c)) in plants.iter().zip(&catalog.plants).enumerate() {
+        assert_eq!(
+            (p["index"].as_u64(), p["id"].as_str(), p["name"].as_str()),
+            (Some(i as u64), Some(&*c.id), Some(&*c.name))
+        );
+        assert_eq!(p["hunger_relief"], c.food.hunger_relief);
+    }
+    let kinds: Vec<&str> = plants.iter().map(|p| p["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains(&"fruiting") && kinds.contains(&"vegetative") && kinds.contains(&"none"), "{kinds:?}");
+    assert_eq!(world["weather_kinds"].as_array().unwrap().len(), 7);
+    assert_eq!(world["weather_kinds"][4], serde_json::json!({"id": "snow", "name": "снег"}));
+    assert_eq!(
+        world["temperature"],
+        serde_json::json!({"lapse_per_km": 65, "comfort_low": 150, "comfort_high": 280, "shade_light": 600, "shade_air": 200})
+    );
+    assert_eq!(world["water"]["wade_depth"], 3);
+    assert_eq!(world["stats_max_days"], 730);
+    assert_eq!(world["rules_version"], 2);
+    // The richest cell, as in the terrain.
+    let (_, terrain) = w.call("GET", "/v1/terrain", Some(HOST), None, "").await;
+    let cap = terrain[10 + 4 * 128 * 128..].iter().max().unwrap();
+    assert_eq!(world["max_food_cap"], *cap);
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn frames_carry_the_date_weather_and_water() {
+    let w = start(BrainV0::new(5, 0), Pace::Speed(3650.0), None);
+    let f = w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 30, "/v1/state").await;
+    let d = &f["date"];
+    assert_eq!((d["year"].as_u64(), d["month"].as_u64(), d["day"].as_u64()), (Some(1), Some(4), Some(1)));
+    assert_eq!(d["calendar_day"], 90);
+    assert_eq!(d["day_of_year"], 91);
+    assert_eq!(d["day_of_year"], f["time"]["day"]);
+    assert_eq!((&d["season"], &d["season_text"]), (&Value::from("spring"), &Value::from("весна")));
+    assert_eq!(d["text"], f["time_text"]);
+    assert!(d["text"].as_str().unwrap().starts_with("1 апреля, 1-й год, 06:"), "{d}");
+    let wx = &f["weather"];
+    let (_, world) = w.get("/v1/world").await;
+    let kind = world["weather_kinds"].as_array().unwrap().iter().find(|k| k["id"] == wx["kind"]).expect("a known kind");
+    assert_eq!(kind["name"], wx["text"]);
+    assert!(wx["light"].as_u64().unwrap() <= 1000);
+    assert!((-500..=500).contains(&wx["air"].as_i64().unwrap()), "{wx}");
+    assert!(wx["raining"].is_boolean() && wx["snowing"].is_boolean() && wx["storm"].is_boolean());
+    assert!(!(wx["raining"] == true && wx["snowing"] == true));
+    let water = &f["water"];
+    assert!(water["drop"].is_u64() && water["frost"] == false && water["version"].as_u64().unwrap() >= 1, "{water}");
+    // The agents' needs include cold and heat; none is cold on an April morning.
+    assert!(f["agents"].as_array().unwrap().iter().all(|a| a["need"] != "cold"));
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn water_and_plant_layers_follow_the_world() {
+    // 1 September: the ponds are low.
+    let w = start_config(dated(243, 12, "warm_dry_summer"), Profile::personal(), BrainV0::new(5, 0), Pace::Max, None);
+    let f = w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 10, "/v1/state").await;
+    let drop = f["water"]["drop"].as_u64().unwrap() as u8;
+    assert!(drop > 0, "late summer lowers the water: {f}");
+    let t = &w.shared.terrain;
+    let n = t.cells();
+    let (code, headers, water) = w.get_raw("/v1/layers/water").await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(water.len(), 2 * n);
+    let version: u64 = headers["x-genesis-water-version"].to_str().unwrap().parse().unwrap();
+    let frame_version = w.get("/v1/state").await.1["water"]["version"].as_u64().unwrap();
+    assert_eq!(version, frame_version);
+    let drop = w.get("/v1/state").await.1["water"]["drop"].as_u64().unwrap() as u8;
+    for i in 0..n {
+        assert_eq!(water[i], t.basin_depth_at(i).saturating_sub(drop), "cell {i}");
+        assert_eq!(water[n + i] & 0b001, 0, "no ice in September");
+    }
+    let dried = (0..n).filter(|i| t.is_basin_at(*i) && water[*i] == 0).count();
+    assert!(dried > 0, "some ponds are dry");
+    let (_, plants) = w.call("GET", "/v1/layers/plants", Some(HOST), None, "").await;
+    assert_eq!(plants.len(), 2 * n);
+    for i in 0..n {
+        let sp = t.species_at(i);
+        assert_eq!(plants[i], if sp == genesis_core::NO_SPECIES { 255 } else { sp as u8 });
+        assert_eq!(plants[n + i], t.richness_at(i));
+    }
+    assert!(plants[..n].contains(&0) && plants[..n].contains(&255));
+    let (_, headers, food) = w.get_raw("/v1/layers/food").await;
+    assert_eq!(food.len(), n);
+    assert!(headers["x-genesis-tick"].to_str().unwrap().parse::<u64>().is_ok());
+    // Late summer: berries are ripe.
+    let berries = (0..n).filter(|i| t.species_at(*i) == 0 && food[*i] > 0).count();
+    assert!(berries > 0);
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn proposals_check_the_water_of_today() {
+    let w = start_config(
+        dated(243, 12, "warm_dry_summer"),
+        Profile::personal(),
+        BrainV0::new(5, 0),
+        Pace::Speed(600.0),
+        None,
+    );
+    w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 2, "/v1/state").await;
+    w.pause().await;
+    let t = &w.shared.terrain;
+    let water = w.shared.live().water.clone();
+    let cell = |i: usize| ((i % 128) as i32, (i / 128) as i32);
+    // A pond cell that is dry today is land; a wet one is not.
+    let (dx, dy) = cell((0..t.cells()).find(|i| t.is_basin_at(*i) && water[*i] == 0).expect("a dry pond cell"));
+    let (wx, wy) = cell((0..t.cells()).find(|i| water[*i] > 0).expect("a wet cell"));
+    let spawn = |x: i32, y: i32| format!(r#"{{"command":{{"type":"spawn_agent","x":{x},"y":{y}}}}}"#);
+    let (code, v) = w.post("/v1/proposals", &spawn(wx, wy)).await;
+    assert_eq!((code, v["error"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("на этом месте вода")));
+    let (code, p) = w.post("/v1/proposals", &spawn(dx, dy)).await;
+    assert_eq!(code, StatusCode::CREATED, "{p}");
+    // Food on the dry pond bed counts it as land.
+    let land = (dy - 1..=dy + 1)
+        .flat_map(|y| (dx - 1..=dx + 1).map(move |x| (x, y)))
+        .filter(|(x, y)| t.in_bounds(*x, *y) && water[t.idx(*x, *y)] == 0)
+        .count();
+    let add = format!(r#"{{"command":{{"type":"add_food","x":{dx},"y":{dy},"radius":1,"units":7}}}}"#);
+    let (code, a) = w.post("/v1/proposals", &add).await;
+    assert_eq!(code, StatusCode::CREATED, "{a}");
+    let cells = if land % 10 == 1 && land != 11 {
+        "клетку"
+    } else if (2..=4).contains(&(land % 10)) {
+        "клетки"
+    } else {
+        "клеток"
+    };
+    assert_eq!(a["summary"], format!("Добавить по 7 ед. еды на {land} {cells} суши вокруг ({dx}, {dy})"));
+    // Only water all around: nothing to put food on.
+    let deep = (0..t.cells()).find(|i| {
+        let (x, y) = cell(*i);
+        (y - 1..=y + 1).all(|cy| (x - 1..=x + 1).all(|cx| t.in_bounds(cx, cy) && water[t.idx(cx, cy)] > 0))
+    });
+    if let Some(i) = deep {
+        let (x, y) = cell(i);
+        let body = format!(r#"{{"command":{{"type":"add_food","x":{x},"y":{y},"radius":1,"units":7}}}}"#);
+        let (code, v) = w.post("/v1/proposals", &body).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(v["error"], "в этом месте нет суши: еда бывает только на суше");
+    }
+    // The core agrees: the agent is born on the dry pond bed.
+    let (_, c) = w.post(&format!("/v1/proposals/{}/confirm", p["id"]), "").await;
+    let (_, c2) = w.post(&format!("/v1/proposals/{}/confirm", a["id"]), "").await;
+    assert_eq!(w.post("/v1/control", r#"{"action":"step"}"#).await.0, StatusCode::OK);
+    for id in [&c["command_id"], &c2["command_id"]] {
+        let e = w.command_result(id.as_u64().unwrap()).await;
+        assert_eq!(e["kind"], "command_applied", "{e}");
+    }
+    let (root, _guard) = w.finish();
+    assert!(verify(&root).unwrap().ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stats_give_one_entry_per_day() {
+    let w = start(IdleBrain, Pace::Max, Some(3 * TICKS_PER_DAY));
+    let v = w.wait_for("three days", |v| v["day"].as_array().is_some_and(|d| d.len() >= 3), "/v1/stats").await;
+    let days: Vec<u64> = v["day"].as_array().unwrap().iter().map(|d| d.as_u64().unwrap()).collect();
+    assert_eq!(days[..3], [90, 91, 92]);
+    assert_eq!((v["first_day"].as_u64(), v["from_day"].as_u64()), (Some(90), Some(90)));
+    assert_eq!(v["to_day"], v["last_day"]);
+    assert_eq!(v["max_days"], 730);
+    let len = days.len();
+    for key in ["date_text", "year", "month", "day_of_month", "alive", "births", "critical", "food_operator"] {
+        assert_eq!(v[key].as_array().unwrap().len(), len, "{key}");
+    }
+    for key in ["eaten_operator", "water_cells", "frozen_cells", "snow_cover", "temp_min", "temp_mean", "temp_max"] {
+        assert_eq!(v[key].as_array().unwrap().len(), len, "{key}");
+    }
+    for key in ["rain_mm", "weather"] {
+        assert_eq!(v[key].as_array().unwrap().len(), len, "{key}");
+    }
+    for key in ["hunger", "thirst", "energy", "health", "core_temp"] {
+        for part in ["mean", "min", "max"] {
+            assert_eq!(v[key][part].as_array().unwrap().len(), len, "{key}.{part}");
+        }
+    }
+    assert_eq!(v["date_text"][0], "1 апреля, 1-й год");
+    assert_eq!((v["month"][1].as_u64(), v["day_of_month"][1].as_u64()), (Some(4), Some(2)));
+    let species = v["species"].as_array().unwrap();
+    assert_eq!(species.len(), 7);
+    assert_eq!(species[0]["id"], "berry_bush");
+    assert_eq!(v["food"].as_array().unwrap().len(), 7);
+    assert_eq!(v["eaten"].as_array().unwrap().len(), 7);
+    assert!(v["food"].as_array().unwrap().iter().all(|f| f.as_array().unwrap().len() == len));
+    // Spring: roots and greens are there, berries are not ripe yet.
+    assert_eq!(v["food"][0][0], 0);
+    assert!(v["food"][3][0].as_u64().unwrap() > 0 && v["food"][4][0].as_u64().unwrap() > 0);
+    // The idle agents die of thirst within the first days.
+    let deaths = v["deaths"].as_object().unwrap();
+    assert_eq!(deaths.len(), 5);
+    let thirst: u64 = deaths["dehydration"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
+    let all: u64 = deaths.values().flat_map(|l| l.as_array().unwrap()).map(|n| n.as_u64().unwrap()).sum();
+    assert_eq!((thirst, all), (10, 10));
+    assert_eq!(v["alive"][len - 1], 0);
+    let kinds: Vec<&Value> = v["weather_kinds"].as_array().unwrap().iter().map(|k| &k["id"]).collect();
+    assert!(v["weather"].as_array().unwrap().iter().all(|k| kinds.contains(&k)));
+    // The eaten counters of the core, day by day.
+    let stored = w.shared.live().stats.clone();
+    assert_eq!(stored.len(), len);
+    for i in 0..7 {
+        let sum: u64 = v["eaten"][i].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
+        assert_eq!(sum, stored[len - 1].eaten[i]);
+    }
+    // Ranges.
+    let (_, one) = w.get("/v1/stats?from_day=91&to_day=91").await;
+    assert_eq!(one["day"], serde_json::json!([91]));
+    assert_eq!((one["from_day"].as_u64(), one["first_day"].as_u64()), (Some(91), Some(90)));
+    assert_eq!(one["eaten"][3][0], v["eaten"][3][1], "a day's eating does not depend on the range");
+    let (_, upto) = w.get("/v1/stats?to_day=91").await;
+    assert_eq!(upto["day"], serde_json::json!([90, 91]));
+    let (_, none) = w.get("/v1/stats?from_day=5000").await;
+    assert!(none["day"].as_array().unwrap().is_empty() && none["from_day"].is_null());
+    assert_eq!(none["last_day"], v["last_day"]);
+    for bad in ["from_day=92&to_day=91", "from_day=abc", "to_day=-1"] {
+        assert_eq!(w.get(&format!("/v1/stats?{bad}")).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (_, guard) = w.finish();
+
+    // After a restart the whole history is there again.
+    let w = reopen(guard, IdleBrain, Pace::Speed(1.0));
+    let (_, again) = w.get("/v1/stats").await;
+    assert_eq!(again["day"], v["day"]);
+    assert_eq!(again["eaten"], v["eaten"]);
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_tells_how_warm_it_is_and_what_it_knows() {
+    let w = start(BrainV0::new(5, 0), Pace::Speed(3650.0), None);
+    w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 120, "/v1/state").await;
+    let (_, a) = w.get("/v1/agents/1").await;
+    assert_eq!(a["alive"], true);
+    let core = a["core_temp"].as_i64().unwrap();
+    assert!((350..=400).contains(&core), "{a}");
+    assert!(a["felt_temp"].is_i64() && a["wet"].as_u64().unwrap() <= 1000);
+    let feels = ["freezing", "cool", "comfortable", "hot", "overheating"];
+    assert!(feels.contains(&a["feels"].as_str().unwrap()), "{a}");
+    let words = ["мёрзнет", "прохладно", "комфортно", "жарко", "перегрев"];
+    assert!(words.contains(&a["feels_text"].as_str().unwrap()), "{a}");
+    let actions = ["idle", "move", "eat", "drink", "sleep", "rest"];
+    assert!(actions.contains(&a["action"].as_str().unwrap()), "{a}");
+    assert!(a["action_text"].is_string());
+    let m = &a["memory"];
+    assert!(m["water_places"].is_u64() && m["water_dried"].is_u64(), "{m}");
+    assert!(m["home"].is_null() || m["home"]["x"].is_i64());
+    let (_, world) = w.get("/v1/world").await;
+    for f in m["foods"].as_array().unwrap() {
+        let p = &world["plants"][f["species"].as_u64().unwrap() as usize];
+        assert_eq!((&f["id"], &f["name"]), (&p["id"], &p["name"]));
+        assert!(f["relief"].as_u64().unwrap() > 0 && f["bites"].as_u64().unwrap() > 0);
+    }
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn why_explains_a_death_from_cold() {
+    // Mid-January in the harsh climate: the idle agents freeze long before thirst kills them.
+    let w = start_config(dated(14, 0, "harsh"), Profile::personal(), IdleBrain, Pace::Max, Some(TICKS_PER_DAY + 60));
+    let v = w
+        .wait_for("deaths", |v| v["events"].as_array().is_some_and(|l| l.len() == 10), "/v1/events?min_importance=3")
+        .await;
+    let death = v["events"].as_array().unwrap().iter().find(|e| e["text"].as_str().unwrap().contains("переохлаждения"));
+    let death = death.expect("a death from cold").clone();
+    let (_, why) = w.get(&format!("/v1/events/{}/why", death["id"])).await;
+    assert_eq!(why["chain"][0]["kind"], "need_critical");
+    let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert!(
+        facts.iter().any(|f| f.starts_with("Воздух в момент смерти: −") && f.contains("; с начала суток от −")),
+        "{facts:?}"
+    );
+    assert!(facts.iter().any(|f| f.starts_with("Перед смертью: тело +2")), "{facts:?}");
+    assert!(facts.iter().any(|f| f.starts_with("Других агентов в соседних клетках: ")), "{facts:?}");
+    assert!(facts.iter().any(|f| f.starts_with("Переохлаждение длилось ")), "{facts:?}");
+    assert!(facts.iter().any(|f| f.starts_with("Возраст: ")), "{facts:?}");
+    let (_, a) = w.get(&format!("/v1/agents/{}", death["agent"])).await;
+    assert_eq!(a["death"]["cause"], "hypothermia");
+    assert!(a["core_temp"].is_null() && a["feels"].is_null() && a["action"].is_null(), "{a}");
+    let (_, world) = w.get("/v1/world").await;
+    assert_eq!(world["climate"]["freezes"], true);
+    // The day's record counts the deaths from cold.
+    let v = w.wait_for("a day", |v| v["day"].as_array().is_some_and(|d| !d.is_empty()), "/v1/stats").await;
+    let cold: u64 = v["deaths"]["hypothermia"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
+    assert!(cold >= 1, "{}", v["deaths"]);
+    assert_eq!(v["first_day"], 14);
     w.finish();
 }

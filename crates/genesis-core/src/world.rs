@@ -438,12 +438,17 @@ impl World {
 
     /// Edible units on the map now, by species index, and operator food.
     pub fn food_by_species(&self) -> (Vec<u64>, u64) {
+        self.food_by_species_at(&self.now)
+    }
+
+    /// Edible units on the map at `now`, by species index, and operator food.
+    fn food_by_species_at(&self, now: &Now) -> (Vec<u64>, u64) {
         let env = self.env();
         let mut food = vec![0u64; self.config.catalog.plants.len()];
         for idx in 0..self.terrain.cells() {
             let sp = self.terrain.species_at(idx);
             if sp != NO_SPECIES {
-                food[usize::from(sp)] += u64::from(env.plant_units(&self.state, &self.now, idx));
+                food[usize::from(sp)] += u64::from(env.plant_units(&self.state, now, idx));
             }
         }
         let extra = self.state.plants.values().map(|r| u64::from(r.extra)).sum();
@@ -584,7 +589,8 @@ impl World {
     /// food values as they are now. Meant to be called right after the
     /// last tick of a calendar day.
     pub fn day_stats(&self) -> DayStats {
-        let day = self.calendar.day(self.state.tick.saturating_sub(1));
+        let last = self.state.tick.saturating_sub(1);
+        let day = self.calendar.day(last);
         let mut deaths: BTreeMap<DeathCause, u32> = BTreeMap::new();
         for d in self.state.dead.iter().rev() {
             let died_on = self.calendar.day(d.died);
@@ -596,7 +602,8 @@ impl World {
             }
         }
         let bodies = || self.state.body.iter().map(|(_, b)| b);
-        let (food, food_extra) = self.food_by_species();
+        // Food as on the day's last tick: the clock already shows the next day.
+        let (food, food_extra) = self.food_by_species_at(&self.climate.now(&self.calendar, last));
         let weather = *self.climate.day(day as i64);
         let (mut water_cells, mut frozen_cells) = (0u32, 0u32);
         for idx in 0..self.terrain.cells() {

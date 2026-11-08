@@ -555,11 +555,20 @@ fn golden_hash_is_stable_across_machines() {
 // start date, climate and weather, changing water, plant species from the
 // data pack (the catalog is part of the config), body heat and the rule
 // systems pipeline; the plant records enter the state hash through their
-// own digest. Brain v0 is version 5 (drives for cold, heat and night
+// own digest. Brain v0 is version 7 (drives for cold, heat and night
 // sleep, memory of water, cool places and foods, huddling; heat judged
-// without the agent's own warmth), and the data pack and body numbers
-// were tuned by the balance audit (`docs/living-world.md`): each food
-// plant's richness is scaled to a total from the pack, so the terrain
-// changed too. The previous value (rules v1) was
+// without the agent's own warmth; obstacles walked round with the
+// obstacle kept beside, targets out of reach given up for a while; a
+// sleeper woken by cold stays up for a while), and the data pack and
+// body numbers were tuned by the balance audit (`docs/living-world.md`):
+// each food plant's richness is scaled to a total from the pack, so the
+// terrain changed too. Ripe units of a fruiting plant are rounded to the
+// nearest unit (they used to be rounded down), and the nut total was cut
+// to 105 000 to keep the hungry spring. Still rules v2: it has not
+// shipped. The value with brain version 6 and units rounded down was
+// 51bee88f605b4a21f5484ed71fb457ac117a9c02a92d602d27cb81e2d51e8e13; with
+// brain version 5,
+// ddf13dd90ef6f32815f616d6eff73b714cc9725023ab2215188e4b8f12e77f7e; the
+// previous value (rules v1) was
 // 2c004ebc0355dec11761ed6042523684191c0d1179f8e4a5ad9ec7ddf61a66fe.
-const GOLDEN_DAY_ONE: &str = "ddf13dd90ef6f32815f616d6eff73b714cc9725023ab2215188e4b8f12e77f7e";
+const GOLDEN_DAY_ONE: &str = "f6ded833dbc19be95df22943afd10d30bc4a8b13ad98a1e989405ca800e93148";

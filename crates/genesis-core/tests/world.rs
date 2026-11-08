@@ -505,6 +505,25 @@ fn day_stats_describe_the_day() {
 }
 
 #[test]
+fn day_stats_hold_the_food_of_their_own_day() {
+    let mut config = mvp(5);
+    // 10 September, 23:00: fruit and nuts ripen a little more every day.
+    config.start = CalendarStart { day_of_year: 252, hour: 23 };
+    let (mut w, _) = World::genesis(config).unwrap();
+    let cal = w.calendar();
+    while !cal.is_day_end(w.tick()) {
+        w.step(&idle(&w)).unwrap();
+    }
+    // Idle agents eat nothing, so the last tick leaves the food as it is.
+    let last_tick = w.food_by_species();
+    w.step(&idle(&w)).unwrap();
+    let s = w.day_stats();
+    assert_eq!(s.day, 252);
+    assert_eq!((s.food.clone(), s.food_extra), last_tick, "the food of 10 September, 23:59");
+    assert_ne!(s.food, w.food_by_species().0, "not that of 11 September");
+}
+
+#[test]
 fn the_rule_systems_are_listed_in_order() {
     let ids: Vec<&str> = system_list().iter().map(|(id, _)| *id).collect();
     assert_eq!(

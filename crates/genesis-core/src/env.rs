@@ -17,6 +17,10 @@ pub const FREEZE_DEPTH_DM: u8 = 10;
 pub const STAGNANT_DEPTH_DM: u8 = 10;
 /// Daily mean above which shallow water is stagnant, deci-°C.
 pub const STAGNANT_TEMP: i16 = 150;
+/// Shade cools only in light of at least this and air of at least
+/// [`SHADE_AIR`] deci-°C.
+pub const SHADE_LIGHT: u16 = 600;
+pub const SHADE_AIR: i32 = 200;
 
 /// Read-only parts of the world that do not change during a run.
 #[derive(Clone, Copy)]
@@ -89,7 +93,9 @@ impl Env<'_> {
             Growth::None => 0,
             Growth::Fruiting(f) => {
                 let crop = u64::from(f.cap) * rich * u64::from(day.crop_factor) / (255 * 1000);
-                let ripe = crop * u64::from(day.ripe) / 1000;
+                // Rounded, so that the crop of a cell grows and falls by
+                // whole units on different days, not all at the peak.
+                let ripe = (crop * u64::from(day.ripe) + 500) / 1000;
                 let taken = record.filter(|e| e.season == day.season).map_or(0, |e| u64::from(e.units));
                 ripe.saturating_sub(taken).min(u64::from(u16::MAX)) as u16
             }

@@ -56,7 +56,7 @@
       "placement": {
         "patch_spacing": 8,
         "patch_threshold": 650,
-        "richness_total": 110000,
+        "richness_total": 105000,
         "density": 800,
         "habitats": [{ "slope": [14, null], "height": [30, null] }]
       },

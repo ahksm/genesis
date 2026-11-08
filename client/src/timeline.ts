@@ -1,6 +1,7 @@
 // Нижняя полоса: перемотка по хранимой дорожке (/v1/track) и режим «Повтор».
 
 import { api, ApiError, type Frame, type TrackEntry, type WorldInfo } from './api';
+import { WorldCalendar } from './calendar';
 import { byId, setText } from './dom';
 import { pad2 } from './format';
 import { store } from './state';
@@ -27,10 +28,18 @@ export interface TimelineCallbacks {
   live(): void;
 }
 
-/** Время прошлого такта, отсчитанное от последнего кадра. */
-function timeTextAt(tick: number, frame: Frame, world: WorldInfo): string {
+/** Время прошлого такта, отсчитанное от последнего кадра: «22 июля, 10-й год, 04:35». */
+function timeTextAt(tick: number, frame: Frame, world: WorldInfo, cal: WorldCalendar): string {
   const tph = world.ticks_per_hour;
   const tpd = world.ticks_per_day;
+  if (frame.date) {
+    const ref = frame.date.hour * tph + Math.round((frame.date.minute * tph) / 60);
+    const target = ref - (frame.tick - tick);
+    const shift = Math.floor(target / tpd);
+    const ofDay = target - shift * tpd;
+    return cal.dateTimeText(frame.date.calendar_day + shift, Math.floor((ofDay * 60) / tph));
+  }
+  // Кадр без даты (старый сервер): год и день года.
   const refOfDay = frame.time.hour * tph + Math.round((frame.time.minute * tph) / 60);
   const target = refOfDay - (frame.tick - tick);
   const dayShift = Math.floor(target / tpd);
@@ -74,6 +83,7 @@ interface TrackEdge {
 
 export class Timeline {
   private readonly world: WorldInfo;
+  private readonly cal: WorldCalendar;
   private readonly cb: TimelineCallbacks;
   private readonly slider = byId<HTMLInputElement>('tl-slider');
   private readonly label = byId('tl-label');
@@ -104,6 +114,7 @@ export class Timeline {
 
   constructor(world: WorldInfo, cb: TimelineCallbacks) {
     this.world = world;
+    this.cal = new WorldCalendar(world.calendar);
     this.cb = cb;
     this.slider.addEventListener('input', () => this.seek(Number(this.slider.value)));
     this.playBtn.addEventListener('click', () => this.togglePlay());
@@ -348,7 +359,7 @@ export class Timeline {
       return;
     }
     if (this.replay) {
-      const when = timeTextAt(this.tick, f, this.world);
+      const when = timeTextAt(this.tick, f, this.world, this.cal);
       const loadingNote = this.cache.has(this.tick) || this.error !== null ? '' : ' · загружаю…';
       setText(this.label, `${when} · ${agoText(f.tick - this.tick, this.world)}${loadingNote}`);
       setText(this.badgeTime, when);

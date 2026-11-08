@@ -20,9 +20,20 @@
     </span>
     <span class="conn"><span id="conn-dot" class="dot"></span><span id="conn-text" class="conn-text">подключение…</span></span>
   </div>
-  <div class="tb-group tb-stack">
-    <span id="sim-time" class="sim-time">—</span>
-    <span id="counts" class="counts">—</span>
+  <div class="tb-group tb-stack tb-clock">
+    <span id="sim-date" class="sim-date">—</span>
+    <span class="tb-sub"><span id="sim-clock" class="sim-clock">—</span><span id="sim-season" class="season-chip"></span></span>
+  </div>
+  <div id="weather" class="tb-group tb-weather" hidden>
+    <span id="wx-icon" class="wx-icon"></span>
+    <span class="tb-stack">
+      <span id="wx-temp" class="wx-temp">—</span>
+      <span id="wx-text" class="tb-sub">—</span>
+    </span>
+  </div>
+  <div class="tb-group tb-stack tb-counts">
+    <span id="count-alive">—</span>
+    <span id="count-dead" class="tb-sub">—</span>
   </div>
   <div class="tb-group tb-speed">
     <button id="btn-pause" class="btn btn-pause" type="button">Пауза</button>
@@ -30,8 +41,10 @@
       <button id="btn-step" class="btn" type="button" disabled>Шаг</button>
       <button id="btn-hour" class="btn" type="button" disabled>+1 ч</button>
     </span>
-    <div id="speed-buttons" class="seg" role="group" aria-label="Скорость"></div>
-    <span id="speed-info" class="speed-info">—</span>
+    <span class="tb-stack tb-speed-col">
+      <span id="speed-buttons" class="seg" role="group" aria-label="Скорость"></span>
+      <span id="speed-info" class="speed-info">—</span>
+    </span>
     <span id="speed-error" class="speed-error" hidden></span>
   </div>
 </header>
@@ -45,6 +58,7 @@
       <div id="replay-badge" class="replay-badge" hidden>Повтор · <span id="replay-time"></span></div>
       <div id="pick-hint" class="pick-hint" hidden></div>
       <div id="tooltip" class="tooltip" hidden></div>
+      <div id="cell-info" class="cell-info" hidden></div>
       <div id="map-error" class="map-error" hidden></div>
     </div>
     <div id="map-legend" class="legend"></div>
@@ -54,10 +68,12 @@
     <nav class="tabs" role="tablist">
       <button type="button" class="tab" data-tab="agent" role="tab">Агент</button>
       <button type="button" class="tab" data-tab="events" role="tab">События</button>
+      <button type="button" class="tab" data-tab="stats" role="tab">Статистика</button>
       <button type="button" class="tab" data-tab="console" role="tab">Консоль оператора</button>
     </nav>
     <div id="tab-agent" class="tab-body" role="tabpanel"></div>
     <div id="tab-events" class="tab-body" role="tabpanel" hidden></div>
+    <div id="tab-stats" class="tab-body tab-stats" role="tabpanel" hidden></div>
     <div id="tab-console" class="tab-body" role="tabpanel" hidden></div>
   </aside>
 </main>

@@ -10,9 +10,10 @@
 use crate::model::*;
 use crate::text;
 use genesis_brain::Brain;
+use genesis_core::env::{FREEZE_DEPTH_DM, STAGNANT_DEPTH_DM, STAGNANT_TEMP, WADE_DEPTH_DM};
 use genesis_core::{
-    Activity, Calendar, DeathCause, Event, EventKind, NEED_MAX, Need, TICKS_PER_DAY, TICKS_PER_HOUR, Terrain, Tick,
-    WorldCommand,
+    Activity, Calendar, DayStats, DeathCause, EntityId, Event, EventKind, NEED_MAX, NO_SPECIES, Need, Now, Season,
+    SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, Terrain, Tick, World, WorldCommand,
 };
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Pace, Pacer, RunStats, Runtime};
@@ -37,6 +38,8 @@ const LAYERS_EVERY: Duration = Duration::from_secs(1);
 
 /// Most ticks one step request may ask for (a day of the world).
 pub const MAX_STEP_TICKS: u64 = TICKS_PER_DAY;
+/// Most days one `/v1/stats` answer holds (two years, about 250 KB).
+pub const MAX_STATS_DAYS: u64 = 730;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Control {
@@ -60,13 +63,27 @@ pub struct Confirmed {
     pub reply: oneshot::Sender<u64>,
 }
 
+/// What `/v1/layers/water` depends on: the water table, frost, snow and
+/// whether shallow water stands still today.
+type WaterKey = (u8, bool, bool, bool);
+
 pub struct Live {
     pub frame: Frame,
     pub food: Vec<u8>,
+    /// Tick after which the food layer was taken.
+    pub food_tick: Tick,
+    /// `/v1/layers/water`: depth of each cell, then its flags.
+    pub water: Vec<u8>,
+    water_key: WaterKey,
     pub trail: Vec<u8>,
     trail_counts: Vec<u32>,
     pub events: VecDeque<EventOut>,
     causes: BTreeMap<u64, EventOut>,
+    /// Deaths of the whole run, and the events they point to as their
+    /// cause: they are few, and «Смерти» and «Почему?» must not lose them
+    /// to a busy feed.
+    pub deaths: BTreeMap<u64, EventOut>,
+    death_causes: BTreeMap<u64, EventOut>,
     pub by_agent: BTreeMap<u64, VecDeque<EventOut>>,
     pub agents: BTreeMap<u64, AgentDetail>,
     pub facts: BTreeMap<u64, Vec<String>>,
@@ -75,6 +92,8 @@ pub struct Live {
     pub next_proposal: u64,
     pub confirmed: Vec<Confirmed>,
     pub regrowth_percent: u16,
+    /// Daily records of the whole run, oldest first (as the runtime keeps them).
+    pub stats: Vec<DayStats>,
 }
 
 impl Live {
@@ -97,6 +116,9 @@ impl Live {
             while self.causes.len() > CAUSES_KEPT {
                 self.causes.pop_first();
             }
+        }
+        if e.kind == "died" {
+            self.keep_death(e.clone());
         }
         self.events.push_back(e);
         while self.events.len() > EVENTS_KEPT {
@@ -134,6 +156,17 @@ impl Live {
                 .collect();
     }
 
+    /// Keeps a death and its chain of causes for the whole run.
+    fn keep_death(&mut self, e: EventOut) {
+        let mut next = e.cause;
+        for _ in 0..20 {
+            let Some(c) = next.and_then(|id| self.event(id)).cloned() else { break };
+            next = c.cause;
+            self.death_causes.insert(c.id, c);
+        }
+        self.deaths.insert(e.id, e);
+    }
+
     /// An event by id, if still kept (ids ascend, so this is a binary search).
     pub fn event(&self, id: u64) -> Option<&EventOut> {
         let (a, b) = self.events.as_slices();
@@ -142,6 +175,15 @@ impl Live {
             .map(|i| &a[i])
             .or_else(|| b.binary_search_by_key(&id, |e| e.id).ok().map(|i| &b[i]))
             .or_else(|| self.causes.get(&id))
+            .or_else(|| self.deaths.get(&id))
+            .or_else(|| self.death_causes.get(&id))
+    }
+
+    /// Kept deaths older than the feed, with `id > after`.
+    pub fn deaths_before_feed(&self, after: u64) -> impl Iterator<Item = &EventOut> {
+        let first = self.events.front().map_or(u64::MAX, |e| e.id);
+        let from = after.saturating_add(1).min(first);
+        self.deaths.range(from..first).map(|(_, e)| e)
     }
 }
 
@@ -153,6 +195,8 @@ pub struct Shared {
     pub manifest: serde_json::Value,
     pub terrain: Terrain,
     pub terrain_bin: Vec<u8>,
+    /// `/v1/layers/plants`: species of each cell, then its richness.
+    pub plants_bin: Vec<u8>,
     pub token: String,
     pub allowed_hosts: Vec<String>,
     pub live: Mutex<Live>,
@@ -178,7 +222,8 @@ impl Shared {
             height: cfg.height,
             sea_level: terrain.sea_level(),
             max_elevation: genesis_core::terrain::MAX_ELEVATION,
-            max_food_cap: genesis_core::terrain::MAX_FOOD_CAP,
+            // The richest cell at its peak in a normal year, as in `/v1/terrain`.
+            max_food_cap: (0..terrain.cells()).map(|i| terrain.food_cap_at(i)).max().unwrap_or(0),
             rules_version: header.rules_version,
             brain: BrainOut { name: header.brain.name.clone(), version: header.brain.version },
             created_by: header.created_by.clone(),
@@ -191,15 +236,51 @@ impl Shared {
                 version: rt.profile().version,
             },
             manifest_hash: rt.manifest_hash().to_string(),
+            calendar: calendar_out(world),
+            climate: climate_out(world),
+            plants: plants_out(&cfg.catalog),
+            weather_kinds: genesis_core::WeatherKind::ALL
+                .iter()
+                .map(|k| KindOut { id: text::weather_id(*k), name: text::weather(*k) })
+                .collect(),
+            temperature: TemperatureOut {
+                lapse_per_km: genesis_core::climate::lapse(10_000),
+                comfort_low: cfg.physiology.comfort_low,
+                comfort_high: cfg.physiology.comfort_high,
+                shade_light: genesis_core::env::SHADE_LIGHT,
+                shade_air: genesis_core::env::SHADE_AIR,
+            },
+            water: WaterRulesOut {
+                wade_depth: WADE_DEPTH_DM,
+                freeze_depth: FREEZE_DEPTH_DM,
+                stagnant_depth: STAGNANT_DEPTH_DM,
+                stagnant_temp: STAGNANT_TEMP,
+            },
+            stats_max_days: MAX_STATS_DAYS,
         };
         let n = terrain.cells();
+        let cal = world.calendar();
+        let now = world.now();
         let mut live = Live {
-            frame: Frame { instance: info.instance.clone(), ..Frame::default() },
+            frame: Frame {
+                instance: info.instance.clone(),
+                tick: world.tick(),
+                time_text: text::when(&cal, world.tick()),
+                date: date_out(&cal, world.tick()),
+                weather: weather_out(now),
+                water: water_out(now, 1),
+                ..Frame::default()
+            },
             food: vec![0; n],
+            food_tick: world.tick(),
+            water: water_layer(world),
+            water_key: water_key(now),
             trail: vec![0; n],
             trail_counts: vec![0; n],
             events: VecDeque::new(),
             causes: BTreeMap::new(),
+            deaths: BTreeMap::new(),
+            death_causes: BTreeMap::new(),
             by_agent: BTreeMap::new(),
             agents: BTreeMap::new(),
             facts: BTreeMap::new(),
@@ -208,16 +289,26 @@ impl Shared {
             next_proposal: 1,
             confirmed: Vec::new(),
             regrowth_percent: world.state().regrowth_percent,
+            stats: rt.day_stats().to_vec(),
         };
         // Earlier events from disk, so the feed is not empty after a restart.
-        let cal = world.calendar();
         if let Ok(old) = genesis_runtime::read_events(rt.dir().root(), 1) {
             let skip = old.len().saturating_sub(EVENTS_KEPT);
-            // Causes reach further back than the feed, as during a run.
-            for e in old[..skip].iter().filter(|e| CAUSE_KINDS.contains(&text::event_kind(&e.kind))) {
-                live.causes.insert(e.id.0, event_out(&cal, e));
-                if live.causes.len() > CAUSES_KEPT {
-                    live.causes.pop_first();
+            // Causes reach further back than the feed, as during a run, and
+            // deaths are kept for the whole run.
+            for e in &old[..skip] {
+                let kind = text::event_kind(&e.kind);
+                if CAUSE_KINDS.contains(&kind) {
+                    live.causes.insert(e.id.0, event_out(&cal, e));
+                    if live.causes.len() > CAUSES_KEPT {
+                        live.causes.pop_first();
+                    }
+                } else if kind == "died" {
+                    let out = event_out(&cal, e);
+                    if let Some(a) = out.agent {
+                        live.by_agent.entry(a).or_default().push_back(out.clone());
+                    }
+                    live.keep_death(out);
                 }
             }
             for e in &old[skip..] {
@@ -234,6 +325,7 @@ impl Shared {
             profile: rt.profile().clone(),
             manifest: serde_json::to_value(rt.manifest()).expect("manifest serializes"),
             terrain_bin: crate::terrain::encode(&terrain),
+            plants_bin: plants_layer(&terrain),
             terrain,
             token,
             allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
@@ -286,6 +378,128 @@ impl Shared {
     }
 }
 
+fn calendar_out(world: &World) -> CalendarOut {
+    let cal = world.calendar();
+    let start = world.config().start;
+    let months = (0..12)
+        .map(|m| MonthOut {
+            name: text::MONTH_NAMES[m],
+            genitive: text::MONTHS[m],
+            days: genesis_core::time::MONTH_DAYS[m],
+            season: text::season_id(Season::of_month(m as u8 + 1)),
+        })
+        .collect();
+    let seasons = Season::ALL
+        .iter()
+        .map(|s| SeasonOut {
+            id: text::season_id(*s),
+            name: text::season(*s),
+            months: (1..=12).filter(|m| Season::of_month(*m) == *s).collect(),
+        })
+        .collect();
+    CalendarOut {
+        start: StartOut { calendar_day: cal.day(0), hour: start.hour, text: text::when(&cal, 0) },
+        days_per_year: genesis_core::time::DAYS_PER_YEAR,
+        months,
+        seasons,
+    }
+}
+
+fn climate_out(world: &World) -> ClimateOut {
+    let c = world.climate().preset();
+    ClimateOut {
+        id: c.id.clone(),
+        name: c.name.clone(),
+        freezes: c.freezes,
+        monthly_mean: c.monthly_mean,
+        diurnal_swing: c.diurnal_swing,
+    }
+}
+
+/// The plant species of a catalog, by index.
+pub fn plants_out(catalog: &genesis_core::Catalog) -> Vec<PlantOut> {
+    catalog
+        .plants
+        .iter()
+        .enumerate()
+        .map(|(i, p)| PlantOut {
+            index: i as u16,
+            id: p.id.clone(),
+            name: p.name.clone(),
+            kind: text::plant_kind(&p.growth),
+            hunger_relief: p.food.hunger_relief,
+            thirst_relief: p.food.thirst_relief,
+            shade: p.shade,
+        })
+        .collect()
+}
+
+fn date_out(cal: &Calendar, tick: Tick) -> DateOut {
+    let t: SimTime = cal.time(tick);
+    DateOut {
+        year: t.year,
+        month: t.month,
+        day: t.day,
+        hour: t.hour,
+        minute: t.minute,
+        day_of_year: t.day_of_year,
+        calendar_day: cal.day(tick),
+        season: text::season_id(t.season),
+        season_text: text::season(t.season),
+        text: text::date(&t),
+    }
+}
+
+fn weather_out(now: &Now) -> WeatherOut {
+    let snow = now.weather == genesis_core::WeatherKind::Snow;
+    WeatherOut {
+        kind: text::weather_id(now.weather),
+        text: text::weather(now.weather),
+        air: now.air,
+        light: now.light,
+        raining: now.raining && !snow,
+        snowing: now.raining && snow,
+        storm: now.storm,
+    }
+}
+
+fn water_key(now: &Now) -> WaterKey {
+    (now.water_drop, now.frost, now.snow_cover, now.day_mean > STAGNANT_TEMP)
+}
+
+fn water_out(now: &Now, version: u64) -> WaterOut {
+    let (drop, frost, snow_cover, stagnant) = water_key(now);
+    WaterOut { drop, frost, snow_cover, stagnant, version }
+}
+
+/// `/v1/layers/water`: today's depth of each cell (dm, 0 dry), then flags
+/// (bit 0 ice, bit 1 stagnant water, bit 2 land under snow).
+fn water_layer(world: &World) -> Vec<u8> {
+    use genesis_core::env::{frozen_at, snow_at, stagnant_at};
+    let (env, now) = (world.env(), world.now());
+    let n = world.terrain().cells();
+    let mut out = vec![0u8; 2 * n];
+    for idx in 0..n {
+        let depth = env.water_depth(now, idx);
+        out[idx] = depth;
+        out[n + idx] = u8::from(frozen_at(now, depth))
+            | u8::from(stagnant_at(now, depth)) << 1
+            | u8::from(snow_at(now, depth)) << 2;
+    }
+    out
+}
+
+/// `/v1/layers/plants`: species index of each cell (255 none), then its
+/// richness (0..=255).
+fn plants_layer(t: &Terrain) -> Vec<u8> {
+    let n = t.cells();
+    let species = (0..n).map(|i| match t.species_at(i) {
+        NO_SPECIES => 255,
+        s => s.min(254) as u8,
+    });
+    species.chain((0..n).map(|i| t.richness_at(i))).collect()
+}
+
 pub fn event_out(cal: &Calendar, e: &Event) -> EventOut {
     EventOut {
         id: e.id.0,
@@ -316,6 +530,17 @@ fn action_name(a: genesis_core::Action) -> &'static str {
     }
 }
 
+/// A body as it was at the end of a tick, kept for agents with a
+/// critical need: the core does not keep the body of the dead.
+#[derive(Clone, Copy, Debug)]
+struct BodyNote {
+    core: i32,
+    felt: i16,
+    wet: u16,
+    hunger: u32,
+    thirst: u32,
+}
+
 /// What the simulation thread remembers between publishes.
 struct LoopState {
     started_tick: Tick,
@@ -324,6 +549,12 @@ struct LoopState {
     last_woke: BTreeMap<u64, Tick>,
     /// When the operator last relieved a need of an agent.
     last_tended: BTreeMap<(u64, Need), Tick>,
+    /// Since when a need of an agent is critical.
+    critical_since: BTreeMap<(u64, Need), Tick>,
+    /// Bodies of agents with a critical need, after the last tick.
+    notes: BTreeMap<u64, BodyNote>,
+    water_key: WaterKey,
+    water_version: u64,
     pending_events: Vec<EventOut>,
     pending_track: Vec<TrackTick>,
     pending_facts: Vec<(u64, Vec<String>)>,
@@ -348,15 +579,32 @@ impl LoopState {
     }
 }
 
+/// Steps (an agent steps in eight directions) from `(x, y)` to the
+/// nearest cell within `max` that passes `hit`; 0 is the cell itself.
+fn nearest(t: &Terrain, x: i32, y: i32, max: i32, mut hit: impl FnMut(i32, i32) -> bool) -> Option<i32> {
+    (0..=max).find(|r| {
+        (y - r..=y + r).any(|cy| {
+            // Whole rows at the top and bottom, the two ends in between.
+            let edge = cy == y - r || cy == y + r;
+            let xs: Vec<i32> = if edge { (x - r..=x + r).collect() } else { vec![x - r, x + r] };
+            xs.into_iter().any(|cx| t.in_bounds(cx, cy) && hit(cx, cy))
+        })
+    })
+}
+
 fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: DeathCause) -> Vec<String> {
     let Some(agent) = e.agent else { return Vec::new() };
     let world = rt.world();
     let t = world.terrain();
+    let env = world.env();
+    let now = world.now();
+    let phys = &world.config().physiology;
     let cal = world.calendar();
     let when = |tick: Tick| text::when(&cal, tick);
     let mut facts = Vec::new();
     let Some(dead) = world.state().dead.iter().rev().find(|d| d.id == agent) else { return facts };
     let (x, y) = (dead.pos.x, dead.pos.y);
+    let idx = t.idx(x, y);
     let memory = rt.brain().memory_summary(agent);
     // Born while watched: its whole life was seen.
     let since = if dead.born >= st.started_tick {
@@ -373,28 +621,38 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
             .get(&(agent.0, need))
             .map(|at| format!("Оператор {what}: {}, за {} до смерти.", when(*at), text::span(e.tick - at)))
     };
+    // Today's water, not the basins of the wettest day.
+    let to_water = || {
+        let found = nearest(t, x, y, 64, |cx, cy| env.drinkable(now, t.idx(cx, cy)));
+        match found {
+            Some(0) => "Вода была на той же клетке.".to_string(),
+            Some(steps) => {
+                let steps = steps as u64;
+                format!("До ближайшей воды было {steps} {}.", text::plural(steps, "шаг", "шага", "шагов"))
+            }
+            None => "В 64 клетках вокруг воды не было.".to_string(),
+        }
+    };
     match cause {
         DeathCause::Dehydration => {
-            let steps = u64::from(t.water_dist_at(t.idx(x, y)));
-            facts.push(format!("До ближайшей воды было {steps} {}.", text::plural(steps, "шаг", "шага", "шагов")));
-            if let Some(m) = memory {
+            facts.push(to_water());
+            if let Some(m) = &memory {
                 facts.push(format!("Агент помнил мест с водой: {}.", m.water_places));
             }
             facts.push(last(&st.last_drank, "пил"));
             facts.extend(tended(Need::Thirst, "напоил агента"));
         }
         DeathCause::Starvation => {
-            let near = (1..=40).find(|r| {
-                (y - r..=y + r).any(|cy| (x - r..=x + r).any(|cx| t.in_bounds(cx, cy) && world.food_at(cx, cy) > 0))
-            });
+            let near = nearest(t, x, y, 40, |cx, cy| world.food_at(cx, cy) > 0);
             facts.push(match near {
+                Some(0) => "Еда была на той же клетке.".to_string(),
                 Some(r) => {
                     let word = text::plural(r as u64, "клетке", "клетках", "клетках");
                     format!("Ближайшая еда была в {r} {word}.")
                 }
                 None => "В 40 клетках вокруг еды не было.".to_string(),
             });
-            if let Some(m) = memory {
+            if let Some(m) = &memory {
                 facts.push(format!("Агент помнил мест с едой: {}.", m.food_places));
             }
             facts.push(last(&st.last_ate, "ел"));
@@ -405,16 +663,66 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
             facts.extend(tended(Need::Energy, "дал агенту отдохнуть"));
         }
         DeathCause::Hypothermia | DeathCause::Heatstroke => {
-            let now = world.now();
+            let cold = cause == DeathCause::Hypothermia;
+            // The air on this cell from midnight (or the world's start) to the death.
+            let air = env.air_at(now, idx);
+            let from = e.tick.saturating_sub(Tick::from(now.minute));
+            let (low, high) = (from..e.tick).step_by(10).fold((air, air), |(lo, hi), tick| {
+                let a = env.air_at(&world.climate().now(&cal, tick), idx);
+                (lo.min(a), hi.max(a))
+            });
             facts.push(format!(
-                "Воздух в момент смерти: {}, погода: {}.",
-                text::temp(i32::from(now.air)),
-                text::weather(now.weather)
+                "Воздух в момент смерти: {}, погода: {}; с начала суток от {} до {}.",
+                text::temp(air),
+                text::weather(now.weather),
+                text::temp(low),
+                text::temp(high)
             ));
-            let (need, what) = match cause {
-                DeathCause::Hypothermia => (Need::Cold, "согрел агента"),
-                _ => (Need::Heat, "охладил агента"),
+            if let Some(b) = st.notes.get(&agent.0) {
+                facts.push(format!(
+                    "Перед смертью: тело {}, ощущалось {}.",
+                    text::temp(b.core / 100),
+                    text::temp(i32::from(b.felt))
+                ));
+                if cold && b.hunger >= phys.critical_level {
+                    let h = text::need_percent(b.hunger);
+                    facts.push(format!("Голод перед смертью: {h}; голодный дрожит слабее и мёрзнет быстрее."));
+                }
+                if !cold && b.thirst >= phys.critical_level {
+                    let h = text::need_percent(b.thirst);
+                    facts.push(format!("Жажда перед смертью: {h}; без воды пот почти не охлаждает."));
+                }
+                if b.wet >= 500 {
+                    facts.push("Тело было мокрым (от дождя или воды).".to_string());
+                }
+            }
+            if env.water_depth(now, idx) > 0 {
+                facts.push("Агент стоял в воде.".to_string());
+            }
+            if cold {
+                let around = world.state().pos.iter().filter(|(_, p)| (p.x - x).abs() <= 1 && (p.y - y).abs() <= 1);
+                facts.push(format!("Других агентов в соседних клетках: {}.", around.count()));
+            } else {
+                facts.push(if env.shade(idx) > 0 {
+                    "Агент был в тени деревьев.".to_string()
+                } else {
+                    "На клетке, где умер агент, тени не было.".to_string()
+                });
+                facts.push(to_water());
+            }
+            let (need, what) = if cold {
+                (Need::Cold, "согрел агента")
+            } else {
+                (Need::Heat, "охладил агента")
             };
+            if let Some(from) = st.critical_since.get(&(agent.0, need)) {
+                let how_long = text::span(e.tick - from);
+                facts.push(if cold {
+                    format!("Переохлаждение длилось {how_long}.")
+                } else {
+                    format!("Перегрев длился {how_long}.")
+                });
+            }
             facts.extend(tended(need, what));
         }
     }
@@ -444,14 +752,32 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
             (EventKind::WokeUp { .. }, Some(a)) => {
                 st.last_woke.insert(a, e.tick);
             }
-            (EventKind::Died { cause, .. }, Some(_)) => {
+            (EventKind::NeedCritical { need }, Some(a)) => {
+                st.critical_since.insert((a, *need), e.tick);
+            }
+            (EventKind::NeedRelieved { need }, Some(a)) => {
+                st.critical_since.remove(&(a, *need));
+            }
+            (EventKind::Died { cause, .. }, Some(a)) => {
                 let facts = death_facts(rt, st, e, *cause);
                 st.pending_facts.push((e.id.0, facts));
+                st.critical_since.retain(|(id, _), _| *id != a);
             }
             _ => {}
         }
         if e.kind.importance() >= 1 {
             st.pending_events.push(event_out(&rt.world().calendar(), e));
+        }
+    }
+    // Bodies of agents in danger, for the facts of a death on a later tick.
+    let bodies = &rt.world().state().body;
+    st.notes.retain(|id, _| bodies.contains(EntityId(*id)));
+    for (id, b) in bodies.iter() {
+        if b.critical.iter().any(Option::is_some) {
+            st.notes
+                .insert(id.0, BodyNote { core: b.core, felt: b.felt, wet: b.wet, hunger: b.hunger, thirst: b.thirst });
+        } else {
+            st.notes.remove(&id.0);
         }
     }
     st.pending_track.push(track_tick(rt));
@@ -486,7 +812,13 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         .filter_map(|(id, b)| {
             let p = state.pos.get(id)?;
             let asleep = matches!(state.activity.get(id), Some(Activity::Asleep { .. }));
-            let levels = [("hunger", b.hunger), ("thirst", b.thirst), ("energy", NEED_MAX - b.energy)];
+            let levels = [
+                ("hunger", b.hunger),
+                ("thirst", b.thirst),
+                ("energy", NEED_MAX - b.energy),
+                ("cold", b.level(Need::Cold)),
+                ("heat", b.level(Need::Heat)),
+            ];
             let need = levels.iter().filter(|(_, v)| *v >= NEED_MAX / 2).max_by_key(|(_, v)| *v).map(|(n, _)| *n);
             // Before the first tick of a launch there are no decisions yet.
             let fallback = if asleep { "sleep" } else { "idle" };
@@ -508,11 +840,22 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         Pace::Max => (0.0, true),
         Pace::Speed(s) => (s, false),
     };
+    // The water layer changes at most once a day.
+    let now = world.now();
+    let key = water_key(now);
+    let water = (key != st.water_key).then(|| {
+        st.water_key = key;
+        st.water_version += 1;
+        water_layer(world)
+    });
     let frame = Frame {
         instance: shared.info.instance.clone(),
         tick,
         time: TimeOut { year: sim.year, day: sim.day_of_year, hour: sim.hour, minute: sim.minute },
         time_text: text::when(&cal, tick),
+        date: date_out(&cal, tick),
+        weather: weather_out(now),
+        water: water_out(now, st.water_version),
         paused: control.paused,
         speed: SpeedOut { requested, max, actual: st.actual_speed(tick, control.paused) },
         alive: world.alive(),
@@ -550,12 +893,25 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     }
     if let Some(food) = food {
         live.food = food;
+        live.food_tick = tick;
         live.refresh_trail();
     }
+    if let Some(water) = water {
+        live.water = water;
+        live.water_key = key;
+    }
+    let kept = live.stats.len();
+    if let Some(new) = rt.day_stats().get(kept..) {
+        live.stats.extend_from_slice(new);
+    }
     // Agent details: living ones fresh, the dead marked once.
+    let phys = &world.config().physiology;
     for a in &frame.agents {
-        let life = state.life.get(genesis_core::EntityId(a.id));
+        let id = EntityId(a.id);
+        let life = state.life.get(id);
         let born = life.map_or(0, |l| l.born);
+        let body = state.body.get(id);
+        let feels = body.map(|b| text::feels(b.core, b.felt, phys));
         let detail = AgentDetail {
             id: a.id,
             alive: true,
@@ -566,13 +922,17 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             thirst: Some(a.thirst),
             energy: Some(a.energy),
             health: a.health,
+            action: Some(a.action),
+            action_text: Some(text::action_text(a.action)),
+            core_temp: body.map(|b| b.core_temp()),
+            felt_temp: body.map(|b| b.felt),
+            wet: body.map(|b| b.wet),
+            feels: feels.map(|f| f.0),
+            feels_text: feels.map(|f| f.1),
             born_tick: born,
             age_text: text::span(tick - born),
             generation: life.map(|l| l.generation),
-            memory: rt
-                .brain()
-                .memory_summary(genesis_core::EntityId(a.id))
-                .map(|m| MemoryOut { water_places: m.water_places, food_places: m.food_places }),
+            memory: rt.brain().memory_summary(id).map(|m| memory_out(&shared.info.plants, m)),
             recent_events: Vec::new(),
             death: None,
         };
@@ -601,6 +961,13 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             thirst: None,
             energy: None,
             health: 0,
+            action: None,
+            action_text: None,
+            core_temp: None,
+            felt_temp: None,
+            wet: None,
+            feels: None,
+            feels_text: None,
             born_tick: d.born,
             age_text: String::new(),
             generation: None,
@@ -618,6 +985,13 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         entry.thirst = None;
         entry.energy = None;
         entry.health = 0;
+        entry.action = None;
+        entry.action_text = None;
+        entry.core_temp = None;
+        entry.felt_temp = None;
+        entry.wet = None;
+        entry.feels = None;
+        entry.feels_text = None;
         entry.age_text = text::span(d.died - d.born);
         entry.death = Some(DeathOut { tick: d.died, cause: code, text });
     }
@@ -626,6 +1000,30 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     drop(live);
     st.last_publish = Instant::now();
     shared.notify.send_modify(|v| *v += 1);
+}
+
+fn memory_out(plants: &[PlantOut], m: genesis_brain::MemorySummary) -> MemoryOut {
+    let foods = m
+        .foods
+        .iter()
+        .map(|f| {
+            let p = plants.get(usize::from(f.species));
+            FoodOut {
+                species: f.species,
+                id: p.map_or_else(String::new, |p| p.id.clone()),
+                name: p.map_or_else(String::new, |p| p.name.clone()),
+                relief: f.relief,
+                bites: f.bites,
+            }
+        })
+        .collect();
+    MemoryOut {
+        water_places: m.water_places,
+        food_places: m.food_places,
+        water_dried: m.water_dried,
+        home: m.home.map(|(x, y)| CellOut { x, y }),
+        foods,
+    }
 }
 
 /// Hands confirmed commands to the world; they enter the input log on
@@ -663,12 +1061,20 @@ pub fn run_loop<B: Brain>(
 ) -> genesis_runtime::Result<RunStats> {
     let started = Instant::now();
     let long_ago = Instant::now().checked_sub(Duration::from_secs(10)).unwrap_or_else(Instant::now);
+    let (water_key, water_version) = {
+        let live = shared.live();
+        (live.water_key, live.frame.water.version)
+    };
     let mut st = LoopState {
         started_tick: rt.world().tick(),
         last_ate: BTreeMap::new(),
         last_drank: BTreeMap::new(),
         last_woke: BTreeMap::new(),
         last_tended: BTreeMap::new(),
+        critical_since: BTreeMap::new(),
+        notes: BTreeMap::new(),
+        water_key,
+        water_version,
         pending_events: Vec::new(),
         pending_track: vec![track_tick(rt)],
         pending_facts: Vec::new(),

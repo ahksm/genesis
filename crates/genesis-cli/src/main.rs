@@ -2,11 +2,11 @@
 
 mod audit;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
-use genesis_core::{Activity, EventKind, Need, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+use genesis_core::{Activity, EventKind, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
 use genesis_log::chain::hex;
 use genesis_runtime::{
     Durability, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header, verify,
@@ -157,7 +157,11 @@ fn real_main() -> Result<()> {
             if audit {
                 let seeds = seeds
                     .split(',')
-                    .map(|s| s.trim().parse::<u64>().with_context(|| format!("непонятное зерно «{s}»")))
+                    .map(|s| {
+                        s.trim().parse::<u64>().map_err(|_| {
+                            anyhow!("непонятное зерно «{s}»: нужны целые числа через запятую, например 1,7,42")
+                        })
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 if seeds.is_empty() || years == 0 {
                     bail!("нужно хотя бы одно зерно и хотя бы один год");
@@ -226,7 +230,8 @@ fn parse_speed(s: &str) -> Result<Pace> {
         "max" | "макс" => Pace::Max,
         "realtime" | "real" => Pace::Speed(1.0),
         other => {
-            let v: f64 = other.parse().with_context(|| format!("непонятная скорость «{s}»"))?;
+            let v: f64 =
+                other.parse().map_err(|_| anyhow!("непонятная скорость «{s}»: нужно число (например, 365) или max"))?;
             if !v.is_finite() || v <= 0.0 {
                 bail!("скорость должна быть больше нуля");
             }
@@ -239,7 +244,8 @@ fn parse_duration(s: &str) -> Result<Tick> {
     let s = s.trim().to_lowercase();
     let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
-    let n: u64 = num.parse().with_context(|| format!("непонятная длительность «{s}»"))?;
+    let n: u64 =
+        num.parse().map_err(|_| anyhow!("непонятная длительность «{s}»: нужно целое число и единица, например 3d"))?;
     let per = match unit.trim() {
         "" => 1,
         "m" | "м" | "мин" => 1,
@@ -474,15 +480,10 @@ fn info(dir: &Path) -> Result<()> {
                 Some(Activity::Asleep { .. }) => "спит",
                 _ => "бодрствует",
             };
-            let feels = match () {
-                _ if body.critical[Need::Cold.index()].is_some() => "  переохлаждён",
-                _ if body.critical[Need::Heat.index()].is_some() => "  перегрет",
-                _ if body.felt < c.physiology.comfort_low => "  мёрзнет",
-                _ if body.felt > c.physiology.comfort_high => "  жарко",
-                _ => "",
-            };
+            // The same words as the page and the API.
+            let feels = text::feels(body.core, body.felt, &c.physiology).1;
             println!(
-                "  {:<5} ({:>3}, {:>3})  голод {:>4}  жажда {:>4}  силы {:>4}  здоровье {:>4}  тело {}  ощущает {}  {state}{feels}",
+                "  {:<5} ({:>3}, {:>3})  голод {:>4}  жажда {:>4}  силы {:>4}  здоровье {:>4}  тело {}  ощущает {}  {state}, {feels}",
                 id.to_string(),
                 p.x,
                 p.y,

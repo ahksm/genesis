@@ -48,3 +48,41 @@ export function agentName(id: number): string {
 export function pad2(n: number): string {
   return n < 10 ? `0${n}` : String(n);
 }
+
+/**
+ * Число с согласованным словом: plural(2, ['агент', 'агента', 'агентов']) — «агента».
+ * Как text::plural на сервере.
+ */
+export function plural(n: number, forms: readonly [string, string, string]): string {
+  const a = Math.abs(Math.trunc(n));
+  const d10 = a % 10;
+  const d100 = a % 100;
+  if (d10 === 1 && d100 !== 11) return forms[0];
+  if (d10 >= 2 && d10 <= 4 && (d100 < 10 || d100 >= 20)) return forms[1];
+  return forms[2];
+}
+
+/** «3 агента», «11 клеток»: число и согласованное слово. */
+export function count(n: number, forms: readonly [string, string, string]): string {
+  return `${formatInt(n)}${NBSP}${plural(n, forms)}`;
+}
+
+/** Температура из десятых °C: «+14 °C», «−3 °C», «0 °C»; digits — знаков после запятой. */
+export function formatTemp(deci: number, digits = 0): string {
+  if (!Number.isFinite(deci)) return '—';
+  const c = deci / 10;
+  const text = formatDecimal(Math.abs(c), digits);
+  const zero = text === '0';
+  const sign = zero ? '' : c > 0 ? '+' : '−';
+  return `${sign}${text}${NBSP}°C`;
+}
+
+/** Компактно для осей: 950, 9 500, 12 тыс., 1,2 млн. */
+export function formatCompact(value: number): string {
+  const a = Math.abs(value);
+  if (a >= 1_000_000) return `${formatDecimal(value / 1_000_000, a >= 10_000_000 ? 0 : 1)}${NBSP}млн`;
+  if (a >= 10_000) return `${formatDecimal(value / 1000, a >= 100_000 ? 0 : 1)}${NBSP}тыс.`;
+  return formatInt(value);
+}
+
+export const NO_BREAK = NBSP;

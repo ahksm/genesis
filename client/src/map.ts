@@ -1,7 +1,9 @@
 // Карта на PixiJS (WebGL): рельеф, слои, агенты, камера и мышь.
 
-import { BufferImageSource, Container, Graphics, GraphicsContext, Sprite, Texture, WebGLRenderer } from 'pixi.js';
+import { BufferImageSource, CanvasSource, Container, Graphics, GraphicsContext, Sprite, Texture, WebGLRenderer } from 'pixi.js';
 import type { Need } from './api';
+import { GLYPH_PX, type GlyphTile, type PlantGlyphs } from './glyphs';
+import { lightTint, WeatherFx, type WeatherLook } from './weather';
 
 export interface MapAgent {
   id: number;
@@ -13,13 +15,17 @@ export interface MapAgent {
   hidden?: boolean;
 }
 
-export type OverlayKind = 'food' | 'trail';
+export type OverlayKind = 'plants' | 'temp' | 'food' | 'trail';
+/** Порядок слоёв снизу вверх. */
+const OVERLAY_ORDER: OverlayKind[] = ['plants', 'temp', 'food', 'trail'];
 
 export interface MapCallbacks {
   select(id: number): void;
   pick(x: number, y: number): void;
   cancelPick(): void;
   tooltip(id: number): string;
+  /** Мышь над клеткой (не над агентом); null — ушла с карты. */
+  hoverCell(cell: { x: number; y: number } | null): void;
   contextLost(): void;
   contextRestored(): void;
 }
@@ -28,6 +34,8 @@ const NEED_COLOURS: Record<Need | 'none', number> = {
   thirst: 0x3b8cff,
   hunger: 0xff8a1f,
   energy: 0xa66bff,
+  cold: 0x9fe8ff,
+  heat: 0xffe14d,
   none: 0x3a4250,
 };
 
@@ -35,6 +43,11 @@ const NEED_COLOURS: Record<Need | 'none', number> = {
 const R = 10;
 const MAX_LERP_MS = 300;
 const MIN_TOKEN_PX = 7.5;
+/** С какого приближения (пикселей на клетку) видны значки растений, и где они уже в полную силу. */
+const GLYPHS_FROM = 9;
+const GLYPHS_FULL = 15;
+/** Пауза между перерисовками кусков значков, мс. */
+const GLYPH_GAP_MS = 120;
 
 function circleStroke(radius: number, width: number, color: number, alpha = 1): GraphicsContext {
   return new GraphicsContext().circle(0, 0, radius).stroke({ width, color, alpha });
@@ -110,9 +123,17 @@ export class MapView {
   private readonly cb: MapCallbacks;
   private readonly stage = new Container();
   private readonly world = new Container();
+  /** Земля и значки растений: ночью темнеет. Слои поверх неё — нет. */
+  private readonly ground = new Container();
+  private readonly glyphLayer = new Container();
+  private readonly overlayLayer = new Container();
   private readonly tokenLayer = new Container();
   private readonly preview = new Graphics();
+  private readonly fx = new WeatherFx();
   private terrain: Sprite | null = null;
+  private terrainSource: BufferImageSource | null = null;
+  private glyphs: PlantGlyphs | null = null;
+  private readonly glyphSprites: Array<{ sprite: Sprite; source: CanvasSource }> = [];
   private layers = new Map<OverlayKind, Layer>();
   private tokens = new Map<number, Token>();
   private seenGen = 0;
@@ -137,9 +158,12 @@ export class MapView {
   private pickRadius: number | null = null;
   /** Выбор только клетки суши (например, для нового агента). */
   private pickLandOnly = false;
-  /** Вода по клеткам из /v1/terrain: 1 — вода. */
+  /** Где вода в этот день: больше 0 — вода (и подо льдом). */
   private water: Uint8Array | null = null;
   private tooltipEl: HTMLElement;
+  private lastLoopAt = 0;
+  private glyphPaintAt = 0;
+  private hoveredCell: { x: number; y: number } | null = null;
 
   constructor(host: HTMLElement, tooltipEl: HTMLElement, cb: MapCallbacks) {
     this.host = host;
@@ -167,9 +191,10 @@ export class MapView {
     canvas.classList.add('map-canvas');
     this.host.appendChild(canvas);
 
-    this.world.addChild(this.preview);
+    this.ground.addChild(this.glyphLayer);
+    this.world.addChild(this.ground, this.overlayLayer, this.preview);
     this.preview.visible = false;
-    this.stage.addChild(this.world, this.tokenLayer);
+    this.stage.addChild(this.world, this.fx.root, this.tokenLayer);
 
     canvas.addEventListener('webglcontextlost', () => {
       this.lost = true;
@@ -195,17 +220,81 @@ export class MapView {
     if (this.autoFit) this.fit();
   }
 
-  setTerrain(rgba: Uint8Array, width: number, height: number): void {
+  /** Земля: непрозрачная RGBA W×H. Тот же массив можно передавать снова после перерисовки. */
+  setGround(rgba: Uint8Array, width: number, height: number): void {
+    const sizeChanged = width !== this.W || height !== this.H;
     this.setWorldSize(width, height);
-    const tex = new Texture({ source: makeSource(rgba, width, height, false) });
-    if (this.terrain) {
-      this.terrain.texture.destroy(true);
-      this.terrain.texture = tex;
+    if (this.terrain && this.terrainSource && !sizeChanged && this.terrainSource.width === width) {
+      this.terrainSource.resource = rgba;
+      this.terrainSource.update();
     } else {
-      this.terrain = new Sprite(tex);
-      this.world.addChildAt(this.terrain, 0);
+      const source = makeSource(rgba, width, height, false);
+      const tex = new Texture({ source });
+      if (this.terrain) {
+        this.terrain.texture.destroy(true);
+        this.terrain.texture = tex;
+      } else {
+        this.terrain = new Sprite(tex);
+        this.ground.addChildAt(this.terrain, 0);
+      }
+      this.terrainSource = source;
     }
     this.dirty = true;
+  }
+
+  /** Значки растений: куски текстур, которые рисует PlantGlyphs. */
+  setGlyphs(glyphs: PlantGlyphs): void {
+    for (const g of this.glyphSprites) g.sprite.destroy({ texture: true, textureSource: true });
+    this.glyphSprites.length = 0;
+    this.glyphs = glyphs;
+    for (const t of glyphs.tiles) {
+      // Без mipmap: куски обновляются часто, а значки видны только вблизи (уменьшение не больше чем вдвое).
+      const source = new CanvasSource({ resource: t.canvas, scaleMode: 'linear' });
+      const sprite = new Sprite(new Texture({ source }));
+      sprite.position.set(t.x0, t.y0);
+      sprite.scale.set(1 / GLYPH_PX);
+      this.glyphLayer.addChild(sprite);
+      this.glyphSprites.push({ sprite, source });
+    }
+    this.updateGlyphAlpha();
+    this.dirty = true;
+  }
+
+  /** Значки видны только при приближении: издали растения — оттенок клеток. */
+  private updateGlyphAlpha(): void {
+    const k = Math.max(0, Math.min(1, (this.cam.s - GLYPHS_FROM) / (GLYPHS_FULL - GLYPHS_FROM)));
+    this.glyphLayer.alpha = k;
+    this.glyphLayer.visible = k > 0 && this.glyphSprites.length > 0;
+    if (!this.glyphs) return;
+    // Куски за краем экрана не рисуются вовсе.
+    this.glyphs.tiles.forEach((t, i) => {
+      const g = this.glyphSprites[i];
+      if (g) g.sprite.visible = this.tileOnScreen(t);
+    });
+  }
+
+  /** Кусок значков хотя бы краем на экране. */
+  private readonly tileOnScreen = (t: GlyphTile): boolean => {
+    const { x, y, s } = this.cam;
+    const left = x + (t.x0 - 1) * s;
+    const top = y + (t.y0 - 1) * s;
+    const right = x + (t.x0 + t.w + 1) * s;
+    const bottom = y + (t.y0 + t.h + 1) * s;
+    return right > 0 && bottom > 0 && left < this.viewW && top < this.viewH;
+  };
+
+  get glyphsVisible(): boolean {
+    return this.glyphLayer.visible;
+  }
+
+  /** Свет кадра (0..1000) и погода: земля темнеет ночью, частицы дождя и снега. */
+  setSky(light: number, look: WeatherLook): void {
+    const tint = lightTint(light, look.kind);
+    if (this.ground.tint !== tint) {
+      this.ground.tint = tint;
+      this.dirty = true;
+    }
+    this.fx.set(look);
   }
 
   /** rgba — RGBA с умноженной альфой, W×H. Тот же массив можно передавать снова. */
@@ -219,9 +308,13 @@ export class MapView {
       const sprite = new Sprite(new Texture({ source }));
       layer = { sprite, source };
       this.layers.set(kind, layer);
-      // Порядок: рельеф, «где ходили», еда, рамка выбора места.
-      const below = this.world.getChildIndex(this.preview);
-      this.world.addChildAt(sprite, kind === 'trail' ? Math.min(1, below) : below);
+      const rank = OVERLAY_ORDER.indexOf(kind);
+      let at = 0;
+      for (const k of OVERLAY_ORDER.slice(0, rank)) {
+        const l = this.layers.get(k);
+        if (l) at = Math.max(at, this.overlayLayer.getChildIndex(l.sprite) + 1);
+      }
+      this.overlayLayer.addChildAt(sprite, at);
     } else {
       layer.source.resource = rgba;
       layer.source.update();
@@ -310,7 +403,7 @@ export class MapView {
   private applyLook(t: Token, a: MapAgent): void {
     t.data = a;
     t.ring.tint = NEED_COLOURS[a.need ?? 'none'];
-    t.body.alpha = a.asleep ? 0.5 : 1;
+    t.body.alpha = a.asleep ? 0.7 : 1;
     t.z.visible = a.asleep;
     t.danger.visible = a.lowHealth;
     t.halo.visible = this.selected === a.id;
@@ -422,8 +515,19 @@ export class MapView {
   private applyCamera(): void {
     this.world.scale.set(this.cam.s);
     this.world.position.set(this.cam.x, this.cam.y);
+    this.updateGlyphAlpha();
+    this.updateFxBounds();
     this.dirty = true;
     this.updatePreview();
+  }
+
+  /** Частицы погоды — над видимой частью карты. */
+  private updateFxBounds(): void {
+    const x0 = Math.max(0, this.cam.x);
+    const y0 = Math.max(0, this.cam.y);
+    const x1 = Math.min(this.viewW, this.cam.x + this.W * this.cam.s);
+    const y1 = Math.min(this.viewH, this.cam.y + this.H * this.cam.s);
+    this.fx.setBounds(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
   }
 
   private resize(): void {
@@ -466,13 +570,14 @@ export class MapView {
 
   // ---- выбор места для команды ----
 
-  /** Где вода: для выбора клетки суши. */
-  setWater(water: Uint8Array): void {
-    this.water = water;
+  /** Где вода в этот день (глубина, дм; больше 0 — вода): для выбора клетки суши. */
+  setWater(depth: Uint8Array): void {
+    this.water = depth;
+    this.updatePreview();
   }
 
   private isWater(x: number, y: number): boolean {
-    return this.water !== null && this.water[y * this.W + x] === 1;
+    return this.water !== null && (this.water[y * this.W + x] ?? 0) > 0;
   }
 
   setPickMode(radius: number | null, landOnly = false): void {
@@ -480,6 +585,7 @@ export class MapView {
     this.pickLandOnly = radius !== null && landOnly;
     this.host.classList.toggle('picking', radius !== null);
     this.hideTooltip();
+    if (radius !== null) this.setHoverCell(null);
     this.updatePreview();
   }
 
@@ -548,6 +654,7 @@ export class MapView {
           d.moved = true;
           this.host.classList.add('dragging');
           this.hideTooltip();
+          this.setHoverCell(null);
         }
         if (d.moved) {
           this.cam.x = d.camX + dx;
@@ -586,6 +693,7 @@ export class MapView {
     canvas.addEventListener('pointerleave', () => {
       this.mouse = null;
       this.hideTooltip();
+      this.setHoverCell(null);
       this.updatePreview();
     });
     canvas.addEventListener('contextmenu', (e) => {
@@ -625,11 +733,26 @@ export class MapView {
   private hover(px: number, py: number): void {
     const id = this.hitTest(px, py);
     this.host.classList.toggle('over-agent', id !== null);
+    const c = this.screenToCell(px, py);
+    const inside = c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H;
+    this.setHoverCell(inside ? c : null);
     if (id === null) {
-      this.hideTooltip();
+      this.tooltipEl.hidden = true;
       return;
     }
     this.showTooltipText(this.cb.tooltip(id), px, py);
+  }
+
+  private setHoverCell(c: { x: number; y: number } | null): void {
+    const prev = this.hoveredCell;
+    if (prev === c || (prev && c && prev.x === c.x && prev.y === c.y)) return;
+    this.hoveredCell = c;
+    this.cb.hoverCell(c);
+  }
+
+  /** Клетка под мышью (данные о ней поменялись — обновить подпись). */
+  get hovered(): { x: number; y: number } | null {
+    return this.hoveredCell;
   }
 
   private showTooltipText(text: string, px: number, py: number): void {
@@ -662,7 +785,19 @@ export class MapView {
     this.raf = requestAnimationFrame(this.loop);
     if (!this.renderer || this.lost) return;
     const now = performance.now();
-    let animating = false;
+    const dt = this.lastLoopAt ? now - this.lastLoopAt : 16;
+    this.lastLoopAt = now;
+    let animating = this.fx.update(dt);
+    // Значки растений: не чаще одного видимого куска за GLYPH_GAP_MS — загрузка куска
+    // в видеокарту заметна, а значки меняются медленно.
+    if (this.glyphs && this.glyphLayer.visible && now - this.glyphPaintAt >= GLYPH_GAP_MS) {
+      const t = this.glyphs.paintOne(this.tileOnScreen);
+      if (t) {
+        this.glyphSprites[this.glyphs.tiles.indexOf(t)]?.source.update();
+        this.glyphPaintAt = now;
+        this.dirty = true;
+      }
+    }
     const s = this.cam.s;
     const scale = this.tokenRadiusPx() / R;
     const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now / 180));

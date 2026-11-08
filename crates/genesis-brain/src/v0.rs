@@ -6,7 +6,8 @@
 //! places to cool down (shade, shallow water), food places with species,
 //! amount and when they were seen, a coarse map of the land in 8 × 8
 //! regions (when seen, food and food plants there), where other agents
-//! were last seen, and a home place (where the agent last fell asleep).
+//! were last seen, a home place (where the agent last fell asleep), and
+//! the targets it could not reach lately.
 //! The agent learns how much a bite of each species relieves hunger (an
 //! integer running average of what it felt after eating) and comes to
 //! prefer rich foods. Reflexes: huddle with others when cold and for
@@ -28,7 +29,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const NAME: &str = "genesis.brain.v0.associative";
-/// 5: heat judged by the air (the felt temperature without the agent's
+/// 7: a sleeper woken by cold stays up and moves for up to an hour
+/// instead of lying down again at once (the checkpoint layout changed).
+/// 6: an obstacle is walked round with the obstacle kept beside (it used
+/// to turn away from it and walk a small square), on dry ground where
+/// there is a way; walking in a circle gives the target up, and a target
+/// given up is not taken up again for a while; by day the others lying
+/// beside it count for the heat, an idle agent keeps apart in the shade
+/// when even one of them would make it hot, and a heating body also
+/// pauses before setting off (the checkpoint layout changed). 5: heat
+/// judged by the air (the felt temperature without the agent's
 /// own walking, company and shade), no lying beside others when that
 /// would be too warm, a pause before setting off for shade, a reached
 /// company place is not left for home at once, the food place walked to
@@ -40,7 +50,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 5;
+const VERSION: u32 = 7;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -57,6 +67,11 @@ const SUN: u16 = 600;
 const CORE_CHILLED: i16 = 362;
 /// Core temperature that wakes a sleeper.
 const CORE_FREEZING: i16 = 354;
+/// A sleeper woken by cold (only from [`ENERGY_COLLAPSE`] on) stays up
+/// this long, moving to warm up, unless its body is warm again first or
+/// its energy falls below [`ENERGY_COLD_AWAKE`].
+const COLD_AWAKE: Tick = 60;
+const ENERGY_COLD_AWAKE: u32 = 60_000;
 /// Core temperature above which the agent shelters from heat.
 const CORE_HOT: i16 = 378;
 /// Core temperature that wakes a sleeper to find a cooler place.
@@ -102,9 +117,10 @@ const WATER_LIMIT: usize = 64;
 const COOL_LIMIT: usize = 24;
 /// How far a heating agent walks to a cool place it knows.
 const COOL_RANGE: i32 = 16;
-/// Chance per tick, ‰, that an agent not yet heating sets off for a
-/// cooler place in sight.
+/// Chance per tick, ‰, that an agent sets off for a cooler place in
+/// sight: not yet heating, and heating.
 const COOL_SET_OFF: u32 = 300;
+const COOL_SET_OFF_HEATING: u32 = 700;
 /// Food places remembered per agent.
 const FOOD_LIMIT: usize = 160;
 /// Food places noted per glance (the most valuable ones).
@@ -136,6 +152,12 @@ const ROOST_MEMORY: Tick = 20 * 60;
 const COMPANY_MEMORY: Tick = 90;
 /// A target that comes no closer for this long is given up.
 const GIVE_UP: Tick = 45;
+/// Cells of the way round obstacles kept to notice walking in a circle.
+const LOOP_CELLS: usize = 12;
+/// A target given up is not taken up again for this long; this many such
+/// targets are kept in mind.
+const SHUN_FOR: Tick = 6 * 60;
+const SHUN_LIMIT: usize = 8;
 /// A remembered place this much farther than the nearest one is still
 /// kept as the target, cells.
 const SWITCH_CELLS: i32 = 6;
@@ -204,24 +226,28 @@ enum Why {
     Cool,
 }
 
-/// Following an obstacle on the way to a target.
+/// Following an obstacle on the way to a target, keeping it on one side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Follow {
     heading: Dir,
-    /// +1: the obstacle is on the right; −1: on the left.
+    /// +1: the agent turned clockwise off its way, so the obstacle is on
+    /// its left; −1: the other way round.
     side: i8,
     /// Distance to the target when the obstacle was met.
     from: i32,
 }
 
 /// The walk to the current target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Nav {
     target: (i32, i32),
     /// Closest the agent came, and when.
     best: i32,
     since: Tick,
     follow: Option<Follow>,
+    /// The last cells where it went round an obstacle: coming back to one
+    /// means it walks in a circle.
+    round: Vec<(i32, i32)>,
 }
 
 /// Map edges seen so far: the first and last column and row.
@@ -261,8 +287,14 @@ struct Mind {
     bite: Option<Bite>,
     /// Remembered water places later seen dry.
     dried: u32,
-    /// Where the agent stood at the last decision (did it walk since?).
+    /// Where the agent stood at the last decision.
     last: Option<(i32, i32)>,
+    /// It walked since the decision before.
+    moved: bool,
+    /// Targets given up lately, and when: not taken up again for a while.
+    shunned: Vec<((i32, i32), Tick)>,
+    /// When cold last woke the agent, until its body is warm again.
+    woke_cold: Option<Tick>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -550,7 +582,7 @@ impl Mind {
         forget_oldest(&mut self.water, WATER_LIMIT);
         forget_oldest(&mut self.cool, COOL_LIMIT);
         // The place walked to stays, or the walk there would end at once.
-        let walked_to = self.nav.map(|n| n.target);
+        let walked_to = self.nav.as_ref().map(|n| n.target);
         while self.food.len() > FOOD_LIMIT {
             let worst = self
                 .food
@@ -588,7 +620,17 @@ impl Mind {
 
     /// The target of the walk in progress, if `known` still holds it.
     fn walking_to(&self, known: impl Fn(&(i32, i32)) -> bool) -> Option<(i32, i32)> {
-        self.nav.map(|n| n.target).filter(|t| known(t))
+        self.nav.as_ref().map(|n| n.target).filter(|t| known(t))
+    }
+
+    /// `p` was given up as a target lately.
+    fn shuns(&self, p: (i32, i32), tick: Tick) -> bool {
+        self.shunned.iter().any(|(q, t)| *q == p && tick.saturating_sub(*t) < SHUN_FOR)
+    }
+
+    /// Someone at `p` stands where the agent could not get to lately.
+    fn out_of_reach(&self, p: (i32, i32), tick: Tick) -> bool {
+        self.shunned.iter().any(|(q, t)| chebyshev(q.0, q.1, p.0, p.1) <= 2 && tick.saturating_sub(*t) < SHUN_FOR)
     }
 
     /// The nearest water place known. The one already walked to is kept
@@ -600,7 +642,7 @@ impl Mind {
 
     fn nearest_in(&self, map: &BTreeMap<(i32, i32), Tick>, obs: &Observation) -> Option<(i32, i32)> {
         let d = |k: &(i32, i32)| chebyshev(k.0, k.1, obs.x, obs.y);
-        let nearest = map.keys().min_by_key(|k| (d(k), k.1, k.0)).copied()?;
+        let nearest = map.keys().filter(|k| !self.shuns(**k, obs.tick)).min_by_key(|k| (d(k), k.1, k.0)).copied()?;
         match self.walking_to(|t| map.contains_key(t)) {
             Some(t) if d(&t) <= d(&nearest) + SWITCH_CELLS => Some(t),
             _ => Some(nearest),
@@ -621,6 +663,7 @@ impl Mind {
         let (best_score, best) = self
             .food
             .iter()
+            .filter(|(k, _)| !self.shuns(**k, obs.tick))
             .map(|(k, p)| (self.food_score(obs, *k, p), *k))
             .max_by_key(|(s, k)| (*s, core::cmp::Reverse(*k)))?;
         let current =
@@ -690,9 +733,10 @@ impl Mind {
     }
 
     /// One step towards `target`: straight on where the way is open,
-    /// else along the obstacle (keeping it on one side) until the way
+    /// else round the obstacle, keeping it on one side, until the way
     /// opens closer to the target. A target that comes no closer for a
-    /// while is given up; what it was for (`why`) is then forgotten.
+    /// while, or that the agent walks round in a circle for, is given up:
+    /// what it was for (`why`) is then forgotten.
     fn step_towards(
         &mut self,
         obs: &Observation,
@@ -704,63 +748,85 @@ impl Mind {
     ) -> Action {
         let Some(direct) = Dir::towards(target.0 - obs.x, target.1 - obs.y) else { return Action::Rest };
         let d = chebyshev(target.0, target.1, obs.x, obs.y);
-        let mut nav = match self.nav {
-            Some(n) if n.target == target => n,
-            _ => Nav { target, best: d, since: obs.tick, follow: None },
+        // Someone walked to who took a step is still the same walk.
+        let same = |n: &Nav| {
+            n.target == target || (why == Why::Company && chebyshev(n.target.0, n.target.1, target.0, target.1) <= 1)
+        };
+        let mut nav = match self.nav.take() {
+            Some(n) if same(&n) => Nav { target, ..n },
+            _ => Nav { target, best: d, since: obs.tick, follow: None, round: Vec::new() },
         };
         if d < nav.best {
             nav.best = d;
             nav.since = obs.tick;
         }
-        if obs.tick.saturating_sub(nav.since) > GIVE_UP {
-            self.nav = None;
+        let open = |dir: Dir| view.dry(dir) || (wade && view.passable(dir));
+        // The first of `turns` onto dry ground, else the first open one:
+        // no wading where there is a dry way.
+        let way = |turns: &[(i32, Dir)]| {
+            turns.iter().find(|(_, d)| view.dry(*d)).or_else(|| turns.iter().find(|(_, d)| open(*d))).copied()
+        };
+        let blocked = [0, 1, -1].into_iter().all(|t| !open(direct.turn(t)));
+        let following = nav.follow.is_some_and(|f| !(d < f.from && open(direct)));
+        // Going round an obstacle: back on a cell passed on the way round
+        // means walking in a circle. (A pause on the spot, to drink or
+        // eat on the way, is not.)
+        let here = (obs.x, obs.y);
+        let round = (following || blocked) && (self.moved || nav.round.last() != Some(&here));
+        if (round && nav.round.contains(&here)) || obs.tick.saturating_sub(nav.since) > GIVE_UP {
             self.give_up(target, why, obs.tick);
             return self.wander(view, rng, 1000, wade);
         }
-        let open = |dir: Dir| view.dry(dir) || (wade && view.passable(dir));
-        if let Some(f) = nav.follow
-            && !(d < f.from && open(direct))
-        {
-            for turn in [2, 1, 0, -1, -2, -3, 4] {
-                let nd = f.heading.turn(turn * i32::from(f.side));
-                if open(nd) {
-                    nav.follow = Some(Follow { heading: nd, ..f });
-                    self.nav = Some(nav);
-                    self.heading = Some(nd);
-                    return Action::Move(nd);
-                }
+        if round {
+            if nav.round.len() == LOOP_CELLS {
+                nav.round.remove(0);
             }
-            self.nav = Some(nav);
-            return Action::Rest;
+            nav.round.push(here);
+        }
+        if following && let Some(f) = nav.follow {
+            // Turn towards the obstacle first, so that it stays beside.
+            let turns = [2, 1, 0, -1, -2, -3, 4].map(|t| (t, f.heading.turn(-t * i32::from(f.side))));
+            let Some((_, nd)) = way(&turns) else {
+                self.nav = Some(nav);
+                return Action::Rest;
+            };
+            nav.follow = Some(Follow { heading: nd, ..f });
+            return self.walk(nav, nd);
         }
         nav.follow = None;
-        for dry_only in [true, false] {
-            for turn in [0, 1, -1] {
-                let nd = direct.turn(turn);
-                if if dry_only { view.dry(nd) } else { open(nd) } {
-                    self.nav = Some(nav);
-                    self.heading = Some(nd);
-                    return Action::Move(nd);
-                }
-            }
+        if !blocked && let Some((_, nd)) = way(&[0, 1, -1].map(|t| (t, direct.turn(t)))) {
+            return self.walk(nav, nd);
         }
-        // Blocked: follow the obstacle, on a side picked at random.
-        let side = if chance(rng, 500) { 1 } else { -1 };
-        for turn in [2, 1, 0, -1, -2, -3, 4] {
-            let nd = direct.turn(turn * i32::from(side));
-            if open(nd) {
-                nav.follow = Some(Follow { heading: nd, side, from: d });
-                self.nav = Some(nav);
-                self.heading = Some(nd);
-                return Action::Move(nd);
-            }
-        }
-        self.nav = Some(nav);
-        Action::Rest
+        // Blocked: round the obstacle, on a side picked at random. The
+        // side is the way the agent turns off: the obstacle is on the other.
+        let first = if chance(rng, 500) { 1 } else { -1 };
+        let Some((turn, nd)) = way(&[2, 3, -2, -3, 4].map(|t| (t * first, direct.turn(t * first)))) else {
+            self.nav = Some(nav);
+            return Action::Rest;
+        };
+        let side = if turn.abs() == 4 { first } else { turn.signum() } as i8;
+        nav.follow = Some(Follow { heading: nd, side, from: d });
+        self.walk(nav, nd)
     }
 
-    /// Forgets a target that could not be reached.
+    /// A step of the walk `nav`, heading `d`.
+    fn walk(&mut self, nav: Nav, d: Dir) -> Action {
+        self.nav = Some(nav);
+        self.heading = Some(d);
+        Action::Move(d)
+    }
+
+    /// Forgets a target that could not be reached, and keeps it out of
+    /// mind for a while.
     fn give_up(&mut self, target: (i32, i32), why: Why, tick: Tick) {
+        self.nav = None;
+        if matches!(why, Why::Food | Why::Water | Why::Cool | Why::Spot | Why::Company) {
+            self.shunned.retain(|(p, t)| *p != target && tick.saturating_sub(*t) < SHUN_FOR);
+            if self.shunned.len() == SHUN_LIMIT {
+                self.shunned.remove(0);
+            }
+            self.shunned.push((target, tick));
+        }
         match why {
             Why::Food => {
                 self.food.remove(&target);
@@ -837,14 +903,19 @@ impl Mind {
         Action::Sleep
     }
 
-    fn sleeping(&self, obs: &Observation) -> Action {
+    fn sleeping(&mut self, obs: &Observation) -> Action {
         let night = obs.light < NIGHT;
         // At night hunger wakes only when food is known nearby: searching
         // in the dark is no use, and waking for nothing breaks the sleep.
         let hungry = obs.hunger >= WAKE_HUNGER && (!night || self.food_near(obs).is_some());
         let need = (obs.thirst >= WAKE_THIRST || hungry) && obs.energy >= ENERGY_NIGHT_GIVE_UP;
         let overheating = obs.core_temp >= CORE_OVERHEAT && obs.energy >= ENERGY_COLLAPSE;
-        if need || overheating || obs.core_temp <= CORE_FREEZING {
+        // Too tired to stay up and move, it would only lie down again.
+        if obs.core_temp <= CORE_FREEZING && obs.energy >= ENERGY_COLLAPSE {
+            self.woke_cold = Some(obs.tick);
+            return Action::Idle;
+        }
+        if need || overheating {
             return Action::Idle;
         }
         if night || obs.energy < ENERGY_RESTED { Action::Sleep } else { Action::Idle }
@@ -881,12 +952,18 @@ impl Mind {
 
     /// Food much better than what is underfoot, a few steps away: the
     /// best such cell (by taste, then the nearest), as an offset.
-    fn better_food_near(&self, view: &View<'_>, here: u32) -> Option<(i32, i32)> {
+    fn better_food_near(&self, obs: &Observation, view: &View<'_>, here: u32) -> Option<(i32, i32)> {
+        let shunned = |c: &CellObs| self.shuns((obs.x + i32::from(c.dx), obs.y + i32::from(c.dy)), obs.tick);
         view.cells
             .iter()
             .filter(|c| {
                 let d = reach(c.dx, c.dy);
-                d > 0 && d <= 3 && c.food > 0 && c.passable() && self.taste(c.species) > here.saturating_mul(3)
+                d > 0
+                    && d <= 3
+                    && c.food > 0
+                    && c.passable()
+                    && self.taste(c.species) > here.saturating_mul(3)
+                    && !shunned(c)
             })
             .max_by_key(|c| (self.taste(c.species), core::cmp::Reverse((reach(c.dx, c.dy), c.dy, c.dx))))
             .map(|c| (i32::from(c.dx), i32::from(c.dy)))
@@ -898,7 +975,7 @@ impl Mind {
     /// agent's own step does not change it, so a choice made by it holds.
     fn open_air(&self, obs: &Observation, view: &View<'_>) -> i32 {
         let mut t = i32::from(obs.felt_temp);
-        if self.last.is_some_and(|p| p != (obs.x, obs.y)) {
+        if self.moved {
             t -= WARM_WALKING;
         }
         t -= WARM_PER_NEIGHBOUR * beside(obs) as i32;
@@ -912,17 +989,40 @@ impl Mind {
         let view = View::new(obs);
         self.learn(obs);
         self.remember(obs, &view);
+        self.moved = self.last.is_some_and(|p| p != (obs.x, obs.y));
         let air = self.open_air(obs, &view);
         self.last = Some((obs.x, obs.y));
 
+        if obs.core_temp >= CORE_CHILLED {
+            self.woke_cold = None;
+        }
         if obs.asleep {
             return self.sleeping(obs);
         }
+        let action = self.awake(obs, &view, rng, air);
+        // Woken by cold: lying down again so soon would only chill it more.
+        if action == Action::Sleep
+            && self.woke_cold.is_some_and(|t| obs.tick < t + COLD_AWAKE)
+            && obs.energy >= ENERGY_COLD_AWAKE
+        {
+            return self.warm_up(obs, &view, rng);
+        }
+        action
+    }
 
+    /// What an awake agent does. `air`: the felt temperature at rest,
+    /// alone ([`Mind::open_air`]).
+    fn awake(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream, air: i32) -> Action {
         let night = obs.light < NIGHT;
         let cold = obs.felt_temp < FEEL_COLD;
-        // The hot hours of the day: rest in the shade until they pass.
-        let hot = air > i32::from(FEEL_HOT) && obs.light >= SUN;
+        // The hot hours of the day: rest in the shade until they pass. The
+        // others lying beside it warm it too (it does not change that by
+        // its own step while it rests); a day when even one of them would
+        // make it hot is too warm for company.
+        let sun = obs.light >= SUN;
+        let company = WARM_PER_NEIGHBOUR * beside(obs) as i32;
+        let hot = sun && air + company > i32::from(FEEL_HOT);
+        let warm = sun && air + WARM_PER_NEIGHBOUR > i32::from(FEEL_HOT);
         let wade = !cold;
         self.update_goal(obs, hot);
 
@@ -942,13 +1042,13 @@ impl Mind {
             let want = self.goal == Some(Goal::Eat) || obs.hunger >= HUNGER_NIBBLE.max(value);
             if want {
                 if self.goal == Some(Goal::Eat)
-                    && let Some((dx, dy)) = self.better_food_near(&view, value)
+                    && let Some((dx, dy)) = self.better_food_near(obs, view, value)
                     && let Some(b) = view.at(dx, dy)
                 {
                     // Remembered, so that the walk there holds.
                     let t = (obs.x + dx, obs.y + dy);
                     self.food.insert(t, FoodPlace { species: b.species, units: b.food, seen: obs.tick });
-                    return self.step_towards(obs, &view, t, rng, wade, Why::Food);
+                    return self.step_towards(obs, view, t, rng, wade, Why::Food);
                 }
                 let shared = obs.others.iter().any(|o| o.dx == 0 && o.dy == 0);
                 self.bite = Some(Bite { species: c.species, hunger: obs.hunger, shared });
@@ -966,17 +1066,17 @@ impl Mind {
             return self.fall_asleep(obs);
         }
         if night {
-            return self.night(obs, &view, rng, wade, air);
+            return self.night(obs, view, rng, wade, air);
         }
         // A heating body comes first, unless thirst (water cools too) or
         // hunger cannot wait.
         if obs.core_temp > CORE_HOT && self.goal != Some(Goal::Drink) && obs.hunger < NIGHT_HUNGER {
-            return self.keep_cool(obs, &view, rng);
+            return self.keep_cool(obs, view, rng);
         }
         match self.goal {
-            Some(Goal::Drink) => self.go_drink(obs, &view, rng, wade),
-            Some(Goal::Eat) => self.go_eat(obs, &view, rng, wade),
-            None => self.idle_day(obs, &view, rng, cold, hot),
+            Some(Goal::Drink) => self.go_drink(obs, view, rng, wade),
+            Some(Goal::Eat) => self.go_eat(obs, view, rng, wade),
+            None => self.idle_day(obs, view, rng, cold, hot || warm),
         }
     }
 
@@ -1050,6 +1150,10 @@ impl Mind {
                 }
                 return self.fall_asleep(obs);
             }
+            // Someone it could not get to lately (across water): sleep here.
+            if self.out_of_reach(other, obs.tick) {
+                return if chilled { self.wander(view, rng, 1000, false) } else { self.fall_asleep(obs) };
+            }
             return self.step_towards(obs, view, other, rng, wade, Why::Company);
         }
         if obs.energy < ENERGY_NIGHT_GIVE_UP {
@@ -1106,6 +1210,22 @@ impl Mind {
     }
 
     /// A step that keeps the agent next to `other`, to stay warm.
+    /// Up after waking from cold: keep moving (walking warms), beside
+    /// someone if anyone is in sight.
+    fn warm_up(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream) -> Action {
+        let near = obs.others.iter().min_by_key(|o| (reach(o.dx, o.dy), !o.asleep, o.id));
+        if let Some(o) = near {
+            let other = (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy));
+            if reach(o.dx, o.dy) <= 1 {
+                return self.shuffle(obs, view, other, rng);
+            }
+            if !self.out_of_reach(other, obs.tick) {
+                return self.step_towards(obs, view, other, rng, false, Why::Company);
+            }
+        }
+        self.wander(view, rng, 1000, false)
+    }
+
     fn shuffle(&mut self, obs: &Observation, view: &View<'_>, other: (i32, i32), rng: &mut Stream) -> Action {
         let open: Vec<Dir> = Dir::ALL
             .into_iter()
@@ -1154,6 +1274,7 @@ impl Mind {
         let best = view
             .cells
             .iter()
+            .filter(|c| !self.shuns((obs.x + i32::from(c.dx), obs.y + i32::from(c.dy)), obs.tick))
             .filter_map(|c| Self::coolness(obs, c, heating).map(|v| (v, c)))
             .max_by_key(|(v, c)| (*v, core::cmp::Reverse((reach(c.dx, c.dy), c.dy, c.dx))));
         if let Some((v, c)) = best
@@ -1163,9 +1284,10 @@ impl Mind {
             let t = (obs.x + i32::from(c.dx), obs.y + i32::from(c.dy));
             // Others lying together judge the same way at the same moment:
             // without a pause before setting off they would all move as
-            // one, each time away from where the others just were.
-            let going = self.nav.is_some_and(|n| n.target == t);
-            if heating || going || chance(rng, COOL_SET_OFF) {
+            // one, each time away from where the others just were (a
+            // heating body pauses less).
+            let going = self.nav.as_ref().is_some_and(|n| n.target == t);
+            if going || chance(rng, if heating { COOL_SET_OFF_HEATING } else { COOL_SET_OFF }) {
                 return self.step_towards(obs, view, t, rng, heating, Why::Spot);
             }
             return Action::Rest;
@@ -1183,8 +1305,9 @@ impl Mind {
         if !heating && (night || obs.energy < ENERGY_NAP + 200_000) { self.fall_asleep(obs) } else { Action::Rest }
     }
 
-    /// Day with no need pressing: rest in the shade when hot, nap when
-    /// tired, keep warm when cold, and stay near the others or home.
+    /// Day with no need pressing: rest in the shade, apart, when hot (or
+    /// too warm for company), nap when tired, keep warm when cold, and
+    /// stay near the others or home.
     fn idle_day(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream, cold: bool, hot: bool) -> Action {
         if hot || obs.core_temp > CORE_HOT {
             return self.keep_cool(obs, view, rng);
@@ -1196,14 +1319,19 @@ impl Mind {
         if let Some(o) = near {
             let d = reach(o.dx, o.dy);
             let other = (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy));
+            // Someone it could not get to lately (across water) is not
+            // walked to again for a while.
+            let reachable = !self.out_of_reach(other, obs.tick);
             if cold {
                 return if d <= 1 {
                     self.shuffle(obs, view, other, rng)
-                } else {
+                } else if reachable {
                     self.step_towards(obs, view, other, rng, false, Why::Company)
+                } else {
+                    self.wander(view, rng, 1000, false)
                 };
             }
-            if d > 2 {
+            if d > 2 && reachable {
                 return self.step_towards(obs, view, other, rng, true, Why::Company);
             }
             return self.wander(view, rng, 150, true);
@@ -1466,7 +1594,9 @@ mod tests {
         cell(&mut obs, -1, 0).shade = true;
         cell(&mut obs, 2, 0).shade = true;
         obs.others.push(AgentObs { id: EntityId(2), dx: -1, dy: 0, asleep: false });
-        assert_eq!(mind.decide(&obs, &mut rng), Action::Move(Dir::E));
+        // It sets off at once or after a short pause.
+        let first = (0..5).map(|_| mind.decide(&obs, &mut rng)).find(|a| *a != Action::Rest);
+        assert_eq!(first, Some(Action::Move(Dir::E)));
         // In the shade and alone: it keeps still.
         let mut there = view_obs();
         there.felt_temp = 350;
@@ -1487,6 +1617,26 @@ mod tests {
         assert_eq!(mind.decide(&night, &mut rng), Action::Sleep);
         mind.food.insert((25, 22), FoodPlace { species: 2, units: 5, seen: 9_000 });
         assert_eq!(mind.decide(&night, &mut rng), Action::Idle);
+    }
+
+    #[test]
+    fn a_sleeper_woken_by_cold_stays_up_to_warm() {
+        let mut mind = Mind::default();
+        let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
+        let freezing = Observation { light: 20, core_temp: 350, felt_temp: -80, energy: 140_000, ..view_obs() };
+        // Too tired to stay up: cold does not wake it for nothing.
+        let asleep = Observation { asleep: true, cells: Vec::new(), ..freezing.clone() };
+        assert_eq!(mind.decide(&asleep, &mut rng), Action::Sleep);
+        // Rested enough: it wakes, and then keeps moving instead of lying
+        // down again at once (it used to flip every minute or two).
+        let rested = Observation { energy: 160_000, ..asleep.clone() };
+        assert_eq!(mind.decide(&rested, &mut rng), Action::Idle);
+        for k in 1..60 {
+            let up = Observation { tick: freezing.tick + k, ..freezing.clone() };
+            assert_ne!(mind.decide(&up, &mut rng), Action::Sleep, "tick {k}");
+        }
+        let later = Observation { tick: freezing.tick + 60, ..freezing.clone() };
+        assert_eq!(mind.decide(&later, &mut rng), Action::Sleep);
     }
 
     /// A tiny world for one mind: flat dry land, some shade, others lying
@@ -1635,6 +1785,103 @@ mod tests {
     }
 
     #[test]
+    fn a_hot_group_in_the_sun_moves_to_free_shade() {
+        // Noon, air 27 °C, two others lying beside it: the agent feels 30 °C.
+        // Free shade lies 3 cells south: it goes there and stays.
+        let mut mind = Mind::default();
+        let mut sim = Sim::new((20, 20), 270, 1000);
+        sim.others = vec![(21, 20), (19, 20)];
+        sim.shade = vec![(20, 23)];
+        assert_eq!(sim.obs().felt_temp, 300);
+        sim.run(&mut mind, 60);
+        let in_sun = sim.trail.iter().filter(|p| !sim.shade.contains(p)).count();
+        assert!(sim.shade.contains(&sim.pos), "in the sun at {:?} after 60 ticks: {:?}", sim.pos, sim.trail);
+        assert!(in_sun <= 15, "{in_sun} ticks in the sun: {:?}", sim.trail);
+        assert!(sim.back_steps() == 0, "{} steps back: {:?}", sim.back_steps(), sim.trail);
+    }
+
+    /// Lets a cold (not wading), hungry mind walk for `ticks` minutes on
+    /// flat land with shallow water at `water` and food at `food`; `salt`
+    /// keys its random stream. Returns the trail and whether it ate.
+    fn walk_to_food(
+        mind: &mut Mind,
+        water: &[(i32, i32)],
+        food: (i32, i32),
+        ticks: u64,
+        salt: u64,
+    ) -> (Vec<(i32, i32)>, bool) {
+        let mut pos = (20, 20);
+        let mut trail = vec![pos];
+        for tick in 0..ticks {
+            let mut obs = view_obs();
+            (obs.tick, obs.x, obs.y, obs.hunger, obs.felt_temp) = (10_000 + tick, pos.0, pos.1, 400_000, 100);
+            for c in &mut obs.cells {
+                let p = (pos.0 + i32::from(c.dx), pos.1 + i32::from(c.dy));
+                if water.contains(&p) {
+                    (c.water, c.water_depth_dm) = (true, 2);
+                }
+                if p == food {
+                    (c.species, c.food) = (2, 10);
+                }
+            }
+            let mut rng = stream(1, salt, Subsystem::Brain, 1, obs.tick);
+            match mind.decide(&obs, &mut rng) {
+                Action::Move(d) => {
+                    let (dx, dy) = d.delta();
+                    let next = (pos.0 + dx, pos.1 + dy);
+                    assert!(!water.contains(&next), "a cold agent waded into {next:?}");
+                    pos = next;
+                }
+                Action::Eat => return (trail, true),
+                _ => {}
+            }
+            trail.push(pos);
+        }
+        (trail, false)
+    }
+
+    /// Steps that close a loop of four cells (a square walked round).
+    fn square_steps(trail: &[(i32, i32)]) -> usize {
+        trail.windows(5).filter(|w| w[0] == w[4] && (1..4).all(|i| w[i] != w[0])).count()
+    }
+
+    #[test]
+    fn walks_round_a_pond_to_food() {
+        // Rich food 4 cells north, a pond 3 cells wide in between, both
+        // sides of it open: the agent goes round, on either side.
+        for salt in 0..8 {
+            let mut mind = Mind { tastes: vec![Taste { species: 2, value: 49_000, bites: 8 }], ..Mind::default() };
+            let (trail, ate) = walk_to_food(&mut mind, &[(19, 18), (20, 18), (21, 18)], (20, 16), 90, salt);
+            assert!(ate, "never reached the food: {trail:?}");
+            assert!(trail.len() <= 12, "a long way round: {trail:?}");
+        }
+        // A wider pond, bent towards the agent.
+        let pond = [(17, 17), (18, 17), (19, 17), (20, 17), (21, 17), (22, 17), (23, 17), (17, 18), (23, 18)];
+        for salt in 0..8 {
+            let mut mind = Mind { tastes: vec![Taste { species: 2, value: 49_000, bites: 8 }], ..Mind::default() };
+            let (trail, ate) = walk_to_food(&mut mind, &pond, (20, 15), 120, salt);
+            assert!(ate, "never reached the food: {trail:?}");
+            assert_eq!(square_steps(&trail), 0, "{trail:?}");
+        }
+    }
+
+    #[test]
+    fn food_out_of_reach_is_given_up_and_left() {
+        // Food on an islet in a ring of water, out of reach without
+        // wading: the agent does not walk round and round it for hours,
+        // and once it gave up it does not take the islet up again at once.
+        let food = (20, 15);
+        let ring: Vec<(i32, i32)> =
+            (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (food.0 + dx, food.1 + dy))).filter(|p| *p != food).collect();
+        let mut mind = Mind { tastes: vec![Taste { species: 2, value: 49_000, bites: 8 }], ..Mind::default() };
+        let (trail, ate) = walk_to_food(&mut mind, &ring, food, 240, 0);
+        assert!(!ate);
+        assert!(square_steps(&trail) <= 4, "{} square steps: {trail:?}", square_steps(&trail));
+        let near = trail.iter().skip(90).filter(|p| chebyshev(p.0, p.1, food.0, food.1) <= 3).count();
+        assert!(near <= 20, "{near} of the last 150 ticks next to the islet: {trail:?}");
+    }
+
+    #[test]
     fn older_checkpoint_is_another_brain() {
         // Version 2 wrote name, version and the minds as one struct.
         #[derive(Serialize)]
@@ -1646,9 +1893,10 @@ mod tests {
         let old = postcard::to_allocvec(&Old { name: NAME.into(), version: 2, minds: BTreeMap::new() }).unwrap();
         let mut brain = BrainV0::new(1, 0);
         assert!(matches!(brain.restore(&old), Err(BrainError::WrongBrain(_))));
-        // Versions 3 and 4 had the same head but other minds (without the
-        // cool places; without the last position).
-        for version in [3, 4] {
+        // Versions 3 to 5 had the same head but other minds (without the
+        // cool places; without the last position; without the targets
+        // given up).
+        for version in [3, 4, 5] {
             let mut old = postcard::to_allocvec(&CheckpointHead { name: NAME.into(), version }).unwrap();
             old.extend(postcard::to_allocvec(&BTreeMap::<EntityId, u8>::new()).unwrap());
             assert!(matches!(brain.restore(&old), Err(BrainError::WrongBrain(_))));
