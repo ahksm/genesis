@@ -1,8 +1,10 @@
-// Вкладка «Агент»: тело, потребности, помощь через консоль, память, последние события.
+// Вкладка «Агент»: что делает и почему, тело и тепло, потребности, помощь
+// через консоль, память (вода, еда, дом, что любит есть), последние события.
 
 import { api, ApiError, type AgentDetail, type FrameAgent, type Need } from '../api';
 import { button, clear, el, setText } from '../dom';
-import { agentName, formatInt, formatPercent, toPercent } from '../format';
+import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, toPercent } from '../format';
+import { speciesHex } from '../palette';
 import { store } from '../state';
 
 interface Bar {
@@ -19,13 +21,15 @@ const BARS: Array<{ key: BodyKey; label: string; hint: string; cls: string }> = 
   { key: 'health', label: 'Здоровье', hint: 'больше — лучше', cls: 'bar-health' },
 ];
 
-const NEED_WORDS: Record<string, string> = { hunger: 'голод', thirst: 'жажда', energy: 'усталость' };
+const NEED_WORDS: Record<string, string> = { hunger: 'голод', thirst: 'жажда', energy: 'усталость', cold: 'холод', heat: 'жара' };
 
 /** Кнопки помощи: каждая создаёт предложение tend_agent в консоли оператора. */
 const CARE: Array<{ need: Need; label: string; title: string }> = [
   { need: 'hunger', label: 'Накормить', title: 'Голод станет 0 %' },
   { need: 'thirst', label: 'Напоить', title: 'Жажда станет 0 %' },
   { need: 'energy', label: 'Дать отдохнуть', title: 'Силы станут 100 %; спящий агент поспит дальше' },
+  { need: 'cold', label: 'Согреть', title: 'Тело согреется до +37 °C и высохнет; на холоде потом снова остынет' },
+  { need: 'heat', label: 'Охладить', title: 'Тело остынет до +37 °C; в жару потом снова нагреется' },
 ];
 
 /** Создаёт предложение и открывает консоль; возвращает текст ошибки или null. */
@@ -37,7 +41,14 @@ const ACTIONS: Record<string, string> = {
   eat: 'ест',
   drink: 'пьёт',
   sleep: 'спит',
+  rest: 'отдыхает',
 };
+
+/** Шкала ощущаемой температуры на карточке, десятые °C. */
+const FELT_MIN = -100;
+const FELT_MAX = 400;
+/** Свет ниже этого — ночь. */
+const NIGHT_LIGHT = 150;
 
 interface View {
   id: number;
@@ -48,32 +59,74 @@ interface View {
   age: HTMLElement;
   gen: HTMLElement;
   action: HTMLElement;
+  why: HTMLElement;
+  heat: HTMLElement;
+  core: HTMLElement;
+  felt: HTMLElement;
+  feels: HTMLElement;
+  wet: HTMLElement;
+  feltMarker: HTMLElement;
   bars: Record<BodyKey, Bar>;
   barsBox: HTMLElement;
   care: HTMLElement;
   careButtons: HTMLButtonElement[];
   careError: HTMLElement;
   memory: HTMLElement;
+  foods: HTMLElement;
   death: HTMLElement;
   events: HTMLElement;
   error: HTMLElement;
   eventsKey: string;
+  memoryKey: string;
+}
+
+/** Что сильнее всего движет агентом сейчас — по телу и ощущениям, без догадок о целях. */
+function motive(action: string, asleep: boolean, hunger: number, thirst: number, energy: number, d: AgentDetail | null): string {
+  const light = store.frame?.weather?.light ?? null;
+  const pct = (v: number): string => formatPercent(v);
+  const felt = d?.felt_temp ?? null;
+  const feels = d?.feels ?? null;
+  if (asleep || action === 'sleep') {
+    if (light !== null && light < NIGHT_LIGHT) return `ночь; силы ${pct(energy)}`;
+    return energy < 500000 ? `устал: силы ${pct(energy)}` : `силы ${pct(energy)}`;
+  }
+  if (action === 'drink') return `жажда ${pct(thirst)}`;
+  if (action === 'eat') return `голод ${pct(hunger)}`;
+  if (action === 'rest') {
+    if ((feels === 'hot' || feels === 'overheating') && felt !== null) return `пережидает жару: ощущается ${formatTemp(felt)}`;
+    return `восстанавливает силы: сейчас ${pct(energy)}`;
+  }
+  if (feels === 'freezing' && felt !== null) return `мёрзнет: ощущается ${formatTemp(felt)}`;
+  const core = d?.core_temp ?? null;
+  if (feels === 'overheating' && core !== null) return `перегрелся: тело ${formatTemp(core, 1)}`;
+  const fatigue = 1000000 - energy;
+  const top = Math.max(thirst, hunger, fatigue);
+  if (top >= 500000) {
+    if (top === thirst) return `хочет пить: жажда ${pct(thirst)}`;
+    if (top === hunger) return `хочет есть: голод ${pct(hunger)}`;
+    return `хочет спать: силы ${pct(energy)}`;
+  }
+  if (feels === 'cool' && felt !== null) return `прохладно: ощущается ${formatTemp(felt)}`;
+  if (feels === 'hot' && felt !== null) return `жарко: ощущается ${formatTemp(felt)}`;
+  return 'ничего срочного: потребности в норме';
 }
 
 export class AgentPanel {
   private readonly root: HTMLElement;
   private readonly centerOn: (id: number) => void;
   private readonly tend: Tend;
+  private readonly showCell: (x: number, y: number) => void;
   private careBusy = false;
   private view: View | null = null;
   private detail: AgentDetail | null = null;
   private timer: number | null = null;
   private abort: AbortController | null = null;
 
-  constructor(root: HTMLElement, centerOn: (id: number) => void, tend: Tend) {
+  constructor(root: HTMLElement, centerOn: (id: number) => void, tend: Tend, showCell: (x: number, y: number) => void) {
     this.root = root;
     this.centerOn = centerOn;
     this.tend = tend;
+    this.showCell = showCell;
     store.on('select', ({ id }) => this.show(id));
     store.on('frame', () => this.renderBody());
     store.on('auth', () => this.renderBody());
@@ -122,6 +175,34 @@ export class AgentPanel {
       el('div', { class: 'hint', text: 'Команда появится в консоли оператора; мир изменится после «Подтвердить».' }),
       careError,
     );
+
+    // Тепло: ощущаемая температура на шкале с удобной полосой, тело, мокрота.
+    const tr = store.world?.temperature;
+    const low = tr?.comfort_low ?? 150;
+    const high = tr?.comfort_high ?? 280;
+    const at = (deci: number): number => ((Math.max(FELT_MIN, Math.min(FELT_MAX, deci)) - FELT_MIN) / (FELT_MAX - FELT_MIN)) * 100;
+    const band = el('span', { class: 'felt-band' });
+    band.style.left = `${at(low)}%`;
+    band.style.width = `${at(high) - at(low)}%`;
+    const feltMarker = el('span', { class: 'felt-marker' });
+    const feels = el('span', { class: 'feels-chip', text: '—' });
+    const felt = el('dd', null);
+    const core = el('dd', null);
+    const wet = el('dd', null);
+    const heat = el(
+      'div',
+      { class: 'heat', hidden: true },
+      el('div', { class: 'heat-head' }, el('span', { class: 'bar-label', text: 'Тепло' }), feels),
+      el('div', { class: 'felt-track', title: `Удобно взрослому от ${formatTemp(low)} до ${formatTemp(high)}` }, band, feltMarker),
+      el(
+        'div',
+        { class: 'felt-scale' },
+        el('span', { text: formatTemp(FELT_MIN) }),
+        el('span', { text: `удобно ${formatTemp(low)}…${formatTemp(high)}` }),
+        el('span', { text: formatTemp(FELT_MAX) }),
+      ),
+      el('dl', { class: 'facts heat-facts' }, el('dt', { text: 'Ощущается' }), felt, el('dt', { text: 'Тело' }), core, el('dt', { text: 'Мокрый' }), wet),
+    );
     const v: View = {
       id,
       token: el('div', { class: 'agent-token' }),
@@ -131,16 +212,25 @@ export class AgentPanel {
       age: el('span', { text: '—' }),
       gen: el('span', { text: '—' }),
       action: el('span', { text: '—' }),
+      why: el('span', { class: 'why-line', text: '—' }),
+      heat,
+      felt,
+      core,
+      wet,
+      feels,
+      feltMarker,
       bars,
       barsBox,
       care,
       careButtons,
       careError,
       memory: el('div', { class: 'memory', text: '…' }),
+      foods: el('div', { class: 'foods' }),
       death: el('div', { class: 'death', hidden: true }),
       events: el('ol', { class: 'recent' }),
       error: el('div', { class: 'error-box', hidden: true }),
       eventsKey: '',
+      memoryKey: '',
     };
     this.view = v;
     const showBtn = button('Показать на карте', () => this.centerOn(id), 'btn btn-small');
@@ -150,20 +240,25 @@ export class AgentPanel {
       el(
         'dl',
         { class: 'facts' },
+        el('dt', { text: 'Сейчас' }),
+        el('dd', { class: 'now-line' }, v.action),
+        el('dt', { text: 'Почему' }),
+        el('dd', null, v.why),
         el('dt', { text: 'Где' }),
         el('dd', null, v.pos),
-        el('dt', { text: 'Сейчас' }),
-        el('dd', null, v.action),
         el('dt', { text: 'Возраст' }),
         el('dd', null, v.age),
         el('dt', { text: 'Поколение' }),
         el('dd', null, v.gen),
       ),
       v.death,
+      heat,
       barsBox,
       care,
       el('h3', { class: 'section-title', text: 'Память' }),
       v.memory,
+      el('h3', { class: 'section-title', text: 'Что любит есть' }),
+      v.foods,
       el('h3', { class: 'section-title', text: 'Последние события' }),
       v.events,
     );
@@ -220,9 +315,16 @@ export class AgentPanel {
     v.stateChip.className = `chip ${!alive ? 'chip-dead' : src.asleep ? 'chip-sleep' : 'chip-awake'}`;
     v.token.className = `agent-token need-${live?.need ?? 'none'}${!alive ? ' dead' : src.asleep ? ' asleep' : ''}`;
     v.token.title = live?.need ? `самая острая потребность: ${NEED_WORDS[live.need]}` : 'острых потребностей нет';
-    setText(v.action, !alive ? '—' : live ? (ACTIONS[live.action] ?? live.action) : src.asleep ? 'спит' : '—');
+    const action = live?.action ?? d?.action ?? (src.asleep ? 'sleep' : null);
+    setText(v.action, !alive || action === null ? '—' : (ACTIONS[action] ?? action));
+    const hunger = live?.hunger ?? d?.hunger ?? null;
+    const thirst = live?.thirst ?? d?.thirst ?? null;
+    const energy = live?.energy ?? d?.energy ?? null;
+    const known = alive && action !== null && hunger !== null && thirst !== null && energy !== null;
+    setText(v.why, known ? motive(action, src.asleep, hunger, thirst, energy, d) : '—');
     // Тело умершего не хранится: о нём говорит причина смерти.
     v.barsBox.hidden = !alive;
+    v.heat.hidden = !alive || !d || d.core_temp === null;
     // Помочь можно только живому.
     v.care.hidden = !alive;
     for (const b of v.careButtons) b.disabled = !store.controlsEnabled || this.careBusy;
@@ -255,14 +357,84 @@ export class AgentPanel {
     }
   }
 
+  private renderHeat(v: View, d: AgentDetail): void {
+    if (d.core_temp === null || d.felt_temp === null) return;
+    setText(v.felt, formatTemp(d.felt_temp, 1));
+    setText(v.core, `${formatTemp(d.core_temp, 1)} (норма +37 °C)`);
+    const wet = d.wet ?? 0;
+    setText(v.wet, wet <= 0 ? 'нет, сухой' : `${formatInt(Math.max(1, Math.round(wet / 10)))} %`);
+    setText(v.feels, d.feels_text ?? '—');
+    v.feels.className = `feels-chip feels-${d.feels ?? 'none'}`;
+    const pos = ((Math.max(FELT_MIN, Math.min(FELT_MAX, d.felt_temp)) - FELT_MIN) / (FELT_MAX - FELT_MIN)) * 100;
+    v.feltMarker.style.left = `${pos}%`;
+    v.feltMarker.className = `felt-marker feels-${d.feels ?? 'none'}`;
+    v.feltMarker.title = `ощущается ${formatTemp(d.felt_temp, 1)}`;
+  }
+
+  private renderMemory(v: View, d: AgentDetail): void {
+    const m = d.memory;
+    const key = m ? JSON.stringify(m) : 'none';
+    if (key === v.memoryKey) return;
+    v.memoryKey = key;
+    clear(v.memory);
+    clear(v.foods);
+    if (!m) {
+      v.memory.append(el('span', { class: 'muted', text: 'нет данных' }));
+      v.foods.append(el('span', { class: 'muted', text: 'нет данных' }));
+      return;
+    }
+    const home = el('dd', null);
+    if (m.home) {
+      const { x, y } = m.home;
+      home.append(`(${x}, ${y}), где последний раз заснул `, button('на карте', () => this.showCell(x, y), 'btn btn-link'));
+    } else {
+      home.append(el('span', { class: 'muted', text: 'пока не спал' }));
+    }
+    v.memory.append(
+      el(
+        'dl',
+        { class: 'facts memory-facts' },
+        el('dt', { text: 'Вода' }),
+        el('dd', { text: `помнит ${count(m.water_places, ['место', 'места', 'мест'])}` }),
+        el('dt', { text: 'Пересохло' }),
+        // Счёт с рождения: высохшее место агент забывает, а наполнившееся и снова высохшее считается ещё раз.
+        el('dd', { text: m.water_dried > 0 ? `${count(m.water_dried, ['раз', 'раза', 'раз'])} с рождения находил знакомое место с водой сухим` : 'ни разу' }),
+        el('dt', { text: 'Еда' }),
+        el('dd', { text: `помнит ${count(m.food_places, ['место', 'места', 'мест'])}` }),
+        el('dt', { text: 'Дом' }),
+        home,
+      ),
+    );
+    if (m.foods.length === 0) {
+      v.foods.append(el('span', { class: 'muted', text: 'Пока ничего не пробовал. Что съедобно, агент узнаёт сам.' }));
+      return;
+    }
+    const top = m.foods.slice(0, 5);
+    const best = Math.max(1, ...top.map((f) => f.relief));
+    for (const f of top) {
+      const bar = el('span', { class: 'food-fill' });
+      bar.style.width = `${Math.max(4, (f.relief / best) * 100)}%`;
+      bar.style.background = speciesHex(f.id);
+      const pct = f.relief / 10000;
+      v.foods.append(
+        el(
+          'div',
+          { class: 'food-row' },
+          el('span', { class: 'food-name', text: f.name }),
+          el('span', { class: 'food-value', text: `−${formatDecimal(pct, pct < 10 ? 1 : 0)} % голода за кусок` }),
+          el('span', { class: 'food-track' }, bar),
+          el('span', { class: 'food-hint', text: `узнал по ${count(f.bites, ['куску', 'кускам', 'кускам'])}` }),
+        ),
+      );
+    }
+    if (m.foods.length > top.length) v.foods.append(el('div', { class: 'hint', text: `и ещё ${count(m.foods.length - top.length, ['вид', 'вида', 'видов'])}` }));
+  }
+
   private renderDetail(v: View, d: AgentDetail): void {
     setText(v.age, d.age_text);
     setText(v.gen, d.generation === null ? '—' : formatInt(d.generation));
-    if (d.memory) {
-      setText(v.memory, `мест с водой: ${formatInt(d.memory.water_places)} · мест с едой: ${formatInt(d.memory.food_places)}`);
-    } else {
-      setText(v.memory, 'нет данных');
-    }
+    this.renderHeat(v, d);
+    this.renderMemory(v, d);
     if (d.death) {
       v.death.hidden = false;
       setText(v.death, d.death.text);

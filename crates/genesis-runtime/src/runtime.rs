@@ -8,8 +8,8 @@ use genesis_access::Profile;
 use genesis_brain::Brain;
 use genesis_core::time::{is_segment_end, segment_of};
 use genesis_core::{
-    CommandEnvelope, Decision, Event, RULES_VERSION, TICKS_PER_DAY, TICKS_PER_HOUR, Tick, TickInputs, World,
-    WorldCommand, WorldConfig,
+    Calendar, CommandEnvelope, DayStats, Decision, Event, RULES_VERSION, TICKS_PER_DAY, TICKS_PER_HOUR, Tick,
+    TickInputs, World, WorldCommand, WorldConfig,
 };
 use genesis_log::chain::genesis_link;
 use genesis_log::{ChainLink, FrameReader, FrameWriter, Hash, ReadOutcome, SegmentHasher, atomic};
@@ -154,6 +154,9 @@ pub struct Runtime<B: Brain> {
     hashes: Derived<TickHash>,
     chain: Derived<ChainLink>,
     events: Derived<EventBatch>,
+    stats_log: Derived<DayStats>,
+    /// Every daily record so far, oldest first.
+    stats: Vec<DayStats>,
     segment: SegmentHasher,
     segment_events: Vec<Event>,
     prev_link: Hash,
@@ -181,10 +184,11 @@ fn lock(dir: &RunDir) -> Result<File> {
     }
 }
 
-/// The first field of a header, the same in every format version.
+/// The first fields of a header, the same in every format version.
 #[derive(serde::Deserialize)]
 struct HeaderStart {
     format_version: u32,
+    rules_version: u32,
 }
 
 #[derive(serde::Deserialize)]
@@ -198,13 +202,18 @@ pub(crate) fn read_header(reader: &mut FrameReader) -> Result<(RunHeader, Vec<u8
     // The version comes first: older headers have fewer fields.
     let RecordStart::Header(start) = decode("заголовок", &bytes).map_err(|_| RuntimeError::NoHeader)?;
     let found = start.format_version;
-    if found < FORMAT_VERSION {
-        return Err(RuntimeError::OldFormat { found, expected: FORMAT_VERSION });
-    }
     if found > FORMAT_VERSION {
         return Err(RuntimeError::Format { found, expected: FORMAT_VERSION });
     }
+    // Old rules first: that is what the owner can act on.
+    if start.rules_version < RULES_VERSION {
+        return Err(RuntimeError::OldRules { found: start.rules_version, expected: RULES_VERSION });
+    }
+    if found < FORMAT_VERSION {
+        return Err(RuntimeError::OldFormat { found, expected: FORMAT_VERSION });
+    }
     let WalRecord::Header(header) = decode("заголовок", &bytes)? else { return Err(RuntimeError::NoHeader) };
+    let header = *header;
     if header.rules_version != RULES_VERSION {
         return Err(RuntimeError::Rules { found: header.rules_version, expected: RULES_VERSION });
     }
@@ -260,7 +269,7 @@ impl<B: Brain> Runtime<B> {
         let lock = lock(&dir)?;
         // Without an input log there is no world: leftovers of an
         // interrupted creation are removed.
-        for stale in [dir.hashes(), dir.chain(), dir.events()] {
+        for stale in [dir.hashes(), dir.chain(), dir.events(), dir.stats()] {
             if stale.exists() {
                 fs::remove_file(&stale).map_err(io(&stale))?;
             }
@@ -278,7 +287,7 @@ impl<B: Brain> Runtime<B> {
             created_by: format!("genesis {CORE_VERSION}"),
             manifest_hash: manifest.hash(),
         };
-        let header_bytes = encode(&WalRecord::Header(header.clone()));
+        let header_bytes = encode(&WalRecord::Header(Box::new(header.clone())));
         let passport = Passport { manifest, profile };
         passport::write(&dir, &passport)?;
         let json = serde_json::to_vec_pretty(&header).expect("header serializes");
@@ -287,6 +296,7 @@ impl<B: Brain> Runtime<B> {
         let hashes = Derived::create("state_hashes.log", &dir.hashes(), HASHES_MAGIC)?;
         let chain = Derived::create("chain.log", &dir.chain(), CHAIN_MAGIC)?;
         let events = Derived::create("events.log", &dir.events(), EVENTS_MAGIC)?;
+        let stats_log = Derived::create("stats.log", &dir.stats(), STATS_MAGIC)?;
         let mut wal = FrameWriter::create(&dir.wal(), WAL_MAGIC)?;
         wal.append(&header_bytes)?;
         wal.sync()?;
@@ -302,6 +312,8 @@ impl<B: Brain> Runtime<B> {
             hashes,
             chain,
             events,
+            stats_log,
+            stats: Vec::new(),
             segment: SegmentHasher::new(0),
             segment_events: genesis_events,
             last_link: None,
@@ -376,6 +388,10 @@ impl<B: Brain> Runtime<B> {
         let hashes = Derived::open("state_hashes.log", &dir.hashes(), HASHES_MAGIC, from)?;
         let chain = Derived::open("chain.log", &dir.chain(), CHAIN_MAGIC, from_segment)?;
         let events = Derived::open("events.log", &dir.events(), EVENTS_MAGIC, from_segment)?;
+        // A daily record is made at the end of a calendar day: the replay
+        // makes the records of the snapshot's day and later.
+        let from_day = Calendar::new(header.config.start).day(from);
+        let (stats_log, stats) = Derived::open_keeping("stats.log", &dir.stats(), STATS_MAGIC, from_day)?;
         let wal = FrameWriter::open_at(&dir.wal(), valid_len)?;
 
         let mut rt = Self {
@@ -389,6 +405,8 @@ impl<B: Brain> Runtime<B> {
             hashes,
             chain,
             events,
+            stats_log,
+            stats,
             segment: SegmentHasher::new(from_segment),
             segment_events,
             prev_link,
@@ -425,8 +443,10 @@ impl<B: Brain> Runtime<B> {
             rt.apply(&inputs, &bytes)?;
             report.replayed += 1;
         }
-        report.dropped_entries =
-            rt.hashes.finish_recovery()? + rt.chain.finish_recovery()? + rt.events.finish_recovery()?;
+        report.dropped_entries = rt.hashes.finish_recovery()?
+            + rt.chain.finish_recovery()?
+            + rt.events.finish_recovery()?
+            + rt.stats_log.finish_recovery()?;
         report.brain_divergences = rt.brain_divergences;
         rt.replaying = false;
         Ok((rt, report))
@@ -494,6 +514,20 @@ impl<B: Brain> Runtime<B> {
         &self.segment_events
     }
 
+    /// Daily statistics so far, one record per finished calendar day,
+    /// oldest first (rebuilt by replay and checked like the other logs).
+    pub fn day_stats(&self) -> &[DayStats] {
+        &self.stats
+    }
+
+    /// Daily records of calendar days `from_day..=to_day` (see
+    /// [`DayStats::day`]); days without a record are left out.
+    pub fn stats_range(&self, from_day: u64, to_day: u64) -> &[DayStats] {
+        let a = self.stats.partition_point(|s| s.day < from_day);
+        let b = self.stats.partition_point(|s| s.day <= to_day).max(a);
+        &self.stats[a..b]
+    }
+
     /// Runs one tick and returns its events.
     pub fn step(&mut self) -> Result<Vec<Event>> {
         let tick = self.world.tick();
@@ -525,6 +559,11 @@ impl<B: Brain> Runtime<B> {
         let hash = self.world.state_hash();
         self.hashes.push(TickHash { tick, hash })?;
         self.segment_events.extend(events.iter().cloned());
+        if self.world.calendar().is_day_end(tick) {
+            let day = self.world.day_stats();
+            self.stats_log.push(day.clone())?;
+            self.stats.push(day);
+        }
         if is_segment_end(tick) {
             self.close_segment(tick, hash)?;
         }
@@ -558,10 +597,12 @@ impl<B: Brain> Runtime<B> {
             self.hashes.sync()?;
             self.events.sync()?;
             self.chain.sync()?;
+            self.stats_log.sync()?;
         } else {
             self.hashes.flush()?;
             self.events.flush()?;
             self.chain.flush()?;
+            self.stats_log.flush()?;
         }
         self.prev_link = link.link;
         self.last_link = Some(link);
@@ -583,6 +624,7 @@ impl<B: Brain> Runtime<B> {
         self.hashes.sync()?;
         self.events.sync()?;
         self.chain.sync()?;
+        self.stats_log.sync()?;
         let snap = Snapshot {
             format_version: FORMAT_VERSION,
             tick,
@@ -643,6 +685,7 @@ impl<B: Brain> Runtime<B> {
         self.hashes.sync()?;
         self.events.sync()?;
         self.chain.sync()?;
+        self.stats_log.sync()?;
         Ok(())
     }
 
@@ -653,6 +696,7 @@ impl<B: Brain> Runtime<B> {
         self.hashes.discard();
         self.events.discard();
         self.chain.discard();
+        self.stats_log.discard();
     }
 }
 

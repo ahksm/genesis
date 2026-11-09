@@ -63,9 +63,16 @@ impl Dir {
 pub enum Action {
     Idle,
     Move(Dir),
+    /// Eat from the plant on the agent's own cell (operator food first).
+    /// For roots this is digging by hand: it does not always succeed.
     Eat,
+    /// Drink from unfrozen water on or next to the agent's cell, or eat
+    /// snow on its own cell (slow, and it chills).
     Drink,
     Sleep,
+    /// Lie down awake: less energy spent than standing, and no waking up
+    /// to do afterwards.
+    Rest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

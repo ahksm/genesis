@@ -4,7 +4,7 @@
 //! Every handler names its [`Action`] and asks [`authorize`]: the owner is
 //! whoever sends the key of this launch, everyone else is a viewer.
 
-use crate::live::{Confirmed, Live, MAX_STEP_TICKS, PROPOSALS_KEPT, Shared};
+use crate::live::{Confirmed, Live, MAX_STATS_DAYS, MAX_STEP_TICKS, PROPOSALS_KEPT, Shared};
 use crate::model::*;
 use crate::text;
 use axum::body::{Body, Bytes};
@@ -19,7 +19,7 @@ use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
 use genesis_access::{Action, Actor, Denied, DenyCode, authorize};
-use genesis_core::{MAX_AGENTS, RejectReason, WorldCommand};
+use genesis_core::{DayStats, DeathCause, MAX_AGENTS, RejectReason, SimTime, WorldCommand};
 use genesis_runtime::Pace;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -49,6 +49,8 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/openapi.json", Method::GET, get(openapi)),
         ("/v1/terrain", Method::GET, get(terrain)),
         ("/v1/layers/food", Method::GET, get(layer_food)),
+        ("/v1/layers/water", Method::GET, get(layer_water)),
+        ("/v1/layers/plants", Method::GET, get(layer_plants)),
         ("/v1/layers/trail", Method::GET, get(layer_trail)),
         ("/v1/state", Method::GET, get(state)),
         ("/v1/stream", Method::GET, get(stream_handler)),
@@ -56,6 +58,7 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/events/{id}/why", Method::GET, get(why)),
         ("/v1/agents/{id}", Method::GET, get(agent)),
         ("/v1/track", Method::GET, get(track)),
+        ("/v1/stats", Method::GET, get(stats)),
         ("/v1/control", Method::POST, post(control)),
         ("/v1/proposals", Method::GET, get(list_proposals)),
         ("/v1/proposals", Method::POST, post(create_proposal)),
@@ -232,9 +235,34 @@ async fn terrain(State(s): State<AppState>, who: Caller) -> Reply {
     Ok(binary(s.terrain_bin.clone()))
 }
 
+/// A layer with a number that tells which state of the world it shows.
+fn binary_with(bytes: Vec<u8>, name: &'static str, value: u64) -> Response {
+    let mut resp = binary(bytes);
+    resp.headers_mut().insert(name, HeaderValue::from(value));
+    resp
+}
+
 async fn layer_food(State(s): State<AppState>, who: Caller) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    Ok(binary(s.live().food.clone()))
+    let (bytes, tick) = {
+        let live = s.live();
+        (live.food.clone(), live.food_tick)
+    };
+    Ok(binary_with(bytes, "x-genesis-tick", tick))
+}
+
+async fn layer_water(State(s): State<AppState>, who: Caller) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let (bytes, version) = {
+        let live = s.live();
+        (live.water.clone(), live.frame.water.version)
+    };
+    Ok(binary_with(bytes, "x-genesis-water-version", version))
+}
+
+async fn layer_plants(State(s): State<AppState>, who: Caller) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    Ok(binary(s.plants_bin.clone()))
 }
 
 async fn layer_trail(State(s): State<AppState>, who: Caller) -> Reply {
@@ -298,7 +326,10 @@ async fn events(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<
     let min: u8 = param(&q, "min_importance", 1)?;
     let limit: usize = param(&q, "limit", 200)?.clamp(1, 1000);
     let live = s.live();
-    let picked: Vec<EventOut> = live.events.iter().filter(|e| e.id > after && e.importance >= min).cloned().collect();
+    // Deaths that the feed no longer holds come first: their ids are older.
+    let old = live.deaths_before_feed(after).filter(|e| e.importance >= min);
+    let picked: Vec<EventOut> =
+        old.chain(live.events.iter().filter(|e| e.id > after && e.importance >= min)).cloned().collect();
     let skip = picked.len().saturating_sub(limit);
     Ok(Json(serde_json::json!({ "events": &picked[skip..] })).into_response())
 }
@@ -370,6 +401,114 @@ async fn track(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<S
     Ok(Json(TrackOut { from, to, agents, frames }).into_response())
 }
 
+/// Which days `/v1/stats` answers with: by default the newest
+/// [`MAX_STATS_DAYS`]; a range longer than that is cut after `from_day`
+/// days.
+fn stats_range(first: u64, last: u64, from: Option<u64>, to: Option<u64>) -> Result<(u64, u64), Fail> {
+    let cap = MAX_STATS_DAYS - 1;
+    let (from, to) = match (from, to) {
+        (None, None) => (last.saturating_sub(cap).max(first), last),
+        (None, Some(to)) => (to.saturating_sub(cap), to),
+        (Some(from), None) => (from, from.saturating_add(cap)),
+        (Some(from), Some(to)) => (from, to.min(from.saturating_add(cap))),
+    };
+    if from > to {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, "from_day не может быть больше to_day"));
+    }
+    Ok((from, to))
+}
+
+/// Columns of daily records; `before` is the record of the day before
+/// the first one (what was eaten until then), if any.
+pub fn stats_out(
+    species: Vec<PlantOut>,
+    weather_kinds: Vec<KindOut>,
+    days: &[DayStats],
+    before: Option<&DayStats>,
+    first: Option<u64>,
+    last: Option<u64>,
+) -> StatsOut {
+    let mut out = StatsOut {
+        first_day: first,
+        last_day: last,
+        from_day: days.first().map(|d| d.day),
+        to_day: days.last().map(|d| d.day),
+        max_days: MAX_STATS_DAYS,
+        food: vec![Vec::with_capacity(days.len()); species.len()],
+        eaten: vec![Vec::with_capacity(days.len()); species.len()],
+        species,
+        weather_kinds,
+        deaths: DeathCause::ALL.iter().map(|c| (text::death_cause(*c).0, Vec::new())).collect(),
+        ..StatsOut::default()
+    };
+    let spread = |o: &mut SpreadOut, v: &genesis_core::Spread| {
+        o.mean.push(v.mean);
+        o.min.push(v.min);
+        o.max.push(v.max);
+    };
+    let mut prev = before.map(|d| d.eaten.clone());
+    for d in days {
+        let date: SimTime = d.date;
+        out.day.push(d.day);
+        out.date_text.push(text::day(&date));
+        out.year.push(date.year);
+        out.month.push(date.month);
+        out.day_of_month.push(date.day);
+        out.alive.push(d.alive);
+        out.births.push(d.births);
+        for (cause, list) in out.deaths.iter_mut() {
+            let n = d.deaths.iter().filter(|(c, _)| text::death_cause(*c).0 == *cause).map(|(_, n)| *n).sum();
+            list.push(n);
+        }
+        out.critical.push(d.critical);
+        spread(&mut out.hunger, &d.hunger);
+        spread(&mut out.thirst, &d.thirst);
+        spread(&mut out.energy, &d.energy);
+        spread(&mut out.health, &d.health);
+        spread(&mut out.core_temp, &d.core_temp);
+        for (i, list) in out.food.iter_mut().enumerate() {
+            list.push(d.food.get(i).copied().unwrap_or(0));
+        }
+        out.food_operator.push(d.food_extra);
+        // Counters run from the start of the world; a day gets the difference.
+        let then = |i: usize| prev.as_ref().and_then(|p| p.get(i)).copied().unwrap_or(0);
+        for (i, list) in out.eaten.iter_mut().enumerate() {
+            list.push(d.eaten.get(i).copied().unwrap_or(0).saturating_sub(then(i)));
+        }
+        let op = d.eaten.len().saturating_sub(1);
+        out.eaten_operator.push(d.eaten.get(op).copied().unwrap_or(0).saturating_sub(then(op)));
+        prev = Some(d.eaten.clone());
+        out.water_cells.push(d.water_cells);
+        out.frozen_cells.push(d.frozen_cells);
+        out.snow_cover.push(d.snow_cover);
+        out.temp_min.push(d.temp_min);
+        out.temp_mean.push(d.temp_mean);
+        out.temp_max.push(d.temp_max);
+        out.rain_mm.push(d.rain_mm);
+        out.weather.push(text::weather_id(d.weather));
+    }
+    out
+}
+
+async fn stats(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let opt = |key: &str| q.get(key).map(|_| param(&q, key, 0u64)).transpose();
+    let (from, to) = (opt("from_day")?, opt("to_day")?);
+    // The simulation needs the lock every tick: the records are copied out.
+    let (days, before, first, last) = {
+        let live = s.live();
+        let all = &live.stats;
+        let (first, last) = (all.first().map(|d| d.day), all.last().map(|d| d.day));
+        let (from, to) = stats_range(first.unwrap_or(0), last.unwrap_or(0), from, to)?;
+        let a = all.partition_point(|d| d.day < from);
+        let b = all.partition_point(|d| d.day <= to).max(a);
+        let before = a.checked_sub(1).map(|i| all[i].clone());
+        (all[a..b].to_vec(), before, first, last)
+    };
+    let out = stats_out(s.info.plants.clone(), s.info.weather_kinds.clone(), &days, before.as_ref(), first, last);
+    Ok(Json(out).into_response())
+}
+
 /// Not JSON at all is 400; JSON of the wrong shape (unknown type, missing
 /// field, a fraction instead of an integer) is 422, like other wrong values.
 fn parse_json<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Result<T, Fail> {
@@ -431,15 +570,21 @@ fn cell(s: &Shared, x: i64, y: i64) -> Result<(i32, i32), String> {
     }
 }
 
-/// Land cells in the square of `radius` around a cell, as the core counts them.
-fn land_around(s: &Shared, x: i32, y: i32, radius: i64) -> Result<u64, String> {
+/// Water on a cell today (frozen or not), as the core sees it now.
+fn wet_today(s: &Shared, live: &Live, x: i32, y: i32) -> bool {
+    live.water.get(s.terrain.idx(x, y)).is_some_and(|d| *d > 0)
+}
+
+/// Land cells in the square of `radius` around a cell, as the core counts
+/// them: cells without water today.
+fn land_around(s: &Shared, live: &Live, x: i32, y: i32, radius: i64) -> Result<u64, String> {
     if !(0..=16).contains(&radius) {
         return Err("радиус должен быть от 0 до 16 клеток".into());
     }
     let (t, r) = (&s.terrain, radius as i32);
     let land = (y - r..=y + r)
         .flat_map(|cy| (x - r..=x + r).map(move |cx| (cx, cy)))
-        .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && !t.is_water(*cx, *cy))
+        .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && !wet_today(s, live, *cx, *cy))
         .count();
     if land == 0 {
         return Err("в этом месте нет суши: еда бывает только на суше".into());
@@ -452,7 +597,7 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
     match *c {
         CommandIn::AddFood { x, y, radius, units } => {
             let (xi, yi) = cell(s, x, y)?;
-            let land = land_around(s, xi, yi, radius)?;
+            let land = land_around(s, live, xi, yi, radius)?;
             if !(1..=250).contains(&units) {
                 return Err("количество еды должно быть от 1 до 250 единиц".into());
             }
@@ -468,7 +613,7 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
                 return Err("рост растений должен быть от 0 до 1000 %".into());
             }
             let what = if percent == 0 {
-                " (засуха: растения не растут)".to_string()
+                " (засуха: съеденные растения не отрастают)".to_string()
             } else {
                 String::new()
             };
@@ -478,7 +623,7 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
         }
         CommandIn::ClearFood { x, y, radius } => {
             let (xi, yi) = cell(s, x, y)?;
-            let land = land_around(s, xi, yi, radius)?;
+            let land = land_around(s, live, xi, yi, radius)?;
             let cmd = WorldCommand::ClearFood { x: xi, y: yi, radius: radius as u8 };
             if radius == 0 {
                 return Ok((cmd, format!("Убрать еду с клетки ({x}, {y})")));
@@ -489,7 +634,7 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
         }
         CommandIn::SpawnAgent { x, y } => {
             let (xi, yi) = cell(s, x, y)?;
-            if s.terrain.is_water(xi, yi) {
+            if wet_today(s, live, xi, yi) {
                 return Err(text::reject_reason(RejectReason::NotLand));
             }
             if live.frame.alive >= MAX_AGENTS {
@@ -507,6 +652,8 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
                 NeedIn::Hunger => format!("Накормить агента {id}"),
                 NeedIn::Thirst => format!("Напоить агента {id}"),
                 NeedIn::Energy => format!("Дать отдохнуть агенту {id}"),
+                NeedIn::Cold => format!("Согреть агента {id}"),
+                NeedIn::Heat => format!("Охладить агента {id}"),
             };
             Ok((WorldCommand::TendAgent { agent: id, need: need.into() }, summary))
         }
@@ -579,4 +726,70 @@ async fn reject(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, Pa
     }
     p.status = "rejected";
     Ok(Json(p.clone()).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use genesis_core::{Spread, WeatherKind};
+
+    #[test]
+    fn stats_ranges_keep_answers_small() {
+        let cap = MAX_STATS_DAYS;
+        assert_eq!(stats_range(90, 2000, None, None).unwrap(), (2000 - cap + 1, 2000));
+        assert_eq!(stats_range(90, 100, None, None).unwrap(), (90, 100));
+        assert_eq!(stats_range(90, 2000, Some(100), None).unwrap(), (100, 100 + cap - 1));
+        assert_eq!(stats_range(90, 2000, None, Some(800)).unwrap(), (800 - cap + 1, 800));
+        assert_eq!(stats_range(90, 2000, Some(100), Some(1900)).unwrap(), (100, 100 + cap - 1));
+        assert_eq!(stats_range(90, 2000, Some(100), Some(120)).unwrap(), (100, 120));
+        assert!(stats_range(90, 2000, Some(121), Some(120)).is_err());
+    }
+
+    #[test]
+    fn a_day_gets_what_was_eaten_that_day() {
+        let catalog = genesis_pack::base();
+        let species = crate::live::plants_out(&catalog);
+        let kinds: Vec<KindOut> =
+            WeatherKind::ALL.iter().map(|k| KindOut { id: text::weather_id(*k), name: text::weather(*k) }).collect();
+        let n = species.len();
+        let day = |d: u64, eaten: u64| DayStats {
+            day: d,
+            date: SimTime::from_calendar_day(d),
+            alive: 10,
+            deaths: vec![(DeathCause::Hypothermia, 2)],
+            births: 0,
+            hunger: Spread { mean: 300_000, min: 100_000, max: 900_000 },
+            thirst: Spread::default(),
+            energy: Spread::default(),
+            health: Spread::default(),
+            core_temp: Spread { mean: 369, min: 360, max: 372 },
+            critical: 1,
+            food: vec![123_456; n],
+            food_extra: 0,
+            eaten: vec![eaten; n + 1],
+            water_cells: 1300,
+            frozen_cells: 0,
+            snow_cover: false,
+            temp_min: -35,
+            temp_mean: 120,
+            temp_max: 260,
+            rain_mm: 12,
+            weather: WeatherKind::Storm,
+        };
+        let days: Vec<DayStats> = (0..MAX_STATS_DAYS).map(|i| day(100 + i, 1000 + 40 * i)).collect();
+        let before = day(99, 990);
+        let out = stats_out(species, kinds, &days, Some(&before), Some(90), Some(100 + MAX_STATS_DAYS - 1));
+        assert_eq!(out.eaten[2][0], 10);
+        assert_eq!(out.eaten[2][1], 40);
+        assert_eq!(out.eaten_operator[0], 10);
+        assert_eq!(out.deaths["hypothermia"][0], 2);
+        assert_eq!(out.deaths["starvation"][0], 0);
+        assert_eq!(out.deaths.len(), DeathCause::ALL.len());
+        assert_eq!(out.date_text[0], "11 апреля, 1-й год");
+        assert_eq!(out.weather[0], "storm");
+        assert_eq!((out.from_day, out.to_day), (Some(100), Some(100 + MAX_STATS_DAYS - 1)));
+        // The documented size of a full answer.
+        let bytes = serde_json::to_vec(&out).unwrap().len();
+        assert!(bytes < 300_000, "{bytes} bytes");
+    }
 }

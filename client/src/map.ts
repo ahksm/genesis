@@ -1,7 +1,9 @@
 // Карта на PixiJS (WebGL): рельеф, слои, агенты, камера и мышь.
 
-import { BufferImageSource, Container, Graphics, GraphicsContext, Sprite, Texture, WebGLRenderer } from 'pixi.js';
+import { BufferImageSource, CanvasSource, Container, Graphics, GraphicsContext, Sprite, Texture, WebGLRenderer } from 'pixi.js';
 import type { Need } from './api';
+import { GLYPH_PX, type GlyphTile, type PlantGlyphs } from './glyphs';
+import { lightTint, WeatherFx, type WeatherLook } from './weather';
 
 export interface MapAgent {
   id: number;
@@ -13,13 +15,17 @@ export interface MapAgent {
   hidden?: boolean;
 }
 
-export type OverlayKind = 'food' | 'trail';
+export type OverlayKind = 'plants' | 'temp' | 'food' | 'trail';
+/** Порядок слоёв снизу вверх. */
+const OVERLAY_ORDER: OverlayKind[] = ['plants', 'temp', 'food', 'trail'];
 
 export interface MapCallbacks {
   select(id: number): void;
   pick(x: number, y: number): void;
   cancelPick(): void;
   tooltip(id: number): string;
+  /** Мышь над клеткой (не над агентом); null — ушла с карты. */
+  hoverCell(cell: { x: number; y: number } | null): void;
   contextLost(): void;
   contextRestored(): void;
 }
@@ -28,6 +34,8 @@ const NEED_COLOURS: Record<Need | 'none', number> = {
   thirst: 0x3b8cff,
   hunger: 0xff8a1f,
   energy: 0xa66bff,
+  cold: 0x9fe8ff,
+  heat: 0xffe14d,
   none: 0x3a4250,
 };
 
@@ -35,6 +43,40 @@ const NEED_COLOURS: Record<Need | 'none', number> = {
 const R = 10;
 const MAX_LERP_MS = 300;
 const MIN_TOKEN_PX = 7.5;
+/** С какого приближения (пикселей на клетку) видны значки растений, и где они уже в полную силу. */
+const GLYPHS_FROM = 9;
+const GLYPHS_FULL = 15;
+/** Пауза между перерисовками кусков значков, мс. */
+const GLYPH_GAP_MS = 120;
+/** Отступ карты от краёв окна карты «по размеру окна», пикселей. */
+const FIT_PAD = 12;
+/**
+ * Рядом с легендами или под ними карта должна выйти хотя бы такой долей того
+ * размера, какой у неё под одной строкой переключателей; иначе легенды лягут
+ * поверх карты.
+ */
+const USABLE_SHARE = 0.4;
+
+/** Прямоугольник в координатах окна карты. */
+interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Масштаб и положение левого верхнего угла карты. */
+interface Placement {
+  s: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * Один из способов разложить легенды слоёв (например, в два столбца или в один,
+ * на половину высоты карты или на всю): применяет его к странице.
+ */
+export type LegendLayout = () => void;
 
 function circleStroke(radius: number, width: number, color: number, alpha = 1): GraphicsContext {
   return new GraphicsContext().circle(0, 0, radius).stroke({ width, color, alpha });
@@ -110,9 +152,17 @@ export class MapView {
   private readonly cb: MapCallbacks;
   private readonly stage = new Container();
   private readonly world = new Container();
+  /** Земля и значки растений: ночью темнеет. Слои поверх неё — нет. */
+  private readonly ground = new Container();
+  private readonly glyphLayer = new Container();
+  private readonly overlayLayer = new Container();
   private readonly tokenLayer = new Container();
   private readonly preview = new Graphics();
+  private readonly fx = new WeatherFx();
   private terrain: Sprite | null = null;
+  private terrainSource: BufferImageSource | null = null;
+  private glyphs: PlantGlyphs | null = null;
+  private readonly glyphSprites: Array<{ sprite: Sprite; source: CanvasSource }> = [];
   private layers = new Map<OverlayKind, Layer>();
   private tokens = new Map<number, Token>();
   private seenGen = 0;
@@ -125,7 +175,9 @@ export class MapView {
   private cam = { s: 1, x: 0, y: 0 };
   private autoFit = true;
   /** Что лежит поверх карты сверху: fit() кладёт карту так, чтобы оно её не закрывало. */
-  private overlays: { left: HTMLElement; right: HTMLElement } | null = null;
+  private overlays: HTMLElement[] = [];
+  /** Способы разложить легенды; первый — обычный. */
+  private legendLayouts: LegendLayout[] = [];
 
   private lastFrameAt = 0;
   private dirty = true;
@@ -137,9 +189,12 @@ export class MapView {
   private pickRadius: number | null = null;
   /** Выбор только клетки суши (например, для нового агента). */
   private pickLandOnly = false;
-  /** Вода по клеткам из /v1/terrain: 1 — вода. */
+  /** Где вода в этот день: больше 0 — вода (и подо льдом). */
   private water: Uint8Array | null = null;
   private tooltipEl: HTMLElement;
+  private lastLoopAt = 0;
+  private glyphPaintAt = 0;
+  private hoveredCell: { x: number; y: number } | null = null;
 
   constructor(host: HTMLElement, tooltipEl: HTMLElement, cb: MapCallbacks) {
     this.host = host;
@@ -167,9 +222,10 @@ export class MapView {
     canvas.classList.add('map-canvas');
     this.host.appendChild(canvas);
 
-    this.world.addChild(this.preview);
+    this.ground.addChild(this.glyphLayer);
+    this.world.addChild(this.ground, this.overlayLayer, this.preview);
     this.preview.visible = false;
-    this.stage.addChild(this.world, this.tokenLayer);
+    this.stage.addChild(this.world, this.fx.root, this.tokenLayer);
 
     canvas.addEventListener('webglcontextlost', () => {
       this.lost = true;
@@ -195,17 +251,81 @@ export class MapView {
     if (this.autoFit) this.fit();
   }
 
-  setTerrain(rgba: Uint8Array, width: number, height: number): void {
+  /** Земля: непрозрачная RGBA W×H. Тот же массив можно передавать снова после перерисовки. */
+  setGround(rgba: Uint8Array, width: number, height: number): void {
+    const sizeChanged = width !== this.W || height !== this.H;
     this.setWorldSize(width, height);
-    const tex = new Texture({ source: makeSource(rgba, width, height, false) });
-    if (this.terrain) {
-      this.terrain.texture.destroy(true);
-      this.terrain.texture = tex;
+    if (this.terrain && this.terrainSource && !sizeChanged && this.terrainSource.width === width) {
+      this.terrainSource.resource = rgba;
+      this.terrainSource.update();
     } else {
-      this.terrain = new Sprite(tex);
-      this.world.addChildAt(this.terrain, 0);
+      const source = makeSource(rgba, width, height, false);
+      const tex = new Texture({ source });
+      if (this.terrain) {
+        this.terrain.texture.destroy(true);
+        this.terrain.texture = tex;
+      } else {
+        this.terrain = new Sprite(tex);
+        this.ground.addChildAt(this.terrain, 0);
+      }
+      this.terrainSource = source;
     }
     this.dirty = true;
+  }
+
+  /** Значки растений: куски текстур, которые рисует PlantGlyphs. */
+  setGlyphs(glyphs: PlantGlyphs): void {
+    for (const g of this.glyphSprites) g.sprite.destroy({ texture: true, textureSource: true });
+    this.glyphSprites.length = 0;
+    this.glyphs = glyphs;
+    for (const t of glyphs.tiles) {
+      // Без mipmap: куски обновляются часто, а значки видны только вблизи (уменьшение не больше чем вдвое).
+      const source = new CanvasSource({ resource: t.canvas, scaleMode: 'linear' });
+      const sprite = new Sprite(new Texture({ source }));
+      sprite.position.set(t.x0, t.y0);
+      sprite.scale.set(1 / GLYPH_PX);
+      this.glyphLayer.addChild(sprite);
+      this.glyphSprites.push({ sprite, source });
+    }
+    this.updateGlyphAlpha();
+    this.dirty = true;
+  }
+
+  /** Значки видны только при приближении: издали растения — оттенок клеток. */
+  private updateGlyphAlpha(): void {
+    const k = Math.max(0, Math.min(1, (this.cam.s - GLYPHS_FROM) / (GLYPHS_FULL - GLYPHS_FROM)));
+    this.glyphLayer.alpha = k;
+    this.glyphLayer.visible = k > 0 && this.glyphSprites.length > 0;
+    if (!this.glyphs) return;
+    // Куски за краем экрана не рисуются вовсе.
+    this.glyphs.tiles.forEach((t, i) => {
+      const g = this.glyphSprites[i];
+      if (g) g.sprite.visible = this.tileOnScreen(t);
+    });
+  }
+
+  /** Кусок значков хотя бы краем на экране. */
+  private readonly tileOnScreen = (t: GlyphTile): boolean => {
+    const { x, y, s } = this.cam;
+    const left = x + (t.x0 - 1) * s;
+    const top = y + (t.y0 - 1) * s;
+    const right = x + (t.x0 + t.w + 1) * s;
+    const bottom = y + (t.y0 + t.h + 1) * s;
+    return right > 0 && bottom > 0 && left < this.viewW && top < this.viewH;
+  };
+
+  get glyphsVisible(): boolean {
+    return this.glyphLayer.visible;
+  }
+
+  /** Свет кадра (0..1000) и погода: земля темнеет ночью, частицы дождя и снега. */
+  setSky(light: number, look: WeatherLook): void {
+    const tint = lightTint(light, look.kind);
+    if (this.ground.tint !== tint) {
+      this.ground.tint = tint;
+      this.dirty = true;
+    }
+    this.fx.set(look);
   }
 
   /** rgba — RGBA с умноженной альфой, W×H. Тот же массив можно передавать снова. */
@@ -219,9 +339,13 @@ export class MapView {
       const sprite = new Sprite(new Texture({ source }));
       layer = { sprite, source };
       this.layers.set(kind, layer);
-      // Порядок: рельеф, «где ходили», еда, рамка выбора места.
-      const below = this.world.getChildIndex(this.preview);
-      this.world.addChildAt(sprite, kind === 'trail' ? Math.min(1, below) : below);
+      const rank = OVERLAY_ORDER.indexOf(kind);
+      let at = 0;
+      for (const k of OVERLAY_ORDER.slice(0, rank)) {
+        const l = this.layers.get(k);
+        if (l) at = Math.max(at, this.overlayLayer.getChildIndex(l.sprite) + 1);
+      }
+      this.overlayLayer.addChildAt(sprite, at);
     } else {
       layer.source.resource = rgba;
       layer.source.update();
@@ -310,7 +434,7 @@ export class MapView {
   private applyLook(t: Token, a: MapAgent): void {
     t.data = a;
     t.ring.tint = NEED_COLOURS[a.need ?? 'none'];
-    t.body.alpha = a.asleep ? 0.5 : 1;
+    t.body.alpha = a.asleep ? 0.7 : 1;
     t.z.visible = a.asleep;
     t.danger.visible = a.lowHealth;
     t.halo.visible = this.selected === a.id;
@@ -333,64 +457,141 @@ export class MapView {
 
   /**
    * fit() не прячет карту под тем, что лежит поверх неё сверху: слева
-   * переключатели слоёв, справа кнопка. Меняют размер — подгоняем снова.
+   * переключатели слоёв, справа кнопка, под ними легенды слоёв. Меняют
+   * размер (или легенды появились, пропали) — подгоняем снова. Легенды можно
+   * разложить по-разному (layouts): fit() пробует каждый способ и оставляет
+   * тот, при котором карта крупнее (узкие легенды — карта рядом, короткие —
+   * под ними).
    */
-  avoid(left: HTMLElement, right: HTMLElement): void {
-    this.overlays = { left, right };
+  avoid(row: HTMLElement, button: HTMLElement, legends: HTMLElement, layouts: LegendLayout[] = []): void {
+    this.overlays = [row, button, legends];
+    this.legendLayouts = layouts;
     const ro = new ResizeObserver(() => {
       if (this.autoFit) this.fit();
+      else this.markLegends();
     });
-    ro.observe(left);
-    ro.observe(right);
+    for (const e of this.overlays) ro.observe(e);
   }
 
+  /**
+   * Вся карта на виду и как можно крупнее. Рядом с панелями сверху или под
+   * ними — где карта выйдет крупнее. Если и так она выходит мелкой (низкое
+   * окно, много легенд), карта кладётся под строку переключателей, а легенды
+   * лежат поверх неё: точкой карта не становится никогда.
+   */
   fit(): void {
-    const pad = 12;
+    // Trying legend layouts resets the panel's scroll; the reader keeps their place.
+    const legendEl = this.overlays[2];
+    const keepTop = legendEl ? legendEl.scrollTop : 0;
+    const pad = FIT_PAD;
     const { W, H, viewW, viewH } = this;
-    let s = Math.max(0.05, Math.min((viewW - pad * 2) / W, (viewH - pad * 2) / H));
-    let x = (viewW - W * s) / 2;
-    let y = (viewH - H * s) / 2;
-    const o = this.overlayRects();
-    if (o) {
-      const from = y < o.left.bottom ? o.left.right + 8 : pad;
-      const to = y < o.right.bottom ? o.right.left - 8 : viewW - pad;
-      if (x < from || x + W * s > to) {
-        if (to - from >= W * s) {
-          // Помещается между ними: только сдвигаем.
-          x = Math.min(Math.max(x, from), to - W * s);
-        } else {
-          // Уменьшаем: между ними или под ними — где карта выйдет крупнее.
-          const top = Math.max(o.left.bottom, o.right.bottom) + 8;
-          const beside = Math.min((to - from) / W, (viewH - pad * 2) / H);
-          const below = Math.min((viewW - pad * 2) / W, (viewH - top - pad) / H);
-          s = Math.max(0.05, beside, below);
-          if (beside >= below) {
-            x = from + (to - from - W * s) / 2;
-            y = (viewH - H * s) / 2;
-          } else {
-            x = (viewW - W * s) / 2;
-            y = top + (viewH - top - pad - H * s) / 2;
-          }
+    const full = Math.min((viewW - pad * 2) / W, (viewH - pad * 2) / H);
+    let p: Placement = { s: full, x: (viewW - W * full) / 2, y: (viewH - H * full) / 2 };
+    const [row, button, legends] = this.overlayRects();
+    if (row || button) {
+      const line = [row, button].filter((r): r is Box => r !== null);
+      p = legends ? this.placeBesideLegends(line, legends) : this.placeAround(line);
+      if (legends) {
+        const under = this.placeAround(line);
+        if (p.s < under.s * USABLE_SHARE) {
+          this.legendLayouts[0]?.();
+          p = under;
         }
       }
     }
-    this.cam.s = s;
-    this.cam.x = x;
-    this.cam.y = y;
+    if (legendEl) legendEl.scrollTop = keepTop;
+    this.markLegends();
+    if (!(p.s > 0)) {
+      // Окно меньше отступов: хоть что-то видно.
+      const s = Math.max(0.05, full);
+      p = { s, x: (viewW - W * s) / 2, y: (viewH - H * s) / 2 };
+    }
+    this.cam.s = p.s;
+    this.cam.x = p.x;
+    this.cam.y = p.y;
     this.autoFit = true;
     this.applyCamera();
   }
 
-  /** Края того, что лежит поверх карты, в координатах карты; null — нечего обходить. */
-  private overlayRects(): { left: DOMRect; right: DOMRect } | null {
-    if (!this.overlays) return null;
+  /** Легенды ловят мышь, только когда их нужно прокручивать; иначе мышь достаётся карте. */
+  private markLegends(): void {
+    const el = this.overlays[2];
+    if (el) el.classList.toggle('scrollable', !el.hidden && el.scrollHeight > el.clientHeight + 1);
+  }
+
+  /**
+   * Лучшее место для карты при каждом способе разложить легенды; оставляет
+   * способ, при котором карта крупнее, а при равной карте — тот, где легенды
+   * видны целиком (или первый из равных).
+   */
+  private placeBesideLegends(line: Box[], legends: Box): Placement {
+    const el = this.overlays[2];
+    if (!el || this.legendLayouts.length < 2) return this.placeAround([...line, legends]);
+    let best: { p: Placement; apply: LegendLayout; hidden: number } | null = null;
+    for (const apply of this.legendLayouts) {
+      apply();
+      const box = this.rectOf(el);
+      if (!box) continue;
+      const p = this.placeAround([...line, box]);
+      const hidden = el.scrollHeight - el.clientHeight;
+      if (best === null || p.s > best.p.s * 1.005 || (p.s > best.p.s * 0.995 && hidden < best.hidden - 1)) best = { p, apply, hidden };
+    }
+    if (best === null) return this.placeAround([...line, legends]);
+    best.apply();
+    return best.p;
+  }
+
+  /**
+   * Самое крупное место для карты, где её не закрывает ни одна из панелей.
+   * Панели прижаты к верху, поэтому свободное место — это полосы от линии
+   * (верх окна или низ какой-то панели) до низа окна между панелями, которые
+   * опускаются ниже этой линии. В выбранной полосе карта ближе всего к центру.
+   */
+  private placeAround(boxes: Box[]): Placement {
+    const pad = FIT_PAD;
+    const gap = 8;
+    const { W, H, viewW, viewH } = this;
+    const bottom = viewH - pad;
+    let best: Placement = { s: 0, x: 0, y: 0 };
+    for (const top of [pad, ...boxes.map((b) => b.bottom + gap)]) {
+      if (top >= bottom) continue;
+      const blocks = boxes
+        .filter((b) => b.bottom + gap > top)
+        .map((b) => [b.left - gap, b.right + gap] as const)
+        .sort((a, b) => a[0] - b[0]);
+      let from = pad;
+      const spans: Array<[number, number]> = [];
+      for (const [l, r] of blocks) {
+        if (l > from) spans.push([from, l]);
+        from = Math.max(from, r);
+      }
+      if (viewW - pad > from) spans.push([from, viewW - pad]);
+      for (const [l, r] of spans) {
+        const s = Math.min((r - l) / W, (bottom - top) / H);
+        if (s > best.s + 1e-9) {
+          const w = W * s;
+          const h = H * s;
+          best = {
+            s,
+            x: Math.min(Math.max((viewW - w) / 2, l), r - w),
+            y: Math.min(Math.max((viewH - h) / 2, top), bottom - h),
+          };
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Края панелей поверх карты в координатах карты, в порядке avoid(); null — панели не видно. */
+  private overlayRects(): Array<Box | null> {
+    return this.overlays.map((e) => this.rectOf(e));
+  }
+
+  private rectOf(e: HTMLElement): Box | null {
     const host = this.host.getBoundingClientRect();
-    const rel = (e: HTMLElement): DOMRect => {
-      const r = e.getBoundingClientRect();
-      return r.width > 0 ? new DOMRect(r.x - host.x, r.y - host.y, r.width, r.height) : new DOMRect(0, -1, 0, 0);
-    };
-    // Скрытый элемент (нижний край выше карты) ничего не закрывает.
-    return { left: rel(this.overlays.left), right: rel(this.overlays.right) };
+    const r = e.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return { left: r.left - host.left, top: r.top - host.top, right: r.right - host.left, bottom: r.bottom - host.top };
   }
 
   private get fitScale(): number {
@@ -422,8 +623,19 @@ export class MapView {
   private applyCamera(): void {
     this.world.scale.set(this.cam.s);
     this.world.position.set(this.cam.x, this.cam.y);
+    this.updateGlyphAlpha();
+    this.updateFxBounds();
     this.dirty = true;
     this.updatePreview();
+  }
+
+  /** Частицы погоды — над видимой частью карты. */
+  private updateFxBounds(): void {
+    const x0 = Math.max(0, this.cam.x);
+    const y0 = Math.max(0, this.cam.y);
+    const x1 = Math.min(this.viewW, this.cam.x + this.W * this.cam.s);
+    const y1 = Math.min(this.viewH, this.cam.y + this.H * this.cam.s);
+    this.fx.setBounds(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
   }
 
   private resize(): void {
@@ -466,13 +678,14 @@ export class MapView {
 
   // ---- выбор места для команды ----
 
-  /** Где вода: для выбора клетки суши. */
-  setWater(water: Uint8Array): void {
-    this.water = water;
+  /** Где вода в этот день (глубина, дм; больше 0 — вода): для выбора клетки суши. */
+  setWater(depth: Uint8Array): void {
+    this.water = depth;
+    this.updatePreview();
   }
 
   private isWater(x: number, y: number): boolean {
-    return this.water !== null && this.water[y * this.W + x] === 1;
+    return this.water !== null && (this.water[y * this.W + x] ?? 0) > 0;
   }
 
   setPickMode(radius: number | null, landOnly = false): void {
@@ -480,6 +693,7 @@ export class MapView {
     this.pickLandOnly = radius !== null && landOnly;
     this.host.classList.toggle('picking', radius !== null);
     this.hideTooltip();
+    if (radius !== null) this.setHoverCell(null);
     this.updatePreview();
   }
 
@@ -548,6 +762,7 @@ export class MapView {
           d.moved = true;
           this.host.classList.add('dragging');
           this.hideTooltip();
+          this.setHoverCell(null);
         }
         if (d.moved) {
           this.cam.x = d.camX + dx;
@@ -586,6 +801,7 @@ export class MapView {
     canvas.addEventListener('pointerleave', () => {
       this.mouse = null;
       this.hideTooltip();
+      this.setHoverCell(null);
       this.updatePreview();
     });
     canvas.addEventListener('contextmenu', (e) => {
@@ -625,11 +841,26 @@ export class MapView {
   private hover(px: number, py: number): void {
     const id = this.hitTest(px, py);
     this.host.classList.toggle('over-agent', id !== null);
+    const c = this.screenToCell(px, py);
+    const inside = c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H;
+    this.setHoverCell(inside ? c : null);
     if (id === null) {
-      this.hideTooltip();
+      this.tooltipEl.hidden = true;
       return;
     }
     this.showTooltipText(this.cb.tooltip(id), px, py);
+  }
+
+  private setHoverCell(c: { x: number; y: number } | null): void {
+    const prev = this.hoveredCell;
+    if (prev === c || (prev && c && prev.x === c.x && prev.y === c.y)) return;
+    this.hoveredCell = c;
+    this.cb.hoverCell(c);
+  }
+
+  /** Клетка под мышью (данные о ней поменялись — обновить подпись). */
+  get hovered(): { x: number; y: number } | null {
+    return this.hoveredCell;
   }
 
   private showTooltipText(text: string, px: number, py: number): void {
@@ -662,7 +893,19 @@ export class MapView {
     this.raf = requestAnimationFrame(this.loop);
     if (!this.renderer || this.lost) return;
     const now = performance.now();
-    let animating = false;
+    const dt = this.lastLoopAt ? now - this.lastLoopAt : 16;
+    this.lastLoopAt = now;
+    let animating = this.fx.update(dt);
+    // Значки растений: не чаще одного видимого куска за GLYPH_GAP_MS — загрузка куска
+    // в видеокарту заметна, а значки меняются медленно.
+    if (this.glyphs && this.glyphLayer.visible && now - this.glyphPaintAt >= GLYPH_GAP_MS) {
+      const t = this.glyphs.paintOne(this.tileOnScreen);
+      if (t) {
+        this.glyphSprites[this.glyphs.tiles.indexOf(t)]?.source.update();
+        this.glyphPaintAt = now;
+        this.dirty = true;
+      }
+    }
     const s = this.cam.s;
     const scale = this.tokenRadiusPx() / R;
     const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now / 180));

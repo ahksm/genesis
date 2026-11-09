@@ -17,27 +17,39 @@
 
 #![forbid(unsafe_code)]
 
+pub mod catalog;
+pub mod climate;
 pub mod ecs;
+pub mod env;
 pub mod event;
+pub mod flora;
 pub mod ids;
 pub mod input;
 pub mod obs;
 pub mod params;
 pub mod rng;
+pub mod stats;
+pub mod systems;
 pub mod terrain;
 pub mod time;
 pub mod world;
 
+pub use catalog::{Catalog, ClimatePreset, FoodProps, Growth, NO_SPECIES, PackRef, PlantSpecies};
+pub use climate::{ClimateTable, DayClimate, Now, WeatherKind};
 pub use ecs::Store;
 pub use event::{DeathCause, Event, EventKind, Need, RejectReason};
 pub use ids::{EntityId, EventId};
 pub use input::{Action, CommandEnvelope, Decision, Dir, TickInputs, WorldCommand};
 pub use obs::{AgentObs, CellObs, Observation};
-pub use params::{NEED_MAX, Physiology, WorldConfig};
+pub use params::{CORE_NORMAL, NEED_MAX, Physiology, WorldConfig};
+pub use stats::{DayStats, Spread};
+pub use systems::{RuleSystem, system_list};
 pub use terrain::Terrain;
-pub use time::{SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick};
+pub use time::{Calendar, CalendarStart, Season, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick};
 pub use world::{Activity, Body, Life, MAX_AGENTS, Pos, StateHash, World, WorldState};
 
 /// Version of the simulation rules. Bump it whenever a change alters the
 /// outcome of any tick, so old runs are never replayed with new rules.
-pub const RULES_VERSION: u32 = 1;
+/// 2: calendar, climate and weather, changing water, plant species with
+/// seasons, body heat, rule systems, the catalog in the config.
+pub const RULES_VERSION: u32 = 2;

@@ -18,6 +18,16 @@ pub struct Observation {
     pub thirst: u32,
     pub energy: u32,
     pub health: u32,
+    /// Core body temperature, deci-°C (370 is normal).
+    pub core_temp: i16,
+    /// What the skin felt in the last tick, deci-°C (air, wet, wind,
+    /// shade, others nearby, moving).
+    pub felt_temp: i16,
+    /// How wet the body is, ‰: 1000 soaked, 0 dry.
+    pub wet: u16,
+    /// How light it is, 0 (dark night) ..= 1000 (full daylight). At night
+    /// sight is shorter: below 100 one cell, below 300 two.
+    pub light: u16,
     pub asleep: bool,
     /// Cells in sight, row by row. Empty while asleep.
     pub cells: Vec<CellObs>,
@@ -30,8 +40,35 @@ pub struct CellObs {
     pub dx: i8,
     pub dy: i8,
     pub elevation: i16,
+    /// There is water here today (`water_depth_dm > 0`), frozen or not.
     pub water: bool,
+    /// Depth of today's water, dm; 0 is dry. Up to 3 dm can be waded,
+    /// deeper water cannot be entered.
+    pub water_depth_dm: u8,
+    /// The water is frozen: it cannot be drunk or entered.
+    pub frozen: bool,
+    /// Shallow warm water that stands still.
+    pub stagnant: bool,
+    /// Snow lies here; it can be eaten for a little water.
+    pub snow: bool,
+    /// Trees here give shade.
+    pub shade: bool,
+    /// Plant species index in the catalog, `u16::MAX` for none.
+    pub species: u16,
+    /// Edible units here now (the plant plus food left by the operator).
     pub food: u16,
+}
+
+impl CellObs {
+    /// Can be walked into: dry land, or water shallow enough to wade.
+    pub fn passable(&self) -> bool {
+        !self.frozen && self.water_depth_dm <= crate::env::WADE_DEPTH_DM
+    }
+
+    /// Water that can be drunk.
+    pub fn drinkable(&self) -> bool {
+        self.water && !self.frozen
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

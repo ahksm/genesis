@@ -27,11 +27,28 @@ pub struct BrainInfo {
     pub deterministic: bool,
 }
 
-/// What an agent remembers, in numbers, for the observer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What an agent remembers, for the observer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemorySummary {
     pub water_places: u32,
     pub food_places: u32,
+    /// Where the agent last fell asleep.
+    pub home: Option<(i32, i32)>,
+    /// Remembered water places the agent later saw dry, since birth.
+    pub water_dried: u32,
+    /// What the agent learned about foods, the most filling first.
+    pub foods: Vec<FoodValue>,
+}
+
+/// A species as an agent knows it from eating.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoodValue {
+    /// Plant species index in the catalog.
+    pub species: u16,
+    /// Hunger relief felt per bite, on the need scale (running average).
+    pub relief: u32,
+    /// Bites learned from.
+    pub bites: u32,
 }
 
 #[derive(Debug, thiserror::Error)]

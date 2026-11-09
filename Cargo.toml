@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/genesis-core",
+    "crates/genesis-pack",
     "crates/genesis-access",
     "crates/genesis-brain",
     "crates/genesis-log",
@@ -19,6 +20,7 @@ publish = false
 
 [workspace.dependencies]
 genesis-core = { path = "crates/genesis-core" }
+genesis-pack = { path = "crates/genesis-pack" }
 genesis-access = { path = "crates/genesis-access" }
 genesis-brain = { path = "crates/genesis-brain" }
 genesis-log = { path = "crates/genesis-log" }

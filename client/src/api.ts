@@ -1,7 +1,87 @@
 // Типы и запросы по договору docs/api-v1.md. Поля и адреса — ровно как там.
 
-export type Need = 'hunger' | 'thirst' | 'energy';
-export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep';
+/** cold — тело остыло, heat — перегрелось. */
+export type Need = 'hunger' | 'thirst' | 'energy' | 'cold' | 'heat';
+/** rest — лежит, не засыпая. */
+export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest';
+export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
+export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'fog' | 'heat';
+/** fruiting — урожай за сезон, vegetative — отрастает, none — еды не даёт. */
+export type PlantKind = 'fruiting' | 'vegetative' | 'none';
+export type Feels = 'freezing' | 'cool' | 'comfortable' | 'hot' | 'overheating';
+export type DeathCause = 'starvation' | 'dehydration' | 'exhaustion' | 'hypothermia' | 'heatstroke';
+
+/** Машинное имя и слово по-русски: погода, время года. */
+export interface Kind {
+  id: string;
+  name: string;
+}
+
+export interface Month {
+  /** «апрель» */
+  name: string;
+  /** «апреля» — как в дате. */
+  genitive: string;
+  days: number;
+  season: SeasonId;
+}
+
+export interface Season {
+  id: SeasonId;
+  name: string;
+  /** Месяцы 1–12. */
+  months: number[];
+}
+
+export interface Calendar {
+  /** Дата и час такта 0; calendar_day — дней с 1 января 1-го года. */
+  start: { calendar_day: number; hour: number; text: string };
+  days_per_year: number;
+  /** 12 месяцев с января. */
+  months: Month[];
+  seasons: Season[];
+}
+
+export interface Climate {
+  id: string;
+  name: string;
+  /** Бывает ли мороз: лёд на мелкой воде, снег на земле. */
+  freezes: boolean;
+  /** Средняя температура в середине каждого месяца с января, десятые °C. */
+  monthly_mean: number[];
+  /** Размах суточного хода в ясный день, ±десятые °C. */
+  diurnal_swing: number;
+}
+
+export interface Plant {
+  /** Номер вида в /v1/layers/plants и в массивах еды /v1/stats. */
+  index: number;
+  id: string;
+  name: string;
+  kind: PlantKind | string;
+  /** Сколько голода и жажды снимает единица еды (шкала 1 000 000). */
+  hunger_relief: number;
+  thirst_relief: number;
+  /** Насколько прохладнее в тени на ярком солнце, десятые °C. */
+  shade: number;
+}
+
+/** Как считать воздух в клетке: weather.air − max(высота, 0) × lapse_per_km / 10 000 (целая часть). */
+export interface TemperatureRules {
+  lapse_per_km: number;
+  comfort_low: number;
+  comfort_high: number;
+  shade_light: number;
+  shade_air: number;
+}
+
+/** Пороги воды, дм. */
+export interface WaterRules {
+  wade_depth: number;
+  freeze_depth: number;
+  stagnant_depth: number;
+  stagnant_temp: number;
+}
 
 export interface WorldInfo {
   /** Случайный номер этого запуска программы (не ключ доступа). */
@@ -24,6 +104,15 @@ export interface WorldInfo {
   profile: { id: string; class: 'personal' | 'research' | 'public' | string; version: number };
   /** Хеш паспорта мира (/v1/manifest), 64 шестнадцатеричных знака. */
   manifest_hash: string;
+  calendar: Calendar;
+  climate: Climate;
+  /** Виды растений по порядку номеров. */
+  plants: Plant[];
+  weather_kinds: Kind[];
+  temperature: TemperatureRules;
+  water: WaterRules;
+  /** Сколько дней самое большее в одном ответе /v1/stats. */
+  stats_max_days: number;
 }
 
 export interface WorldTime {
@@ -31,6 +120,47 @@ export interface WorldTime {
   day: number;
   hour: number;
   minute: number;
+}
+
+/** Дата кадра по календарю. */
+export interface FrameDate {
+  year: number;
+  /** 1–12 */
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  /** От 1. */
+  day_of_year: number;
+  /** Дней с 1 января 1-го года, как day в /v1/stats. */
+  calendar_day: number;
+  season: SeasonId;
+  season_text: string;
+  /** «12 апреля, 1-й год, 06:00» */
+  text: string;
+}
+
+/** Погода сейчас. */
+export interface Weather {
+  kind: WeatherKind | string;
+  text: string;
+  /** Воздух на высоте 0, десятые °C. */
+  air: number;
+  /** 0 (тёмная ночь) – 1000 (полный день). */
+  light: number;
+  raining: boolean;
+  snowing: boolean;
+  storm: boolean;
+}
+
+/** Вода этого дня; version растёт, когда меняется слой /v1/layers/water. */
+export interface WaterNow {
+  /** На сколько дм уровень ниже самого влажного; 0 — котловины полны. */
+  drop: number;
+  frost: boolean;
+  snow_cover: boolean;
+  stagnant: boolean;
+  version: number;
 }
 
 export interface Speed {
@@ -58,6 +188,9 @@ export interface Frame {
   tick: number;
   time: WorldTime;
   time_text: string;
+  date: FrameDate;
+  weather: Weather;
+  water: WaterNow;
   paused: boolean;
   speed: Speed;
   alive: number;
@@ -109,14 +242,113 @@ export interface AgentDetail {
   thirst: number | null;
   energy: number | null;
   health: number;
+  /** Ниже — null у умершего. */
+  action: AgentAction | string | null;
+  action_text: string | null;
+  /** Температура ядра, десятые °C (норма 370). */
+  core_temp: number | null;
+  /** Ощущаемая температура, десятые °C. */
+  felt_temp: number | null;
+  /** Насколько мокрый, 0–1000. */
+  wet: number | null;
+  feels: Feels | string | null;
+  /** «мёрзнет», «прохладно», «комфортно», «жарко», «перегрев» */
+  feels_text: string | null;
   born_tick: number;
   age_text: string;
   /** null у агента, умершего до этого запуска программы. */
   generation: number | null;
-  memory: { water_places: number; food_places: number } | null;
+  memory: AgentMemory | null;
   recent_events: WorldEvent[];
-  death: { tick: number; cause: string; text: string } | null;
+  death: { tick: number; cause: DeathCause | string; text: string } | null;
 }
+
+/** Что агент знает о еде на вкус. */
+export interface FoodKnown {
+  species: number;
+  id: string;
+  name: string;
+  /** Сколько голода уходит за кусок (шкала 1 000 000). */
+  relief: number;
+  /** По скольким кускам он это узнал. */
+  bites: number;
+}
+
+export interface AgentMemory {
+  water_places: number;
+  food_places: number;
+  /** Сколько запомненных мест с водой он потом увидел сухими. */
+  water_dried: number;
+  /** Где последний раз заснул. */
+  home: { x: number; y: number } | null;
+  /** Самые сытные первыми. */
+  foods: FoodKnown[];
+}
+
+/** Среднее, наименьшее и наибольшее по дням. */
+export interface Spread {
+  mean: number[];
+  min: number[];
+  max: number[];
+}
+
+/** Сводка по дням (/v1/stats): все массивы — по значению на день, в порядке day. */
+export interface Stats {
+  /** Первый и последний день всей сводки мира; null, пока не кончился первый день. */
+  first_day: number | null;
+  last_day: number | null;
+  /** Первый и последний день этого ответа; null, если дней нет. */
+  from_day: number | null;
+  to_day: number | null;
+  max_days: number;
+  species: Plant[];
+  weather_kinds: Kind[];
+  day: number[];
+  date_text: string[];
+  year: number[];
+  month: number[];
+  day_of_month: number[];
+  alive: number[];
+  births: number[];
+  /** По всем причинам, нули тоже. */
+  deaths: Record<DeathCause, number[]>;
+  critical: number[];
+  hunger: Spread;
+  thirst: Spread;
+  energy: Spread;
+  health: Spread;
+  /** Десятые °C. */
+  core_temp: Spread;
+  /** food[i] — единиц вида с index = i на всей карте в конце дня. */
+  food: number[][];
+  food_operator: number[];
+  /** eaten[i] — единиц вида i, съеденных за день. */
+  eaten: number[][];
+  eaten_operator: number[];
+  water_cells: number[];
+  frozen_cells: number[];
+  snow_cover: boolean[];
+  /** Десятые °C, на высоте 0. */
+  temp_min: number[];
+  temp_mean: number[];
+  temp_max: number[];
+  rain_mm: number[];
+  weather: Array<WeatherKind | string>;
+}
+
+/** Слой воды: 2·W·H байт (глубина в дм, потом отметки) и его версия. */
+export interface WaterLayer {
+  data: ArrayBuffer;
+  /** Из заголовка X-Genesis-Water-Version; null, если заголовка нет. */
+  version: number | null;
+}
+
+/** Отметки второй половины слоя воды. */
+export const WATER_FROZEN = 1;
+export const WATER_STAGNANT = 2;
+export const WATER_SNOW = 4;
+/** Номер вида в /v1/layers/plants, когда растения нет. */
+export const NO_PLANT = 255;
 
 /** x, y, флаги (бит 0 — спит, бит 1 — уже умер или ещё не родился). */
 export type TrackEntry = [number, number, number];
@@ -297,6 +529,14 @@ export async function getBinary(path: string, signal?: AbortSignal): Promise<Arr
   return await res.arrayBuffer();
 }
 
+/** Как getBinary, но ещё и числовой заголовок ответа (null, если его нет). */
+export async function getBinaryTagged(path: string, header: string, signal?: AbortSignal): Promise<{ data: ArrayBuffer; tag: number | null }> {
+  const res = await send(path, { headers: { Accept: 'application/octet-stream' }, ...(signal ? { signal } : {}) });
+  const raw = res.headers.get(header);
+  const tag = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
+  return { data: await res.arrayBuffer(), tag };
+}
+
 export async function postJson<T>(path: string, body?: unknown): Promise<T> {
   if (!hasToken()) {
     for (const fn of unauthorizedListeners) fn();
@@ -321,6 +561,17 @@ export const api = {
   manifest: () => getJson<Record<string, unknown>>('/v1/manifest'),
   terrain: () => getBinary('/v1/terrain'),
   foodLayer: (signal?: AbortSignal) => getBinary('/v1/layers/food', signal),
+  /** Слой еды и такт, после которого он снят (X-Genesis-Tick). */
+  foodLayerAt: async (signal?: AbortSignal) => {
+    const { data, tag } = await getBinaryTagged('/v1/layers/food', 'X-Genesis-Tick', signal);
+    return { data, tick: tag };
+  },
+  waterLayer: async (signal?: AbortSignal): Promise<WaterLayer> => {
+    const { data, tag } = await getBinaryTagged('/v1/layers/water', 'X-Genesis-Water-Version', signal);
+    return { data, version: tag };
+  },
+  /** Не меняется за жизнь мира: номер вида и богатство клетки. */
+  plantsLayer: (signal?: AbortSignal) => getBinary('/v1/layers/plants', signal),
   trailLayer: (signal?: AbortSignal) => getBinary('/v1/layers/trail', signal),
   state: () => getJson<Frame>('/v1/state'),
   events: (q: { after?: number; min_importance?: number; limit?: number }) => {
@@ -333,6 +584,14 @@ export const api = {
   why: (eventId: number) => getJson<WhyResponse>(`/v1/events/${eventId}/why`),
   agent: (id: number, signal?: AbortSignal) => getJson<AgentDetail>(`/v1/agents/${id}`, signal),
   track: (from: number, to: number) => getJson<Track>(`/v1/track?from=${from}&to=${to}`),
+  /** Календарные дни, включительно; без них — последние stats_max_days дней. */
+  stats: (q: { from_day?: number; to_day?: number } = {}, signal?: AbortSignal) => {
+    const p = new URLSearchParams();
+    if (q.from_day !== undefined) p.set('from_day', String(q.from_day));
+    if (q.to_day !== undefined) p.set('to_day', String(q.to_day));
+    const qs = p.toString();
+    return getJson<Stats>(qs ? `/v1/stats?${qs}` : '/v1/stats', signal);
+  },
   control: (body: ControlBody) => postJson<ControlResponse>('/v1/control', body),
   propose: (command: Command) => postJson<Proposal>('/v1/proposals', { command }),
   proposals: () => getJson<{ proposals: Proposal[] }>('/v1/proposals'),
