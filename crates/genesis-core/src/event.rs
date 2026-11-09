@@ -94,8 +94,15 @@ pub enum DeathCause {
     Exhaustion,
 }
 
+/// Why a command was not applied. Part of the stored format: only append.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RejectReason {
     OutOfBounds,
     OutOfRange,
+    /// The cell is water.
+    NotLand,
+    /// The world already has [`crate::world::MAX_AGENTS`] living agents.
+    TooMany,
+    /// No living agent with this id.
+    NoSuchAgent,
 }

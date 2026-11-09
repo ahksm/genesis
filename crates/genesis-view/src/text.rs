@@ -1,7 +1,9 @@
 //! Russian text for people: times, numbers, events. Shared by the
 //! command line and the browser view.
 
-use genesis_core::{DeathCause, Event, EventKind, Need, RejectReason, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, Tick};
+use genesis_core::{
+    DeathCause, Event, EventKind, MAX_AGENTS, Need, RejectReason, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, Tick,
+};
 
 pub fn when(tick: Tick) -> String {
     let t = SimTime::from_tick(tick);
@@ -89,12 +91,19 @@ pub fn event_text(e: &Event) -> String {
             }
         }
         EventKind::CommandRejected { command_id, reason } => {
-            let r = match reason {
-                RejectReason::OutOfBounds => "место вне карты",
-                RejectReason::OutOfRange => "значение вне допустимых пределов",
-            };
-            format!("команда №{command_id} отклонена: {r}")
+            format!("команда №{command_id} отклонена: {}", reject_reason(*reason))
         }
+    }
+}
+
+/// Why the world did not apply a command.
+pub fn reject_reason(reason: RejectReason) -> String {
+    match reason {
+        RejectReason::OutOfBounds => "место вне карты".into(),
+        RejectReason::OutOfRange => "значение вне допустимых пределов".into(),
+        RejectReason::NotLand => "на этом месте вода".into(),
+        RejectReason::TooMany => format!("агентов уже слишком много (не больше {MAX_AGENTS})"),
+        RejectReason::NoSuchAgent => "такого живого агента нет".into(),
     }
 }
 
@@ -144,5 +153,22 @@ mod tests {
         assert_eq!(when(0), "год 1, день 1, 00:00");
         assert_eq!(span(61), "1 ч 1 мин");
         assert_eq!(span(TICKS_PER_DAY * 2 + 120), "2 дн 2 ч");
+    }
+
+    #[test]
+    fn rejections_are_explained() {
+        let e = |reason| Event {
+            id: genesis_core::EventId(7),
+            tick: 0,
+            agent: None,
+            kind: EventKind::CommandRejected { command_id: 3, reason },
+            cause: None,
+        };
+        assert_eq!(event_text(&e(RejectReason::NotLand)), "команда №3 отклонена: на этом месте вода");
+        assert_eq!(
+            event_text(&e(RejectReason::TooMany)),
+            "команда №3 отклонена: агентов уже слишком много (не больше 1000)"
+        );
+        assert_eq!(event_text(&e(RejectReason::NoSuchAgent)), "команда №3 отклонена: такого живого агента нет");
     }
 }

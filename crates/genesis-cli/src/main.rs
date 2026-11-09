@@ -2,10 +2,13 @@
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
 use genesis_core::{Activity, EventKind, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
 use genesis_log::chain::hex;
-use genesis_runtime::{Durability, Options, Pace, Runtime, inspect, read_events, read_run_header, verify};
+use genesis_runtime::{
+    Durability, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header, verify,
+};
 use genesis_view::{ViewOptions, text};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,6 +40,9 @@ enum Command {
         /// Соль ветки: тот же мир, другие случайности
         #[arg(long, default_value_t = 0)]
         salt: u64,
+        /// Профиль публикации: personal (всё разрешено) или public (для показа другим, часть возможностей выключена)
+        #[arg(long, default_value = "personal")]
+        profile: String,
     },
     /// Запустить или продолжить мир. Остановка: Ctrl+C
     Run {
@@ -117,7 +123,7 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, size, salt } => new(&dir, seed, agents, size, salt),
+        Command::New { dir, seed, agents, size, salt, profile } => new(&dir, seed, agents, size, salt, &profile),
         Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open } => {
             let view = view.then_some(View { port, open: !no_open });
             run(&dir, &speed, duration.as_deref(), fsync.as_deref(), quiet, view)
@@ -145,12 +151,29 @@ fn brain_for(c: &WorldConfig) -> BrainV0 {
     BrainV0::new(c.seed, c.rng_salt)
 }
 
-fn new(dir: &Path, seed: u64, agents: u32, size: u32, salt: u64) -> Result<()> {
+/// Name of a world in its passport: the folder name.
+/// A path ending in `.` or `..` is resolved first; a drive root keeps its display form.
+fn world_name(dir: &Path) -> String {
+    let resolved = if dir.file_name().is_none() { dir.canonicalize().ok() } else { None };
+    resolved
+        .as_deref()
+        .unwrap_or(dir)
+        .file_name()
+        .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+fn new(dir: &Path, seed: u64, agents: u32, size: u32, salt: u64, profile: &str) -> Result<()> {
+    let profile = Profile::by_name(profile)?;
+    authorize(Actor::Owner, &Action::CreateWorld { preset: None }, &profile)?;
     let c = config(seed, agents, size, salt);
-    let rt = Runtime::create(dir, c.clone(), brain_for(&c), Options::default())?;
+    let rt = Runtime::create(dir, &world_name(dir), c.clone(), profile, brain_for(&c), Options::default())?;
     let alive = rt.world().alive();
+    let profile_id = rt.profile().profile_id.clone();
     rt.close()?;
-    println!("Мир создан в {}: зерно {seed}, карта {size}×{size}, агентов {alive}.", dir.display());
+    println!(
+        "Мир создан в {}: зерно {seed}, карта {size}×{size}, агентов {alive}, профиль публикации {profile_id}.",
+        dir.display()
+    );
     println!("Запуск: genesis run {}", dir.display());
     Ok(())
 }
@@ -233,6 +256,7 @@ fn run(
         bail!("в папке {} нет мира; создайте его: genesis new {}", dir.display(), dir.display());
     }
     let c = read_run_header(dir)?.config;
+    authorize(Actor::Owner, &Action::RunWorld, &read_passport(dir)?.profile)?;
     let (mut rt, report) = Runtime::open(dir, brain_for(&c), opts)?;
     let start = rt.world().tick();
     println!("Мир {}: {}, живых {}.", dir.display(), text::when(start), rt.world().alive());
@@ -284,7 +308,7 @@ fn run(
     let stats = match view {
         None => rt.run(pace, until, &stop, on_tick)?,
         Some(v) => {
-            let name = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let name = world_name(dir);
             let ready = |url: &str| {
                 println!();
                 println!("Мир в браузере: {url}");
@@ -320,6 +344,10 @@ fn run(
 }
 
 fn check(dir: &Path) -> Result<()> {
+    // Verifying must work on a damaged passport too: that is what it
+    // reports. It needs no feature, so the strictest profile stands in.
+    let profile = read_passport(dir).map(|p| p.profile).unwrap_or_else(|_| Profile::public());
+    authorize(Actor::Owner, &Action::VerifyWorld, &profile)?;
     let started = Instant::now();
     let r = verify(dir)?;
     let secs = started.elapsed().as_secs_f64();
@@ -342,9 +370,10 @@ fn check(dir: &Path) -> Result<()> {
     }
     match r.problem {
         None => {
-            println!("Всё совпало: история мира не изменялась.");
+            println!("Всё совпало: история мира, его паспорт и профиль не изменялись.");
             Ok(())
         }
+        Some(p @ Problem::Passport(_)) => bail!("{p}"),
         Some(p) => bail!("история не совпала: {p}"),
     }
 }
@@ -362,6 +391,16 @@ fn info(dir: &Path) -> Result<()> {
         "  зерно {}, соль {}, карта {}×{}, агентов при создании {}",
         c.seed, c.rng_salt, c.width, c.height, c.agent_count
     );
+    match &i.passport {
+        Ok(p) => println!(
+            "  профиль публикации: {} (класс {}, версия {})",
+            p.profile.profile_id,
+            p.profile.class.as_str(),
+            p.profile.version
+        ),
+        Err(e) => println!("  ВНИМАНИЕ: паспорт мира или профиль изменены после создания: {e}"),
+    }
+    println!("  хеш паспорта мира (manifest.json): {}", i.header.manifest_hash);
     println!("  время мира: {} (такт {})", text::when(w.tick()), text::int(w.tick()));
     println!("  живых: {}, умерших: {}", w.alive(), w.state().dead.len());
     let snap = i.snapshot_used.map_or("нет".into(), |t| format!("последний на {}", text::when(t)));
@@ -420,7 +459,10 @@ fn bench(agents: u32, size: u32, days: u64, seed: u64) -> Result<()> {
     println!("Замер: агентов {agents}, карта {size}×{size}, {days} сим. дн. ({})", text::ticks(ticks));
 
     let opts = Options { durability: Durability::Day, ..Options::default() };
-    let mut rt = Runtime::create(&dir, c.clone(), brain_for(&c), opts)?;
+    let profile = Profile::personal();
+    authorize(Actor::Owner, &Action::CreateWorld { preset: None }, &profile)?;
+    authorize(Actor::Owner, &Action::RunWorld, &profile)?;
+    let mut rt = Runtime::create(&dir, "bench", c.clone(), profile, brain_for(&c), opts)?;
     let stop = AtomicBool::new(false);
     let stats = rt.run(Pace::Max, Some(ticks), &stop, |_, _| {})?;
     let alive = rt.world().alive();
@@ -453,4 +495,22 @@ fn bench(agents: u32, size: u32, days: u64, seed: u64) -> Result<()> {
         bail!("повтор не совпал: {:?}", r.problem);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::world_name;
+    use std::path::Path;
+
+    #[test]
+    fn world_name_is_the_folder_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("моймир");
+        std::fs::create_dir_all(world.join("sub")).unwrap();
+        assert_eq!(world_name(&world), "моймир");
+        assert_eq!(world_name(&world.join("sub").join("..")), "моймир");
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(world_name(Path::new(".")), cwd.file_name().unwrap().to_string_lossy());
+        assert_eq!(world_name(Path::new("other/")), "other");
+    }
 }

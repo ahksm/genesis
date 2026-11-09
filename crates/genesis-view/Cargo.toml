@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 genesis-core.workspace = true
+genesis-access.workspace = true
 genesis-brain.workspace = true
 genesis-log.workspace = true
 genesis-runtime.workspace = true

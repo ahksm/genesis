@@ -135,6 +135,10 @@ export class MapView {
   private drag: { id: number; x: number; y: number; camX: number; camY: number; moved: boolean } | null = null;
   private mouse: { x: number; y: number } | null = null;
   private pickRadius: number | null = null;
+  /** Выбор только клетки суши (например, для нового агента). */
+  private pickLandOnly = false;
+  /** Вода по клеткам из /v1/terrain: 1 — вода. */
+  private water: Uint8Array | null = null;
   private tooltipEl: HTMLElement;
 
   constructor(host: HTMLElement, tooltipEl: HTMLElement, cb: MapCallbacks) {
@@ -462,8 +466,18 @@ export class MapView {
 
   // ---- выбор места для команды ----
 
-  setPickMode(radius: number | null): void {
+  /** Где вода: для выбора клетки суши. */
+  setWater(water: Uint8Array): void {
+    this.water = water;
+  }
+
+  private isWater(x: number, y: number): boolean {
+    return this.water !== null && this.water[y * this.W + x] === 1;
+  }
+
+  setPickMode(radius: number | null, landOnly = false): void {
     this.pickRadius = radius;
+    this.pickLandOnly = radius !== null && landOnly;
     this.host.classList.toggle('picking', radius !== null);
     this.hideTooltip();
     this.updatePreview();
@@ -490,15 +504,18 @@ export class MapView {
     }
     const c = this.screenToCell(this.mouse.x, this.mouse.y);
     const inside = c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H;
+    const wet = inside && this.pickLandOnly && this.isWater(c.x, c.y);
+    const ok = inside && !wet;
     const r = this.pickRadius;
     const line = 2 / this.cam.s;
     g.rect(c.x - r, c.y - r, 2 * r + 1, 2 * r + 1)
-      .fill({ color: inside ? 0xffffff : 0xff4040, alpha: 0.18 })
-      .stroke({ width: line, color: inside ? 0xffffff : 0xff4040, alpha: 0.95, alignment: 1 });
+      .fill({ color: ok ? 0xffffff : 0xff4040, alpha: 0.18 })
+      .stroke({ width: line, color: ok ? 0xffffff : 0xff4040, alpha: 0.95, alignment: 1 });
     g.rect(c.x, c.y, 1, 1).stroke({ width: line, color: 0x000000, alpha: 0.7, alignment: 0 });
     g.visible = true;
     this.dirty = true;
-    this.showTooltipText(inside ? `(${c.x}, ${c.y})` : 'за краем карты', this.mouse.x, this.mouse.y);
+    const text = !inside ? 'за краем карты' : wet ? `(${c.x}, ${c.y}) — вода, нужна суша` : `(${c.x}, ${c.y})`;
+    this.showTooltipText(text, this.mouse.x, this.mouse.y);
   }
 
   // ---- мышь ----
@@ -556,7 +573,9 @@ export class MapView {
       const p = this.local(e);
       if (this.pickRadius !== null) {
         const c = this.screenToCell(p.x, p.y);
-        if (c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H) this.cb.pick(c.x, c.y);
+        const inside = c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H;
+        // На воду не ставим: подсказка у курсора уже говорит почему.
+        if (inside && !(this.pickLandOnly && this.isWater(c.x, c.y))) this.cb.pick(c.x, c.y);
         return;
       }
       const hit = this.hitTest(p.x, p.y);

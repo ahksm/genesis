@@ -5,8 +5,9 @@ use genesis_core::{Event, StateHash, Tick, TickInputs, WorldConfig, WorldState};
 use genesis_log::Hash;
 use serde::{Deserialize, Serialize};
 
-/// Version of the file formats written by the shell.
-pub const FORMAT_VERSION: u32 = 1;
+/// Version of the file formats written by the shell. 2: the header holds
+/// the passport hash, the folder holds `manifest.json` and `profile.json`.
+pub const FORMAT_VERSION: u32 = 2;
 
 pub const WAL_MAGIC: &[u8; 8] = b"GNWAL001";
 pub const HASHES_MAGIC: &[u8; 8] = b"GNHSH001";
@@ -24,6 +25,8 @@ pub struct RunHeader {
     /// replay does not need it.
     pub brain: BrainInfo,
     pub created_by: String,
+    /// Hash of `manifest.json` (canonical JSON, BLAKE3, hex).
+    pub manifest_hash: String,
 }
 
 /// A record of the input log.

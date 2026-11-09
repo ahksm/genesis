@@ -22,8 +22,20 @@ npm run mock      # учебный сервер с выдуманным миро
 
 Учебный сервер (`mock/server.mjs`, только встроенные модули Node) отдаёт все
 адреса договора, проверяет заголовок `Host` (иначе 403) и ключ
-`X-Genesis-Token` у POST (иначе 401). Переменные: `PORT` (7979),
-`GENESIS_TOKEN` (`devtoken`).
+`X-Genesis-Token` у POST (иначе 401), а запреты профиля публикации отдаёт
+как `403` с `"type": "disabled-by-publication-profile"`. `/v1/openapi.json`
+он читает из `../docs/openapi-v1.json`; хеши паспорта у него выдуманные
+(SHA-256, а не BLAKE3). Переменные: `PORT` (7979), `GENESIS_TOKEN`
+(`devtoken`), `GENESIS_PROFILE` (`personal` или `public`), `GENESIS_OFF` —
+возможности профиля через запятую, которые выключить (например
+`console.spawn_agent,console.tend_agent`), `GENESIS_FORBID` — запрещённые
+действия через запятую (`control_clock`, `propose`, `confirm`).
+
+Попробовать отказ по профилю:
+
+```sh
+GENESIS_PROFILE=public GENESIS_OFF=console.spawn_agent npm run mock
+```
 
 ## Устройство
 
@@ -36,5 +48,5 @@ npm run mock      # учебный сервер с выдуманным миро
 | `src/map.ts` | PixiJS (WebGL): рельеф, слои, жетоны агентов, камера, мышь |
 | `src/layers.ts` | слои «Еда» и «Где ходили», легенда |
 | `src/timeline.ts` | перемотка по `/v1/track`, режим «Повтор» |
-| `src/panels/*.ts` | верхняя полоса, вкладки «Агент», «События», «Консоль оператора» |
+| `src/panels/*.ts` | верхняя полоса (профиль, пауза, шаг, скорость), вкладки «Агент», «События», «Консоль оператора» |
 | `static/` | `index.html` и `app.css`, копируются в `dist/` как есть |

@@ -47,6 +47,16 @@ impl RunDir {
         self.root.join("world.json")
     }
 
+    /// The world passport: what the world is made of.
+    pub fn manifest_json(&self) -> PathBuf {
+        self.root.join("manifest.json")
+    }
+
+    /// The publication profile: what the world may use.
+    pub fn profile_json(&self) -> PathBuf {
+        self.root.join("profile.json")
+    }
+
     pub fn snapshot(&self, tick: Tick) -> PathBuf {
         self.snapshots().join(format!("snap-{tick:012}.bin"))
     }
