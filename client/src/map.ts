@@ -468,6 +468,7 @@ export class MapView {
     this.legendLayouts = layouts;
     const ro = new ResizeObserver(() => {
       if (this.autoFit) this.fit();
+      else this.markLegends();
     });
     for (const e of this.overlays) ro.observe(e);
   }
@@ -479,6 +480,9 @@ export class MapView {
    * лежат поверх неё: точкой карта не становится никогда.
    */
   fit(): void {
+    // Trying legend layouts resets the panel's scroll; the reader keeps their place.
+    const legendEl = this.overlays[2];
+    const keepTop = legendEl ? legendEl.scrollTop : 0;
     const pad = FIT_PAD;
     const { W, H, viewW, viewH } = this;
     const full = Math.min((viewW - pad * 2) / W, (viewH - pad * 2) / H);
@@ -495,6 +499,8 @@ export class MapView {
         }
       }
     }
+    if (legendEl) legendEl.scrollTop = keepTop;
+    this.markLegends();
     if (!(p.s > 0)) {
       // Окно меньше отступов: хоть что-то видно.
       const s = Math.max(0.05, full);
@@ -505,6 +511,12 @@ export class MapView {
     this.cam.y = p.y;
     this.autoFit = true;
     this.applyCamera();
+  }
+
+  /** Легенды ловят мышь, только когда их нужно прокручивать; иначе мышь достаётся карте. */
+  private markLegends(): void {
+    const el = this.overlays[2];
+    if (el) el.classList.toggle('scrollable', !el.hidden && el.scrollHeight > el.clientHeight + 1);
   }
 
   /**

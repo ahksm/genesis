@@ -123,7 +123,7 @@ button, input { font: inherit; color: inherit; }
 .tb-weather > .tb-stack { flex: 0 1 auto; min-width: 0; }
 .tb-stack > *, .tb-line > *, .conn-text { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .world-name { font-weight: 700; font-size: 16px; letter-spacing: 0.2px; max-width: 180px; flex: 0 1 auto; }
-.profile-badge { flex: 0 4 auto; color: var(--faint); font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; cursor: default; }
+.profile-badge { flex: none; color: var(--faint); font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; cursor: default; }
 .profile-badge.public { color: #ffe2a8; border-color: #6b5220; }
 .conn { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #6b7480; box-shadow: 0 0 0 2px rgba(255,255,255,0.06); }
@@ -221,7 +221,10 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .layers-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 /* Each legend: its name, then its items with a note under them. Two legends side
    by side when the map is wide enough (unless .one-column), so that the panel is short. */
+/* The legend panel lets the mouse through to the map (drag, hover, wheel, clicks
+   on agents) unless it has to scroll; its species buttons always take clicks. */
 .layer-legends {
+  pointer-events: none;
   display: grid;
   grid-template-columns: max-content minmax(0, 330px);
   align-items: start;
@@ -246,8 +249,10 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .layer-scale { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .legend-body .legend-hint { white-space: normal; color: var(--faint); }
 .layer-legends .legend-error { grid-column: 1 / -1; max-width: 420px; }
+.layer-legends.scrollable { pointer-events: auto; }
 /* A species in a layer legend: a button that leaves only that species on the map. */
 .legend-pick {
+  pointer-events: auto;
   background: none;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -601,7 +606,8 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .tl-label { flex: none; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
 /* Cut with «…» in a wide window (the whole text is in its tooltip); wraps in a narrow one. */
 .tl-mode { min-width: 0; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tl-mode.error { color: var(--bad); }
+.tl-mode.error { color: var(--bad); white-space: normal; overflow: visible; }
+.tl-under:has(> .tl-mode.error) { flex-wrap: wrap; }
 /* In the strip, by «Вернуться к текущему времени»: it never covers the map. */
 .replay-badge {
   flex: none;
