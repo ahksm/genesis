@@ -1,7 +1,8 @@
 // Слои поверх карты («Еда», «Растения», «Температура», «Где ходили», «Болезни»):
 // переключатели, раскраска и легенды. Легенды слоёв показываются прямо на карте
-// под переключателями, а полоса под картой (вода, земля, агенты) от слоёв не
-// зависит: иначе включение слоя меняло бы высоту карты и она прыгала бы.
+// под переключателями (своей панелью: она занимает всю ширину карты и
+// прокручивается, если не помещается), а полоса под картой (вода, земля,
+// агенты) от слоёв не зависит: иначе включение слоя меняло бы высоту карты.
 
 import { api, MARK_INCUBATING, MARK_INFECTIOUS, MARK_SICK, type DiseaseLayer, type Frame, type Plant, type WorldInfo } from './api';
 import { button, clear, el } from './dom';
@@ -76,7 +77,7 @@ export class Layers {
   private readonly pick: Record<PickLayer, number | null> = { food: null, plants: null };
   private readonly greyIndex = new Set<number>();
 
-  constructor(map: MapView, world: WorldInfo, data: WorldData, togglesEl: HTMLElement, legendEl: HTMLElement) {
+  constructor(map: MapView, world: WorldInfo, data: WorldData, togglesEl: HTMLElement, layerLegendEl: HTMLElement, legendEl: HTMLElement) {
     this.map = map;
     this.world = world;
     this.data = data;
@@ -95,7 +96,6 @@ export class Layers {
       }
     }
     clear(togglesEl);
-    togglesEl.classList.add('layers-box');
     const row = el('div', { class: 'layers-row' }, el('span', { class: 'tools-title', text: 'Слои:' }));
     for (const kind of ORDER) {
       const box = el('input', { attrs: { type: 'checkbox' } });
@@ -105,10 +105,10 @@ export class Layers {
     const sick = el('input', { attrs: { type: 'checkbox' } });
     sick.addEventListener('change', () => this.setDisease(sick.checked));
     row.append(el('label', { class: 'check' }, sick, 'Болезни'));
-    this.layerLegendEl = el('div', { class: 'layer-legends', hidden: true });
-    togglesEl.append(row, this.layerLegendEl);
-    // Легенды выше карты прокручиваются: тогда они ловят колесо мыши.
-    new ResizeObserver(() => this.markScroll()).observe(this.layerLegendEl);
+    togglesEl.append(row);
+    this.layerLegendEl = layerLegendEl;
+    clear(layerLegendEl);
+    layerLegendEl.hidden = true;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
       if (this.state.trail.enabled) void this.fetchTrail();
@@ -458,12 +458,7 @@ export class Layers {
     box.append(water, land, agentLegend());
   }
 
-  /** Легенды включённых слоёв — на карте, под переключателями. */
-  private markScroll(): void {
-    const box = this.layerLegendEl;
-    box.classList.toggle('scrolls', box.scrollHeight > box.clientHeight + 1);
-  }
-
+  /** Легенды включённых слоёв — на карте, своей панелью под переключателями. */
   private renderLayerLegends(): void {
     const box = this.layerLegendEl;
     const top = box.scrollTop;
@@ -523,7 +518,8 @@ export class Layers {
     }
     box.hidden = box.childElementCount === 0;
     box.scrollTop = top;
-    this.markScroll();
+    // Прокрутка могла появиться или пропасть и без смены размера панели.
+    this.map.markLegends();
   }
 }
 
@@ -554,13 +550,13 @@ function swatch(c: RGB, label: string): HTMLElement {
 
 const PICK_HINT = 'Нажмите на вид, чтобы оставить на карте только его.';
 
+/** Легенда слоя: название слева, справа значки и пояснение под ними. */
 function layerLegend(name: string, note: string, items: HTMLElement[]): HTMLElement {
   return el(
     'div',
     { class: 'layer-legend' },
     el('span', { class: 'legend-name', text: name }),
-    el('span', { class: 'layer-items' }, ...items),
-    el('span', { class: 'legend-hint', text: note }),
+    el('div', { class: 'legend-body' }, el('span', { class: 'layer-items' }, ...items), el('span', { class: 'legend-hint', text: note })),
   );
 }
 

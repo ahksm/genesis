@@ -32,22 +32,27 @@ use std::time::Instant;
 /// Stop flag of the world this program runs, once it runs one.
 static RUNNING: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
+/// Set once stdout's reader has gone: later lines are dropped.
+static STDOUT_GONE: AtomicBool = AtomicBool::new(false);
+
 /// Prints one line to stdout. When the reader has gone (`genesis events | head`), the write
-/// fails with BrokenPipe (EPIPE on Linux, ERROR_NO_DATA on Windows): then a running world
-/// stops as on Ctrl+C, closing its logs, and otherwise the program ends quietly with code 0.
-/// Other write errors panic, as in `std`.
+/// fails with BrokenPipe (EPIPE on Linux, ERROR_NO_DATA on Windows): from then on lines are
+/// dropped and the command finishes as usual (its exit code, errors on stderr, cleanup), and
+/// a running world stops as on Ctrl+C, closing its logs. Other write errors panic, as in `std`.
 fn print_line(args: std::fmt::Arguments<'_>) {
-    let written = {
-        let mut out = io::stdout().lock();
-        out.write_fmt(args).and_then(|()| out.write_all(b"\n"))
-    };
-    match written {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => match RUNNING.get() {
-            Some(stop) => stop.store(true, Ordering::SeqCst),
-            None => std::process::exit(0),
-        },
-        Err(e) => panic!("failed printing to stdout: {e}"),
+    if !STDOUT_GONE.load(Ordering::SeqCst) {
+        let written = {
+            let mut out = io::stdout().lock();
+            out.write_fmt(args).and_then(|()| out.write_all(b"\n"))
+        };
+        match written {
+            Ok(()) => return,
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => STDOUT_GONE.store(true, Ordering::SeqCst),
+            Err(e) => panic!("failed printing to stdout: {e}"),
+        }
+    }
+    if let Some(stop) = RUNNING.get() {
+        stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -318,7 +323,8 @@ fn parse_durability(s: Option<&str>, pace: Pace) -> Result<Durability> {
 }
 
 fn stop_flag() -> Result<Arc<AtomicBool>> {
-    let stop = Arc::new(AtomicBool::new(false));
+    // A reader that left before the world started stops it at once.
+    let stop = Arc::new(AtomicBool::new(STDOUT_GONE.load(Ordering::SeqCst)));
     let s = stop.clone();
     ctrlc::set_handler(move || s.store(true, Ordering::SeqCst)).context("не удалось перехватить Ctrl+C")?;
     let _ = RUNNING.set(stop.clone());

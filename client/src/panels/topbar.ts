@@ -3,7 +3,7 @@
 
 import { api, errorText, type ControlBody, type Frame, type WorldInfo } from '../api';
 import type { WorldCalendar } from '../calendar';
-import { byId, clear, setText } from '../dom';
+import { byId, clear, el, setText } from '../dom';
 import { formatInt, formatSpeed, formatTemp, pad2 } from '../format';
 import { weatherIcon } from '../icons';
 import { store } from '../state';
@@ -43,6 +43,8 @@ export class TopBar {
   private readonly wxTemp = byId('wx-temp');
   private readonly wxText = byId('wx-text');
   private readonly wxBox = byId('weather');
+  private readonly clockBox = byId('sim-date').parentElement ?? byId('sim-date');
+  private readonly countsBox = byId('count-alive').parentElement ?? byId('count-alive');
   private readonly aliveEl = byId('count-alive');
   private readonly deadEl = byId('count-dead');
   private readonly dotEl = byId('conn-dot');
@@ -59,6 +61,7 @@ export class TopBar {
   private errTimer: number | null = null;
   private calendar: WorldCalendar | null = null;
   private iconKey = '';
+  private climate = '';
 
   constructor() {
     for (const s of SPEEDS) {
@@ -95,16 +98,19 @@ export class TopBar {
   setWorld(world: WorldInfo, calendar: WorldCalendar): void {
     this.calendar = calendar;
     setText(this.nameEl, world.name);
+    this.nameEl.title = world.name;
     document.title = `Genesis — ${world.name}`;
     const p = world.profile;
-    setText(this.profileEl, `профиль: ${p.id}`);
+    // В узком окне видно только название профиля; «профиль: …» целиком — в подсказке.
+    clear(this.profileEl);
+    this.profileEl.append(el('span', { class: 'profile-key', text: 'профиль: ' }), p.id);
     this.profileEl.classList.toggle('public', p.class === 'public');
     this.profileEl.title =
-      `Профиль публикации «${p.id}» (класс ${p.class}, версия ${p.version}): что разрешено в этом мире. ` +
+      `Профиль публикации: ${p.id} (класс ${p.class}, версия ${p.version}) — что разрешено в этом мире. ` +
       `Выбирается при создании мира. Хеш паспорта мира: ${world.manifest_hash}`;
     this.profileEl.hidden = false;
-    const climate = world.climate?.name;
-    if (climate) this.wxBox.title = `Климат мира: ${climate}`;
+    this.climate = world.climate?.name ?? '';
+    if (this.climate) this.wxBox.title = `Климат мира: ${this.climate}`;
   }
 
   private renderEnabled(): void {
@@ -126,6 +132,7 @@ export class TopBar {
     const text = connected ? 'на связи' : 'переподключение…';
     this.dotEl.title = connected ? 'Связь с программой есть' : 'Связи нет, переподключаемся';
     setText(this.connText, text);
+    this.connText.title = text;
   }
 
   private renderFrame(f: Frame): void {
@@ -138,6 +145,8 @@ export class TopBar {
     } else {
       setText(this.dateEl, f.time_text);
     }
+    // В узком окне длинный текст столбца обрезается «…»: целиком он в подсказке.
+    setTitle(this.clockBox, [this.dateEl.textContent, this.clockEl.textContent, this.seasonEl.textContent].filter(Boolean).join(', '));
     const w = f.weather;
     if (w) {
       const night = w.light < NIGHT_LIGHT;
@@ -150,13 +159,15 @@ export class TopBar {
       }
       setText(this.wxTemp, formatTemp(w.air));
       const words = weatherWords(f);
-      const text = night ? `${words}, ночь` : words;
-      setText(this.wxText, text);
-      this.wxText.title = text;
+      setText(this.wxText, night ? `${words}, ночь` : words);
+      // Целиком (с климатом) — в подсказке всего столбца, и над обрезанными «…» словами тоже.
+      const climate = this.climate ? `. Климат мира: ${this.climate}` : '';
+      setTitle(this.wxBox, `${this.wxTemp.textContent}, ${this.wxText.textContent}${climate}`);
       this.wxBox.hidden = false;
     }
     setText(this.aliveEl, `живых: ${formatInt(f.alive)}`);
     setText(this.deadEl, `умерших: ${formatInt(f.dead)}`);
+    setTitle(this.countsBox, `${this.aliveEl.textContent}, ${this.deadEl.textContent}`);
     setText(this.pauseBtn, f.paused ? 'Продолжить' : 'Пауза');
     this.pauseBtn.classList.toggle('active', f.paused);
     for (const { btn, value } of this.speedBtns) {
@@ -203,4 +214,8 @@ export class TopBar {
     setText(this.errEl, text ?? '');
     if (text !== null) this.errTimer = window.setTimeout(() => (this.errEl.hidden = true), 6000);
   }
+}
+
+function setTitle(node: HTMLElement, text: string): void {
+  if (node.title !== text) node.title = text;
 }

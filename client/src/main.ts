@@ -249,9 +249,22 @@ async function main(): Promise<void> {
   map.setWorldSize(world.width, world.height);
   byId('btn-fit').addEventListener('click', () => map.fit());
 
-  const layers = new Layers(map, world, data, byId('layer-toggles'), byId('map-legend'));
-  // Карта «по размеру окна» не прячется под переключателями слоёв и кнопкой.
-  map.avoid(byId('layer-toggles'), byId('btn-fit').parentElement ?? byId('btn-fit'));
+  const layers = new Layers(map, world, data, byId('layer-toggles'), byId('layer-legends'), byId('map-legend'));
+  // Карта «по размеру окна» не прячется под переключателями слоёв, кнопкой и легендами.
+  // Легенды — в два столбца (если карта достаточно широка) или в один, на половину
+  // высоты карты или на всю: fit() выбирает, при каком способе карта крупнее.
+  const legendsEl = byId('layer-legends');
+  const mapTop = legendsEl.parentElement ?? legendsEl;
+  const legendLayout = (oneColumn: boolean, tall: boolean) => (): void => {
+    legendsEl.classList.toggle('one-column', oneColumn);
+    mapTop.classList.toggle('legends-tall', tall);
+  };
+  map.avoid(byId('layer-toggles'), byId('btn-fit').parentElement ?? byId('btn-fit'), legendsEl, [
+    legendLayout(false, false),
+    legendLayout(true, false),
+    legendLayout(false, true),
+    legendLayout(true, true),
+  ]);
 
   // ---- земля: время года, вода этого дня, снег; значки растений ----
   let ground: Ground | null = null;
