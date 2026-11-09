@@ -244,7 +244,11 @@ fn spawn_agent_adds_a_founder_like_body() {
     assert!(events.iter().position(|e| e.id == spawned.id).unwrap() < applied);
     assert_eq!(w.alive(), 11);
     assert_eq!(*w.state().pos.get(id).unwrap(), Pos { x, y });
-    assert_eq!(*w.state().life.get(id).unwrap(), Life { born: tick, generation: 0 });
+    let life = w.state().life.get(id).unwrap();
+    assert_eq!((life.born, life.generation), (tick, 0));
+    // An adult of the founders' ages.
+    assert!((16..=35).contains(&(life.age(tick) / TICKS_PER_YEAR)), "{life:?}");
+    assert_eq!(w.state().health.get(id), Some(&Health::default()));
     assert_eq!(w.state().activity.get(id), Some(&Activity::Awake));
     let phys = &w.config().physiology;
     let body = w.state().body.get(id).unwrap();
@@ -534,6 +538,8 @@ fn the_rule_systems_are_listed_in_order() {
             "genesis.actions",
             "genesis.thermo",
             "genesis.metabolism",
+            "genesis.health",
+            "genesis.lifecycle",
             "genesis.flora"
         ]
     );
@@ -595,5 +601,20 @@ fn cold_just_beyond_what_shivering_covers_cools_the_core() {
         } else {
             assert!(b.core < CORE_NORMAL - 500, "{beyond} deci-°C beyond cover: core {}", b.core);
         }
+    }
+}
+
+#[test]
+fn a_world_that_starts_in_a_season_has_its_crop() {
+    // 28 September: fruit and nuts are ripening. The first day of the
+    // plant table used to give every fruiting species but the first a crop
+    // of nothing for its first season.
+    let mut config = mvp(5);
+    config.start = CalendarStart { day_of_year: 270, hour: 6 };
+    let (w, _) = World::genesis(config).unwrap();
+    let (food, _) = w.food_by_species();
+    for id in ["fruit_tree", "nut_tree", "toxic_berries"] {
+        let sp = w.config().catalog.plant_index(id).unwrap();
+        assert!(food[usize::from(sp)] > 0, "{id}");
     }
 }

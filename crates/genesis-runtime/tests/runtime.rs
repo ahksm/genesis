@@ -325,7 +325,7 @@ fn passport_and_profile_are_written() {
     assert_eq!(systems.first(), Some(&"genesis.commands"));
     assert!(systems.contains(&"genesis.climate") && systems.contains(&"genesis.thermo"));
     assert_eq!(m["data_packs"][0]["id"], "genesis.base");
-    assert_eq!(m["data_packs"][0]["version"], 1);
+    assert_eq!(m["data_packs"][0]["version"], 2);
     assert_eq!(m["data_packs"][0]["hash"].as_str().unwrap().len(), 64);
     assert_eq!(m["world"], "first");
     assert_eq!(m["branch"], "main");
@@ -492,7 +492,8 @@ fn an_old_format_world_gets_a_clear_message() {
 
 #[test]
 fn a_world_with_old_rules_gets_a_clear_message() {
-    // The first fields of a header as rules v1 (format 2) wrote it; the rest is not read.
+    // The first fields of a header as rules v2 (format 3, «living world»
+    // part 1) wrote it; the rest is not read.
     #[derive(serde::Serialize)]
     struct HeaderStart {
         format_version: u32,
@@ -504,15 +505,15 @@ fn a_world_with_old_rules_gets_a_clear_message() {
         Header(HeaderStart),
     }
     let dir = tempfile::tempdir().unwrap();
-    let header = Record::Header(HeaderStart { format_version: 2, rules_version: 1, rest: vec![1, 2, 3] });
+    let header = Record::Header(HeaderStart { format_version: 3, rules_version: 2, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
     bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 1, expected: 2 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 2, expected: 3 }), "{err}");
     assert!(
-        err.to_string().starts_with("мир создан старой версией правил (v1); создайте новый мир командой genesis new"),
+        err.to_string().starts_with("мир создан старой версией правил (v2); создайте новый мир командой genesis new"),
         "{err}"
     );
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { .. })));
@@ -571,4 +572,30 @@ fn golden_hash_is_stable_across_machines() {
 // ddf13dd90ef6f32815f616d6eff73b714cc9725023ab2215188e4b8f12e77f7e; the
 // previous value (rules v1) was
 // 2c004ebc0355dec11761ed6042523684191c0d1179f8e4a5ad9ec7ddf61a66fe.
-const GOLDEN_DAY_ONE: &str = "f6ded833dbc19be95df22943afd10d30bc4a8b13ad98a1e989405ca800e93148";
+//
+// Changed on purpose for rules v3 ("living world", part 2): health
+// (diseases from the pack, contagion, immunity, injuries, fever), ages
+// of founders and senescence, toxic plants and mushrooms in the pack,
+// and the fix that gives every fruiting species its crop when a world
+// starts inside its season. The value with rules v2 was
+// f6ded833dbc19be95df22943afd10d30bc4a8b13ad98a1e989405ca800e93148.
+//
+// Changed again on purpose, still rules v3 (part 2 has not shipped):
+// brain v0 version 8 (sickness behaviour, a wound spared, taste aversion
+// learned from nausea for foods and water places, a little distance from
+// those who look ill), a nausea symptom in the disease catalog (felt by
+// agents), and the balance audit's numbers: gut infection 60 and wound
+// infection 60 health per tick at full severity, wound infection 35 % a
+// day on a wound walked on, falls 1 % per risky step. The value with
+// brain version 7 and the first part 2 numbers was
+// 440cb2430241f13539c2dcb6bf312997dbeda0f08047f0a6501aef7678be6ccd.
+//
+// Changed again on purpose, still rules v3, after the part 2 review: a
+// fever raises the set point of body heat (it no longer heats a body
+// that loses heat to the cold), the cause of a death is the largest harm
+// of its tick (a need at its limit or an illness or wound), brain v0
+// version 9 (a fever's heat is not taken for overheating) and wound
+// infection 75 health per tick at full severity, 40 % a day on a wound
+// walked on. The value with brain version 8 was
+// a53f31abfcc168383d327378b358fc00995dc0b4b76c0d252d696f10defbc0e2.
+const GOLDEN_DAY_ONE: &str = "e45033e7ffdd7e95123c26391efd69bc0e30cdfb1ed54cfdaf0d661559aec3c1";

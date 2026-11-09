@@ -1,7 +1,8 @@
 // «Консоль оператора»: предложения команд мира, подтверждение и итог.
 
-import { api, ApiError, commandIdOf, errorText, type Command, type Proposal, type WorldEvent } from '../api';
+import { api, ApiError, commandIdOf, errorText, MARK_INCUBATING, MARK_INJURED, MARK_SICK, type Command, type Proposal, type WorldEvent } from '../api';
 import { button, el, setText } from '../dom';
+import { agentName } from '../format';
 import { store } from '../state';
 
 interface Card {
@@ -79,6 +80,18 @@ export class ConsolePanel {
   private readonly regrowthError: HTMLElement;
   private readonly proposeBtn: HTMLButtonElement;
   private readonly noTokenNote: HTMLElement;
+  /** «Заразить агента» и «Вылечить агента». */
+  private readonly infectAgent: HTMLInputElement;
+  private readonly infectDisease: HTMLSelectElement;
+  private readonly infectBtn: HTMLButtonElement;
+  private readonly infectError: HTMLElement;
+  private readonly infectOff: HTMLElement;
+  private readonly infectNow: HTMLElement;
+  private readonly healAgent: HTMLInputElement;
+  private readonly healBtn: HTMLButtonElement;
+  private readonly healError: HTMLElement;
+  private readonly healOff: HTMLElement;
+  private readonly healNow: HTMLElement;
   private readonly inputs: HTMLInputElement[] = [];
   private readonly tools: PickTool[] = [];
   private readonly pick: PickControl;
@@ -149,12 +162,60 @@ export class ConsolePanel {
       'btn btn-primary',
     );
     this.noTokenNote = el('div', { class: 'warn-box', text: 'Без ключа доступа команды выключены.', hidden: true });
+
+    // Заразить и вылечить: номер агента подставляется, когда его выбирают на карте.
+    const maxAgent = 1000000;
+    this.infectAgent = numberInput(1, maxAgent, store.selected ?? 1);
+    this.infectAgent.value = store.selected === null ? '' : String(store.selected);
+    this.infectAgent.placeholder = 'номер';
+    this.infectDisease = el('select', { class: 'select', attrs: { 'aria-label': 'Болезнь' } });
+    for (const d of [...(store.world?.diseases ?? [])].sort((a, b) => a.index - b.index)) {
+      this.infectDisease.append(el('option', { text: d.name, attrs: { value: d.id } }));
+    }
+    this.infectError = errorBox();
+    this.infectOff = el('div', { class: 'warn-box', hidden: true });
+    this.infectNow = el('div', { class: 'hint' });
+    this.infectBtn = button(
+      'Предложить',
+      () => {
+        const agent = intIn(this.infectAgent, 1, maxAgent);
+        if (agent === null) return this.showError(this.infectError, 'Номер агента — целое число, как на карте: у A5 это 5.');
+        void this.propose({ type: 'infect_agent', agent, disease: this.infectDisease.value }, this.infectError);
+      },
+      'btn btn-primary',
+    );
+    this.healAgent = numberInput(1, maxAgent, store.selected ?? 1);
+    this.healAgent.value = store.selected === null ? '' : String(store.selected);
+    this.healAgent.placeholder = 'номер';
+    this.healError = errorBox();
+    this.healOff = el('div', { class: 'warn-box', hidden: true });
+    this.healNow = el('div', { class: 'hint' });
+    this.healBtn = button(
+      'Предложить',
+      () => {
+        const agent = intIn(this.healAgent, 1, maxAgent);
+        if (agent === null) return this.showError(this.healError, 'Номер агента — целое число, как на карте: у A5 это 5.');
+        void this.propose({ type: 'heal_agent', agent }, this.healError);
+      },
+      'btn btn-primary',
+    );
+    this.inputs.push(this.infectAgent, this.healAgent);
+    for (const input of [this.infectAgent, this.healAgent]) input.addEventListener('input', () => this.renderAgentNotes());
+    store.on('select', ({ id }) => {
+      if (id === null) return;
+      this.infectAgent.value = String(id);
+      this.healAgent.value = String(id);
+      this.renderAgentNotes();
+    });
+    store.on('off', () => this.renderEnabled());
     this.list = el('div', { class: 'cards' });
     this.listEmpty = el('div', { class: 'muted', text: 'Предложений пока нет.' });
     this.listError = el('div', { class: 'error-box', hidden: true });
 
     const field = (label: string, input: HTMLInputElement): HTMLElement =>
       el('label', { class: 'field' }, el('span', { text: label }), input);
+    const selectField = (label: string, input: HTMLSelectElement): HTMLElement =>
+      el('label', { class: 'field field-wide' }, el('span', { text: label }), input);
     root.append(
       el('p', { class: 'lead', text: 'Команды попадают в журнал мира и применяются только после подтверждения.' }),
       this.noTokenNote,
@@ -187,6 +248,28 @@ export class ConsolePanel {
       el(
         'section',
         { class: 'tool' },
+        el('h3', { text: 'Заразить агента' }),
+        el('div', { class: 'form-row' }, field('Агент (номер)', this.infectAgent), selectField('Болезнь', this.infectDisease)),
+        el('div', { class: 'form-row' }, this.infectBtn),
+        this.infectNow,
+        el('div', { class: 'hint', text: 'Начнётся скрытый период, как при обычном заражении, дальше болезнь пойдёт сама; если она заразная, от агента смогут заразиться другие. Нельзя заразить тем, к чему у агента иммунитет или чем он уже болен; воспаление — только если есть рана.' }),
+        this.infectOff,
+        this.infectError,
+      ),
+      el(
+        'section',
+        { class: 'tool' },
+        el('h3', { text: 'Вылечить агента' }),
+        el('div', { class: 'form-row' }, field('Агент (номер)', this.healAgent)),
+        el('div', { class: 'form-row' }, this.healBtn),
+        this.healNow,
+        el('div', { class: 'hint', text: 'Все болезни и заражения агента кончатся выздоровлением (с иммунитетом, как после болезни), рана заживёт. Здоровье команда не прибавляет.' }),
+        this.healOff,
+        this.healError,
+      ),
+      el(
+        'section',
+        { class: 'tool' },
         el('h3', { text: 'Рост растений' }),
         el('div', { class: 'form-row range-row' }, this.regrowth, this.regrowthLabel),
         el('div', { class: 'form-row' }, this.proposeBtn),
@@ -203,12 +286,16 @@ export class ConsolePanel {
     store.on('offline', () => this.renderEnabled());
     store.on('events', (evs) => this.onEvents(evs));
     store.on('frame', (f) => {
+      if (store.tab === 'console') this.renderAgentNotes();
       if (f.paused === this.paused) return;
       this.paused = f.paused;
       for (const c of this.cards.values()) this.renderCard(c);
     });
     store.on('tab', (t) => {
-      if (t === 'console') void this.loadList();
+      if (t === 'console') {
+        void this.loadList();
+        this.renderAgentNotes();
+      }
       else this.stopPick();
     });
   }
@@ -219,9 +306,33 @@ export class ConsolePanel {
     setText(this.regrowthLabel, `${p} % · ${note}`);
   }
 
+  /** Что сейчас с выбранным агентом — по кадру: болен, ранен, заражён или здоров. */
+  private renderAgentNotes(): void {
+    const say = (input: HTMLInputElement, out: HTMLElement): void => {
+      const id = intIn(input, 1, 1000000);
+      const a = id === null ? undefined : store.agent(id);
+      if (id === null) return setText(out, '');
+      if (!a) return setText(out, `${agentName(id)}: такого живого агента сейчас нет.`);
+      const m = a.marks ?? 0;
+      const parts = [m & MARK_SICK ? 'болен' : '', !(m & MARK_SICK) && m & MARK_INCUBATING ? 'заражён, признаков ещё нет' : '', m & MARK_INJURED ? 'ранен' : ''].filter((x) => x);
+      setText(out, `${agentName(id)} сейчас: ${parts.length ? parts.join(', ') : 'здоров'}.`);
+    };
+    say(this.infectAgent, this.infectNow);
+    say(this.healAgent, this.healNow);
+  }
+
   private renderEnabled(): void {
     const on = store.controlsEnabled;
-    for (const c of [...this.inputs, ...this.tools.map((t) => t.btn), this.proposeBtn]) c.disabled = !on;
+    for (const c of [...this.inputs, ...this.tools.map((t) => t.btn), this.proposeBtn, this.infectBtn, this.healBtn, this.infectDisease]) c.disabled = !on;
+    // Профиль публикации выключил команду: так и говорим, кнопку выключаем.
+    const offInfect = store.off.get('infect_agent') ?? null;
+    const offHeal = store.off.get('heal_agent') ?? null;
+    this.infectOff.hidden = offInfect === null;
+    setText(this.infectOff, offInfect ?? '');
+    this.healOff.hidden = offHeal === null;
+    setText(this.healOff, offHeal ?? '');
+    if (offInfect !== null) for (const c of [this.infectBtn, this.infectDisease, this.infectAgent]) c.disabled = true;
+    if (offHeal !== null) for (const c of [this.healBtn, this.healAgent]) c.disabled = true;
     // Без связи команды тоже выключены, но о том говорит полоса сверху, а не ключ.
     this.noTokenNote.hidden = store.auth === 'ok';
     for (const card of this.cards.values()) this.renderCard(card);
@@ -267,6 +378,8 @@ export class ConsolePanel {
   private clearToolErrors(): void {
     for (const t of this.tools) this.showError(t.error, null);
     this.showError(this.regrowthError, null);
+    this.showError(this.infectError, null);
+    this.showError(this.healError, null);
   }
 
   // ---- предложения ----
@@ -277,8 +390,18 @@ export class ConsolePanel {
       const p = await api.propose(command);
       this.upsert(p, true);
     } catch (e) {
-      this.showError(errorBox, errorText(e, 'Не удалось создать предложение.'));
+      const text = this.failText(command, e);
+      // Отказ профиля для заражения и лечения уже стоит в заметке под инструментом.
+      const noted = (command.type === 'infect_agent' || command.type === 'heal_agent') && store.off.has(command.type);
+      if (!noted) this.showError(errorBox, text);
     }
+  }
+
+  /** Текст отказа; отказ профиля запоминается, чтобы выключить эту команду на странице. */
+  private failText(command: Command, e: unknown): string {
+    const text = errorText(e, 'Не удалось создать предложение.');
+    if (e instanceof ApiError && e.disabledByProfile) store.setOff(command.type, text);
+    return text;
   }
 
   /**
@@ -290,7 +413,7 @@ export class ConsolePanel {
     try {
       p = await api.propose(command);
     } catch (e) {
-      return errorText(e, 'Не удалось создать предложение.');
+      return this.failText(command, e);
     }
     this.upsert(p, false);
     store.setTab('console');

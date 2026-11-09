@@ -150,7 +150,9 @@ export class TopBar {
       }
       setText(this.wxTemp, formatTemp(w.air));
       const words = weatherWords(f);
-      setText(this.wxText, night ? `${words}, ночь` : words);
+      const text = night ? `${words}, ночь` : words;
+      setText(this.wxText, text);
+      this.wxText.title = text;
       this.wxBox.hidden = false;
     }
     setText(this.aliveEl, `живых: ${formatInt(f.alive)}`);

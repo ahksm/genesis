@@ -43,6 +43,10 @@ pub struct WorldInfo {
     pub climate: ClimateOut,
     /// Plant species of the catalog, by index (as in `/v1/layers/plants`).
     pub plants: Vec<PlantOut>,
+    /// Diseases of the catalog, by index (as in `/v1/stats`).
+    pub diseases: Vec<DiseaseOut>,
+    /// Life stages by age, youngest first.
+    pub life_stages: Vec<LifeStageOut>,
     pub weather_kinds: Vec<KindOut>,
     pub temperature: TemperatureOut,
     pub water: WaterRulesOut,
@@ -108,6 +112,34 @@ pub struct PlantOut {
     pub thirst_relief: u32,
     /// How much cooler it is in its shade in hot sun, deci-°C.
     pub shade: u16,
+}
+
+/// A disease of the catalog.
+#[derive(Clone, Debug, Serialize)]
+pub struct DiseaseOut {
+    pub index: u16,
+    pub id: String,
+    pub name: String,
+    /// `infection`, `poisoning` or `wound_infection`.
+    pub kind: &'static str,
+    /// Passes from agent to agent.
+    pub contagious: bool,
+    /// How it is caught: `contact`, `water`, `food`, `wound`, `environment`.
+    pub via: Vec<&'static str>,
+    /// Plant species that cause it when eaten (indices of `plants`).
+    pub food: Vec<u16>,
+    /// Days of illness, inclusive range; a wound infection lasts until the wound heals.
+    pub sick_days: [u16; 2],
+    /// Days of immunity after recovery, inclusive range; `[0, 0]` none.
+    pub immunity_days: [u16; 2],
+}
+
+/// A life stage and the age it starts at.
+#[derive(Clone, Debug, Serialize)]
+pub struct LifeStageOut {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub from_years: u64,
 }
 
 /// A machine name with its Russian word.
@@ -220,7 +252,21 @@ pub struct AgentFrame {
     pub energy: u32,
     pub health: u32,
     pub need: Option<&'static str>,
+    /// Health marks for the map, bits: [`MARK_SICK`], [`MARK_LOOKS_ILL`],
+    /// [`MARK_INJURED`], [`MARK_INFECTIOUS`], [`MARK_INCUBATING`].
+    pub marks: u8,
 }
+
+/// Ill with symptoms of at least one disease.
+pub const MARK_SICK: u8 = 1;
+/// Looks ill to others: noticeably sick (severity from 25 %) or injured.
+pub const MARK_LOOKS_ILL: u8 = 2;
+/// An open wound.
+pub const MARK_INJURED: u8 = 4;
+/// Can pass a contagious disease on now (the observer sees it, agents do not).
+pub const MARK_INFECTIOUS: u8 = 8;
+/// Infected, no symptoms yet.
+pub const MARK_INCUBATING: u8 = 16;
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Frame {
@@ -271,6 +317,41 @@ pub struct MemoryOut {
     pub home: Option<CellOut>,
     /// Foods learned by eating, the most filling first.
     pub foods: Vec<FoodOut>,
+    /// Foods it avoids now: it felt sick after eating them (learned).
+    pub aversions: Vec<AversionOut>,
+    /// Water places it avoids now: it felt sick after drinking there.
+    pub bad_water: Vec<BadWaterOut>,
+    /// Agents who look ill that it kept away from in the last hour.
+    pub avoiding: Vec<u64>,
+}
+
+/// A food the agent avoids after it felt sick.
+#[derive(Clone, Debug, Serialize)]
+pub struct AversionOut {
+    pub species: u16,
+    pub id: String,
+    pub name: String,
+    /// When nausea last followed a meal of it, and until when it is avoided.
+    pub since_tick: u64,
+    pub until_tick: u64,
+    /// Meals of it, and how many were followed by nausea.
+    pub meals: u32,
+    pub sick: u32,
+    /// The illness that made it sick then, as the observer knows it; `None`
+    /// when the server did not see it.
+    pub illness: Option<String>,
+    /// «не ест: ядовитые ягоды — после отравления 14 июня, 1-й год».
+    pub text: String,
+}
+
+/// A water place the agent avoids after it felt sick.
+#[derive(Clone, Debug, Serialize)]
+pub struct BadWaterOut {
+    pub x: i32,
+    pub y: i32,
+    pub since_tick: u64,
+    pub until_tick: u64,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -321,11 +402,93 @@ pub struct AgentDetail {
     pub feels_text: Option<&'static str>,
     pub born_tick: u64,
     pub age_text: String,
+    /// Age now (or at death): days and whole years.
+    pub age_days: u64,
+    pub age_years: u64,
+    /// `infant`, `child`, `adolescent`, `adult`, `elder`.
+    pub life_stage: &'static str,
+    pub life_stage_text: &'static str,
+    /// «взрослый, 27 лет».
+    pub life_text: String,
     /// `None` for an agent that died before this launch.
     pub generation: Option<u32>,
+    /// Illnesses, immunity, injury and how it feels; `None` for the dead.
+    pub condition: Option<ConditionOut>,
     pub memory: Option<MemoryOut>,
     pub recent_events: Vec<EventOut>,
     pub death: Option<DeathOut>,
+}
+
+/// The health of a living agent as the observer sees it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ConditionOut {
+    /// How unwell it feels, 0..=1000; pain and nausea, 0..=1000; fever felt.
+    pub malaise: u16,
+    pub pain: u16,
+    pub nausea: u16,
+    pub fever: bool,
+    /// Ill with symptoms; looks ill to others; can pass a disease on now.
+    pub sick: bool,
+    pub looks_ill: bool,
+    pub infectious: bool,
+    /// Infections and illnesses, in catalog order.
+    pub illnesses: Vec<IllnessOut>,
+    pub immunities: Vec<ImmunityOut>,
+    pub injury: Option<InjuryOut>,
+    /// «здоров», «болен: простуда», «болен: лихорадка; ранен».
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct IllnessOut {
+    pub disease: u16,
+    pub id: String,
+    pub name: String,
+    /// `incubating` (infected, no symptoms yet) or `sick`.
+    pub stage: &'static str,
+    /// Incubating: when the symptoms start.
+    pub onset_tick: Option<u64>,
+    /// Sick: since when, and when it is expected to end (`None` for a
+    /// wound infection: it lasts until the wound heals).
+    pub since_tick: Option<u64>,
+    pub until_tick: Option<u64>,
+    /// Sick: severity, ‰; day of the illness (from 1) and its expected length in days.
+    pub severity: Option<u16>,
+    pub day: Option<u64>,
+    pub days: Option<u64>,
+    pub infectious: bool,
+    /// The `infected` event, and the `fell_ill` event once ill.
+    pub infected_event: u64,
+    pub fell_ill_event: Option<u64>,
+    /// «скрытый период», «болеет, 3-й день из ~6».
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ImmunityOut {
+    pub disease: u16,
+    pub id: String,
+    pub name: String,
+    pub until_tick: u64,
+    /// «иммунитет до 12 марта, 2-й год».
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct InjuryOut {
+    /// Severity when it happened, and now (it falls as the wound heals), ‰.
+    pub severity: u16,
+    pub severity_now: u16,
+    pub since_tick: u64,
+    /// When it heals at the pace so far (rest brings it closer, hunger and
+    /// infection push it away), and whole days until then.
+    pub heals_tick: u64,
+    pub days_left: u64,
+    pub infected: bool,
+    /// The `injured` event.
+    pub event: u64,
+    /// «рана, заживёт примерно через 5 дней», «рана воспалилась, …».
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -341,11 +504,36 @@ pub struct TrackOut {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CommandIn {
-    AddFood { x: i64, y: i64, radius: i64, units: i64 },
-    SetRegrowth { percent: i64 },
-    ClearFood { x: i64, y: i64, radius: i64 },
-    SpawnAgent { x: i64, y: i64 },
-    TendAgent { agent: i64, need: NeedIn },
+    AddFood {
+        x: i64,
+        y: i64,
+        radius: i64,
+        units: i64,
+    },
+    SetRegrowth {
+        percent: i64,
+    },
+    ClearFood {
+        x: i64,
+        y: i64,
+        radius: i64,
+    },
+    SpawnAgent {
+        x: i64,
+        y: i64,
+    },
+    TendAgent {
+        agent: i64,
+        need: NeedIn,
+    },
+    /// `disease` is the id of a disease of the catalog (`/v1/world`).
+    InfectAgent {
+        agent: i64,
+        disease: String,
+    },
+    HealAgent {
+        agent: i64,
+    },
 }
 
 impl CommandIn {
@@ -357,6 +545,8 @@ impl CommandIn {
             CommandIn::ClearFood { .. } => CommandKind::ClearFood,
             CommandIn::SpawnAgent { .. } => CommandKind::SpawnAgent,
             CommandIn::TendAgent { .. } => CommandKind::TendAgent,
+            CommandIn::InfectAgent { .. } => CommandKind::InfectAgent,
+            CommandIn::HealAgent { .. } => CommandKind::HealAgent,
         }
     }
 }
@@ -468,4 +658,116 @@ pub struct StatsOut {
     pub temp_max: Vec<i16>,
     pub rain_mm: Vec<u16>,
     pub weather: Vec<&'static str>,
+    /// Diseases, as `diseases` in `/v1/world`: `sick[i]` and the other
+    /// per-disease arrays are about the disease with `index` = i.
+    pub diseases: Vec<DiseaseOut>,
+    /// Ill with symptoms, infected without symptoms yet and immune at the
+    /// end of the day: `sick[disease][day]`.
+    pub sick: Vec<Vec<u32>>,
+    pub incubating: Vec<Vec<u32>>,
+    pub immune: Vec<Vec<u32>>,
+    /// New infections and recoveries during the day: `infections[disease][day]`.
+    pub infections: Vec<Vec<u32>>,
+    pub recoveries: Vec<Vec<u32>>,
+    /// Agents ill with anything at the end of the day.
+    pub sick_agents: Vec<u32>,
+    /// Open injuries at the end of the day, and new ones during it.
+    pub injured: Vec<u32>,
+    pub injuries: Vec<u32>,
+    /// Age of the living at the end of the day, days.
+    pub age_days: SpreadOut,
+    /// Living agents aged 45 or more.
+    pub elders: Vec<u32>,
+}
+
+/// `GET /v1/layers/disease`.
+#[derive(Clone, Debug, Serialize)]
+pub struct DiseaseLayerOut {
+    /// The tick of the frame it was taken after.
+    pub tick: u64,
+    /// Infections of the last `days` days, from `from_tick` on.
+    pub days: u64,
+    pub from_tick: u64,
+    /// Agents ill, infected or injured now, and everyone named in `infections`.
+    pub agents: Vec<DiseaseAgentOut>,
+    /// Infections in the window, oldest first (at most [`crate::live::LAYER_INFECTIONS`]).
+    pub infections: Vec<InfectionOut>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DiseaseAgentOut {
+    pub id: u64,
+    pub alive: bool,
+    /// Where it stands now (or died).
+    pub x: i32,
+    pub y: i32,
+    pub marks: u8,
+    /// Infections and illnesses now.
+    pub illnesses: Vec<LayerIllnessOut>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LayerIllnessOut {
+    pub disease: u16,
+    /// `incubating` or `sick`.
+    pub stage: &'static str,
+    pub severity: Option<u16>,
+    pub infectious: bool,
+}
+
+/// One infection: who caught what, how and from whom.
+#[derive(Clone, Debug, Serialize)]
+pub struct InfectionOut {
+    /// The `infected` event.
+    pub event: u64,
+    pub tick: u64,
+    pub agent: u64,
+    pub disease: u16,
+    /// `contact`, `water`, `food`, `wound`, `environment`, `operator`.
+    pub via: &'static str,
+    /// Contact: the agent it came from (`None` if the server did not keep it).
+    pub from: Option<u64>,
+    /// Food: the plant species eaten.
+    pub species: Option<u16>,
+}
+
+/// `GET /v1/chronicle`.
+#[derive(Clone, Debug, Serialize)]
+pub struct ChronicleOut {
+    /// Entries of this page by season, newest first.
+    pub seasons: Vec<ChronicleSeason>,
+    /// `before` for the next (older) page; `None` when there is none.
+    pub next_before: Option<u64>,
+    /// Entries kept in all.
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChronicleSeason {
+    /// «2-spring»: the year of the season and its id. A winter belongs to
+    /// the year of its January (December goes with the next year).
+    pub key: String,
+    pub year: u64,
+    pub season: &'static str,
+    /// «Весна, 2-й год», «Зима, 1-й — 2-й год».
+    pub title: String,
+    pub entries: Vec<ChronicleEntry>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChronicleEntry {
+    /// Ascends with time; `before` pages by it.
+    pub id: u64,
+    pub tick: u64,
+    /// Calendar day, and the date in words: «3 мая, 2-й год».
+    pub day: u64,
+    pub date_text: String,
+    /// See docs/api-v1.md: `first_case`, `epidemic_start`, `death`, …
+    pub kind: &'static str,
+    pub text: String,
+    pub agent: Option<u64>,
+    /// The event behind it, for «Почему?».
+    pub event: Option<u64>,
+    /// The disease, for disease entries.
+    pub disease: Option<u16>,
 }

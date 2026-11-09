@@ -21,15 +21,19 @@ pub enum CommandKind {
     SetRegrowth,
     SpawnAgent,
     TendAgent,
+    InfectAgent,
+    HealAgent,
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 5] = [
+    pub const ALL: [CommandKind; 7] = [
         CommandKind::AddFood,
         CommandKind::ClearFood,
         CommandKind::SetRegrowth,
         CommandKind::SpawnAgent,
         CommandKind::TendAgent,
+        CommandKind::InfectAgent,
+        CommandKind::HealAgent,
     ];
 
     /// Machine name, as in the API: `add_food`.
@@ -40,6 +44,8 @@ impl CommandKind {
             CommandKind::SetRegrowth => "set_regrowth",
             CommandKind::SpawnAgent => "spawn_agent",
             CommandKind::TendAgent => "tend_agent",
+            CommandKind::InfectAgent => "infect_agent",
+            CommandKind::HealAgent => "heal_agent",
         }
     }
 
@@ -51,6 +57,8 @@ impl CommandKind {
             CommandKind::SetRegrowth => "console.set_regrowth",
             CommandKind::SpawnAgent => "console.spawn_agent",
             CommandKind::TendAgent => "console.tend_agent",
+            CommandKind::InfectAgent => "console.infect_agent",
+            CommandKind::HealAgent => "console.heal_agent",
         }
     }
 
@@ -61,6 +69,8 @@ impl CommandKind {
             CommandKind::SetRegrowth => "изменить рост растений",
             CommandKind::SpawnAgent => "новый агент",
             CommandKind::TendAgent => "позаботиться об агенте",
+            CommandKind::InfectAgent => "заразить агента",
+            CommandKind::HealAgent => "вылечить агента",
         }
     }
 }
@@ -240,6 +250,11 @@ mod tests {
         assert_eq!(denied.message, "профиль публикации «public» не разрешает пресет P2");
         assert_eq!(authorize(Actor::Owner, &Action::CreateWorld { preset: Some("P1".into()) }, &p), Ok(()));
         assert_eq!(authorize(Actor::Owner, &Action::Propose(CommandKind::AddFood), &p), Ok(()));
+        // Infecting agents is off in a world shown to others; healing is on.
+        let denied = authorize(Actor::Owner, &Action::Confirm(CommandKind::InfectAgent), &p).unwrap_err();
+        assert_eq!(denied.code, DenyCode::DisabledByProfile);
+        assert_eq!(denied.message, "профиль публикации «public» не разрешает команду «заразить агента»");
+        assert_eq!(authorize(Actor::Owner, &Action::Confirm(CommandKind::HealAgent), &p), Ok(()));
     }
 
     #[test]

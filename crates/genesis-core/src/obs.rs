@@ -2,6 +2,7 @@
 //! given to the brain; the brain never reads the state directly.
 
 use crate::ids::EntityId;
+use crate::lifecycle::LifeStage;
 use crate::time::Tick;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,15 @@ pub struct Observation {
     /// sight is shorter: below 100 one cell, below 300 two.
     pub light: u16,
     pub asleep: bool,
+    /// How unwell the agent feels (interoception), 0 (well) ..= 1000.
+    pub malaise: u16,
+    /// Pain from an injury, 0 ..= 1000.
+    pub pain: u16,
+    /// The agent has a fever.
+    pub fever: bool,
+    /// A sick stomach, 0 ..= 1000 (poisoning, a gut infection). Which food
+    /// or water caused it the agent is not told.
+    pub nausea: u16,
     /// Cells in sight, row by row. Empty while asleep.
     pub cells: Vec<CellObs>,
     /// Other agents in sight. Empty while asleep.
@@ -77,4 +87,9 @@ pub struct AgentObs {
     pub dx: i8,
     pub dy: i8,
     pub asleep: bool,
+    /// Looks ill (coughing, limping, feverish): sick with a noticeable
+    /// severity, or injured.
+    pub visibly_ill: bool,
+    /// Infant, child, adolescent, adult or elder, as one can see.
+    pub life_stage: LifeStage,
 }

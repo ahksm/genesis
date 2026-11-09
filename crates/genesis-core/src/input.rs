@@ -95,6 +95,12 @@ pub enum WorldCommand {
     SpawnAgent { x: i32, y: i32 },
     /// Relieve one need of a living agent at once.
     TendAgent { agent: EntityId, need: Need },
+    /// Infect a living agent with a disease (catalog index): incubation
+    /// starts now. Rejected if the agent is immune or already has it.
+    InfectAgent { agent: EntityId, disease: u16 },
+    /// End all illnesses and the injury of a living agent, with immunity
+    /// as after a recovery.
+    HealAgent { agent: EntityId },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

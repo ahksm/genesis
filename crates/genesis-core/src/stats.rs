@@ -67,4 +67,23 @@ pub struct DayStats {
     pub temp_max: i16,
     pub rain_mm: u16,
     pub weather: WeatherKind,
+    /// Agents ill with symptoms at the end of the day, by disease index.
+    pub sick: Vec<u32>,
+    /// Agents infected but without symptoms yet, by disease index.
+    pub incubating: Vec<u32>,
+    /// Agents immune, by disease index.
+    pub immune: Vec<u32>,
+    /// New infections during the day, by disease index.
+    pub infections: Vec<u32>,
+    /// Recoveries during the day, by disease index.
+    pub recoveries: Vec<u32>,
+    /// Agents ill with at least one disease at the end of the day.
+    pub sick_agents: u32,
+    /// Open injuries at the end of the day, and new ones during it.
+    pub injured: u32,
+    pub injuries: u32,
+    /// Age of the living at the end of the day, days.
+    pub age_days: Spread,
+    /// Living agents aged 45 or more.
+    pub elders: u32,
 }

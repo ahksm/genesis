@@ -162,6 +162,14 @@ enum Command {
         /// Климат (с --audit): warm_dry_summer, temperate или harsh
         #[arg(long)]
         climate: Option<String>,
+        /// С --audit: оператор кормит и поит агента, когда голод или жажда
+        /// выше 50 % (для проверки старения: --years 60 --feed)
+        #[arg(long)]
+        feed: bool,
+        /// С --audit: без этих болезней (id через запятую, например poisoning) —
+        /// для опытов «что, если бы агенты их избегали»
+        #[arg(long)]
+        without: Option<String>,
     },
 }
 
@@ -187,7 +195,7 @@ fn real_main() -> Result<()> {
         Command::Verify { dir } => check(&dir),
         Command::Info { dir } => info(&dir),
         Command::Events { dir, last, all } => events(&dir, last, all),
-        Command::Bench { agents, size, days, seed, audit, years, seeds, climate } => {
+        Command::Bench { agents, size, days, seed, audit, years, seeds, climate, feed, without } => {
             if audit {
                 let seeds = seeds
                     .split(',')
@@ -200,8 +208,16 @@ fn real_main() -> Result<()> {
                 if seeds.is_empty() || years == 0 {
                     bail!("нужно хотя бы одно зерно и хотя бы один год");
                 }
-                let config = config(seed, agents, size, 0, climate.as_deref())?;
-                audit::audit(&audit::AuditOptions { seeds, years, config })
+                let mut config = config(seed, agents, size, 0, climate.as_deref())?;
+                let mut removed = Vec::new();
+                for id in without.iter().flat_map(|w| w.split(',')).map(str::trim).filter(|s| !s.is_empty()) {
+                    let Some(d) = config.catalog.disease_index(id) else {
+                        let known: Vec<&str> = config.catalog.diseases.iter().map(|d| d.id.as_str()).collect();
+                        bail!("болезни «{id}» нет в наборе данных; есть: {}", known.join(", "));
+                    };
+                    removed.push(config.catalog.diseases.remove(usize::from(d)).name);
+                }
+                audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })
             } else {
                 bench(config(seed, agents, size, 0, climate.as_deref())?, days)
             }
@@ -380,7 +396,7 @@ fn run(
             matches!(e.kind, EventKind::CommandApplied { .. } | EventKind::CommandRejected { .. })
         };
         for e in events.iter().filter(|e| e.kind.importance() >= 2 && (!quiet || command(e))) {
-            println!("{}", text::event(&cal, e));
+            println!("{}", text::event(&cal, &rt.world().config().catalog, e));
         }
         let tick = rt.world().tick();
         if tick.is_multiple_of(report_every) {
@@ -516,7 +532,8 @@ fn info(dir: &Path) -> Result<()> {
                 _ => "бодрствует",
             };
             // The same words as the page and the API.
-            let feels = text::feels(body.core, body.felt, &c.physiology).1;
+            let fever = w.state().health.get(id).map_or(0, |h| h.fever(&c.catalog));
+            let feels = text::feels(body.core, body.felt, fever, &c.physiology).1;
             println!(
                 "  {:<5} ({:>3}, {:>3})  голод {:>4}  жажда {:>4}  силы {:>4}  здоровье {:>4}  тело {}  ощущает {}  {state}, {feels}",
                 id.to_string(),
@@ -544,9 +561,10 @@ fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
         println!("Событий пока нет. События записываются по завершении каждого часа мира.");
         return Ok(());
     }
-    let cal = genesis_core::Calendar::new(read_run_header(dir)?.config.start);
+    let config = read_run_header(dir)?.config;
+    let cal = genesis_core::Calendar::new(config.start);
     for e in &list[list.len().saturating_sub(last)..] {
-        println!("{}", text::event(&cal, e));
+        println!("{}", text::event(&cal, &config.catalog, e));
     }
     Ok(())
 }

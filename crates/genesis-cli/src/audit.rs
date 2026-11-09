@@ -2,15 +2,18 @@
 //! whole years and prints the balance numbers by month and by year.
 //! Floating point is fine here: nothing feeds back into a world.
 
+mod health;
+
 use anyhow::Result;
 use genesis_brain::Brain;
 use genesis_brain::v0::BrainV0;
 use genesis_core::flora::FloraTable;
 use genesis_core::{
-    Action, Activity, ClimateTable, DeathCause, Growth, NO_SPECIES, Need, Pos, TICKS_PER_DAY, TICKS_PER_YEAR,
-    TickInputs, World, WorldConfig,
+    Action, Activity, ClimateTable, CommandEnvelope, DeathCause, Growth, NO_SPECIES, Need, Pos, TICKS_PER_DAY,
+    TICKS_PER_YEAR, Tick, TickInputs, World, WorldCommand, WorldConfig,
 };
 use genesis_view::text;
+use health::{HealthTrack, WAYS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -18,7 +21,18 @@ pub struct AuditOptions {
     pub seeds: Vec<u64>,
     pub years: u64,
     pub config: WorldConfig,
+    /// The operator feeds and waters every agent whose hunger or thirst
+    /// passes half (`--feed`, for the ageing run).
+    pub feed: bool,
+    /// Names of the diseases taken out of the catalog (`--without`).
+    pub without: Vec<String>,
 }
+
+/// Hunger or thirst at which `--feed` tends an agent.
+const FEED_AT: u32 = 500_000;
+
+/// Runs longer than this print years only.
+const MONTHLY_YEARS: u64 = 10;
 
 /// What an agent did in a tick, for the time split.
 const ACTIONS: [&str; 6] = ["сон", "отдых", "стоит", "идёт", "ест", "пьёт"];
@@ -80,13 +94,23 @@ struct Acc {
     alive_end: u32,
     /// Remembered water places seen dry (brain memory).
     dried: u64,
+    /// Agent-ticks ill with symptoms, and with an open wound.
+    sick_ticks: u64,
+    wounded_ticks: u64,
+    /// New infections by disease, and new injuries.
+    infections: Vec<u32>,
+    injuries: u32,
+    /// Mean age of the living at the last day end, days; elders then.
+    age_days: i64,
+    elders: u32,
 }
 
 impl Acc {
-    fn new(species: usize) -> Self {
+    fn new(species: usize, diseases: usize) -> Self {
         Self {
             food: vec![0; species],
             eaten: vec![0; species + 1],
+            infections: vec![0; diseases],
             food_min: f64::MAX,
             food_max: 0.0,
             ..Self::default()
@@ -95,6 +119,15 @@ impl Acc {
 
     fn share(&self, n: u64) -> f64 {
         if self.agent_ticks == 0 { 0.0 } else { n as f64 * 100.0 / self.agent_ticks as f64 }
+    }
+}
+
+/// A change in per cent: «−85 %» less, «+40 %» more.
+fn change(drop: Option<f64>) -> String {
+    match drop {
+        Some(d) if d >= 0.0 => format!("−{} %", dec(d, 0)),
+        Some(d) => format!("+{} %", dec(-d, 0)),
+        None => "—".to_string(),
     }
 }
 
@@ -157,9 +190,18 @@ struct Run {
     /// One line per death: who, when, and the body a tick before.
     deaths: Vec<String>,
     ticks_per_sec: f64,
+    health: HealthTrack,
+    /// When the last agent died, if the run stopped early.
+    ended: Option<Tick>,
+    /// Commands of `--feed`.
+    fed: u64,
+    /// Aversions the brain reported learning: (agent, species, since) and
+    /// (agent, place, since).
+    learned_food: BTreeSet<(u64, u16, Tick)>,
+    learned_water: BTreeSet<(u64, (i32, i32), Tick)>,
 }
 
-fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
+fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run> {
     let mut config = base.clone();
     config.seed = seed;
     let (mut world, _) = World::genesis(config)?;
@@ -167,6 +209,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
     let cal = world.calendar();
     let catalog = world.config().catalog.clone();
     let n_species = catalog.plants.len();
+    let n_diseases = catalog.diseases.len();
     let std_unit = f64::from(world.config().physiology.hunger_relief_per_unit);
     let relief: Vec<f64> = catalog.plants.iter().map(|p| f64::from(p.food.hunger_relief) / std_unit).collect();
     let (low, high) = (world.config().physiology.comfort_low, world.config().physiology.comfort_high);
@@ -179,6 +222,11 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
         production: Vec::new(),
         deaths: Vec::new(),
         ticks_per_sec: 0.0,
+        health: HealthTrack::new(n_diseases),
+        ended: None,
+        fed: 0,
+        learned_food: BTreeSet::new(),
+        learned_water: BTreeSet::new(),
     };
     let mut last_body: BTreeMap<u64, genesis_core::Body> = BTreeMap::new();
     // The world's own tables reach only to tomorrow: a copy covering the
@@ -198,34 +246,61 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
     let mut earlier: BTreeMap<u64, Pos> = BTreeMap::new();
     let mut visited: BTreeMap<u64, BTreeSet<(i32, i32)>> = BTreeMap::new();
     let started = std::time::Instant::now();
+    let mut ticks = 0;
     for tick in 0..years * TICKS_PER_YEAR {
+        if world.state().body.is_empty() {
+            run.ended = Some(tick);
+            break;
+        }
+        ticks += 1;
         let year = (tick / TICKS_PER_YEAR) as usize;
         if run.years.len() <= year {
-            run.years.push(Acc::new(n_species));
+            run.years.push(Acc::new(n_species, n_diseases));
             let first_day = cal.day(tick);
             run.production.push((0..n_species as u16).map(|s| production(&world, &flora, s, first_day)).collect());
         }
         let time = cal.time(tick);
         let key = (time.year, time.month);
         if run.months.last().is_none_or(|(k, _)| *k != key) {
-            run.months.push((key, Acc::new(n_species)));
+            run.months.push((key, Acc::new(n_species, n_diseases)));
         }
 
         let obs = world.observations();
         let decisions = brain.decide_batch(tick, &obs);
         let before: BTreeMap<u64, Pos> = world.state().pos.iter().map(|(id, p)| (id.0, *p)).collect();
-        let events = world.step(&TickInputs { tick, decisions: decisions.clone(), commands: Vec::new() })?;
+        let mut commands = Vec::new();
+        if feed {
+            for (id, b) in world.state().body.iter() {
+                for (level, need) in [(b.hunger, Need::Hunger), (b.thirst, Need::Thirst)] {
+                    if level > FEED_AT {
+                        run.fed += 1;
+                        commands.push(CommandEnvelope {
+                            id: run.fed,
+                            command: WorldCommand::TendAgent { agent: id, need },
+                        });
+                    }
+                }
+            }
+        }
+        let events = world.step(&TickInputs { tick, decisions: decisions.clone(), commands })?;
+        run.health.tick(&world, tick, &before, &events);
         for e in &events {
-            if let (genesis_core::EventKind::Died { cause, .. }, Some(a)) = (&e.kind, e.agent)
+            if let (genesis_core::EventKind::Died { cause, age_ticks }, Some(a)) = (&e.kind, e.agent)
                 && let Some(b) = last_body.get(&a.0)
             {
+                let what = match e.cause.and_then(|c| run.health.fell.get(&c.0)) {
+                    Some(d) if *cause == DeathCause::Illness => format!(" ({})", text::disease_name(&catalog, *d)),
+                    _ => String::new(),
+                };
                 run.deaths.push(format!(
-                    "{a} {} — {}; за такт до смерти: голод {}, жажда {}, силы {}, тело {}, ощущал {}, мокрый {}‰",
+                    "{a} {} — {}{what}, в возрасте {}; за такт до смерти: голод {}, жажда {}, силы {}, здоровье {}, тело {}, ощущал {}, мокрый {}‰",
                     text::when(&cal, e.tick),
                     text::death_cause(*cause).1,
+                    text::age_of(*age_ticks),
                     text::percent(b.hunger),
                     text::percent(b.thirst),
                     text::percent(b.energy),
+                    text::percent(b.health),
                     text::temp(i32::from(b.core_temp())),
                     text::temp(i32::from(b.felt)),
                     b.wet
@@ -257,6 +332,10 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
             for (id, body) in state.body.iter() {
                 let Some(&(_, p, asleep)) = agents.iter().find(|a| a.0 == id.0) else { continue };
                 acc.agent_ticks += 1;
+                if let Some(h) = state.health.get(id) {
+                    acc.sick_ticks += u64::from(h.is_sick());
+                    acc.wounded_ticks += u64::from(h.injury.is_some());
+                }
                 if body.critical.iter().any(Option::is_some) {
                     acc.critical_ticks += 1;
                 }
@@ -318,6 +397,8 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
                 if let Some(m) = brain.memory_summary(id) {
                     let before = dried_seen.insert(id.0, m.water_dried).unwrap_or(0);
                     dried += u64::from(m.water_dried.saturating_sub(before));
+                    run.learned_food.extend(m.aversions.iter().map(|a| (id.0, a.species, a.since)));
+                    run.learned_water.extend(m.bad_water.iter().map(|b| (id.0, (b.x, b.y), b.since)));
                 }
             }
             let (months, years_acc) = (&mut run.months, &mut run.years);
@@ -342,6 +423,12 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
                 }
                 acc.alive_end = ds.alive;
                 acc.dried += dried;
+                for (d, n) in ds.infections.iter().enumerate() {
+                    acc.infections[d] += n;
+                }
+                acc.injuries += ds.injuries;
+                acc.age_days = ds.age_days.mean;
+                acc.elders = ds.elders;
                 acc.cells += visited.values().map(|v| v.len() as u64).sum::<u64>();
                 acc.cell_days += visited.len() as u64;
             }
@@ -361,7 +448,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig) -> Result<Run> {
             late = (0, 0, 0, 0);
         }
     }
-    run.ticks_per_sec = (years * TICKS_PER_YEAR) as f64 / started.elapsed().as_secs_f64();
+    run.ticks_per_sec = ticks as f64 / started.elapsed().as_secs_f64();
     Ok(run)
 }
 
@@ -372,17 +459,21 @@ fn deaths_text(d: &BTreeMap<DeathCause, u32>) -> String {
     d.iter().map(|(c, n)| format!("{} {n}", text::death_cause(*c).1)).collect::<Vec<_>>().join(", ")
 }
 
-fn report(run: &Run, config: &WorldConfig, out: &mut String) {
+/// Species that poison (food of a disease): not counted as food.
+fn toxic(config: &WorldConfig) -> BTreeSet<usize> {
+    config.catalog.diseases.iter().flat_map(|d| d.food.iter().map(|f| usize::from(f.species))).collect()
+}
+
+/// The two monthly tables: agents, then food and water.
+fn months_text(run: &Run, config: &WorldConfig, out: &mut String) {
     let catalog = &config.catalog;
     let std_unit = f64::from(config.physiology.hunger_relief_per_unit);
     let relief: Vec<f64> = catalog.plants.iter().map(|p| f64::from(p.food.hunger_relief) / std_unit).collect();
     let food_species: Vec<usize> =
         (0..catalog.plants.len()).filter(|s| !matches!(catalog.plants[*s].growth, Growth::None)).collect();
-    let need_per_year = f64::from(config.physiology.hunger_per_tick) * TICKS_PER_YEAR as f64 / std_unit;
-    let _ = writeln!(out, "\n=== Зерно {} · {} тактов/с ===", run.seed, text::int(run.ticks_per_sec as u64));
     let _ = writeln!(
         out,
-        "месяц      живых смерти                  крит%  голод жажда  силы здор.  ядро  {}  шаг/дн кл/дн видно≥1% рядом-ночью  возд04 возд15 ощущ04 ощущ15 вне04% вне15%",
+        "месяц      живых смерти                  крит%  бол%  голод жажда  силы здор.  ядро  {}  шаг/дн кл/дн видно≥1% рядом-ночью  возд04 возд15 ощущ04 ощущ15 вне04% вне15%",
         ACTIONS.iter().map(|a| format!("{a:>5}")).collect::<String>()
     );
     // A run of whole years ends a few hours into its last month: that
@@ -392,12 +483,13 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         let agent_days = a.agent_ticks as f64 / TICKS_PER_DAY as f64;
         let _ = writeln!(
             out,
-            "{:<8} {:>2} {:>5} {:<23} {:>5} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5} {} {:>7.0} {:>5.0} {:>8} {:>11}  {:>6} {:>6} {:>6} {:>6} {:>6.0} {:>6.0}",
+            "{:<8} {:>2} {:>5} {:<23} {:>5} {:>5} {:>5.0} {:>5.0} {:>5.0} {:>5.0} {:>5} {} {:>7.0} {:>5.0} {:>8} {:>11}  {:>6} {:>6} {:>6} {:>6} {:>6.0} {:>6.0}",
             text::MONTH_NAMES[usize::from(month - 1)],
             year,
             a.alive_end,
             deaths_text(&a.deaths),
             dec(a.share(a.critical_ticks), 1),
+            dec(a.share(a.sick_ticks), 1),
             a.needs[0] as f64 / n as f64 / 10_000.0,
             a.needs[1] as f64 / n as f64 / 10_000.0,
             a.needs[2] as f64 / n as f64 / 10_000.0,
@@ -450,9 +542,25 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
             a.rain_days,
         );
     }
+}
+
+fn report(run: &Run, config: &WorldConfig, out: &mut String) {
+    let catalog = &config.catalog;
+    let std_unit = f64::from(config.physiology.hunger_relief_per_unit);
+    let relief: Vec<f64> = catalog.plants.iter().map(|p| f64::from(p.food.hunger_relief) / std_unit).collect();
+    let toxic = toxic(config);
+    let food_species: Vec<usize> = (0..catalog.plants.len())
+        .filter(|s| !matches!(catalog.plants[*s].growth, Growth::None) && !toxic.contains(s))
+        .collect();
+    let need_per_year = f64::from(config.physiology.hunger_per_tick) * TICKS_PER_YEAR as f64 / std_unit;
+    let _ = writeln!(out, "\n=== Зерно {} · {} тактов/с ===", run.seed, text::int(run.ticks_per_sec as u64));
+    if run.years.len() as u64 <= MONTHLY_YEARS {
+        months_text(run, config, out);
+    }
+    let short = |s: usize| catalog.plants[s].id.chars().take(7).collect::<String>();
     for (i, y) in run.years.iter().enumerate() {
         let n = y.agent_ticks.max(1);
-        let prod: f64 = run.production[i].iter().zip(&relief).map(|(p, r)| p * r).sum();
+        let prod: f64 = food_species.iter().map(|s| run.production[i][*s] * relief[*s]).sum();
         let eaten_std: f64 = y.eaten.iter().zip(relief.iter().chain([&1.0])).map(|(e, r)| *e as f64 * r).sum();
         let eaten_species = food_species.iter().filter(|s| y.eaten[**s] > 0).count();
         let (late_summer, late_winter) = run.water_ratio.get(i).copied().unwrap_or_default();
@@ -469,18 +577,36 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
             dec(y.share(y.critical_ticks), 1),
             by.join(", ")
         );
+        let infections: Vec<String> = y
+            .infections
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n > 0)
+            .map(|(d, n)| format!("{} {n}", text::disease_name(catalog, d as u16)))
+            .collect();
         let _ = writeln!(
             out,
-            "  еда на карте: мин {:.0}, макс {:.0} ст. ед. → мин/макс {:.0} %; съедено {:.0} ст. ед., видов съедено {}",
+            "  здоровье: больны {} % времени, с раной {} %; заражений: {}; ран {}; средний возраст живых (лет) {}, пожилых {}",
+            dec(y.share(y.sick_ticks), 1),
+            dec(y.share(y.wounded_ticks), 1),
+            if infections.is_empty() { "—".to_string() } else { infections.join(", ") },
+            y.injuries,
+            dec(y.age_days as f64 / 365.0, 1),
+            y.elders
+        );
+        let _ = writeln!(
+            out,
+            "  еда на карте: мин {:.0}, макс {:.0} ст. ед. → мин/макс {:.0} %; съедено {:.0} ст. ед., видов съедено {}; ядовитого съедено {}",
             y.food_min,
             y.food_max,
             if y.food_max > 0.0 { y.food_min * 100.0 / y.food_max } else { 0.0 },
             eaten_std,
-            eaten_species
+            eaten_species,
+            toxic.iter().map(|s| format!("{} {}", short(*s), y.eaten[*s])).collect::<Vec<_>>().join(", ")
         );
         let _ = writeln!(
             out,
-            "  урожай за год (если собирать всё): {:.0} ст. ед. = ×{} потребности {} агентов ({:.0}); по видам: {}",
+            "  урожай за год (если собирать всё, без ядовитых): {:.0} ст. ед. = ×{} потребности {} агентов ({:.0}); по видам: {}",
             prod,
             dec(prod / (need_per_year * f64::from(config.agent_count)), 2),
             config.agent_count,
@@ -542,6 +668,115 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
                 .join(", ")
         );
     }
+    health_text(run, config, out);
+}
+
+/// Diseases, injuries, ages at death and aversion of one run.
+fn health_text(run: &Run, config: &WorldConfig, out: &mut String) {
+    let catalog = &config.catalog;
+    let h = &run.health;
+    let cal = genesis_core::Calendar::new(config.start);
+    let _ = writeln!(out, "\nздоровье за всё время:");
+    let _ = writeln!(
+        out,
+        "  {:<20} {:>8} ({})  {:>8} {:>8}  {:<26} {:>7} {:>9} {:>8}",
+        "болезнь",
+        "заражений",
+        WAYS.join("/"),
+        "заболели",
+        "выздор.",
+        "первый случай",
+        "цепочка",
+        "в цеп. ≥3",
+        "больны %"
+    );
+    for (d, disease) in catalog.diseases.iter().enumerate() {
+        let ways = h.infections[d];
+        let total: u32 = ways.iter().sum();
+        let _ = writeln!(
+            out,
+            "  {:<20} {:>8} ({})  {:>8} {:>8}  {:<26} {:>7} {:>9} {:>8}",
+            disease.name,
+            total,
+            ways.iter().map(u32::to_string).collect::<Vec<_>>().join("/"),
+            h.fell_ill[d],
+            h.recovered[d],
+            h.first[d].map_or("—".to_string(), |t| text::when(&cal, t)),
+            h.longest[d],
+            h.deep[d],
+            dec(pct(h.sick_by[d], h.agent_ticks), 2)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "  больны хоть чем-то {} % времени агентов, с открытой раной {} %; ран {}",
+        dec(h.sick_share(), 2),
+        dec(pct(h.wounded_ticks, h.agent_ticks), 2),
+        h.injuries
+    );
+    let count = |c: DeathCause| h.ages.iter().filter(|(x, _)| *x == c).count();
+    let years = |v: Option<f64>| v.map_or("—".to_string(), |y| dec(y, 1));
+    let _ = writeln!(
+        out,
+        "  смерти: от болезни {}, от раны {}, от старости {}; медиана возраста при смерти, лет: всех {}, от старости {}",
+        count(DeathCause::Illness),
+        count(DeathCause::Injury),
+        count(DeathCause::OldAge),
+        years(h.median_age(None)),
+        years(h.median_age(Some(DeathCause::OldAge)))
+    );
+    let food = h.aversion(false);
+    let _ = writeln!(
+        out,
+        "  отравления едой: {} (с началом болезни); того же вида за 60 дней до заражения {} ед. в день, за 60 дней после начала {} → {}; другие агенты того же вида: {} → {} ед. на агента в день",
+        food.cases,
+        dec(food.before, 2),
+        dec(food.after, 2),
+        change(food.drop()),
+        dec(food.others_before, 2),
+        dec(food.others_after, 2)
+    );
+    let water = h.aversion(true);
+    let _ = writeln!(
+        out,
+        "  заражения от воды: {}; пил у того же места (±2 клетки) за 60 дней до {} раз в день ({} % питья), после {} ({} %) → {}",
+        water.cases,
+        dec(water.before, 2),
+        dec(water.others_before, 0),
+        dec(water.after, 2),
+        dec(water.others_after, 0),
+        change(water.drop())
+    );
+    // What the brains learned (they are not told which plants are toxic).
+    let mut by: BTreeMap<u16, (usize, BTreeSet<u64>)> = BTreeMap::new();
+    for (a, s, _) in &run.learned_food {
+        let e = by.entry(*s).or_default();
+        e.0 += 1;
+        e.1.insert(*a);
+    }
+    let foods: Vec<String> = by
+        .iter()
+        .map(|(s, (n, agents))| {
+            let name = catalog.plants.get(usize::from(*s)).map_or("?", |p| p.name.as_str());
+            format!("{name} {n} (агентов {})", agents.len())
+        })
+        .collect();
+    let waters: BTreeSet<(u64, Tick)> = run.learned_water.iter().map(|(a, _, t)| (*a, *t)).collect();
+    let _ = writeln!(
+        out,
+        "  мозг выучил отвращений к еде: {}; к воде — мест {} (после {} {} тошноты)",
+        if foods.is_empty() { "—".to_string() } else { foods.join(", ") },
+        run.learned_water.len(),
+        waters.len(),
+        // Genitive after «после»: 1, 21 случая; 2, 5, 11 случаев.
+        text::plural(waters.len() as u64, "случая", "случаев", "случаев")
+    );
+    if let Some(t) = run.ended {
+        let _ = writeln!(out, "  все агенты умерли к {}", text::when(&cal, t));
+    }
+    if run.fed > 0 {
+        let _ = writeln!(out, "  оператор кормил и поил (--feed): команд {}", run.fed);
+    }
 }
 
 /// How far afield agents go in the month of a year with the least food on
@@ -592,6 +827,17 @@ struct Targets {
     out_of_band: f64,
     /// Neighbours within one cell while asleep at night, whole run.
     huddle: f64,
+    /// Part 2: infections by disease, the longest contagion chain, time
+    /// ill (%), deaths of illness and injury, alive at the end.
+    infections: Vec<u32>,
+    chain: u32,
+    sick: f64,
+    harm_deaths: usize,
+    alive_end: u32,
+    food_aversion: health::AversionSummary,
+    water_aversion: health::AversionSummary,
+    old_age_deaths: usize,
+    old_age_median: Option<f64>,
 }
 
 fn targets(run: &Run, config: &WorldConfig) -> Targets {
@@ -599,7 +845,10 @@ fn targets(run: &Run, config: &WorldConfig) -> Targets {
     // Indices of the species that give food (a plant without food, such as
     // trees, can stand anywhere in the catalog).
     let plants = &config.catalog.plants;
-    let food_species: Vec<usize> = (0..plants.len()).filter(|s| !matches!(plants[*s].growth, Growth::None)).collect();
+    let toxic = toxic(config);
+    let food_species: Vec<usize> =
+        (0..plants.len()).filter(|s| !matches!(plants[*s].growth, Growth::None) && !toxic.contains(s)).collect();
+    let h = &run.health;
     let travel = (0..y.len()).filter_map(|i| travel_of_year(run, i)).max_by(|a, b| a.ratio().total_cmp(&b.ratio()));
     let sum = |f: fn(&Acc) -> u64| y.iter().map(f).sum::<u64>();
     Targets {
@@ -627,6 +876,15 @@ fn targets(run: &Run, config: &WorldConfig) -> Targets {
             .map(|a| pct(a.out_of_band[0], a.felt_n[0]).max(pct(a.out_of_band[1], a.felt_n[1])))
             .fold(f64::MAX, f64::min),
         huddle: mean(sum(|a| a.huddle) as i64, sum(|a| a.night_asleep)),
+        infections: h.infections.iter().map(|w| w.iter().sum()).collect(),
+        chain: h.longest_chain(),
+        sick: h.sick_share(),
+        harm_deaths: h.ages.iter().filter(|(c, _)| matches!(c, DeathCause::Illness | DeathCause::Injury)).count(),
+        alive_end: y.last().map_or(0, |a| a.alive_end),
+        food_aversion: h.aversion(false),
+        water_aversion: h.aversion(true),
+        old_age_deaths: h.ages.iter().filter(|(c, _)| *c == DeathCause::OldAge).count(),
+        old_age_median: h.median_age(Some(DeathCause::OldAge)),
     }
 }
 
@@ -634,7 +892,13 @@ fn yes(ok: bool) -> &'static str {
     if ok { "да" } else { "НЕТ" }
 }
 
-fn targets_text(t: &Targets, out: &mut String) {
+/// A target set for the 5-year run on its own: not judged in a longer or
+/// fed run (the ageing run), where it cannot hold.
+fn yes_plain(ok: bool, plain: bool) -> &'static str {
+    if plain { yes(ok) } else { "не проверяется (цель 5 лет без --feed)" }
+}
+
+fn targets_text(t: &Targets, plain: bool, out: &mut String) {
     let travel = match &t.travel {
         Some(v) => format!(
             "{} — {:.0} против {:.0} ({}), ×{}: {}",
@@ -670,7 +934,7 @@ fn targets_text(t: &Targets, out: &mut String) {
         format!(
             "время с критической нуждой 1–15 % — {} %: {}",
             dec(t.critical, 1),
-            yes((1.0..=15.0).contains(&t.critical))
+            yes_plain((1.0..=15.0).contains(&t.critical), plain)
         ),
         format!(
             "живых после 1-го года ≥ 5 — {}: {}; смертей за всё время {}",
@@ -691,6 +955,57 @@ fn targets_text(t: &Targets, out: &mut String) {
     }
 }
 
+fn targets2_text(t: &Targets, config: &WorldConfig, years: u64, plain: bool, out: &mut String) {
+    let catalog = &config.catalog;
+    let diseases: Vec<String> =
+        catalog.diseases.iter().zip(&t.infections).map(|(d, n)| format!("{} {n}", d.name)).collect();
+    let food = &t.food_aversion;
+    let water = &t.water_aversion;
+    let aversion = match food.drop() {
+        Some(d) => format!("{} (случаев {}): {}", change(Some(d)), food.cases, yes(d >= 80.0)),
+        None => "случаев нет".to_string(),
+    };
+    let bad_water = match water.drop() {
+        Some(d) => format!(
+            "{} → {} раз в день, {} (случаев {}): {}",
+            dec(water.before, 2),
+            dec(water.after, 2),
+            change(Some(d)),
+            water.cases,
+            yes(d >= 50.0)
+        ),
+        None => "случаев нет".to_string(),
+    };
+    let mut lines = vec![
+        format!("заражений по болезням: {}", diseases.join(", ")),
+        format!("цепочка заражений ≥ 3 агентов — самая длинная {}: {}", t.chain, yes(t.chain >= 3)),
+        format!("доля времени больны 2–15 % — {} %: {}", dec(t.sick, 1), yes((2.0..=15.0).contains(&t.sick))),
+        format!(
+            "живых в конце ≥ 4 из {} — {}: {}",
+            config.agent_count,
+            t.alive_end,
+            yes_plain(t.alive_end >= 4, plain)
+        ),
+        format!("после отравления едят того же вида ≥ 80 % меньше — {aversion}"),
+        format!("к месту с плохой водой ходят пить хотя бы вдвое реже — {bad_water}"),
+    ];
+    if years >= 60 {
+        lines.push(match t.old_age_median {
+            Some(m) => format!(
+                "возраст смерти от старости, медиана 65–80 лет — {} (смертей {}): {}",
+                dec(m, 1),
+                t.old_age_deaths,
+                yes((65.0..=80.0).contains(&m))
+            ),
+            None => format!("возраст смерти от старости, медиана 65–80 лет — смертей нет: {}", yes(false)),
+        });
+    }
+    let _ = writeln!(out, "  цели части 2:");
+    for l in lines {
+        let _ = writeln!(out, "    {l}");
+    }
+}
+
 pub fn audit(opts: &AuditOptions) -> Result<()> {
     let c = &opts.config;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
@@ -702,6 +1017,12 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         opts.years,
         opts.seeds.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
     );
+    if !opts.without.is_empty() {
+        println!("Без болезней (--without): {}.", opts.without.join(", "));
+    }
+    if opts.feed {
+        println!("Оператор кормит и поит агентов, когда голод или жажда выше 50 % (--feed).");
+    }
     let land = |w: &World| {
         let t = w.terrain();
         let mut by: BTreeMap<u16, usize> = BTreeMap::new();
@@ -721,8 +1042,11 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
             .join(", ")
     };
     let runs: Vec<Result<Run>> = std::thread::scope(|scope| {
-        let handles: Vec<_> =
-            opts.seeds.iter().map(|&seed| scope.spawn(move || run_one(seed, opts.years, &opts.config))).collect();
+        let handles: Vec<_> = opts
+            .seeds
+            .iter()
+            .map(|&seed| scope.spawn(move || run_one(seed, opts.years, &opts.config, opts.feed)))
+            .collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| anyhow::bail!("поток аудита упал"))).collect()
     });
     let mut deaths = 0;
@@ -756,11 +1080,26 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         println!("  котловины по глубине, дм: {}", parts.join(", "));
     }
     println!("\n=== Итог ===");
+    let plain = opts.years <= 5 && !opts.feed;
     for (seed, tps, t) in &summary {
         let mut out = String::new();
-        targets_text(t, &mut out);
+        targets_text(t, plain, &mut out);
+        targets2_text(t, c, opts.years, plain, &mut out);
         println!("Зерно {seed} ({} тактов/с):\n{}", text::int(*tps as u64), out.trim_end());
     }
     println!("Смертей за все зёрна: {deaths} (нужна хотя бы одна): {}", yes(deaths >= 1));
+    let missing: Vec<&str> = c
+        .catalog
+        .diseases
+        .iter()
+        .enumerate()
+        .filter(|(d, _)| summary.iter().all(|(_, _, t)| t.infections[*d] == 0))
+        .map(|(_, d)| d.name.as_str())
+        .collect();
+    let all =
+        if missing.is_empty() { "да".to_string() } else { format!("НЕТ (не было: {})", missing.join(", ")) };
+    println!("Каждая болезнь хотя бы раз за все зёрна: {all}");
+    let harm: usize = summary.iter().map(|(_, _, t)| t.harm_deaths).sum();
+    println!("Смертей от болезни и ран за все зёрна ≥ 2 — {harm}: {}", yes_plain(harm >= 2, plain));
     Ok(())
 }

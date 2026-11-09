@@ -13,7 +13,8 @@ const FILTERS: Array<{ key: Filter; label: string; title: string }> = [
 ];
 
 // У need_critical причин не бывает (это первое звено цепочки), поэтому без кнопки.
-const WHY_KINDS = new Set(['died', 'collapsed']);
+// У заражения и болезни цепочка ведёт к тому, от кого агент заразился.
+const WHY_KINDS = new Set(['died', 'collapsed', 'fell_ill', 'infected']);
 const MAX_ROWS = 2000;
 
 function passes(e: WorldEvent, f: Filter): boolean {
@@ -29,12 +30,11 @@ function passes(e: WorldEvent, f: Filter): boolean {
 
 export class EventsPanel {
   private readonly list: HTMLElement;
-  private readonly whyBox: HTMLElement;
+  private readonly why: WhyBox;
   private readonly emptyEl: HTMLElement;
   private readonly filterBtns = new Map<Filter, HTMLButtonElement>();
   private filter: Filter = 'all';
   private shownMaxId = 0;
-  private whyFor: number | null = null;
   private readonly selectAgent: (id: number) => void;
 
   constructor(root: HTMLElement, selectAgent: (id: number) => void) {
@@ -46,10 +46,10 @@ export class EventsPanel {
       this.filterBtns.set(f.key, b);
       filters.append(b);
     }
-    this.whyBox = el('div', { class: 'why', hidden: true });
+    this.why = new WhyBox();
     this.list = el('div', { class: 'ev-list' });
     this.emptyEl = el('div', { class: 'empty-hint', text: 'Событий пока нет.' });
-    root.append(filters, this.whyBox, this.emptyEl, this.list);
+    root.append(filters, this.why.root, this.emptyEl, this.list);
     this.setFilter('all');
     store.on('events', (fresh) => this.onEvents(fresh));
   }
@@ -110,7 +110,7 @@ export class EventsPanel {
         'Почему?',
         (ev) => {
           ev.stopPropagation();
-          void this.openWhy(e);
+          void this.why.open(e.id);
         },
         'btn btn-small btn-why',
       );
@@ -118,20 +118,26 @@ export class EventsPanel {
     }
     return row;
   }
+}
 
-  private async openWhy(e: WorldEvent): Promise<void> {
-    this.whyFor = e.id;
-    const box = this.whyBox;
+/** Панель «Почему?»: цепочка причин события и факты из записей мира. */
+export class WhyBox {
+  readonly root = el('div', { class: 'why', hidden: true });
+  private whyFor: number | null = null;
+
+  async open(eventId: number): Promise<void> {
+    this.whyFor = eventId;
+    const box = this.root;
     clear(box);
     box.hidden = false;
-    box.append(this.whyHeader(), el('div', { class: 'muted', text: 'Загружаю…' }));
+    box.append(this.header(), el('div', { class: 'muted', text: 'Загружаю…' }));
     box.scrollIntoView({ block: 'nearest' });
     try {
-      const why = await api.why(e.id);
-      if (this.whyFor !== e.id) return;
+      const why = await api.why(eventId);
+      if (this.whyFor !== eventId) return;
       clear(box);
       box.append(
-        this.whyHeader(),
+        this.header(),
         el('div', { class: 'why-event' }, el('span', { class: 'ev-time', text: why.event.time_text }), el('span', { class: 'ev-text', text: why.event.text })),
       );
       box.append(el('h4', { text: 'Причины (сначала ближайшая)' }));
@@ -151,27 +157,20 @@ export class EventsPanel {
         box.append(ul);
       }
     } catch (err) {
-      if (this.whyFor !== e.id) return;
+      if (this.whyFor !== eventId) return;
       clear(box);
       const text = err instanceof ApiError ? err.message : 'Не удалось получить причины.';
-      box.append(this.whyHeader(), el('div', { class: 'error-box', text }));
+      box.append(this.header(), el('div', { class: 'error-box', text }));
     }
   }
 
-  private whyHeader(): HTMLElement {
-    return el(
-      'div',
-      { class: 'why-head' },
-      el('h3', { text: 'Почему?' }),
-      button(
-        'Закрыть',
-        () => {
-          this.whyFor = null;
-          this.whyBox.hidden = true;
-          clear(this.whyBox);
-        },
-        'btn btn-small',
-      ),
-    );
+  close(): void {
+    this.whyFor = null;
+    this.root.hidden = true;
+    clear(this.root);
+  }
+
+  private header(): HTMLElement {
+    return el('div', { class: 'why-head' }, el('h3', { text: 'Почему?' }), button('Закрыть', () => this.close(), 'btn btn-small'));
   }
 }

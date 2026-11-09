@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Feature names a profile can switch. Profiles may name only these.
-pub const FEATURES: [&str; 10] = [
+pub const FEATURES: [&str; 12] = [
     "console.add_food",
     "console.clear_food",
     "console.set_regrowth",
     "console.spawn_agent",
     "console.tend_agent",
+    "console.infect_agent",
+    "console.heal_agent",
     "console.give_ideas",
     "preset.P1",
     "preset.P2",
@@ -172,7 +174,7 @@ impl Profile {
 
     /// Worlds meant to be shown to others.
     pub fn public() -> Profile {
-        let off = ["preset.P2", "console.give_ideas", "ui.agent_faces"];
+        let off = ["preset.P2", "console.give_ideas", "console.infect_agent", "ui.agent_faces"];
         Self::builtin("public", ProfileClass::Public, &off, &["P1", "P3"])
     }
 
@@ -264,6 +266,8 @@ mod tests {
         assert_eq!(public.feature("console.give_ideas"), FeatureState::Off);
         assert_eq!(public.feature("ui.agent_faces"), FeatureState::Off);
         assert_eq!(public.feature("console.add_food"), FeatureState::On);
+        assert_eq!(public.feature("console.infect_agent"), FeatureState::Off);
+        assert_eq!(public.feature("console.heal_agent"), FeatureState::On);
         assert_eq!(public.presets_allowed, ["P1", "P3"]);
         assert_ne!(personal.hash(), public.hash());
         assert_eq!(Profile::by_name("public").unwrap(), public);

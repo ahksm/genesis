@@ -111,7 +111,9 @@ impl FloraTable {
         let doy = cd.rem_euclid(365) as u16;
         let weather = climate.day(cd);
         let max_drop = u32::from(climate.preset().max_drop.max(1));
-        let prev: Vec<SpeciesDay> = if self.days.is_empty() {
+        // The first day of the table has no day before it, for any species.
+        let first = self.days.is_empty();
+        let prev: Vec<SpeciesDay> = if first {
             vec![SpeciesDay::default(); self.species]
         } else {
             self.days[self.days.len() - self.species..].to_vec()
@@ -125,7 +127,7 @@ impl FloraTable {
                     let start = i64::from(f.season_start);
                     d.season = (cd - start).div_euclid(365) as i32;
                     d.ripe = curve_at(&f.ripe, (cd - start).rem_euclid(365) as u16, false);
-                    d.crop_factor = if !self.days.is_empty() && p.season == d.season {
+                    d.crop_factor = if !first && p.season == d.season {
                         p.crop_factor
                     } else {
                         let begins = i64::from(d.season) * 365 + start;
@@ -143,6 +145,11 @@ impl FloraTable {
                 }
                 Growth::Vegetative(v) => {
                     d.cap = curve_at(&v.cap_curve, doy, true);
+                    if let Some(r) = v.rain {
+                        let rain = climate.rain_between(cd + 1 - i64::from(r.days), cd + 1);
+                        let wet = (rain * 1000 / u64::from(r.mm.max(1))).min(1000) as u32;
+                        d.cap = (u32::from(d.cap) * wet / 1000) as u16;
+                    }
                     let moisture = 1000 - u32::from(v.drought) * u32::from(weather.water_drop).min(max_drop) / max_drop;
                     d.growth = (u64::from(v.growth) * u64::from(temp_factor(v, weather.mean)) / 1000
                         * u64::from(moisture)

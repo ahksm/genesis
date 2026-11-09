@@ -1,10 +1,11 @@
 {
   "format": "genesis.pack.v1",
   "id": "genesis.base",
-  "version": 1,
+  "version": 2,
   "name": "Базовый набор Genesis",
   "tables": {
     "plants": "plants.json",
-    "climates": "climates.json"
+    "climates": "climates.json",
+    "diseases": "diseases.json"
   }
 }

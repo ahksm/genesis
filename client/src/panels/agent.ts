@@ -1,10 +1,12 @@
 // Вкладка «Агент»: что делает и почему, тело и тепло, потребности, помощь
-// через консоль, память (вода, еда, дом, что любит есть), последние события.
+// через консоль, здоровье (возраст, болезни, рана, иммунитет, самочувствие,
+// чему научился, «Заразить» и «Вылечить»), память (вода, еда, дом, что любит
+// есть), последние события.
 
-import { api, ApiError, type AgentDetail, type FrameAgent, type Need } from '../api';
+import { api, ApiError, type AgentDetail, type Command, type Condition, type Disease, type FrameAgent, type Need } from '../api';
 import { button, clear, el, setText } from '../dom';
 import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, toPercent } from '../format';
-import { speciesHex } from '../palette';
+import { diseaseHex, speciesHex } from '../palette';
 import { store } from '../state';
 
 interface Bar {
@@ -32,8 +34,36 @@ const CARE: Array<{ need: Need; label: string; title: string }> = [
   { need: 'heat', label: 'Охладить', title: 'Тело остынет до +37 °C; в жару потом снова нагреется' },
 ];
 
-/** Создаёт предложение и открывает консоль; возвращает текст ошибки или null. */
-export type Tend = (agent: number, need: Need) => Promise<string | null>;
+/** Создаёт предложение команды и открывает консоль; возвращает текст ошибки или null. */
+export type Propose = (command: Command) => Promise<string | null>;
+
+/** Самочувствие на карточке: 0–1000 с сервера. */
+const FEEL: Array<{ key: 'malaise' | 'pain' | 'nausea'; label: string; hint: string; cls: string; always: boolean }> = [
+  { key: 'malaise', label: 'Недомогание', hint: 'насколько ему плохо', cls: 'bar-malaise', always: true },
+  { key: 'pain', label: 'Боль', hint: 'от раны', cls: 'bar-pain', always: true },
+  { key: 'nausea', label: 'Тошнота', hint: 'после еды или воды', cls: 'bar-nausea', always: false },
+];
+
+interface Health {
+  box: HTMLElement;
+  chip: HTMLElement;
+  life: HTMLElement;
+  list: HTMLElement;
+  feel: HTMLElement;
+  feelBars: Record<'malaise' | 'pain' | 'nausea', { row: HTMLElement; fill: HTMLElement; value: HTMLElement }>;
+  fever: HTMLElement;
+  learned: HTMLElement;
+  learnedTitle: HTMLElement;
+  tools: HTMLElement;
+  disease: HTMLSelectElement;
+  infectBtn: HTMLButtonElement;
+  healBtn: HTMLButtonElement;
+  offNote: HTMLElement;
+  error: HTMLElement;
+  key: string;
+  learnedKey: string;
+  optionsKey: string;
+}
 
 const ACTIONS: Record<string, string> = {
   idle: 'стоит на месте',
@@ -56,7 +86,6 @@ interface View {
   title: HTMLElement;
   stateChip: HTMLElement;
   pos: HTMLElement;
-  age: HTMLElement;
   gen: HTMLElement;
   action: HTMLElement;
   why: HTMLElement;
@@ -71,6 +100,7 @@ interface View {
   care: HTMLElement;
   careButtons: HTMLButtonElement[];
   careError: HTMLElement;
+  health: Health;
   memory: HTMLElement;
   foods: HTMLElement;
   death: HTMLElement;
@@ -81,6 +111,17 @@ interface View {
 }
 
 /** Что сильнее всего движет агентом сейчас — по телу и ощущениям, без догадок о целях. */
+/** Слово и цвет значка здоровья: «болен», «ранен», «заражён», «здоров». */
+function healthChip(c: Condition): [string, string] {
+  const ill = c.illnesses.some((x) => x.stage === 'sick');
+  const hidden = c.illnesses.some((x) => x.stage === 'incubating');
+  if (ill && c.injury) return ['болен и ранен', 'chip-sick'];
+  if (ill) return [c.infectious ? 'болен, заразен' : 'болен', 'chip-sick'];
+  if (c.injury) return ['ранен', 'chip-hurt'];
+  if (hidden) return [c.infectious ? 'заражён, заразен' : 'заражён', 'chip-incubating'];
+  return ['здоров', 'chip-awake'];
+}
+
 function motive(action: string, asleep: boolean, hunger: number, thirst: number, energy: number, d: AgentDetail | null): string {
   const light = store.frame?.weather?.light ?? null;
   const pct = (v: number): string => formatPercent(v);
@@ -114,19 +155,22 @@ function motive(action: string, asleep: boolean, hunger: number, thirst: number,
 export class AgentPanel {
   private readonly root: HTMLElement;
   private readonly centerOn: (id: number) => void;
-  private readonly tend: Tend;
+  private readonly propose: Propose;
   private readonly showCell: (x: number, y: number) => void;
+  private readonly diseases: Disease[];
   private careBusy = false;
   private view: View | null = null;
   private detail: AgentDetail | null = null;
   private timer: number | null = null;
   private abort: AbortController | null = null;
 
-  constructor(root: HTMLElement, centerOn: (id: number) => void, tend: Tend, showCell: (x: number, y: number) => void) {
+  constructor(root: HTMLElement, centerOn: (id: number) => void, propose: Propose, showCell: (x: number, y: number) => void) {
     this.root = root;
     this.centerOn = centerOn;
-    this.tend = tend;
+    this.propose = propose;
     this.showCell = showCell;
+    this.diseases = [...(store.world?.diseases ?? [])].sort((a, b) => a.index - b.index);
+    store.on('off', () => this.renderBody());
     store.on('select', ({ id }) => this.show(id));
     store.on('frame', () => this.renderBody());
     store.on('auth', () => this.renderBody());
@@ -209,7 +253,6 @@ export class AgentPanel {
       title: el('span', { class: 'agent-id', text: agentName(id) }),
       stateChip: el('span', { class: 'chip', text: '…' }),
       pos: el('span', { text: '—' }),
-      age: el('span', { text: '—' }),
       gen: el('span', { text: '—' }),
       action: el('span', { text: '—' }),
       why: el('span', { class: 'why-line', text: '—' }),
@@ -229,6 +272,7 @@ export class AgentPanel {
       death: el('div', { class: 'death', hidden: true }),
       events: el('ol', { class: 'recent' }),
       error: el('div', { class: 'error-box', hidden: true }),
+      health: this.buildHealth(id),
       eventsKey: '',
       memoryKey: '',
     };
@@ -246,8 +290,6 @@ export class AgentPanel {
         el('dd', null, v.why),
         el('dt', { text: 'Где' }),
         el('dd', null, v.pos),
-        el('dt', { text: 'Возраст' }),
-        el('dd', null, v.age),
         el('dt', { text: 'Поколение' }),
         el('dd', null, v.gen),
       ),
@@ -255,6 +297,8 @@ export class AgentPanel {
       heat,
       barsBox,
       care,
+      el('h3', { class: 'section-title', text: 'Здоровье' }),
+      v.health.box,
       el('h3', { class: 'section-title', text: 'Память' }),
       v.memory,
       el('h3', { class: 'section-title', text: 'Что любит есть' }),
@@ -328,6 +372,7 @@ export class AgentPanel {
     // Помочь можно только живому.
     v.care.hidden = !alive;
     for (const b of v.careButtons) b.disabled = !store.controlsEnabled || this.careBusy;
+    this.renderHealthTools(v, alive);
     if (!alive) return;
     for (const b of BARS) {
       const value = src[b.key];
@@ -346,7 +391,7 @@ export class AgentPanel {
     v.careError.hidden = true;
     this.renderBody();
     try {
-      const error = await this.tend(id, need);
+      const error = await this.propose({ type: 'tend_agent', agent: id, need });
       if (this.view === v && error !== null) {
         v.careError.hidden = false;
         setText(v.careError, error);
@@ -409,7 +454,14 @@ export class AgentPanel {
       v.foods.append(el('span', { class: 'muted', text: 'Пока ничего не пробовал. Что съедобно, агент узнаёт сам.' }));
       return;
     }
-    const top = m.foods.slice(0, 5);
+    // То, что агент сейчас не ест (см. «Чему научился»), он не любит.
+    const refused = new Set((m.aversions ?? []).map((a) => a.species));
+    const liked = m.foods.filter((f) => !refused.has(f.species));
+    if (liked.length === 0) {
+      v.foods.append(el('span', { class: 'muted', text: 'Всё, что пробовал, сейчас не ест.' }));
+      return;
+    }
+    const top = liked.slice(0, 5);
     const best = Math.max(1, ...top.map((f) => f.relief));
     for (const f of top) {
       const bar = el('span', { class: 'food-fill' });
@@ -427,11 +479,273 @@ export class AgentPanel {
         ),
       );
     }
-    if (m.foods.length > top.length) v.foods.append(el('div', { class: 'hint', text: `и ещё ${count(m.foods.length - top.length, ['вид', 'вида', 'видов'])}` }));
+    if (liked.length > top.length) v.foods.append(el('div', { class: 'hint', text: `и ещё ${count(liked.length - top.length, ['вид', 'вида', 'видов'])}` }));
+  }
+
+  // ---- здоровье ----
+
+  private buildHealth(id: number): Health {
+    const feelBox = el('div', { class: 'bars feel-bars' });
+    const feelBars = {} as Health['feelBars'];
+    for (const f of FEEL) {
+      const fill = el('div', { class: `bar-fill ${f.cls}` });
+      const value = el('span', { class: 'bar-value', text: '—' });
+      const row = el(
+        'div',
+        { class: 'bar-row', hidden: !f.always },
+        el('div', { class: 'bar-head' }, el('span', { class: 'bar-label', text: f.label }), el('span', { class: 'bar-hint', text: f.hint }), value),
+        el('div', { class: 'bar-track bar-thin' }, fill),
+      );
+      feelBox.append(row);
+      feelBars[f.key] = { row, fill, value };
+    }
+    const fever = el('span', { class: 'chip chip-fever', text: 'жар', hidden: true, title: 'Температура тела выше нормы из-за болезни' });
+    const disease = el('select', { class: 'select', attrs: { 'aria-label': 'Болезнь' } });
+    const error = el('div', { class: 'error-box', hidden: true });
+    const infectBtn = button('Заразить', () => void this.healthCommand(id, 'infect'), 'btn btn-small');
+    infectBtn.title = 'Заразить агента выбранной болезнью. Сначала появится предложение в консоли оператора.';
+    const healBtn = button('Вылечить', () => void this.healthCommand(id, 'heal'), 'btn btn-small');
+    const offNote = el('div', { class: 'warn-box', hidden: true });
+    const tools = el(
+      'div',
+      { class: 'health-tools' },
+      el('div', { class: 'health-tool-row' }, el('span', { class: 'tools-title', text: 'Заразить агента' }), el('span', { class: 'health-tool-ctl' }, disease, infectBtn)),
+      el('div', { class: 'health-tool-row' }, el('span', { class: 'tools-title', text: 'Вылечить агента' }), el('span', { class: 'health-tool-ctl' }, healBtn)),
+      el('div', { class: 'hint', text: 'Команда появится в консоли оператора; мир изменится после «Подтвердить». Вылеченный остаётся с иммунитетом, как после болезни.' }),
+      offNote,
+      error,
+    );
+    const learnedTitle = el('h4', { class: 'sub-title', text: 'Чему научился' });
+    const learned = el('ul', { class: 'learned' });
+    const box = el(
+      'div',
+      { class: 'health' },
+      el('div', { class: 'health-head' }, el('span', { class: 'life' }), el('span', { class: 'chip' })),
+      el('ul', { class: 'ills' }),
+      el('div', { class: 'feel' }, el('div', { class: 'feel-head' }, el('span', { class: 'bar-label', text: 'Самочувствие' }), fever), feelBox),
+      learnedTitle,
+      learned,
+      tools,
+    );
+    const [head, list, feel] = [box.children[0] as HTMLElement, box.children[1] as HTMLElement, box.children[2] as HTMLElement];
+    return {
+      box,
+      life: head.children[0] as HTMLElement,
+      chip: head.children[1] as HTMLElement,
+      list,
+      feel,
+      feelBars,
+      fever,
+      learned,
+      learnedTitle,
+      tools,
+      disease,
+      infectBtn,
+      healBtn,
+      offNote,
+      error,
+      key: '',
+      learnedKey: '',
+      optionsKey: '',
+    };
+  }
+
+  private renderHealth(v: View, d: AgentDetail): void {
+    const h = v.health;
+    const c = d.condition;
+    setText(h.life, d.alive ? d.life_text : `${d.life_text} — в день смерти`);
+    const chip = !d.alive ? ['умер', 'chip-dead'] : !c ? ['—', ''] : healthChip(c);
+    setText(h.chip, chip[0] ?? '');
+    h.chip.className = `chip ${chip[1] ?? ''}`;
+    h.chip.hidden = !d.alive || !c;
+    h.feel.hidden = !c;
+    if (c) {
+      for (const f of FEEL) {
+        const bar = h.feelBars[f.key];
+        const value = c[f.key] ?? 0;
+        bar.row.hidden = !f.always && value <= 0;
+        bar.fill.style.width = `${Math.max(0, Math.min(100, value / 10))}%`;
+        setText(bar.value, `${formatInt(Math.round(value / 10))} %`);
+      }
+      h.fever.hidden = !c.fever;
+    }
+    // Список болезней перерисовываем, только когда он поменялся.
+    const key = JSON.stringify(c ? [c.illnesses, c.injury, c.immunities, c.infectious] : null);
+    if (key !== h.key) {
+      h.key = key;
+      clear(h.list);
+      h.list.hidden = !c;
+      if (c) this.renderIllnesses(h.list, c);
+    }
+    this.renderLearned(v, d);
+  }
+
+  private renderIllnesses(list: HTMLElement, c: Condition): void {
+    for (const ill of c.illnesses) {
+      const dot = el('span', { class: 'ill-dot' });
+      dot.style.background = diseaseHex(ill.id);
+      const meta: string[] = [];
+      if (ill.stage === 'sick' && ill.severity !== null) meta.push(`тяжесть ${formatInt(Math.round(ill.severity / 10))} %`);
+      if (ill.infectious) meta.push('заразен');
+      const row = el(
+        'li',
+        { class: `ill ill-${ill.stage}` },
+        dot,
+        el('span', { class: 'ill-line' }, el('span', { class: 'ill-name', text: ill.name }), el('span', { class: 'ill-stage', text: ill.text })),
+      );
+      if (ill.stage === 'sick' && ill.severity !== null) {
+        const fill = el('span', { class: 'ill-fill' });
+        fill.style.width = `${Math.max(3, Math.min(100, ill.severity / 10))}%`;
+        fill.style.background = diseaseHex(ill.id);
+        row.append(el('span', { class: 'ill-track' }, fill));
+      }
+      if (meta.length) row.append(el('span', { class: 'ill-meta', text: meta.join(' · ') }));
+      list.append(row);
+    }
+    const inj = c.injury;
+    if (inj) {
+      const fill = el('span', { class: 'ill-fill' });
+      fill.style.width = `${Math.max(3, Math.min(100, inj.severity_now / 10))}%`;
+      list.append(
+        el(
+          'li',
+          { class: `ill ill-injury${inj.infected ? ' infected' : ''}` },
+          el('span', { class: 'ill-dot ill-dot-injury' }),
+          el('span', { class: 'ill-line' }, el('span', { class: 'ill-name', text: 'рана' }), el('span', { class: 'ill-stage', text: inj.text })),
+          el('span', { class: 'ill-track' }, fill),
+          el('span', { class: 'ill-meta', text: `тяжесть сейчас ${formatInt(Math.round(inj.severity_now / 10))} %, была ${formatInt(Math.round(inj.severity / 10))} %` }),
+        ),
+      );
+    }
+    if (c.illnesses.length === 0 && !inj) list.append(el('li', { class: 'ill-none muted', text: 'Не болеет и не ранен.' }));
+    for (const im of c.immunities) {
+      list.append(
+        el(
+          'li',
+          { class: 'ill ill-immune' },
+          el('span', { class: 'ill-dot ill-dot-immune' }),
+          el('span', { class: 'ill-line' }, el('span', { class: 'ill-name', text: im.name }), el('span', { class: 'ill-stage', text: im.text })),
+        ),
+      );
+    }
+  }
+
+  /** Чему агент научился на плохом опыте: какую еду не ест, где не пьёт, кого сторонится. */
+  private renderLearned(v: View, d: AgentDetail): void {
+    const h = v.health;
+    const m = d.memory;
+    const key = m ? JSON.stringify([m.aversions, m.bad_water, m.avoiding]) : 'none';
+    if (key === h.learnedKey) return;
+    h.learnedKey = key;
+    clear(h.learned);
+    if (!m) {
+      h.learned.append(el('li', { class: 'muted', text: 'нет данных' }));
+      return;
+    }
+    for (const a of m.aversions ?? []) {
+      const dot = el('span', { class: 'learn-dot' });
+      dot.style.background = speciesHex(a.id);
+      const times =
+        a.meals <= 0
+          ? ''
+          : a.sick >= a.meals
+            ? a.meals === 1
+              ? 'плохо было после первого же раза'
+              : `плохо было все ${count(a.meals, ['раз', 'раза', 'раз'])}, что ел`
+            : `плохо было ${count(a.sick, ['раз', 'раза', 'раз'])} из ${formatInt(a.meals)}`;
+      h.learned.append(el('li', { class: 'learn' }, dot, el('span', { class: 'learn-text', text: a.text }), times ? el('span', { class: 'learn-hint', text: times }) : null));
+    }
+    for (const w of m.bad_water ?? []) {
+      const dot = el('span', { class: 'learn-dot learn-water' });
+      const { x, y } = w;
+      h.learned.append(el('li', { class: 'learn' }, dot, el('span', { class: 'learn-text' }, w.text, ' ', button('на карте', () => this.showCell(x, y), 'btn btn-link'))));
+    }
+    const avoiding = m.avoiding ?? [];
+    if (avoiding.length > 0) {
+      const names = el('span', { class: 'learn-text' }, 'сторонится больных на вид: ');
+      avoiding.forEach((id, k) => {
+        if (k > 0) names.append(', ');
+        names.append(button(agentName(id), () => store.select(id, true), 'btn btn-link'));
+      });
+      h.learned.append(el('li', { class: 'learn' }, el('span', { class: 'learn-dot learn-avoid' }), names));
+    }
+    if (h.learned.childElementCount === 0) {
+      h.learned.append(el('li', { class: 'muted', text: 'Пока ничего: после еды или воды ему ни разу не становилось плохо.' }));
+    }
+    h.learned.append(
+      el('li', { class: 'hint', text: 'Что ядовито, агенту не сказано: тошноту он связывает с тем, что ел и пил незадолго до неё, и иногда избегает безвредной еды.' }),
+    );
+  }
+
+  /** Кнопки «Заразить» и «Вылечить»: что сейчас можно, и почему нельзя. */
+  private renderHealthTools(v: View, alive: boolean): void {
+    const h = v.health;
+    const c = this.detail?.condition ?? null;
+    h.tools.hidden = !alive;
+    if (!alive) return;
+    const off = store.off.get('infect_agent') ?? null;
+    const offHeal = store.off.get('heal_agent') ?? null;
+    const notes = [off, offHeal].filter((x): x is string => x !== null);
+    h.offNote.hidden = notes.length === 0;
+    if (notes.length) setText(h.offNote, notes.join(' '));
+    // Болезни, которыми заразить нельзя, — с причиной.
+    const why = (dz: Disease): string | null => {
+      if (!c) return null;
+      if (c.immunities.some((im) => im.disease === dz.index)) return 'иммунитет';
+      const ill = c.illnesses.find((x) => x.disease === dz.index);
+      if (ill) return ill.stage === 'incubating' ? 'уже заражён' : 'уже болен';
+      if (dz.kind === 'wound_infection' && !c.injury) return 'нет раны';
+      return null;
+    };
+    const opts = this.diseases.map((dz) => ({ dz, why: why(dz) }));
+    const okey = JSON.stringify(opts.map((o) => o.why));
+    if (okey !== h.optionsKey) {
+      h.optionsKey = okey;
+      const was = h.disease.value;
+      clear(h.disease);
+      for (const o of opts) {
+        const opt = el('option', { text: o.why ? `${o.dz.name} — ${o.why}` : o.dz.name, attrs: { value: o.dz.id } });
+        opt.disabled = o.why !== null;
+        h.disease.append(opt);
+      }
+      const keep = opts.find((o) => o.dz.id === was && o.why === null) ?? opts.find((o) => o.why === null);
+      if (keep) h.disease.value = keep.dz.id;
+    }
+    const canInfect = opts.some((o) => o.why === null);
+    const on = store.controlsEnabled && !this.careBusy;
+    h.disease.disabled = !on || off !== null || !canInfect;
+    h.infectBtn.disabled = !on || off !== null || !canInfect;
+    h.infectBtn.title = off ?? (canInfect ? 'Заразить агента выбранной болезнью. Сначала появится предложение в консоли оператора.' : 'Заразить нечем: ко всем болезням иммунитет или он уже болен ими.');
+    const nothing = c !== null && c.illnesses.length === 0 && c.injury === null;
+    h.healBtn.disabled = !on || nothing || offHeal !== null;
+    h.healBtn.title =
+      offHeal ??
+      (nothing ? 'Агент здоров: лечить нечего.' : 'Все болезни и заражения кончатся выздоровлением, рана заживёт. Сначала появится предложение в консоли оператора.');
+  }
+
+  private async healthCommand(id: number, what: 'infect' | 'heal'): Promise<void> {
+    const v = this.view;
+    if (!v || this.careBusy) return;
+    const h = v.health;
+    const command: Command = what === 'infect' ? { type: 'infect_agent', agent: id, disease: h.disease.value } : { type: 'heal_agent', agent: id };
+    this.careBusy = true;
+    h.error.hidden = true;
+    this.renderBody();
+    try {
+      const error = await this.propose(command);
+      // Отказ профиля показывает заметка под кнопками, второй раз не повторяем.
+      if (this.view === v && error !== null && !store.off.has(command.type)) {
+        h.error.hidden = false;
+        setText(h.error, error);
+      }
+    } finally {
+      this.careBusy = false;
+      this.renderBody();
+    }
   }
 
   private renderDetail(v: View, d: AgentDetail): void {
-    setText(v.age, d.age_text);
+    this.renderHealth(v, d);
     setText(v.gen, d.generation === null ? '—' : formatInt(d.generation));
     this.renderHeat(v, d);
     this.renderMemory(v, d);

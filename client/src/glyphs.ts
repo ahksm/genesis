@@ -1,5 +1,6 @@
-// Растения значками, когда карта приближена: кроны деревьев, кусты с ягодами,
-// орешник, метки корней, зелень и злаки. Рисуется в Canvas 2D кусками
+// Растения значками, когда карта приближена: кроны деревьев, кусты с ягодами
+// (и похожие на них кусты с тёмными ядовитыми ягодами), орешник, метки корней,
+// зелень, злаки, шляпки грибов (съедобные — бурые, ядовитые — красные в крапинку). Рисуется в Canvas 2D кусками
 // (TILE×TILE клеток), каждый кусок — отдельная текстура; меняется только кусок,
 // где что-то поменялось (время года, урожай на клетке, снег).
 
@@ -12,7 +13,7 @@ export const GLYPH_PX = 16;
 /** Клеток в куске по каждой стороне. */
 export const TILE = 32;
 
-type Kind = 'tree' | 'fruit' | 'nut' | 'bush' | 'roots' | 'greens' | 'grass' | 'none';
+type Kind = 'tree' | 'fruit' | 'nut' | 'bush' | 'tbush' | 'roots' | 'greens' | 'grass' | 'mushroom' | 'toadstool' | 'none';
 
 const KIND_OF: Record<string, Kind> = {
   tree: 'tree',
@@ -22,6 +23,9 @@ const KIND_OF: Record<string, Kind> = {
   roots: 'roots',
   greens: 'greens',
   grass: 'grass',
+  toxic_berries: 'tbush',
+  mushroom: 'mushroom',
+  toadstool: 'toadstool',
 };
 
 /** Цвета по временам года: зима, весна, лето, осень. */
@@ -63,6 +67,11 @@ const ANCHORS = [14, 104, 195, 287];
 const APPLE: RGB = [226, 74, 58];
 const BLOSSOM: RGB = [246, 226, 234];
 const BERRY: RGB = [150, 36, 96];
+/** Ядовитые ягоды: почти чёрные с синевой. */
+const TOXIC_BERRY: RGB = [40, 30, 72];
+const CAP: RGB = [168, 118, 72];
+const CAP_TOXIC: RGB = [204, 50, 38];
+const STEM: RGB = [236, 228, 208];
 const NUT: RGB = [148, 102, 52];
 const NUT_RIM: RGB = [214, 176, 118];
 const SEED: RGB = [226, 194, 98];
@@ -246,8 +255,8 @@ export class PlantGlyphs {
           const crop = this.crop[i] ?? 0;
           const snow = (this.snow[i] ?? 0) === 1;
           if (pass === 0) {
-            if (kind === 'tree' || kind === 'fruit' || kind === 'nut' || kind === 'bush') {
-              const r = kind === 'bush' ? 4.2 : kind === 'nut' ? 5.6 : 6.6 + ((h >>> 6) & 3) * 0.35;
+            if (kind === 'tree' || kind === 'fruit' || kind === 'nut' || kind === 'bush' || kind === 'tbush') {
+              const r = kind === 'bush' || kind === 'tbush' ? 4.2 : kind === 'nut' ? 5.6 : 6.6 + ((h >>> 6) & 3) * 0.35;
               ctx.fillStyle = 'rgba(8, 14, 10, 0.32)';
               ctx.beginPath();
               ctx.arc(px + 1.4, py + 1.8, r, 0, Math.PI * 2);
@@ -287,14 +296,37 @@ export class PlantGlyphs {
               if (crop > 0) this.dots(ctx, h >>> 7, px, py, 3.6, crop + 1, NUT, 1.6, NUT_RIM);
               break;
             }
-            case 'bush': {
+            case 'bush':
+            case 'tbush': {
               ctx.fillStyle = colours.bush;
               ctx.beginPath();
               ctx.arc(px - 1.4, py + 0.4, 3.4, 0, Math.PI * 2);
               ctx.arc(px + 1.6, py - 0.6, 3.6, 0, Math.PI * 2);
               ctx.fill();
               if (snow) this.snowCap(ctx, px, py, 3.6);
-              if (crop > 0) this.dots(ctx, h >>> 4, px, py, 3, crop + 2, BERRY, 1.3);
+              if (crop > 0) this.dots(ctx, h >>> 4, px, py, 3, crop + 2, kind === 'bush' ? BERRY : TOXIC_BERRY, 1.3);
+              break;
+            }
+            case 'mushroom':
+            case 'toadstool': {
+              // Грибы видны, только когда выросли (есть еда на клетке).
+              if (crop === 0 || snow) break;
+              for (let k = 0; k < Math.min(3, crop); k++) {
+                const a = (k / 3) * Math.PI * 2 + (h & 7);
+                const mx = px + Math.cos(a) * 2.6 * (k > 0 ? 1 : 0.2);
+                const my = py + Math.sin(a) * 2.2 * (k > 0 ? 1 : 0.2);
+                ctx.fillStyle = css(STEM);
+                ctx.fillRect(mx - 0.6, my - 0.2, 1.2, 2.4);
+                ctx.fillStyle = css(kind === 'mushroom' ? CAP : CAP_TOXIC);
+                ctx.beginPath();
+                ctx.ellipse(mx, my - 0.3, 2.1, 1.4, 0, Math.PI, Math.PI * 2);
+                ctx.fill();
+                if (kind === 'toadstool') {
+                  ctx.fillStyle = css(STEM);
+                  ctx.fillRect(mx - 1, my - 1.2, 0.6, 0.6);
+                  ctx.fillRect(mx + 0.5, my - 1, 0.6, 0.6);
+                }
+              }
               break;
             }
             case 'roots': {

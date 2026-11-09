@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 /// the passport hash, the folder holds `manifest.json` and `profile.json`.
 /// 3: rules v2 (the catalog inside the config, body heat in the state),
 /// daily statistics in `stats.log`.
-pub const FORMAT_VERSION: u32 = 3;
+/// 4: rules v3 (diseases in the catalog; health, ages and day counters in
+/// the state; health and ages in the daily statistics).
+pub const FORMAT_VERSION: u32 = 4;
 
 pub const WAL_MAGIC: &[u8; 8] = b"GNWAL001";
 pub const HASHES_MAGIC: &[u8; 8] = b"GNHSH001";

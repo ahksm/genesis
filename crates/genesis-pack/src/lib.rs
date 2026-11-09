@@ -14,8 +14,8 @@
 
 use genesis_core::WorldConfig;
 use genesis_core::catalog::{
-    Catalog, ClimatePreset, CurvePoint, FoodProps, Fruiting, Growth, Habitat, PackRef, Placement, PlantSpecies, Range,
-    Vegetative,
+    Catalog, ClimatePreset, CurvePoint, Disease, DiseaseKind, FoodProps, FoodSource, Fruiting, Growth, Habitat,
+    PackRef, Placement, PlantSpecies, RainNeed, Range, Symptoms, Vegetative,
 };
 use genesis_core::time::day_of_year;
 use serde::Deserialize;
@@ -29,6 +29,7 @@ pub const PACK_FORMAT: &str = "genesis.pack.v1";
 const BASE_PACK: &str = include_str!("../../../packs/base/pack.json");
 const BASE_PLANTS: &str = include_str!("../../../packs/base/plants.json");
 const BASE_CLIMATES: &str = include_str!("../../../packs/base/climates.json");
+const BASE_DISEASES: &str = include_str!("../../../packs/base/diseases.json");
 
 /// Why a pack cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,9 @@ struct PackJson {
 struct Tables {
     plants: String,
     climates: String,
+    /// A pack without diseases leaves its worlds free of them.
+    #[serde(default)]
+    diseases: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +107,16 @@ enum GrowthJson {
         growth: u32,
         temp: (i16, i16, i16, i16),
         drought: u16,
+        #[serde(default)]
+        rain: Option<RainJson>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RainJson {
+    days: u16,
+    mm: u16,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +152,8 @@ struct PlacementJson {
     habitats: Vec<HabitatJson>,
     #[serde(default)]
     richness_total: Option<u32>,
+    #[serde(default)]
+    patch_of: Option<String>,
 }
 
 type Bounds = (Option<i32>, Option<i32>);
@@ -206,6 +221,99 @@ struct WaterTableJson {
     max_drop: u16,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiseasesJson {
+    diseases: Vec<DiseaseJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiseaseJson {
+    id: String,
+    name: String,
+    kind: DiseaseKindJson,
+    #[serde(default)]
+    transmission: TransmissionJson,
+    #[serde(default = "normal_season")]
+    season: [u16; 12],
+    #[serde(default)]
+    introduction_ppm: u32,
+    incubation_hours: (u16, u16),
+    #[serde(default)]
+    infectious_before_hours: u16,
+    #[serde(default)]
+    sick_days: (u16, u16),
+    #[serde(default)]
+    immunity_days: (u16, u16),
+    severity: (u16, u16),
+    #[serde(default)]
+    frailty: u16,
+    #[serde(default)]
+    dose: u16,
+    #[serde(default)]
+    symptoms: SymptomsJson,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DiseaseKindJson {
+    Infection,
+    Poisoning,
+    WoundInfection,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct TransmissionJson {
+    #[serde(default)]
+    contact_ppm: u32,
+    #[serde(default)]
+    water_ppm: u32,
+    #[serde(default)]
+    food: Vec<FoodSourceJson>,
+    #[serde(default)]
+    wound_permille: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FoodSourceJson {
+    species: String,
+    permille: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymptomsJson {
+    #[serde(default)]
+    energy: u16,
+    #[serde(default = "thousand")]
+    hunger: u16,
+    #[serde(default = "thousand")]
+    thirst: u16,
+    #[serde(default)]
+    health_loss: u32,
+    #[serde(default)]
+    stumble: u16,
+    #[serde(default)]
+    sight: u8,
+    #[serde(default)]
+    fever: u16,
+    #[serde(default)]
+    nausea: u16,
+}
+
+impl Default for SymptomsJson {
+    fn default() -> Self {
+        Self { energy: 0, hunger: 1000, thirst: 1000, health_loss: 0, stumble: 0, sight: 0, fever: 0, nausea: 0 }
+    }
+}
+
+fn normal_season() -> [u16; 12] {
+    [1000; 12]
+}
+
 fn parse_json<'a, T: Deserialize<'a>>(file: &str, text: &'a str) -> Result<T, PackError> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| {
         err(file, format!("не читается как JSON нужного вида: {e} (строка {}, столбец {})", e.line(), e.column()))
@@ -253,7 +361,8 @@ fn curve(points: &[(String, u16)], start: Option<u16>) -> Result<Vec<CurvePoint>
     Ok(out)
 }
 
-fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
+/// `earlier`: ids of the species before this one, in catalog order.
+fn plant(p: PlantJson, earlier: &[String]) -> Result<PlantSpecies, String> {
     if p.id.is_empty() || !p.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
         return Err(format!("id «{}» должен состоять из маленьких латинских букв, цифр и _", p.id));
     }
@@ -276,7 +385,7 @@ fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
                 wet_factor: year_factor.1,
             })
         }
-        GrowthJson::Vegetative { cap, cap_curve, growth, temp, drought } => {
+        GrowthJson::Vegetative { cap, cap_curve, growth, temp, drought, rain } => {
             if !(temp.0 <= temp.1 && temp.1 <= temp.2 && temp.2 <= temp.3) {
                 return Err(
                     "температуры роста [мин, начало лучшего, конец лучшего, макс] должны идти по возрастанию".into()
@@ -284,6 +393,9 @@ fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
             }
             if drought > 1000 {
                 return Err("потеря от засухи задаётся в промилле (0–1000)".into());
+            }
+            if rain.as_ref().is_some_and(|r| r.days == 0 || r.days > 60 || r.mm == 0) {
+                return Err("дождь для роста (rain) считается за 1–60 дней (days) и больше 0 мм (mm)".into());
             }
             Growth::Vegetative(Vegetative {
                 cap,
@@ -294,6 +406,7 @@ fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
                 temp_opt_high: temp.2,
                 temp_max: temp.3,
                 drought,
+                rain: rain.map(|r| RainNeed { days: r.days, mm: r.mm }),
             })
         }
     };
@@ -322,6 +435,17 @@ fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
         }
     };
     let pl = p.placement;
+    let patch_of = match &pl.patch_of {
+        None => None,
+        Some(other) => match earlier.iter().position(|e| e == other) {
+            Some(i) => Some(i as u16),
+            None => {
+                return Err(format!(
+                    "пятна (patch_of) можно брать только у вида, который стоит в списке раньше; «{other}» — не такой"
+                ));
+            }
+        },
+    };
     if pl.patch_spacing == 0 || pl.patch_spacing > 256 {
         return Err("размер пятен (patch_spacing) должен быть от 1 до 256 клеток".into());
     }
@@ -355,6 +479,7 @@ fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
             density: pl.density,
             habitats,
             richness_total: pl.richness_total,
+            patch_of,
         },
         shade: p.shade,
     })
@@ -387,6 +512,58 @@ fn climate(c: ClimateJson) -> ClimatePreset {
     }
 }
 
+fn disease(d: DiseaseJson, plants: &[PlantSpecies]) -> Result<Disease, String> {
+    if d.id.is_empty() || !d.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+        return Err(format!("id «{}» должен состоять из маленьких латинских букв, цифр и _", d.id));
+    }
+    if d.name.trim().is_empty() {
+        return Err("у болезни должно быть название (name)".into());
+    }
+    let mut food = Vec::new();
+    for f in d.transmission.food {
+        let Some(i) = plants.iter().position(|p| p.id == f.species) else {
+            return Err(format!("в food указан вид «{}», а в plants.json его нет", f.species));
+        };
+        if plants[i].growth == Growth::None {
+            return Err(format!("в food указан вид «{}», который не даёт еды", f.species));
+        }
+        food.push(FoodSource { species: i as u16, permille: f.permille });
+    }
+    let s = d.symptoms;
+    Ok(Disease {
+        id: d.id,
+        name: d.name,
+        kind: match d.kind {
+            DiseaseKindJson::Infection => DiseaseKind::Infection,
+            DiseaseKindJson::Poisoning => DiseaseKind::Poisoning,
+            DiseaseKindJson::WoundInfection => DiseaseKind::WoundInfection,
+        },
+        contact_ppm: d.transmission.contact_ppm,
+        water_ppm: d.transmission.water_ppm,
+        food,
+        wound_permille: d.transmission.wound_permille,
+        season: d.season,
+        introduction_ppm: d.introduction_ppm,
+        incubation_hours: d.incubation_hours,
+        infectious_before_hours: d.infectious_before_hours,
+        sick_days: d.sick_days,
+        immunity_days: d.immunity_days,
+        severity: d.severity,
+        frailty: d.frailty,
+        dose: d.dose,
+        symptoms: Symptoms {
+            energy: s.energy,
+            hunger: s.hunger,
+            thirst: s.thirst,
+            health_loss: s.health_loss,
+            stumble: s.stumble,
+            sight: s.sight,
+            fever: s.fever,
+            nausea: s.nausea,
+        },
+    })
+}
+
 /// Parses and checks a pack. `read` gives the text of a table file by the
 /// name `pack.json` lists.
 pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<Catalog, PackError> {
@@ -402,10 +579,12 @@ pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<C
     let plants_file = pack.tables.plants;
     let text = load(&plants_file)?;
     let plants: PlantsJson = parse_json(&plants_file, &text)?;
-    let mut species = Vec::new();
+    let mut species: Vec<PlantSpecies> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
     for p in plants.plants {
         let id = p.id.clone();
-        species.push(plant(p).map_err(|m| err(&plants_file, format!("вид {id}: {m}")))?);
+        species.push(plant(p, &ids).map_err(|m| err(&plants_file, format!("вид {id}: {m}")))?);
+        ids.push(id);
     }
 
     let climates_file = pack.tables.climates;
@@ -413,11 +592,24 @@ pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<C
     let climates: ClimatesJson = parse_json(&climates_file, &text)?;
     let climates: Vec<ClimatePreset> = climates.climates.into_iter().map(climate).collect();
 
-    let catalog = Catalog { packs: vec![PackRef { id: pack.id, version: pack.version }], plants: species, climates };
+    let mut diseases = Vec::new();
+    let diseases_file = pack.tables.diseases.unwrap_or_default();
+    if !diseases_file.is_empty() {
+        let text = load(&diseases_file)?;
+        let list: DiseasesJson = parse_json(&diseases_file, &text)?;
+        for d in list.diseases {
+            let id = d.id.clone();
+            diseases.push(disease(d, &species).map_err(|m| err(&diseases_file, format!("болезнь {id}: {m}")))?);
+        }
+    }
+
+    let catalog =
+        Catalog { packs: vec![PackRef { id: pack.id, version: pack.version }], plants: species, climates, diseases };
     // The core's own checks (unique ids, ranges it divides by), each
     // reported in the file of its table.
     catalog.validate_plants().map_err(|m| err(&plants_file, m))?;
     catalog.validate_climates().map_err(|m| err(&climates_file, m))?;
+    catalog.validate_diseases().map_err(|m| err(&diseases_file, m))?;
     Ok(catalog)
 }
 
@@ -426,6 +618,7 @@ pub fn try_base() -> Result<Catalog, PackError> {
     parse(BASE_PACK, |name| match name {
         "plants.json" => Some(BASE_PLANTS.to_string()),
         "climates.json" => Some(BASE_CLIMATES.to_string()),
+        "diseases.json" => Some(BASE_DISEASES.to_string()),
         _ => None,
     })
 }
@@ -459,10 +652,39 @@ mod tests {
     #[test]
     fn the_base_pack_parses() {
         let c = try_base().unwrap();
-        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 1 }]);
-        for id in ["grass", "berry_bush", "fruit_tree", "nut_tree", "roots", "greens", "tree"] {
+        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 2 }]);
+        let plants = [
+            "grass",
+            "berry_bush",
+            "fruit_tree",
+            "nut_tree",
+            "roots",
+            "greens",
+            "tree",
+            "toxic_berries",
+            "mushroom",
+            "toadstool",
+        ];
+        for id in plants {
             assert!(c.plant_index(id).is_some(), "{id}");
         }
+        // Grass takes every land cell left: it must come last.
+        assert_eq!(c.plants.last().unwrap().id, "grass");
+        // Look-alikes grow in the patches of what they look like.
+        let index = |id: &str| c.plant_index(id).unwrap();
+        assert_eq!(c.plant(index("toxic_berries")).unwrap().placement.patch_of, Some(index("berry_bush")));
+        assert_eq!(c.plant(index("toadstool")).unwrap().placement.patch_of, Some(index("mushroom")));
+        let Growth::Vegetative(m) = &c.plant(index("mushroom")).unwrap().growth else { panic!() };
+        assert_eq!(m.rain, Some(RainNeed { days: 7, mm: 6 }));
+        let ids: Vec<&str> = c.diseases.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["cold", "fever", "gut_infection", "poisoning", "wound_infection"]);
+        let poisoning = c.disease(c.disease_index("poisoning").unwrap()).unwrap();
+        assert_eq!(poisoning.kind, DiseaseKind::Poisoning);
+        let toxic: Vec<u16> = poisoning.food.iter().map(|f| f.species).collect();
+        assert_eq!(toxic, [index("toxic_berries"), index("toadstool")]);
+        assert_eq!(c.disease(c.disease_index("cold").unwrap()).unwrap().name, "простуда");
+        // Nobody is told which plants are toxic: nothing on the plant says so.
+        assert!(c.plants.iter().all(|p| p.food.toxicity == 0));
         assert_eq!(climate_ids(&c), ["warm_dry_summer", "temperate", "harsh"]);
         let warm = c.climate("warm_dry_summer").unwrap();
         assert_eq!(warm.monthly_mean, [70, 80, 110, 140, 180, 230, 260, 260, 220, 170, 120, 80]);
@@ -485,8 +707,74 @@ mod tests {
         parse(BASE_PACK, move |name| match name {
             "plants.json" => Some(plants.clone()),
             "climates.json" => Some(BASE_CLIMATES.to_string()),
+            "diseases.json" => Some(r#"{"diseases": []}"#.to_string()),
             _ => None,
         })
+    }
+
+    fn with_diseases(diseases: &str) -> Result<Catalog, PackError> {
+        let diseases = diseases.to_string();
+        parse(BASE_PACK, move |name| match name {
+            "plants.json" => Some(BASE_PLANTS.to_string()),
+            "climates.json" => Some(BASE_CLIMATES.to_string()),
+            "diseases.json" => Some(diseases.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn disease_mistakes_are_explained_in_russian() {
+        let one = |body: &str| {
+            format!(
+                r#"{{"diseases": [{{"id": "x", "name": "икс", "incubation_hours": [1, 2], "severity": [100, 200],
+                "sick_days": [1, 2], {body}}}]}}"#
+            )
+        };
+        let ok = one(r#""kind": "infection", "transmission": {"contact_ppm": 10}"#);
+        assert!(with_diseases(&ok).is_ok(), "{:?}", with_diseases(&ok));
+        let e = with_diseases(&one(
+            r#""kind": "poisoning", "transmission": {"food": [{"species": "pine", "permille": 5}]}"#,
+        ))
+        .unwrap_err();
+        assert_eq!(e.file, "diseases.json");
+        assert_eq!(e.message, "болезнь x: в food указан вид «pine», а в plants.json его нет");
+        let e = with_diseases(&one(
+            r#""kind": "poisoning", "transmission": {"food": [{"species": "tree", "permille": 5}]}"#,
+        ))
+        .unwrap_err();
+        assert!(e.message.contains("не даёт еды"), "{e}");
+        let e = with_diseases(&one(r#""kind": "poisoning", "transmission": {"contact_ppm": 5}"#)).unwrap_err();
+        assert!(e.message.contains("отравление не передаётся"), "{e}");
+        let e = with_diseases(&one(r#""kind": "infection""#)).unwrap_err();
+        assert!(e.message.contains("хотя бы один путь заражения"), "{e}");
+        let e = with_diseases(&one(r#""kind": "wound_infection", "transmission": {"contact_ppm": 5}"#)).unwrap_err();
+        assert!(e.message.contains("шанс от раны"), "{e}");
+        let e = with_diseases(&one(
+            r#""kind": "wound_infection", "transmission": {"contact_ppm": 5, "wound_permille": 300}"#,
+        ))
+        .unwrap_err();
+        assert_eq!(e.message, "болезнь x: воспаление раны передаётся только через рану (wound)");
+        let e = with_diseases(&one(r#""kind": "virus", "transmission": {"contact_ppm": 5}"#)).unwrap_err();
+        assert!(e.message.starts_with("не читается как JSON"), "{e}");
+        let bad = ok.replace(r#""severity": [100, 200]"#, r#""severity": [300, 200]"#);
+        let e = with_diseases(&bad).unwrap_err();
+        assert_eq!(e.message, "болезнь x: в диапазоне [от, до] первое число не может быть больше второго");
+        let twice = format!(
+            r#"{{"diseases": [{0}, {0}]}}"#,
+            r#"{"id": "x", "name": "икс", "kind": "infection", "transmission": {"contact_ppm": 10},
+               "incubation_hours": [1, 2], "severity": [100, 200], "sick_days": [1, 2]}"#
+        );
+        assert_eq!(with_diseases(&twice).unwrap_err().message, "болезнь x: id повторяется");
+        let e = parse(BASE_PACK, |name| match name {
+            "plants.json" => Some(BASE_PLANTS.to_string()),
+            "climates.json" => Some(BASE_CLIMATES.to_string()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert_eq!(e.to_string(), "набор данных, файл diseases.json: файл не найден");
+        // A look-alike must name an earlier species.
+        let e = with_plants(&BASE_PLANTS.replace(r#""patch_of": "mushroom""#, r#""patch_of": "grass""#)).unwrap_err();
+        assert!(e.message.starts_with("вид toadstool: пятна (patch_of)"), "{e}");
     }
 
     #[test]
@@ -535,6 +823,7 @@ mod tests {
         let e = parse(BASE_PACK, move |name| match name {
             "plants.json" => Some(BASE_PLANTS.to_string()),
             "climates.json" => Some(climates.clone()),
+            "diseases.json" => Some(BASE_DISEASES.to_string()),
             _ => None,
         })
         .unwrap_err();

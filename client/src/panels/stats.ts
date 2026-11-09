@@ -1,9 +1,10 @@
-// Вкладка «Статистика»: сводка по дням из /v1/stats — живые и смерти, еда на
-// карте по видам и съеденное, температура с дождём, доля агентов в беде, вода.
+// Вкладка «Статистика»: сводка по дням из /v1/stats — живые и смерти (и сводка
+// смертей по причинам), болезни и раны, возраст, еда на карте по видам и
+// съеденное, температура с дождём, доля агентов в беде, вода.
 // Сводка дополняется, когда в кадре наступает новый день; после фона или обрыва
 // связи дозапрашиваются пропущенные дни.
 
-import { api, ApiError, type DeathCause, type Frame, type Plant, type Stats, type WorldInfo } from '../api';
+import { api, ApiError, MARK_INJURED, MARK_SICK, type DeathCause, type Disease, type Frame, type Plant, type Stats, type WorldInfo } from '../api';
 import type { WorldCalendar } from '../calendar';
 import {
   bandPath,
@@ -13,6 +14,7 @@ import {
   linePath,
   niceMax,
   SINGLE_DAY_PX,
+  stepEdge,
   stepPath,
   tickCount,
   svg,
@@ -23,8 +25,11 @@ import {
 } from '../charts';
 import { button, clear, el, setText } from '../dom';
 import { count, formatCompact, formatDecimal, formatInt, formatTemp, plural } from '../format';
-import { DEATH_CAUSES, foodSpecies, OPERATOR_FOOD_HEX, speciesHex, VIZ } from '../palette';
+import { DEATH_CAUSES, diseaseHex, foodSpecies, hasOwnColour, markAttrs, markPath, OPERATOR_FOOD_HEX, OTHER_HEX, speciesHex, VIZ } from '../palette';
 import { store } from '../state';
+
+/** С какого возраста агент пожилой (life_stages в /v1/world). */
+let ELDER_YEARS = 45;
 
 /** Стандартная единица еды: столько голода снимает одна. */
 const STD_RELIEF = 25000;
@@ -40,12 +45,30 @@ const RANGES: Array<{ key: RangeKey; label: string; days: number | null }> = [
   { key: 'all', label: 'Всё время', days: null },
 ];
 
+/** Полоса стопки; parts — виды, сложенные в одну полосу «другие». */
+interface StackSeries {
+  name: string;
+  short: string;
+  colour: string;
+  value: (i: number) => number;
+  parts?: Array<{ name: string; value: (i: number) => number }>;
+}
+
 /** Сводка в памяти страницы: столбцы по дням, без пропусков, по возрастанию дня. */
 class Columns {
   day: number[] = [];
   dateText: string[] = [];
   alive: number[] = [];
-  deaths: Record<DeathCause, number[]> = { starvation: [], dehydration: [], exhaustion: [], hypothermia: [], heatstroke: [] };
+  deaths: Record<DeathCause, number[]> = {
+    starvation: [],
+    dehydration: [],
+    exhaustion: [],
+    hypothermia: [],
+    heatstroke: [],
+    illness: [],
+    old_age: [],
+    injury: [],
+  };
   critical: number[] = [];
   /** food[s][i] — единиц вида с номером s. */
   food: number[][] = [];
@@ -60,6 +83,19 @@ class Columns {
   tMax: number[] = [];
   rain: number[] = [];
   weather: string[] = [];
+  /** sick[d][i] — болеют болезнью с номером d; так же incubating, infections, recoveries. */
+  sick: number[][] = [];
+  incubating: number[][] = [];
+  infections: number[][] = [];
+  recoveries: number[][] = [];
+  sickAgents: number[] = [];
+  injured: number[] = [];
+  injuries: number[] = [];
+  /** Возраст живых, дни. */
+  ageMean: number[] = [];
+  ageMin: number[] = [];
+  ageMax: number[] = [];
+  elders: number[] = [];
 
   get length(): number {
     return this.day.length;
@@ -74,7 +110,7 @@ class Columns {
   }
 
   /** Добавляет дни ответа: новые в конец, старые в начало; повторы пропускает. */
-  merge(s: Stats, speciesCount: number): void {
+  merge(s: Stats, speciesCount: number, diseaseCount: number): void {
     const days = Array.isArray(s.day) ? s.day : [];
     if (days.length === 0) return;
     const pick = (k: number): boolean => {
@@ -113,6 +149,19 @@ class Columns {
     add(this.tMax, s.temp_max, 0);
     add(this.rain, s.rain_mm, 0);
     add(this.weather, s.weather as string[] | undefined, '');
+    for (let d = 0; d < diseaseCount; d++) {
+      add((this.sick[d] ??= []), s.sick?.[d], 0);
+      add((this.incubating[d] ??= []), s.incubating?.[d], 0);
+      add((this.infections[d] ??= []), s.infections?.[d], 0);
+      add((this.recoveries[d] ??= []), s.recoveries?.[d], 0);
+    }
+    add(this.sickAgents, s.sick_agents, 0);
+    add(this.injured, s.injured, 0);
+    add(this.injuries, s.injuries, 0);
+    add(this.ageMean, s.age_days?.mean, 0);
+    add(this.ageMin, s.age_days?.min, 0);
+    add(this.ageMax, s.age_days?.max, 0);
+    add(this.elders, s.elders, 0);
   }
 }
 
@@ -125,6 +174,9 @@ export class StatsPanel {
   private readonly species: Plant[];
   private readonly food: Plant[];
   private readonly speciesCount: number;
+  private readonly diseases: Disease[];
+  private readonly diseaseCount: number;
+  private readonly deaths: DeathsByCause;
   private readonly status: HTMLElement;
   private readonly tiles: HTMLElement;
   private readonly chartsBox: HTMLElement;
@@ -150,6 +202,10 @@ export class StatsPanel {
     this.species = [...(world.plants ?? [])].sort((a, b) => a.index - b.index);
     this.speciesCount = this.species.reduce((m, p) => Math.max(m, p.index + 1), 0);
     this.food = foodSpecies(this.species);
+    this.diseases = [...(world.diseases ?? [])].sort((a, b) => a.index - b.index);
+    ELDER_YEARS = world.life_stages?.find((st) => st.id === 'elder')?.from_years ?? ELDER_YEARS;
+    this.diseaseCount = this.diseases.reduce((m, d) => Math.max(m, d.index + 1), 0);
+    this.deaths = new DeathsByCause(this.cols);
     const filters = el('div', { class: 'seg stats-range', attrs: { role: 'group', 'aria-label': 'Период' } });
     for (const r of RANGES) {
       const b = button(r.label, () => this.setRange(r.key), 'seg-btn');
@@ -225,7 +281,7 @@ export class StatsPanel {
         const s = await api.stats(last === null ? {} : { from_day: last + 1 });
         this.worldFirst = s.first_day;
         this.worldLast = s.last_day;
-        this.cols.merge(s, this.speciesCount);
+        this.cols.merge(s, this.speciesCount, this.diseaseCount);
         this.loadedOnce = true;
         if (s.to_day === null || s.last_day === null || s.to_day >= s.last_day) break;
       }
@@ -247,7 +303,7 @@ export class StatsPanel {
       const first = this.cols.first;
       if (first === null || this.worldFirst === null || first <= this.worldFirst) return;
       const s = await api.stats({ to_day: first - 1 });
-      this.cols.merge(s, this.speciesCount);
+      this.cols.merge(s, this.speciesCount, this.diseaseCount);
       if (s.from_day === null) return;
     }
   }
@@ -315,6 +371,7 @@ export class StatsPanel {
     const days: Days = { day: this.cols.day, dateText: this.cols.dateText };
     if (this.bus.index !== null && (this.bus.index < i0 || this.bus.index > i1)) this.bus.set(null, null);
     for (const c of this.charts) c.setData(days, i0, i1);
+    this.deaths.render(i0, i1);
   }
 
   // ---- плитки ----
@@ -330,17 +387,32 @@ export class StatsPanel {
       for (let i = i0; i <= i1; i++) n += arr[i] ?? 0;
       return n;
     };
-    const causes = DEATH_CAUSES.map((d) => ({ d, n: sum(c.deaths[d.id]) })).filter((x) => x.n > 0);
+    const causes = DEATH_CAUSES.map((d) => ({ d, n: sum(c.deaths[d.id]) }))
+      .filter((x) => x.n > 0)
+      .sort((a, b) => b.n - a.n);
+    const died = causes.reduce((a, x) => a + x.n, 0);
+    const top = causes[0];
     const deathNote =
       f.dead === 0
         ? 'смертей не было'
         : last < 0
           ? 'причины — в «Событиях»'
-          : causes.length > 0
-            ? `за период: ${causes.map((x) => `${x.d.name} ${formatInt(x.n)}`).join(', ')}`
+          : top
+            ? `за период ${formatInt(died)}, чаще всего ${top.d.from}`
             : 'за период — ни одной';
     this.tiles.append(tile('Живы', formatInt(f.alive), last >= 0 ? `на ${this.cal.shortText(c.day[i0] ?? 0)}: ${formatInt(c.alive[i0] ?? 0)}` : ''));
     this.tiles.append(tile('Умерли', formatInt(f.dead), deathNote));
+    // Болеют и ранены — сейчас, по кадру; заражения — за период.
+    let sickNow = 0;
+    let hurtNow = 0;
+    for (const a of f.agents) {
+      if ((a.marks ?? 0) & MARK_SICK) sickNow++;
+      if ((a.marks ?? 0) & MARK_INJURED) hurtNow++;
+    }
+    let caught = 0;
+    for (const d of this.diseases) caught += sum(c.infections[d.index] ?? []);
+    const sickNote = [hurtNow > 0 ? `ранены ${formatInt(hurtNow)}` : 'ран нет', last >= 0 ? `заражений за период ${formatInt(caught)}` : ''].filter((x) => x).join(', ');
+    this.tiles.append(tile('Болеют', formatInt(sickNow), sickNote));
     if (last >= 0) {
       const total = this.food.reduce((a, p) => a + this.std(p, c.food[p.index]?.[last] ?? 0), 0) + (c.foodOperator[last] ?? 0);
       this.tiles.append(tile('Еда на карте', formatCompact(Math.round(total)), `ед. в конце дня ${this.cal.shortText(c.day[last] ?? 0)}`));
@@ -359,31 +431,53 @@ export class StatsPanel {
 
   private buildCharts(): void {
     const c = this.cols;
-    const foodSeries = [
-      ...this.food.map((p) => ({ name: p.name, colour: speciesHex(p.id), value: (i: number) => this.std(p, c.food[p.index]?.[i] ?? 0) })),
-      { name: 'еда оператора', colour: OPERATOR_FOOD_HEX, value: (i: number) => c.foodOperator[i] ?? 0 },
-    ];
-    const eatenSeries = [
-      ...this.food.map((p) => ({ name: p.name, colour: speciesHex(p.id), value: (i: number) => this.std(p, c.eaten[p.index]?.[i] ?? 0) })),
-      { name: 'еда оператора', colour: OPERATOR_FOOD_HEX, value: (i: number) => c.eatenOperator[i] ?? 0 },
-    ];
+    // Виды без своего цвета (грибы, ядовитые ягоды, виды модов) — одна серая полоса «другие»;
+    // подсказка и таблица называют каждый вид отдельно.
+    const own = this.food.filter(hasOwnColour);
+    const rest = this.food.filter((p) => !hasOwnColour(p));
+    const restName = rest.length === 1 ? (rest[0]?.name ?? '') : `другие: ${rest.map((p) => p.name).join(', ')}`;
+    const bySpecies = (pick: (p: Plant) => number[] | undefined, operator: number[]): StackSeries[] => {
+      const out: StackSeries[] = own.map((p) => ({ name: p.name, short: p.name, colour: speciesHex(p.id), value: (i: number) => this.std(p, pick(p)?.[i] ?? 0) }));
+      if (rest.length > 0) {
+        const parts = rest.map((p) => ({ name: p.name, value: (i: number) => this.std(p, pick(p)?.[i] ?? 0) }));
+        out.push({
+          name: restName,
+          short: rest.length === 1 ? restName : 'другие виды',
+          colour: OTHER_HEX,
+          value: (i: number) => parts.reduce((a, q) => a + q.value(i), 0),
+          parts,
+        });
+      }
+      out.push({ name: 'еда оператора', short: 'еда оператора', colour: OPERATOR_FOOD_HEX, value: (i: number) => operator[i] ?? 0 });
+      return out;
+    };
+    const foodSeries = bySpecies((p) => c.food[p.index], c.foodOperator);
+    const eatenSeries = bySpecies((p) => c.eaten[p.index], c.eatenOperator);
     // Легенда — сверху вниз, как полосы в стопке.
     const stackLegend = [...foodSeries].reverse().map((s) => ({ name: s.name, colour: s.colour, kind: 'area' as const }));
-    const stackMax = (series: typeof foodSeries, i0: number, i1: number): number => {
+    const stackMax = (series: StackSeries[], i0: number, i1: number): number => {
       let m = 0;
       for (let i = i0; i <= i1; i++) m = Math.max(m, series.reduce((a, s) => a + s.value(i), 0));
       return m;
     };
-    const stackTip = (series: typeof foodSeries, i: number): TipRow[] => {
+    const stackTip = (series: StackSeries[], i: number): TipRow[] => {
       const rows: TipRow[] = [];
       const total = series.reduce((a, s) => a + s.value(i), 0);
       rows.push({ value: formatInt(Math.round(total)), label: 'всего, ед.' });
       for (const s of [...series].reverse()) {
         const v = s.value(i);
-        if (v > 0) rows.push({ colour: s.colour, kind: 'area', value: formatInt(Math.round(v)), label: s.name });
+        if (v <= 0) continue;
+        rows.push({ colour: s.colour, kind: 'area', value: formatInt(Math.round(v)), label: s.short });
+        for (const q of s.parts ?? []) {
+          const pv = q.value(i);
+          if (pv > 0) rows.push({ value: formatInt(Math.round(pv)), label: `— ${q.name}` });
+        }
       }
       return rows;
     };
+    /** Колонки таблицы: сложенные виды — каждый своей колонкой. */
+    const stackColumns = (series: StackSeries[]): Array<{ name: string; value: (i: number) => number }> =>
+      [...series].reverse().flatMap((s) => (s.parts && s.parts.length > 1 ? s.parts : [{ name: s.short, value: s.value }]));
 
     const alive: ChartSpec = {
       title: 'Живые агенты',
@@ -432,6 +526,183 @@ export class StatsPanel {
       },
     };
 
+    // ---- болезни и раны ----
+    const dz = this.diseases;
+    const sickSeries = dz.map((d) => ({ colour: diseaseHex(d.id), value: (i: number) => c.sick[d.index]?.[i] ?? 0 }));
+    const sickTotal = (i: number): number => dz.reduce((a, d) => a + (c.sick[d.index]?.[i] ?? 0), 0);
+    const caughtOn = (i: number): number => dz.reduce((a, d) => a + (c.infections[d.index]?.[i] ?? 0), 0);
+    const health: ChartSpec = {
+      title: 'Болезни',
+      subtitle: 'сколько агентов болеют в конце дня, по болезням; пунктир — с открытой раной; столбики внизу — новые заражения за день',
+      height: 110,
+      strip: 26,
+      stripLabel: 'новые',
+      legend: [
+        ...[...dz].reverse().map((d) => ({ name: d.name, colour: diseaseHex(d.id), kind: 'area' as const })),
+        { name: 'с открытой раной', colour: VIZ.ink, kind: 'line', dash: true },
+      ],
+      domain: (i0, i1) => {
+        let m = 0;
+        for (let i = i0; i <= i1; i++) m = Math.max(m, sickTotal(i), c.injured[i] ?? 0);
+        return [0, niceMax(m, 3, tickCount(110))];
+      },
+      yFormat: (v) => formatInt(v),
+      draw: (ctx) => {
+        drawStack(ctx, sickSeries, true);
+        // Пунктир только там, где раны были, а не вдоль нуля всё время.
+        const hurt = (i: number): number => c.injured[i] ?? 0;
+        const wounds = stepEdge(ctx, hurt, hurt);
+        if (wounds) ctx.plot.append(svg('path', { d: wounds, fill: 'none', stroke: VIZ.ink, 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }));
+        // Новые заражения: столбик на день, по болезням снизу вверх.
+        const strip = ctx.strip;
+        if (!strip) return;
+        let most = 1;
+        for (let i = ctx.i0; i <= ctx.i1; i++) most = Math.max(most, caughtOn(i));
+        const n = ctx.i1 - ctx.i0 + 1;
+        const w = Math.max(1, Math.min(6, (ctx.width / Math.max(1, n)) * 0.7));
+        const room = ctx.stripHeight - 4;
+        for (let i = ctx.i0; i <= ctx.i1; i++) {
+          const total = caughtOn(i);
+          if (total <= 0) continue;
+          const full = Math.max(2, (total / most) * room);
+          let y = ctx.stripTop + ctx.stripHeight;
+          for (const d of dz) {
+            const k = c.infections[d.index]?.[i] ?? 0;
+            if (k <= 0) continue;
+            const h = (k / total) * full;
+            y -= h;
+            strip.append(svg('rect', { x: ctx.x(i) - w / 2, y, width: w, height: h, fill: diseaseHex(d.id) }));
+          }
+        }
+      },
+      tooltip: (i) => {
+        const ill = c.sickAgents[i] ?? 0;
+        const rows: TipRow[] = [
+          { value: formatInt(ill), label: ill === 0 ? 'никто не болеет' : plural(ill, ['агент болеет', 'агента болеют', 'агентов болеют']) },
+        ];
+        let incubating = 0;
+        for (const d of [...dz].reverse()) {
+          const sick = c.sick[d.index]?.[i] ?? 0;
+          const caught = c.infections[d.index]?.[i] ?? 0;
+          const cured = c.recoveries[d.index]?.[i] ?? 0;
+          incubating += c.incubating[d.index]?.[i] ?? 0;
+          if (sick === 0 && caught === 0 && cured === 0) continue;
+          const more = [caught > 0 ? `новых ${formatInt(caught)}` : '', cured > 0 ? `выздоровели ${formatInt(cured)}` : ''].filter((x) => x);
+          rows.push({ colour: diseaseHex(d.id), kind: 'area', value: formatInt(sick), label: more.length ? `${d.name}, ${more.join(', ')}` : d.name });
+        }
+        if (incubating > 0) rows.push({ value: formatInt(incubating), label: 'заражены, признаков ещё нет' });
+        const hurt = c.injured[i] ?? 0;
+        const fresh = c.injuries[i] ?? 0;
+        if (hurt > 0 || fresh > 0) {
+          rows.push({ colour: VIZ.ink, kind: 'line', dash: true, value: formatInt(hurt), label: fresh > 0 ? `с открытой раной, новых ран ${formatInt(fresh)}` : 'с открытой раной' });
+        }
+        return rows;
+      },
+      table: {
+        columns: ['Болеют', ...dz.map((d) => d.name), 'Заразились', 'Выздоровели', 'С раной', 'Новых ран'],
+        row: (i) => [
+          formatInt(c.sickAgents[i] ?? 0),
+          ...dz.map((d) => formatInt(c.sick[d.index]?.[i] ?? 0)),
+          formatInt(caughtOn(i)),
+          formatInt(dz.reduce((a, d) => a + (c.recoveries[d.index]?.[i] ?? 0), 0)),
+          formatInt(c.injured[i] ?? 0),
+          formatInt(c.injuries[i] ?? 0),
+        ],
+      },
+    };
+
+    // ---- возраст ----
+    const dpy = this.cal.daysPerYear;
+    const years = (days: number): number => days / dpy;
+    const living = (i: number): boolean => (c.alive[i] ?? 0) > 0;
+    const yearsText = (v: number): string => count(Math.floor(v), ['год', 'года', 'лет']);
+    const age: ChartSpec = {
+      title: 'Возраст',
+      subtitle: `возраст живых в конце дня: полоса — от младшего до старшего, линия — средний; пунктир — ${ELDER_YEARS} лет, с них агент пожилой; внизу — сколько пожилых`,
+      height: 100,
+      strip: 22,
+      stripLabel: `от ${ELDER_YEARS}`,
+      legend: [
+        { name: 'от младшего до старшего', colour: VIZ.ink2, kind: 'band' },
+        { name: 'средний', colour: VIZ.ink, kind: 'line' },
+        { name: `пожилые (${ELDER_YEARS} лет и старше)`, colour: VIZ.ink2, kind: 'area' },
+      ],
+      domain: (i0, i1) => {
+        let lo = Infinity;
+        let hi = 0;
+        for (let i = i0; i <= i1; i++) {
+          if (!living(i)) continue;
+          lo = Math.min(lo, years(c.ageMin[i] ?? 0));
+          hi = Math.max(hi, years(c.ageMax[i] ?? 0));
+        }
+        if (!Number.isFinite(lo)) lo = 0;
+        return [Math.max(0, Math.floor(lo / 10) * 10), Math.max(ELDER_YEARS + 5, Math.ceil(hi / 10) * 10)];
+      },
+      yFormat: (v) => formatInt(v),
+      draw: (ctx) => {
+        const y45 = Math.round(ctx.y(ELDER_YEARS)) + 0.5;
+        ctx.plot.append(svg('line', { x1: ctx.left, x2: ctx.left + ctx.width, y1: y45, y2: y45, stroke: VIZ.muted, 'stroke-width': 1, 'stroke-dasharray': '3 3' }));
+        // Дни без живых — разрыв.
+        for (let a = ctx.i0; a <= ctx.i1; a++) {
+          if (!living(a)) continue;
+          let b = a;
+          while (b + 1 <= ctx.i1 && living(b + 1)) b++;
+          const run = { ...ctx, i0: a, i1: b };
+          ctx.plot.append(
+            svg('path', {
+              d: bandPath(
+                run,
+                (i) => years(c.ageMin[i] ?? 0),
+                (i) => years(c.ageMax[i] ?? 0),
+              ),
+              fill: VIZ.ink2,
+              'fill-opacity': 0.2,
+              stroke: 'none',
+            }),
+          );
+          a = b;
+        }
+        ctx.plot.append(
+          svg('path', { d: linePath(ctx, (i) => (living(i) ? years(c.ageMean[i] ?? 0) : null)), fill: 'none', stroke: VIZ.ink, 'stroke-width': 2, 'stroke-linejoin': 'round' }),
+        );
+        const strip = ctx.strip;
+        if (!strip) return;
+        let most = 0;
+        for (let i = ctx.i0; i <= ctx.i1; i++) most = Math.max(most, c.elders[i] ?? 0);
+        if (most === 0) return;
+        const top = ctx.stripTop + 2;
+        const h = ctx.stripHeight - 2;
+        const sy = (v: number): number => top + h - (v / most) * h;
+        const sub = { ...ctx, y: sy };
+        const x0 = ctx.x(ctx.i0) - (ctx.i0 === ctx.i1 ? SINGLE_DAY_PX : 0);
+        const x1 = ctx.x(ctx.i1) + (ctx.i0 === ctx.i1 ? SINGLE_DAY_PX : 0);
+        const line = stepPath(sub, (i) => c.elders[i] ?? 0);
+        strip.append(svg('path', { d: `${line}H${x1.toFixed(1)}V${(top + h).toFixed(1)}H${x0.toFixed(1)}Z`, fill: VIZ.ink2, 'fill-opacity': 0.25, stroke: 'none' }));
+        strip.append(svg('path', { d: line, fill: 'none', stroke: VIZ.ink2, 'stroke-width': 1.5 }));
+      },
+      tooltip: (i) => {
+        if (!living(i)) return [{ value: '—', label: 'живых нет' }];
+        const elders = c.elders[i] ?? 0;
+        return [
+          { colour: VIZ.ink, kind: 'line', value: yearsText(years(c.ageMean[i] ?? 0)), label: 'в среднем' },
+          { colour: VIZ.ink2, kind: 'area', value: `${formatInt(Math.floor(years(c.ageMin[i] ?? 0)))}–${yearsText(years(c.ageMax[i] ?? 0))}`, label: 'от младшего до старшего' },
+          { value: formatInt(elders), label: plural(elders, ['пожилой', 'пожилых', 'пожилых']) },
+        ];
+      },
+      table: {
+        columns: ['Средний', 'Младший', 'Старший', 'Пожилых'],
+        row: (i) =>
+          living(i)
+            ? [
+                yearsText(years(c.ageMean[i] ?? 0)),
+                yearsText(years(c.ageMin[i] ?? 0)),
+                yearsText(years(c.ageMax[i] ?? 0)),
+                formatInt(c.elders[i] ?? 0),
+              ]
+            : ['—', '—', '—', '—'],
+      },
+    };
+
     const food: ChartSpec = {
       title: 'Еда на карте',
       subtitle: 'что можно съесть сейчас, по видам; одна единица снимает 2,5 % голода',
@@ -442,8 +713,8 @@ export class StatsPanel {
       draw: (ctx) => drawStack(ctx, foodSeries),
       tooltip: (i) => stackTip(foodSeries, i),
       table: {
-        columns: [...[...foodSeries].reverse().map((s) => s.name)],
-        row: (i) => [...foodSeries].reverse().map((s) => formatInt(Math.round(s.value(i)))),
+        columns: stackColumns(foodSeries).map((s) => s.name),
+        row: (i) => stackColumns(foodSeries).map((s) => formatInt(Math.round(s.value(i)))),
       },
     };
 
@@ -457,8 +728,8 @@ export class StatsPanel {
       draw: (ctx) => drawStack(ctx, eatenSeries),
       tooltip: (i) => stackTip(eatenSeries, i),
       table: {
-        columns: [...[...eatenSeries].reverse().map((s) => s.name)],
-        row: (i) => [...eatenSeries].reverse().map((s) => formatInt(Math.round(s.value(i)))),
+        columns: stackColumns(eatenSeries).map((s) => s.name),
+        row: (i) => stackColumns(eatenSeries).map((s) => formatInt(Math.round(s.value(i)))),
       },
     };
 
@@ -629,15 +900,72 @@ export class StatsPanel {
       },
     };
 
-    for (const spec of [alive, food, eaten, temp, critical, water]) {
+    for (const spec of [alive, health, age, food, eaten, temp, critical, water]) {
       const chart = new TimeChart(spec, this.cal, this.bus);
       this.charts.push(chart);
       this.chartsBox.append(chart.root);
+      // Сводка смертей — сразу под живыми.
+      if (spec === alive) this.chartsBox.append(this.deaths.root);
     }
   }
 
   private weatherName(id: string): string {
     return this.world.weather_kinds?.find((k) => k.id === id)?.name ?? '';
+  }
+}
+
+/** Сводка «Смерти по причинам» за выбранный период: полоска и число на каждую причину. */
+class DeathsByCause {
+  readonly root: HTMLElement;
+  private readonly cols: Columns;
+  private readonly sub: HTMLElement;
+  private readonly body: HTMLElement;
+
+  constructor(cols: Columns) {
+    this.cols = cols;
+    this.sub = el('p', { class: 'chart-sub' });
+    this.body = el('div', { class: 'cause-rows' });
+    this.root = el(
+      'figure',
+      { class: 'chart deaths-chart' },
+      el('div', { class: 'chart-head' }, el('div', { class: 'chart-titles' }, el('h3', { class: 'chart-title', text: 'Смерти по причинам' }), this.sub)),
+      this.body,
+    );
+  }
+
+  render(i0: number, i1: number): void {
+    const rows = DEATH_CAUSES.map((d) => {
+      let n = 0;
+      for (let i = i0; i <= i1; i++) n += this.cols.deaths[d.id][i] ?? 0;
+      return { d, n };
+    })
+      .filter((r) => r.n > 0)
+      .sort((a, b) => b.n - a.n);
+    const total = rows.reduce((a, r) => a + r.n, 0);
+    clear(this.body);
+    if (total === 0) {
+      setText(this.sub, 'за выбранный период никто не умер');
+      return;
+    }
+    setText(this.sub, `за выбранный период: ${count(total, ['смерть', 'смерти', 'смертей'])}`);
+    const most = rows[0]?.n ?? 1;
+    for (const { d, n } of rows) {
+      const mark = svg('svg', { width: 12, height: 12, viewBox: '0 0 12 12', class: 'cause-mark' });
+      mark.append(svg('path', { d: markPath(d.shape, 6, 6, 4), ...markAttrs(d.shape, d.hex) }));
+      const fill = el('span', { class: 'cause-fill' });
+      fill.style.width = `${Math.max(2, (n / most) * 100)}%`;
+      fill.style.background = d.hex;
+      this.body.append(
+        el(
+          'div',
+          { class: 'cause-row', title: `${d.from}: ${count(n, ['смерть', 'смерти', 'смертей'])}` },
+          mark,
+          el('span', { class: 'cause-name', text: d.from }),
+          el('span', { class: 'cause-track' }, fill),
+          el('span', { class: 'cause-count', text: formatInt(n) }),
+        ),
+      );
+    }
   }
 }
 

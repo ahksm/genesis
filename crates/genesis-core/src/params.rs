@@ -154,6 +154,31 @@ pub struct Physiology {
     pub felt_moving: i16,
     /// A wet body dries by this much per tick (‰), plus 1 ‰ per 3 °C of air.
     pub dry_per_tick: u16,
+
+    /// Falls: a step down at least `fall_drop` dm, in light below
+    /// `fall_light` or with energy below `fall_energy`, injures with chance
+    /// `fall_chance` ‰; the severity (‰) is drawn from `fall_severity`.
+    pub fall_drop: u16,
+    pub fall_light: u16,
+    pub fall_energy: u32,
+    pub fall_chance: u16,
+    pub fall_severity: (u16, u16),
+    /// Days an injury of severity 0 and of severity 1000 takes to heal
+    /// (twice as fast asleep or resting, slower when hungry or infected).
+    pub heal_days: (u16, u16),
+    /// Chance that a step fails with a fresh injury of severity 1000, ‰.
+    pub injury_stumble: u16,
+    /// Health lost per tick by a fresh injury of severity 1000; an injury
+    /// bleeds only while its severity is above half.
+    pub injury_bleed: u32,
+    /// An injured agent that walks more steps than this in a day has not
+    /// rested its wound that day (it may get infected).
+    pub wound_rest_steps: u16,
+    /// Ages of the founders and of agents the operator adds, years (inclusive).
+    pub founder_age: (u16, u16),
+    /// For each year past 45: maximum health lost, and frailty gained (‰).
+    pub senescence_health: u32,
+    pub senescence_frailty: u16,
 }
 
 impl Default for Physiology {
@@ -199,6 +224,18 @@ impl Default for Physiology {
             felt_huddle_max: 45,
             felt_moving: 20,
             dry_per_tick: 4,
+            fall_drop: 30,
+            fall_light: 300,
+            fall_energy: 150_000,
+            fall_chance: 10,
+            fall_severity: (150, 900),
+            heal_days: (3, 28),
+            injury_stumble: 300,
+            injury_bleed: 40,
+            wound_rest_steps: 120,
+            founder_age: (16, 35),
+            senescence_health: 8_000,
+            senescence_frailty: 25,
         }
     }
 }
@@ -245,6 +282,24 @@ impl Physiology {
         }
         if self.core_cool_per_degree > 1000 || self.core_heat_per_degree > 1000 || self.core_recover > 1000 {
             return Err("температура тела меняется не больше чем на 1 °C за такт");
+        }
+        let range = |r: (u16, u16), max: u16| r.0 <= r.1 && r.1 <= max;
+        if self.fall_chance > 1000
+            || self.injury_stumble > 1000
+            || self.fall_light > 1000
+            || self.senescence_frailty > 1000
+            || !range(self.fall_severity, 1000)
+        {
+            return Err("шансы падения, тяжесть травм и слабость задаются в промилле (0–1000)");
+        }
+        if !range(self.heal_days, 365) || self.heal_days.1 == 0 {
+            return Err("рана заживает от 0 до 365 дней, тяжёлая — хотя бы день");
+        }
+        if !range(self.founder_age, 120) {
+            return Err("возраст новых агентов — от меньшего к большему, не больше 120 лет");
+        }
+        if self.fall_energy > NEED_MAX || self.injury_bleed > NEED_MAX || self.senescence_health > NEED_MAX / 100 {
+            return Err("параметры тела не могут превышать шкалу 1 000 000");
         }
         Ok(())
     }

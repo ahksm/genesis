@@ -7,13 +7,15 @@
 //! is a confirmed operator command, which goes through the input log like
 //! any other input.
 
+use crate::history::{History, Infections};
 use crate::model::*;
 use crate::text;
 use genesis_brain::Brain;
 use genesis_core::env::{FREEZE_DEPTH_DM, STAGNANT_DEPTH_DM, STAGNANT_TEMP, WADE_DEPTH_DM};
 use genesis_core::{
-    Activity, Calendar, DayStats, DeathCause, EntityId, Event, EventKind, NEED_MAX, NO_SPECIES, Need, Now, Season,
-    SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, Terrain, Tick, World, WorldCommand,
+    Activity, Calendar, Catalog, DayStats, DeathCause, DiseaseKind, EntityId, Event, EventKind, Health, LifeStage,
+    NEED_MAX, NO_SPECIES, Need, Now, Season, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Terrain,
+    Tick, Transmission, World, WorldCommand,
 };
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Pace, Pacer, RunStats, Runtime};
@@ -27,9 +29,10 @@ use tokio::sync::{oneshot, watch};
 pub const TRACK_TICKS: usize = TICKS_PER_DAY as usize;
 /// Events kept for the feed and «Почему?».
 pub const EVENTS_KEPT: usize = 5000;
-/// Kinds that other events point to as their cause. They are kept apart
-/// from the feed so that a busy feed cannot push a cause out of memory.
-const CAUSE_KINDS: [&str; 1] = ["need_critical"];
+/// Kinds that other events or chronicle entries point to (epidemic ends
+/// and the first elder). They are kept apart from the feed so that a busy
+/// feed cannot push them out of memory before «Почему?» is asked.
+const CAUSE_KINDS: [&str; 6] = ["need_critical", "infected", "fell_ill", "injured", "recovered", "became_elder"];
 const CAUSES_KEPT: usize = 20_000;
 const AGENT_EVENTS_KEPT: usize = 20;
 pub const PROPOSALS_KEPT: usize = 50;
@@ -40,6 +43,14 @@ const LAYERS_EVERY: Duration = Duration::from_secs(1);
 pub const MAX_STEP_TICKS: u64 = TICKS_PER_DAY;
 /// Most days one `/v1/stats` answer holds (two years, about 250 KB).
 pub const MAX_STATS_DAYS: u64 = 730;
+/// Most days of infections `/v1/layers/disease` shows, and the default.
+pub const LAYER_MAX_DAYS: u64 = 30;
+pub const LAYER_DAYS: u64 = 7;
+/// Most infections one `/v1/layers/disease` answer lists (the newest).
+pub const LAYER_INFECTIONS: usize = 1000;
+/// Most and default entries of one `/v1/chronicle` answer.
+pub const CHRONICLE_LIMIT: usize = 200;
+pub const CHRONICLE_DEFAULT: usize = 50;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Control {
@@ -49,12 +60,19 @@ pub struct Control {
     pub steps: u64,
 }
 
-/// One tick of the display track: where every living agent stood.
+/// One tick of the display track: where every living agent stood, and
+/// its flags as in `/v1/track` (asleep, sick, injured).
 #[derive(Clone, Debug)]
 pub struct TrackTick {
     pub tick: Tick,
-    pub agents: Vec<(u64, i32, i32, bool)>,
+    pub agents: Vec<(u64, i32, i32, u8)>,
 }
+
+/// Bits of a `/v1/track` entry.
+pub const TRACK_ASLEEP: u8 = 1;
+pub const TRACK_ABSENT: u8 = 2;
+pub const TRACK_SICK: u8 = 4;
+pub const TRACK_INJURED: u8 = 8;
 
 /// A confirmed command waiting for the simulation thread.
 pub struct Confirmed {
@@ -94,6 +112,10 @@ pub struct Live {
     pub regrowth_percent: u16,
     /// Daily records of the whole run, oldest first (as the runtime keeps them).
     pub stats: Vec<DayStats>,
+    /// Infections, recent illnesses and the chronicle, from the logs.
+    pub history: History,
+    /// Illnesses and injuries of the living now (only those with any).
+    pub health: BTreeMap<u64, Health>,
 }
 
 impl Live {
@@ -194,6 +216,8 @@ pub struct Shared {
     /// The world passport, as checked when the world was opened.
     pub manifest: serde_json::Value,
     pub terrain: Terrain,
+    /// The world's catalog: plants and diseases.
+    pub catalog: Catalog,
     pub terrain_bin: Vec<u8>,
     /// `/v1/layers/plants`: species of each cell, then its richness.
     pub plants_bin: Vec<u8>,
@@ -239,6 +263,15 @@ impl Shared {
             calendar: calendar_out(world),
             climate: climate_out(world),
             plants: plants_out(&cfg.catalog),
+            diseases: diseases_out(&cfg.catalog),
+            life_stages: LifeStage::ALL
+                .iter()
+                .map(|s| {
+                    let (id, name) = text::life_stage(*s);
+                    let from_years = (0..200).find(|y| LifeStage::of_age(y * TICKS_PER_YEAR) == *s).unwrap_or(0);
+                    LifeStageOut { id, name, from_years }
+                })
+                .collect(),
             weather_kinds: genesis_core::WeatherKind::ALL
                 .iter()
                 .map(|k| KindOut { id: text::weather_id(*k), name: text::weather(*k) })
@@ -290,21 +323,27 @@ impl Shared {
             confirmed: Vec::new(),
             regrowth_percent: world.state().regrowth_percent,
             stats: rt.day_stats().to_vec(),
+            history: History::new(cfg.catalog.clone(), cal, water_max(&terrain)),
+            health: BTreeMap::new(),
         };
+        // The history of the whole world, from the event and stats logs.
+        let old = genesis_runtime::read_events(rt.dir().root(), 1).unwrap_or_default();
+        let unflushed = rt.unflushed_events().iter().filter(|e| e.kind.importance() >= 1);
+        live.history.feed(old.iter().chain(unflushed), rt.day_stats());
         // Earlier events from disk, so the feed is not empty after a restart.
-        if let Ok(old) = genesis_runtime::read_events(rt.dir().root(), 1) {
+        {
             let skip = old.len().saturating_sub(EVENTS_KEPT);
             // Causes reach further back than the feed, as during a run, and
             // deaths are kept for the whole run.
             for e in &old[..skip] {
                 let kind = text::event_kind(&e.kind);
                 if CAUSE_KINDS.contains(&kind) {
-                    live.causes.insert(e.id.0, event_out(&cal, e));
+                    live.causes.insert(e.id.0, event_out(&cal, &cfg.catalog, e));
                     if live.causes.len() > CAUSES_KEPT {
                         live.causes.pop_first();
                     }
                 } else if kind == "died" {
-                    let out = event_out(&cal, e);
+                    let out = event_out(&cal, &cfg.catalog, e);
                     if let Some(a) = out.agent {
                         live.by_agent.entry(a).or_default().push_back(out.clone());
                     }
@@ -312,12 +351,12 @@ impl Shared {
                 }
             }
             for e in &old[skip..] {
-                live.push_event(event_out(&cal, e));
+                live.push_event(event_out(&cal, &cfg.catalog, e));
             }
         }
         // The unfinished hour is not on disk yet.
         for e in rt.unflushed_events().iter().filter(|e| e.kind.importance() >= 1) {
-            live.push_event(event_out(&cal, e));
+            live.push_event(event_out(&cal, &cfg.catalog, e));
         }
         let (notify, _) = watch::channel(0);
         Self {
@@ -327,6 +366,7 @@ impl Shared {
             terrain_bin: crate::terrain::encode(&terrain),
             plants_bin: plants_layer(&terrain),
             terrain,
+            catalog: cfg.catalog.clone(),
             token,
             allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
             live: Mutex::new(live),
@@ -434,6 +474,49 @@ pub fn plants_out(catalog: &genesis_core::Catalog) -> Vec<PlantOut> {
         .collect()
 }
 
+/// The diseases of a catalog, by index.
+pub fn diseases_out(catalog: &Catalog) -> Vec<DiseaseOut> {
+    catalog
+        .diseases
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let mut via = Vec::new();
+            if d.contagious() {
+                via.push("contact");
+            }
+            if d.water_ppm > 0 {
+                via.push("water");
+            }
+            if !d.food.is_empty() {
+                via.push("food");
+            }
+            if d.wound_permille > 0 {
+                via.push("wound");
+            }
+            if d.introduction_ppm > 0 {
+                via.push("environment");
+            }
+            DiseaseOut {
+                index: i as u16,
+                id: d.id.clone(),
+                name: d.name.clone(),
+                kind: text::disease_kind(d.kind),
+                contagious: d.contagious(),
+                via,
+                food: d.food.iter().map(|f| f.species).collect(),
+                sick_days: [d.sick_days.0, d.sick_days.1],
+                immunity_days: [d.immunity_days.0, d.immunity_days.1],
+            }
+        })
+        .collect()
+}
+
+/// Water cells on the wettest day: every basin cell.
+fn water_max(t: &Terrain) -> u64 {
+    (0..t.cells()).filter(|i| t.is_basin_at(*i)).count() as u64
+}
+
 fn date_out(cal: &Calendar, tick: Tick) -> DateOut {
     let t: SimTime = cal.time(tick);
     DateOut {
@@ -500,7 +583,7 @@ fn plants_layer(t: &Terrain) -> Vec<u8> {
     species.chain((0..n).map(|i| t.richness_at(i))).collect()
 }
 
-pub fn event_out(cal: &Calendar, e: &Event) -> EventOut {
+pub fn event_out(cal: &Calendar, catalog: &genesis_core::Catalog, e: &Event) -> EventOut {
     EventOut {
         id: e.id.0,
         tick: e.tick,
@@ -508,7 +591,7 @@ pub fn event_out(cal: &Calendar, e: &Event) -> EventOut {
         agent: e.agent.map(|a| a.0),
         kind: text::event_kind(&e.kind),
         importance: e.kind.importance(),
-        text: text::event_text(e),
+        text: text::event_text(e, catalog),
         cause: e.cause.map(|c| c.0),
         command_id: match e.kind {
             EventKind::CommandApplied { command_id, .. } | EventKind::CommandRejected { command_id, .. } => {
@@ -543,6 +626,14 @@ struct BodyNote {
 
 /// What the simulation thread remembers between publishes.
 struct LoopState {
+    /// Recent infections, for the facts of a death (the server's own copy
+    /// is in [`Live::history`]).
+    infections: Infections,
+    /// Illnesses and injuries of agents that have any, after the last
+    /// tick: the core does not keep them for the dead.
+    health_notes: BTreeMap<u64, Health>,
+    /// Events for [`Live::history`] since the last publish.
+    pending_history: Vec<Event>,
     started_tick: Tick,
     last_ate: BTreeMap<u64, Tick>,
     last_drank: BTreeMap<u64, Tick>,
@@ -725,8 +816,100 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
             }
             facts.extend(tended(need, what));
         }
+        DeathCause::Illness | DeathCause::Injury => {
+            let health = st.health_notes.get(&agent.0);
+            facts.extend(health_facts(world, &st.infections, health, e.tick));
+            if cause == DeathCause::Injury && health.and_then(|h| h.injury).is_some() {
+                facts.push(
+                    "Свежая тяжёлая рана (тяжелее 50\u{a0}%) кровоточит: здоровье уходит, пока она не подживёт; \
+                     во сне и в отдыхе рана заживает вдвое быстрее."
+                        .to_string(),
+                );
+            }
+            if let Some(b) = st.notes.get(&agent.0) {
+                if b.hunger >= genesis_core::health::HUNGRY {
+                    let h = text::need_percent(b.hunger);
+                    facts.push(format!(
+                        "Голод перед смертью: {h}; голодному болезнь тяжелее, а рана заживает медленнее."
+                    ));
+                }
+                if b.thirst >= phys.critical_level {
+                    facts.push(format!("Жажда перед смертью: {}.", text::need_percent(b.thirst)));
+                }
+            }
+            if dead.age >= genesis_core::ELDER_YEARS * TICKS_PER_YEAR {
+                facts.push("С 45 лет болезни тяжелее, а иммунитет после них короче.".to_string());
+            }
+            facts.push(last(&st.last_ate, "ел"));
+            facts.push(last(&st.last_drank, "пил"));
+        }
+        DeathCause::OldAge => {
+            facts.push("Смерть от старости: с 45 лет шанс умереть растёт с каждым годом.".to_string());
+            // Daily hazard (ppm) as a yearly chance.
+            let daily = f64::from(genesis_core::lifecycle::old_age_hazard(dead.age)) / 1e6;
+            let yearly = (1.0 - (1.0 - daily).powi(365)) * 100.0;
+            let yearly = match yearly {
+                y if y < 1.0 => "меньше 1\u{a0}%".to_string(),
+                y if y >= 99.5 => "больше 99\u{a0}%".to_string(),
+                y => format!("около {}\u{a0}%", y.round()),
+            };
+            facts.push(format!("В {} шанс умереть от старости — {yearly} в год.", text::age(dead.age)));
+            let max = genesis_core::lifecycle::max_health(dead.age, phys);
+            facts.push(format!("Наибольшее здоровье в этом возрасте: {}.", text::need_percent(max)));
+            facts.extend(health_facts(world, &st.infections, st.health_notes.get(&agent.0), e.tick));
+        }
     }
-    facts.push(format!("Возраст: {}.", text::span(e.tick - dead.born)));
+    facts.push(format!("Возраст: {}.", text::age(dead.age)));
+    facts
+}
+
+/// Facts about the illnesses and the injury of an agent that just died.
+fn health_facts(world: &World, infections: &Infections, health: Option<&Health>, died: Tick) -> Vec<String> {
+    let mut facts = Vec::new();
+    let Some(h) = health else { return facts };
+    let catalog = &world.config().catalog;
+    let cal = world.calendar();
+    let when = |tick: Tick| text::when(&cal, tick);
+    for ill in &h.illnesses {
+        let name = text::disease_name(catalog, ill.disease);
+        match ill.stage {
+            Stage::Sick { since, severity, .. } => facts.push(format!(
+                "Болезнь: {name}, тяжесть {}; заболел {}, за {} до смерти.",
+                text::permille(severity),
+                when(since),
+                text::span(died - since)
+            )),
+            Stage::Incubating { .. } => facts.push(format!("Заражён: {name}, признаков ещё не было.")),
+            Stage::Immune { .. } => continue,
+        }
+        if let Some(i) = infections.get(ill.infected.0) {
+            let at = when(i.tick);
+            facts.push(match i.via {
+                Transmission::Contact => match i.from {
+                    Some(from) => format!("Заразился {at}: от агента A{from}."),
+                    None => format!("Заразился {at}: от другого агента."),
+                },
+                Transmission::Water => format!("Заразился {at}: от стоячей воды."),
+                Transmission::Food { species } => {
+                    let plant = catalog.plant(species).map_or("растение", |p| p.name.as_str());
+                    format!("Отравился {at}: съел {plant}.")
+                }
+                Transmission::Wound => format!("Зараза попала в рану {at}."),
+                Transmission::Environment => format!("Заразился {at}: не от другого агента, подхватил сам."),
+                Transmission::Operator => format!("Заразился {at}: по команде оператора."),
+            });
+        }
+    }
+    if let Some(inj) = h.injury {
+        let now = inj.severity_at(died);
+        facts.push(format!(
+            "Рана: тяжесть {} (перед смертью {}); поранился {}, за {} до смерти.",
+            text::permille(inj.severity),
+            text::permille(now),
+            when(inj.since),
+            text::span(died - inj.since)
+        ));
+    }
     facts
 }
 
@@ -758,6 +941,7 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
             (EventKind::NeedRelieved { need }, Some(a)) => {
                 st.critical_since.remove(&(a, *need));
             }
+            (EventKind::Infected { .. }, _) => st.infections.push(e),
             (EventKind::Died { cause, .. }, Some(a)) => {
                 let facts = death_facts(rt, st, e, *cause);
                 st.pending_facts.push((e.id.0, facts));
@@ -766,18 +950,34 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
             _ => {}
         }
         if e.kind.importance() >= 1 {
-            st.pending_events.push(event_out(&rt.world().calendar(), e));
+            st.pending_events.push(event_out(&rt.world().calendar(), &rt.world().config().catalog, e));
+        }
+        if crate::history::wanted(e) {
+            st.pending_history.push(e.clone());
         }
     }
-    // Bodies of agents in danger, for the facts of a death on a later tick.
-    let bodies = &rt.world().state().body;
-    st.notes.retain(|id, _| bodies.contains(EntityId(*id)));
-    for (id, b) in bodies.iter() {
-        if b.critical.iter().any(Option::is_some) {
+    // Bodies of agents in danger or unwell, and their illnesses, for the
+    // facts of a death on a later tick.
+    let state = rt.world().state();
+    st.notes.retain(|id, _| state.body.contains(EntityId(*id)));
+    st.health_notes.retain(|id, _| state.health.contains(EntityId(*id)));
+    for (id, b) in state.body.iter() {
+        let health = state.health.get(id).filter(|h| h.needs_healing());
+        if b.critical.iter().any(Option::is_some) || health.is_some() {
             st.notes
                 .insert(id.0, BodyNote { core: b.core, felt: b.felt, wet: b.wet, hunger: b.hunger, thirst: b.thirst });
         } else {
             st.notes.remove(&id.0);
+        }
+        match health {
+            Some(h) => {
+                if st.health_notes.get(&id.0) != Some(h) {
+                    st.health_notes.insert(id.0, h.clone());
+                }
+            }
+            None => {
+                st.health_notes.remove(&id.0);
+            }
         }
     }
     st.pending_track.push(track_tick(rt));
@@ -792,7 +992,11 @@ fn track_tick<B: Brain>(rt: &Runtime<B>) -> TrackTick {
         .iter()
         .map(|(id, p)| {
             let asleep = matches!(state.activity.get(id), Some(Activity::Asleep { .. }));
-            (id.0, p.x, p.y, asleep)
+            let h = state.health.get(id);
+            let flags = (u8::from(asleep) * TRACK_ASLEEP)
+                | (u8::from(h.is_some_and(Health::is_sick)) * TRACK_SICK)
+                | (u8::from(h.is_some_and(|h| h.injury.is_some())) * TRACK_INJURED);
+            (id.0, p.x, p.y, flags)
         })
         .collect();
     TrackTick { tick: rt.world().tick(), agents }
@@ -806,6 +1010,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         rt.last_decisions().iter().map(|d| (d.agent.0, action_name(d.action))).collect();
     let cal = world.calendar();
     let sim = cal.time(tick);
+    let catalog = &world.config().catalog;
     let agents: Vec<AgentFrame> = state
         .body
         .iter()
@@ -833,6 +1038,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
                 energy: b.energy,
                 health: b.health,
                 need,
+                marks: state.health.get(id).map_or(0, |h| marks(h, catalog, tick)),
             })
         })
         .collect();
@@ -901,9 +1107,16 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         live.water_key = key;
     }
     let kept = live.stats.len();
-    if let Some(new) = rt.day_stats().get(kept..) {
-        live.stats.extend_from_slice(new);
-    }
+    let new_days = rt.day_stats().get(kept..).unwrap_or_default();
+    live.stats.extend_from_slice(new_days);
+    live.history.feed(&st.pending_history, new_days);
+    st.pending_history.clear();
+    live.health = state
+        .health
+        .iter()
+        .filter(|(_, h)| !h.illnesses.is_empty() || h.injury.is_some())
+        .map(|(id, h)| (id.0, h.clone()))
+        .collect();
     // Agent details: living ones fresh, the dead marked once.
     let phys = &world.config().physiology;
     for a in &frame.agents {
@@ -911,7 +1124,11 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         let life = state.life.get(id);
         let born = life.map_or(0, |l| l.born);
         let body = state.body.get(id);
-        let feels = body.map(|b| text::feels(b.core, b.felt, phys));
+        let health = state.health.get(id);
+        let fever = health.map_or(0, |h| h.fever(&world.config().catalog));
+        let feels = body.map(|b| text::feels(b.core, b.felt, fever, phys));
+        let age = life.map_or(0, |l| l.age(tick));
+        let (stage, stage_text) = text::life_stage(LifeStage::of_age(age));
         let detail = AgentDetail {
             id: a.id,
             alive: true,
@@ -930,9 +1147,18 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             feels: feels.map(|f| f.0),
             feels_text: feels.map(|f| f.1),
             born_tick: born,
-            age_text: text::span(tick - born),
+            age_text: text::age(age),
+            age_days: age / TICKS_PER_DAY,
+            age_years: age / TICKS_PER_YEAR,
+            life_stage: stage,
+            life_stage_text: stage_text,
+            life_text: format!("{stage_text}, {}", text::age(age)),
             generation: life.map(|l| l.generation),
-            memory: rt.brain().memory_summary(id).map(|m| memory_out(&shared.info.plants, m)),
+            condition: Some(condition_out(health.unwrap_or(&Health::default()), catalog, &cal, tick)),
+            memory: rt
+                .brain()
+                .memory_summary(id)
+                .map(|m| memory_out(&shared.info.plants, catalog, &cal, &live.history, a.id, m)),
             recent_events: Vec::new(),
             death: None,
         };
@@ -970,7 +1196,13 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             feels_text: None,
             born_tick: d.born,
             age_text: String::new(),
+            age_days: 0,
+            age_years: 0,
+            life_stage: "adult",
+            life_stage_text: "взрослый",
+            life_text: String::new(),
             generation: None,
+            condition: None,
             memory: None,
             recent_events: Vec::new(),
             death: None,
@@ -992,7 +1224,14 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         entry.wet = None;
         entry.feels = None;
         entry.feels_text = None;
-        entry.age_text = text::span(d.died - d.born);
+        entry.age_text = text::age(d.age);
+        let (stage, stage_text) = text::life_stage(LifeStage::of_age(d.age));
+        entry.age_days = d.age / TICKS_PER_DAY;
+        entry.age_years = d.age / TICKS_PER_YEAR;
+        entry.life_stage = stage;
+        entry.life_stage_text = stage_text;
+        entry.life_text = format!("{stage_text}, {}", text::age(d.age));
+        entry.condition = None;
         entry.death = Some(DeathOut { tick: d.died, cause: code, text });
     }
     live.regrowth_percent = state.regrowth_percent;
@@ -1002,7 +1241,207 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     shared.notify.send_modify(|v| *v += 1);
 }
 
-fn memory_out(plants: &[PlantOut], m: genesis_brain::MemorySummary) -> MemoryOut {
+/// Health marks of a frame entry (see [`MARK_SICK`]).
+pub fn marks(h: &Health, catalog: &Catalog, tick: Tick) -> u8 {
+    let infectious = h.illnesses.iter().any(|i| {
+        catalog.disease(i.disease).is_some_and(genesis_core::Disease::contagious) && h.infectious(i.disease, tick)
+    });
+    let incubating = h.illnesses.iter().any(|i| matches!(i.stage, Stage::Incubating { .. }));
+    (u8::from(h.is_sick()) * MARK_SICK)
+        | (u8::from(h.visibly_ill()) * MARK_LOOKS_ILL)
+        | (u8::from(h.injury.is_some()) * MARK_INJURED)
+        | (u8::from(infectious) * MARK_INFECTIOUS)
+        | (u8::from(incubating) * MARK_INCUBATING)
+}
+
+/// Can pass `disease` on at `tick`: infectious with a contagious disease.
+fn infectious_with(h: &Health, catalog: &Catalog, disease: u16, tick: Tick) -> bool {
+    catalog.disease(disease).is_some_and(genesis_core::Disease::contagious) && h.infectious(disease, tick)
+}
+
+/// «3-й день из ~6», for an illness `since`..`until` at `tick`.
+fn illness_out(ill: &genesis_core::Illness, h: &Health, catalog: &Catalog, tick: Tick) -> Option<IllnessOut> {
+    let d = catalog.disease(ill.disease);
+    let infectious = infectious_with(h, catalog, ill.disease, tick);
+    let mut out = IllnessOut {
+        disease: ill.disease,
+        id: d.map_or_else(String::new, |d| d.id.clone()),
+        name: text::disease_name(catalog, ill.disease).to_string(),
+        stage: "incubating",
+        onset_tick: None,
+        since_tick: None,
+        until_tick: None,
+        severity: None,
+        day: None,
+        days: None,
+        infectious,
+        infected_event: ill.infected.0,
+        fell_ill_event: ill.fell_ill.map(|e| e.0),
+        text: String::new(),
+    };
+    match ill.stage {
+        Stage::Incubating { onset_at, .. } => {
+            out.onset_tick = Some(onset_at);
+            out.text = if infectious {
+                "скрытый период, уже заразен".into()
+            } else {
+                "скрытый период".into()
+            };
+        }
+        Stage::Sick { since, until, severity } => {
+            let day = tick.saturating_sub(since) / TICKS_PER_DAY + 1;
+            out.stage = "sick";
+            out.since_tick = Some(since);
+            out.severity = Some(severity);
+            out.day = Some(day);
+            if until == Tick::MAX {
+                out.text = format!("болеет, {day}-й день; пройдёт, когда заживёт рана");
+            } else {
+                let days = (until - since).div_ceil(TICKS_PER_DAY).max(day);
+                out.until_tick = Some(until);
+                out.days = Some(days);
+                out.text = format!("болеет, {day}-й день из ~{days}");
+            }
+        }
+        Stage::Immune { .. } => return None,
+    }
+    Some(out)
+}
+
+/// The health of a living agent, as the observer sees it.
+pub fn condition_out(h: &Health, catalog: &Catalog, cal: &Calendar, tick: Tick) -> ConditionOut {
+    let f = h.feeling(catalog, tick);
+    let illnesses: Vec<IllnessOut> = h.illnesses.iter().filter_map(|i| illness_out(i, h, catalog, tick)).collect();
+    let immunities = h
+        .illnesses
+        .iter()
+        .filter_map(|i| match i.stage {
+            Stage::Immune { until } => Some(ImmunityOut {
+                disease: i.disease,
+                id: catalog.disease(i.disease).map_or_else(String::new, |d| d.id.clone()),
+                name: text::disease_name(catalog, i.disease).to_string(),
+                until_tick: until,
+                text: format!("иммунитет до {}", text::day(&cal.time(until))),
+            }),
+            _ => None,
+        })
+        .collect();
+    let injury = h.injury.map(|i| {
+        let left = i.heals_at.saturating_sub(tick);
+        let days_left = (left + TICKS_PER_DAY / 2) / TICKS_PER_DAY;
+        let what = if i.infected { "рана воспалилась" } else { "рана" };
+        let when = match days_left {
+            0 => "скоро заживёт".to_string(),
+            n => format!("заживёт примерно через {}", text::days(n)),
+        };
+        InjuryOut {
+            severity: i.severity,
+            severity_now: i.severity_at(tick),
+            since_tick: i.since,
+            heals_tick: i.heals_at,
+            days_left,
+            infected: i.infected,
+            event: i.event.0,
+            text: format!("{what}, {when}"),
+        }
+    });
+    let names = |stage: &str| -> Vec<&str> {
+        illnesses.iter().filter(|i| i.stage == stage).map(|i| i.name.as_str()).collect::<Vec<_>>()
+    };
+    let mut parts = Vec::new();
+    let sick = names("sick");
+    if !sick.is_empty() {
+        parts.push(format!("болен: {}", sick.join(", ")));
+    }
+    let incubating = names("incubating");
+    if !incubating.is_empty() {
+        parts.push(format!("заражён: {}, признаков ещё нет", incubating.join(", ")));
+    }
+    if h.injury.is_some() {
+        parts.push("ранен".to_string());
+    }
+    let text = if parts.is_empty() { "здоров".to_string() } else { parts.join("; ") };
+    let m = marks(h, catalog, tick);
+    ConditionOut {
+        malaise: f.malaise,
+        pain: f.pain,
+        nausea: f.nausea,
+        fever: f.fever,
+        sick: m & MARK_SICK != 0,
+        looks_ill: m & MARK_LOOKS_ILL != 0,
+        infectious: m & MARK_INFECTIOUS != 0,
+        illnesses,
+        immunities,
+        injury,
+        text,
+    }
+}
+
+/// «после отравления 14 июня, 1-й год»: what made the agent sick at
+/// `tick`, as the observer knows it.
+fn after_sick(catalog: &Catalog, cal: &Calendar, illness: Option<u16>, tick: Tick) -> String {
+    let date = text::day(&cal.time(tick));
+    match illness.and_then(|d| catalog.disease(d)) {
+        Some(d) if d.kind == DiseaseKind::Poisoning => format!("после отравления {date}"),
+        Some(d) => format!("после болезни ({}) {date}", d.name),
+        None => format!("после того как ему стало плохо {date}"),
+    }
+}
+
+/// How long before the nausea an illness may have begun and still be its cause.
+const NAUSEA_WITHIN: Tick = 3 * TICKS_PER_DAY;
+
+/// What an agent remembers, from the brain's summary: aversions are told
+/// with the illness that caused them, when the server knows it.
+pub fn memory_out(
+    plants: &[PlantOut],
+    catalog: &Catalog,
+    cal: &Calendar,
+    history: &History,
+    agent: u64,
+    m: genesis_brain::MemorySummary,
+) -> MemoryOut {
+    let sick_with = |tick: Tick| {
+        history
+            .illness_before(agent, tick, NAUSEA_WITHIN)
+            .filter(|d| catalog.disease(*d).is_some_and(|d| d.symptoms.nausea > 0))
+    };
+    let aversions = m
+        .aversions
+        .iter()
+        .map(|a| {
+            let p = plants.get(usize::from(a.species));
+            let name = p.map_or_else(String::new, |p| p.name.clone());
+            let illness = sick_with(a.since);
+            AversionOut {
+                species: a.species,
+                id: p.map_or_else(String::new, |p| p.id.clone()),
+                text: format!("не ест: {name} — {}", after_sick(catalog, cal, illness, a.since)),
+                name,
+                since_tick: a.since,
+                until_tick: a.until,
+                meals: a.meals,
+                sick: a.sick,
+                illness: illness.and_then(|d| catalog.disease(d)).map(|d| d.id.clone()),
+            }
+        })
+        .collect();
+    let bad_water = m
+        .bad_water
+        .iter()
+        .map(|w| BadWaterOut {
+            x: w.x,
+            y: w.y,
+            since_tick: w.since,
+            until_tick: w.until,
+            text: format!(
+                "не пьёт воду у ({}, {}) — {}",
+                w.x,
+                w.y,
+                after_sick(catalog, cal, sick_with(w.since), w.since)
+            ),
+        })
+        .collect();
     let foods = m
         .foods
         .iter()
@@ -1023,6 +1462,9 @@ fn memory_out(plants: &[PlantOut], m: genesis_brain::MemorySummary) -> MemoryOut
         water_dried: m.water_dried,
         home: m.home.map(|(x, y)| CellOut { x, y }),
         foods,
+        aversions,
+        bad_water,
+        avoiding: m.avoiding.iter().map(|a| a.0).collect(),
     }
 }
 
@@ -1065,7 +1507,11 @@ pub fn run_loop<B: Brain>(
         let live = shared.live();
         (live.water_key, live.frame.water.version)
     };
+    let infections = shared.live().history.infections.clone();
     let mut st = LoopState {
+        infections,
+        health_notes: BTreeMap::new(),
+        pending_history: Vec::new(),
         started_tick: rt.world().tick(),
         last_ate: BTreeMap::new(),
         last_drank: BTreeMap::new(),
