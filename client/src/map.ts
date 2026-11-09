@@ -48,6 +48,35 @@ const GLYPHS_FROM = 9;
 const GLYPHS_FULL = 15;
 /** Пауза между перерисовками кусков значков, мс. */
 const GLYPH_GAP_MS = 120;
+/** Отступ карты от краёв окна карты «по размеру окна», пикселей. */
+const FIT_PAD = 12;
+/**
+ * Рядом с легендами или под ними карта должна выйти хотя бы такой долей того
+ * размера, какой у неё под одной строкой переключателей; иначе легенды лягут
+ * поверх карты.
+ */
+const USABLE_SHARE = 0.4;
+
+/** Прямоугольник в координатах окна карты. */
+interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Масштаб и положение левого верхнего угла карты. */
+interface Placement {
+  s: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * Один из способов разложить легенды слоёв (например, в два столбца или в один,
+ * на половину высоты карты или на всю): применяет его к странице.
+ */
+export type LegendLayout = () => void;
 
 function circleStroke(radius: number, width: number, color: number, alpha = 1): GraphicsContext {
   return new GraphicsContext().circle(0, 0, radius).stroke({ width, color, alpha });
@@ -146,7 +175,9 @@ export class MapView {
   private cam = { s: 1, x: 0, y: 0 };
   private autoFit = true;
   /** Что лежит поверх карты сверху: fit() кладёт карту так, чтобы оно её не закрывало. */
-  private overlays: { left: HTMLElement; right: HTMLElement } | null = null;
+  private overlays: HTMLElement[] = [];
+  /** Способы разложить легенды; первый — обычный. */
+  private legendLayouts: LegendLayout[] = [];
 
   private lastFrameAt = 0;
   private dirty = true;
@@ -426,64 +457,129 @@ export class MapView {
 
   /**
    * fit() не прячет карту под тем, что лежит поверх неё сверху: слева
-   * переключатели слоёв, справа кнопка. Меняют размер — подгоняем снова.
+   * переключатели слоёв, справа кнопка, под ними легенды слоёв. Меняют
+   * размер (или легенды появились, пропали) — подгоняем снова. Легенды можно
+   * разложить по-разному (layouts): fit() пробует каждый способ и оставляет
+   * тот, при котором карта крупнее (узкие легенды — карта рядом, короткие —
+   * под ними).
    */
-  avoid(left: HTMLElement, right: HTMLElement): void {
-    this.overlays = { left, right };
+  avoid(row: HTMLElement, button: HTMLElement, legends: HTMLElement, layouts: LegendLayout[] = []): void {
+    this.overlays = [row, button, legends];
+    this.legendLayouts = layouts;
     const ro = new ResizeObserver(() => {
       if (this.autoFit) this.fit();
     });
-    ro.observe(left);
-    ro.observe(right);
+    for (const e of this.overlays) ro.observe(e);
   }
 
+  /**
+   * Вся карта на виду и как можно крупнее. Рядом с панелями сверху или под
+   * ними — где карта выйдет крупнее. Если и так она выходит мелкой (низкое
+   * окно, много легенд), карта кладётся под строку переключателей, а легенды
+   * лежат поверх неё: точкой карта не становится никогда.
+   */
   fit(): void {
-    const pad = 12;
+    const pad = FIT_PAD;
     const { W, H, viewW, viewH } = this;
-    let s = Math.max(0.05, Math.min((viewW - pad * 2) / W, (viewH - pad * 2) / H));
-    let x = (viewW - W * s) / 2;
-    let y = (viewH - H * s) / 2;
-    const o = this.overlayRects();
-    if (o) {
-      const from = y < o.left.bottom ? o.left.right + 8 : pad;
-      const to = y < o.right.bottom ? o.right.left - 8 : viewW - pad;
-      if (x < from || x + W * s > to) {
-        if (to - from >= W * s) {
-          // Помещается между ними: только сдвигаем.
-          x = Math.min(Math.max(x, from), to - W * s);
-        } else {
-          // Уменьшаем: между ними или под ними — где карта выйдет крупнее.
-          const top = Math.max(o.left.bottom, o.right.bottom) + 8;
-          const beside = Math.min((to - from) / W, (viewH - pad * 2) / H);
-          const below = Math.min((viewW - pad * 2) / W, (viewH - top - pad) / H);
-          s = Math.max(0.05, beside, below);
-          if (beside >= below) {
-            x = from + (to - from - W * s) / 2;
-            y = (viewH - H * s) / 2;
-          } else {
-            x = (viewW - W * s) / 2;
-            y = top + (viewH - top - pad - H * s) / 2;
-          }
+    const full = Math.min((viewW - pad * 2) / W, (viewH - pad * 2) / H);
+    let p: Placement = { s: full, x: (viewW - W * full) / 2, y: (viewH - H * full) / 2 };
+    const [row, button, legends] = this.overlayRects();
+    if (row || button) {
+      const line = [row, button].filter((r): r is Box => r !== null);
+      p = legends ? this.placeBesideLegends(line, legends) : this.placeAround(line);
+      if (legends) {
+        const under = this.placeAround(line);
+        if (p.s < under.s * USABLE_SHARE) {
+          this.legendLayouts[0]?.();
+          p = under;
         }
       }
     }
-    this.cam.s = s;
-    this.cam.x = x;
-    this.cam.y = y;
+    if (!(p.s > 0)) {
+      // Окно меньше отступов: хоть что-то видно.
+      const s = Math.max(0.05, full);
+      p = { s, x: (viewW - W * s) / 2, y: (viewH - H * s) / 2 };
+    }
+    this.cam.s = p.s;
+    this.cam.x = p.x;
+    this.cam.y = p.y;
     this.autoFit = true;
     this.applyCamera();
   }
 
-  /** Края того, что лежит поверх карты, в координатах карты; null — нечего обходить. */
-  private overlayRects(): { left: DOMRect; right: DOMRect } | null {
-    if (!this.overlays) return null;
+  /**
+   * Лучшее место для карты при каждом способе разложить легенды; оставляет
+   * способ, при котором карта крупнее, а при равной карте — тот, где легенды
+   * видны целиком (или первый из равных).
+   */
+  private placeBesideLegends(line: Box[], legends: Box): Placement {
+    const el = this.overlays[2];
+    if (!el || this.legendLayouts.length < 2) return this.placeAround([...line, legends]);
+    let best: { p: Placement; apply: LegendLayout; hidden: number } | null = null;
+    for (const apply of this.legendLayouts) {
+      apply();
+      const box = this.rectOf(el);
+      if (!box) continue;
+      const p = this.placeAround([...line, box]);
+      const hidden = el.scrollHeight - el.clientHeight;
+      if (best === null || p.s > best.p.s * 1.005 || (p.s > best.p.s * 0.995 && hidden < best.hidden - 1)) best = { p, apply, hidden };
+    }
+    if (best === null) return this.placeAround([...line, legends]);
+    best.apply();
+    return best.p;
+  }
+
+  /**
+   * Самое крупное место для карты, где её не закрывает ни одна из панелей.
+   * Панели прижаты к верху, поэтому свободное место — это полосы от линии
+   * (верх окна или низ какой-то панели) до низа окна между панелями, которые
+   * опускаются ниже этой линии. В выбранной полосе карта ближе всего к центру.
+   */
+  private placeAround(boxes: Box[]): Placement {
+    const pad = FIT_PAD;
+    const gap = 8;
+    const { W, H, viewW, viewH } = this;
+    const bottom = viewH - pad;
+    let best: Placement = { s: 0, x: 0, y: 0 };
+    for (const top of [pad, ...boxes.map((b) => b.bottom + gap)]) {
+      if (top >= bottom) continue;
+      const blocks = boxes
+        .filter((b) => b.bottom + gap > top)
+        .map((b) => [b.left - gap, b.right + gap] as const)
+        .sort((a, b) => a[0] - b[0]);
+      let from = pad;
+      const spans: Array<[number, number]> = [];
+      for (const [l, r] of blocks) {
+        if (l > from) spans.push([from, l]);
+        from = Math.max(from, r);
+      }
+      if (viewW - pad > from) spans.push([from, viewW - pad]);
+      for (const [l, r] of spans) {
+        const s = Math.min((r - l) / W, (bottom - top) / H);
+        if (s > best.s + 1e-9) {
+          const w = W * s;
+          const h = H * s;
+          best = {
+            s,
+            x: Math.min(Math.max((viewW - w) / 2, l), r - w),
+            y: Math.min(Math.max((viewH - h) / 2, top), bottom - h),
+          };
+        }
+      }
+    }
+    return best;
+  }
+
+  /** Края панелей поверх карты в координатах карты, в порядке avoid(); null — панели не видно. */
+  private overlayRects(): Array<Box | null> {
+    return this.overlays.map((e) => this.rectOf(e));
+  }
+
+  private rectOf(e: HTMLElement): Box | null {
     const host = this.host.getBoundingClientRect();
-    const rel = (e: HTMLElement): DOMRect => {
-      const r = e.getBoundingClientRect();
-      return r.width > 0 ? new DOMRect(r.x - host.x, r.y - host.y, r.width, r.height) : new DOMRect(0, -1, 0, 0);
-    };
-    // Скрытый элемент (нижний край выше карты) ничего не закрывает.
-    return { left: rel(this.overlays.left), right: rel(this.overlays.right) };
+    const r = e.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return { left: r.left - host.left, top: r.top - host.top, right: r.right - host.left, bottom: r.bottom - host.top };
   }
 
   private get fitScale(): number {

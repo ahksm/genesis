@@ -110,14 +110,23 @@ button, input { font: inherit; color: inherit; }
 .tb-group { display: flex; align-items: center; gap: 12px; min-width: 0; }
 /* Two short lines instead of one long: the bar fits 1366 px. */
 .tb-stack { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
-.tb-line { display: inline-flex; align-items: baseline; gap: 8px; }
-.tb-sub { color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 7px; }
-.tb-world { min-width: 0; flex: 0 1 auto; }
-.world-name { font-weight: 700; font-size: 16px; letter-spacing: 0.2px; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
-.profile-badge { color: var(--faint); font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; cursor: default; }
+.tb-line { display: flex; align-items: baseline; gap: 8px; }
+.tb-sub { color: var(--muted); font-size: 12px; }
+.tb-clock > .tb-sub { display: flex; align-items: center; gap: 7px; }
+/* When the bar is short of room, columns get narrower instead of running into each
+   other; their lines end with «…» and the whole text is in the column's tooltip.
+   The world name and the weather words give way first, the date and the counts never. */
+.tb-world, .tb-clock, .tb-weather, .tb-counts { flex: 0 1 auto; min-width: 0; }
+.tb-world { flex-shrink: 4; }
+.tb-weather { flex-shrink: 2; }
+.tb-clock, .tb-counts { flex-shrink: 0; }
+.tb-weather > .tb-stack { flex: 0 1 auto; min-width: 0; }
+.tb-stack > *, .tb-line > *, .conn-text { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.world-name { font-weight: 700; font-size: 16px; letter-spacing: 0.2px; max-width: 180px; flex: 0 1 auto; }
+.profile-badge { flex: 0 4 auto; color: var(--faint); font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; cursor: default; }
 .profile-badge.public { color: #ffe2a8; border-color: #6b5220; }
-.conn { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
-.dot { width: 10px; height: 10px; border-radius: 50%; background: #6b7480; box-shadow: 0 0 0 2px rgba(255,255,255,0.06); }
+.conn { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #6b7480; box-shadow: 0 0 0 2px rgba(255,255,255,0.06); }
 .dot.on { background: var(--ok); box-shadow: 0 0 0 2px rgba(79,211,124,0.18); }
 .tb-clock { padding-left: 16px; border-left: 1px solid var(--line); }
 .sim-date { font-weight: 600; font-size: 15px; }
@@ -175,19 +184,27 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .map-host.picking, .map-host.picking.over-agent { cursor: crosshair; }
 .map-canvas { display: block; cursor: inherit; touch-action: none; }
 
-/* Over the map: layer switches on the left, «По размеру окна» on the right.
-   In a narrow map the switches wrap onto more lines instead of going under the button. */
+/* Over the map: a line with the layer switches on the left and «По размеру окна» on
+   the right (in a narrow map the switches wrap instead of going under the button);
+   under it the legends of the layers that are on, up to the width of the map. All of
+   it takes at most half of the map's height (all of it when the map lies beside the
+   legends: .legends-tall); legends that do not fit scroll. map.fit() picks the layout
+   (two columns or one, half or full height) that leaves the map largest. */
 .map-top {
   position: absolute;
   top: 10px;
   left: 10px;
   right: 10px;
+  max-height: calc(50% - 10px);
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: 6px;
   pointer-events: none;
   container-type: inline-size;
 }
+.map-top.legends-tall { max-height: calc(100% - 20px); }
+.map-top-line { align-self: stretch; flex: none; display: flex; align-items: flex-start; gap: 10px; }
 .map-tools {
   display: flex;
   align-items: center;
@@ -196,38 +213,41 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
   background: rgba(14, 18, 22, 0.82);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  pointer-events: auto;
 }
 .top-left { flex: 0 1 auto; min-width: 0; }
-.top-right { flex: none; margin-left: auto; padding: 4px; pointer-events: auto; }
+.top-right { flex: none; margin-left: auto; padding: 4px; }
 .tools-title { color: var(--muted); font-size: 13px; }
-.layers-box { flex-direction: column; align-items: stretch; gap: 6px; }
-/* Only the switches take the mouse: clicks on the legends reach the map. */
-.layers-box { pointer-events: none; }
-.layers-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; pointer-events: auto; }
+.layers-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+/* Each legend: its name, then its items with a note under them. Two legends side
+   by side when the map is wide enough (unless .one-column), so that the panel is short. */
 .layer-legends {
   display: grid;
-  grid-template-columns: auto auto;
-  gap: 2px 10px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
+  grid-template-columns: max-content minmax(0, 330px);
+  align-items: start;
+  gap: 6px 10px;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-width: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 12px;
   color: var(--muted);
 }
-.layer-legend { display: contents; }
-.layer-legend .legend-name { color: var(--text); grid-column: 1; padding-top: 1px; }
-.layer-items { grid-column: 2; display: flex; flex-wrap: wrap; gap: 3px 10px; max-width: 330px; }
-.layer-scale { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.layer-legend .legend-hint { grid-column: 2; margin-bottom: 5px; white-space: normal; max-width: 330px; color: var(--faint); }
-.layer-legends .legend-error { grid-column: 1 / -1; max-width: 300px; }
-/* A narrow map squeezes the box beside the button: names go above their items,
-   so that the items keep two to a line and the box stays short. */
-@container (max-width: 520px) {
-  .layer-legends { grid-template-columns: minmax(0, 1fr); }
-  .layer-legend .legend-name, .layer-items, .layer-legend .legend-hint { grid-column: 1; }
+@container (min-width: 640px) {
+  .layer-legends:not(.one-column):has(> .layer-legend + .layer-legend) { grid-template-columns: max-content minmax(0, 330px) max-content minmax(0, 330px); }
+  .layer-legends:not(.one-column):has(> .layer-legend + .layer-legend) > .layer-legend:nth-child(even) > .legend-name { grid-column: 3; padding-left: 8px; }
+  .layer-legends:not(.one-column):has(> .layer-legend + .layer-legend) > .layer-legend:nth-child(even) > .legend-body { grid-column: 4; }
 }
+.layer-legend { display: contents; }
+.layer-legend > .legend-name { color: var(--text); grid-column: 1; padding-top: 1px; }
+.legend-body { grid-column: 2; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.layer-items { display: flex; flex-wrap: wrap; gap: 3px 10px; }
+.layer-scale { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.legend-body .legend-hint { white-space: normal; color: var(--faint); }
+.layer-legends .legend-error { grid-column: 1 / -1; max-width: 420px; }
 /* A species in a layer legend: a button that leaves only that species on the map. */
 .legend-pick {
-  pointer-events: auto;
   background: none;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -577,9 +597,10 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
   border-top: 1px solid var(--line);
 }
 .tl-track { flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.tl-under { display: flex; gap: 14px; font-size: 12px; align-items: baseline; }
-.tl-label { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
-.tl-mode { color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-under { display: flex; gap: 0 14px; font-size: 12px; align-items: baseline; min-width: 0; }
+.tl-label { flex: none; font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+/* Cut with «…» in a wide window (the whole text is in its tooltip); wraps in a narrow one. */
+.tl-mode { min-width: 0; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-mode.error { color: var(--bad); }
 /* In the strip, by «Вернуться к текущему времени»: it never covers the map. */
 .replay-badge {
@@ -639,14 +660,31 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .fatal-card h2 { margin: 0 0 8px; font-size: 18px; }
 .fatal-card p { color: var(--muted); line-height: 1.45; margin: 0 0 16px; }
 
+@media (max-width: 1450px) {
+  .topbar { gap: 14px; }
+  .tb-clock { padding-left: 12px; }
+}
+/* Top bar up to 1280 px: tighter, and the profile pill shows only the profile's name
+   (the whole «профиль: …» is in its tooltip), so that a long date and weather fit. */
+@media (max-width: 1280px) {
+  .topbar { gap: 12px; padding-left: 10px; padding-right: 10px; }
+  .tb-clock { padding-left: 10px; }
+  .profile-key { display: none; }
+  .tb-speed { gap: 6px; }
+  .btn-pause { min-width: 92px; }
+  .tb-speed .seg-btn { padding: 4px 8px; }
+}
 /* narrow windows: keep everything usable */
 @media (max-width: 1100px) {
   .main { grid-template-columns: minmax(0, 1fr) 330px; }
   .speed-info { max-width: 220px; }
   /* Four tab labels in 330 px; a wider font wraps a label instead of cutting it. */
   .tab { padding-left: 2px; padding-right: 2px; font-size: 13px; white-space: normal; }
-}
-@media (max-width: 1450px) {
-  .topbar { gap: 14px; }
-  .tb-clock { padding-left: 12px; }
+  /* The hint (or an error) under the slider goes onto its own lines instead of being cut. */
+  .tl-under { flex-wrap: wrap; }
+  .tl-mode { white-space: normal; overflow: visible; }
+  .topbar { gap: 10px; }
+  .tb-speed .btn { padding-left: 9px; padding-right: 9px; }
+  .btn-pause { min-width: 84px; }
+  .tb-speed .seg-btn { padding: 4px 6px; }
 }

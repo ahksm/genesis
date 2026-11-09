@@ -1,7 +1,8 @@
 // Слои поверх карты («Еда», «Растения», «Температура», «Где ходили»):
 // переключатели, раскраска и легенды. Легенды слоёв показываются прямо на карте
-// под переключателями, а полоса под картой (вода, земля, агенты) от слоёв не
-// зависит: иначе включение слоя меняло бы высоту карты и она прыгала бы.
+// под переключателями (своей панелью: она занимает всю ширину карты и
+// прокручивается, если не помещается), а полоса под картой (вода, земля,
+// агенты) от слоёв не зависит: иначе включение слоя меняло бы высоту карты.
 
 import { api, type Frame, type WorldInfo } from './api';
 import { clear, el } from './dom';
@@ -58,7 +59,7 @@ export class Layers {
    */
   private readonly pick: Record<PickLayer, number | null> = { food: null, plants: null };
 
-  constructor(map: MapView, world: WorldInfo, data: WorldData, togglesEl: HTMLElement, legendEl: HTMLElement) {
+  constructor(map: MapView, world: WorldInfo, data: WorldData, togglesEl: HTMLElement, layerLegendEl: HTMLElement, legendEl: HTMLElement) {
     this.map = map;
     this.world = world;
     this.data = data;
@@ -76,15 +77,16 @@ export class Layers {
       }
     }
     clear(togglesEl);
-    togglesEl.classList.add('layers-box');
     const row = el('div', { class: 'layers-row' }, el('span', { class: 'tools-title', text: 'Слои:' }));
     for (const kind of ORDER) {
       const box = el('input', { attrs: { type: 'checkbox' } });
       box.addEventListener('change', () => this.setEnabled(kind, box.checked));
       row.append(el('label', { class: 'check' }, box, TITLES[kind]));
     }
-    this.layerLegendEl = el('div', { class: 'layer-legends', hidden: true });
-    togglesEl.append(row, this.layerLegendEl);
+    togglesEl.append(row);
+    this.layerLegendEl = layerLegendEl;
+    clear(layerLegendEl);
+    layerLegendEl.hidden = true;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && this.state.trail.enabled) void this.fetchTrail();
     });
@@ -358,13 +360,13 @@ function swatch(c: RGB, label: string): HTMLElement {
 
 const PICK_HINT = 'Нажмите на вид, чтобы оставить на карте только его.';
 
+/** Легенда слоя: название слева, справа значки и пояснение под ними. */
 function layerLegend(name: string, note: string, items: HTMLElement[]): HTMLElement {
   return el(
     'div',
     { class: 'layer-legend' },
     el('span', { class: 'legend-name', text: name }),
-    el('span', { class: 'layer-items' }, ...items),
-    el('span', { class: 'legend-hint', text: note }),
+    el('div', { class: 'legend-body' }, el('span', { class: 'layer-items' }, ...items), el('span', { class: 'legend-hint', text: note })),
   );
 }
 

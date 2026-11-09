@@ -91,7 +91,6 @@ export class Timeline {
   private readonly liveBtn = byId<HTMLButtonElement>('tl-live');
   private readonly mode = byId('tl-mode');
   private readonly badge = byId('replay-badge');
-  private readonly badgeTime = byId('replay-time');
   private readonly cache = new Map<number, TrackTick>();
   private replay = false;
   private tick = 0;
@@ -361,15 +360,20 @@ export class Timeline {
     if (this.replay) {
       const when = timeTextAt(this.tick, f, this.world, this.cal);
       const loadingNote = this.cache.has(this.tick) || this.error !== null ? '' : ' · загружаю…';
+      // Дата прошлого момента — в подписи слева; значок «Повтор» справа её не повторяет.
       setText(this.label, `${when} · ${agoText(f.tick - this.tick, this.world)}${loadingNote}`);
-      setText(this.badgeTime, when);
-      setText(this.mode, this.error ?? 'Повтор: мир при этом живёт дальше');
-      this.mode.classList.toggle('error', this.error !== null);
+      this.setMode(this.error ?? 'Мир при этом живёт дальше', this.error !== null);
     } else {
       setText(this.label, `${f.time_text} · сейчас`);
       const hint = `Потяните ползунок, чтобы посмотреть, что было ${spanText(this.world.track_ticks, this.world)}`;
-      setText(this.mode, this.liveNote ?? this.error ?? hint);
-      this.mode.classList.toggle('error', this.liveNote === null && this.error !== null);
+      this.setMode(this.liveNote ?? this.error ?? hint, this.liveNote === null && this.error !== null);
     }
+  }
+
+  /** Пояснение под ползунком; в узкой полосе оно обрезается, а целиком видно в подсказке. */
+  private setMode(text: string, error: boolean): void {
+    setText(this.mode, text);
+    if (this.mode.title !== text) this.mode.title = text;
+    this.mode.classList.toggle('error', error);
   }
 }
