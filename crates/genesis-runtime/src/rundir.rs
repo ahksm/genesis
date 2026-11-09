@@ -34,6 +34,11 @@ impl RunDir {
         self.root.join("events.log")
     }
 
+    /// Daily statistics, one record per calendar day.
+    pub fn stats(&self) -> PathBuf {
+        self.root.join("stats.log")
+    }
+
     pub fn snapshots(&self) -> PathBuf {
         self.root.join("snapshots")
     }

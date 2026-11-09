@@ -25,7 +25,7 @@ export class Emitter<M extends object> {
 }
 
 export type AuthState = 'ok' | 'missing' | 'rejected';
-export type TabName = 'agent' | 'events' | 'console';
+export type TabName = 'agent' | 'events' | 'stats' | 'console';
 
 interface StoreEvents {
   frame: Frame;
@@ -136,9 +136,19 @@ export class Store extends Emitter<StoreEvents> {
     const inOrder = first !== undefined && first.id > this.lastEventId;
     this.events.push(...fresh);
     if (!inOrder) this.events.sort((a, b) => a.id - b.id);
-    while (this.events.length > MAX_EVENTS) {
-      const old = this.events.shift();
-      if (old) this.eventIds.delete(old.id);
+    // Смерти не вытесняются: их немного, а список «Смерти» должен быть полным.
+    let over = this.events.length - MAX_EVENTS;
+    if (over > 0) {
+      const kept = this.events.filter((e) => {
+        if (over > 0 && e.kind !== 'died') {
+          over--;
+          this.eventIds.delete(e.id);
+          return false;
+        }
+        return true;
+      });
+      this.events.length = 0;
+      for (const e of kept) this.events.push(e);
     }
     const last = this.events[this.events.length - 1];
     if (last) this.lastEventId = Math.max(this.lastEventId, last.id);

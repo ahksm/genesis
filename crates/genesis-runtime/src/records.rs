@@ -7,13 +7,16 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the file formats written by the shell. 2: the header holds
 /// the passport hash, the folder holds `manifest.json` and `profile.json`.
-pub const FORMAT_VERSION: u32 = 2;
+/// 3: rules v2 (the catalog inside the config, body heat in the state),
+/// daily statistics in `stats.log`.
+pub const FORMAT_VERSION: u32 = 3;
 
 pub const WAL_MAGIC: &[u8; 8] = b"GNWAL001";
 pub const HASHES_MAGIC: &[u8; 8] = b"GNHSH001";
 pub const CHAIN_MAGIC: &[u8; 8] = b"GNCHN001";
 pub const EVENTS_MAGIC: &[u8; 8] = b"GNEVT001";
 pub const SNAPSHOT_MAGIC: &[u8; 8] = b"GNSNP001";
+pub const STATS_MAGIC: &[u8; 8] = b"GNSTA001";
 
 /// First record of the input log: what world this is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +35,9 @@ pub struct RunHeader {
 /// A record of the input log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WalRecord {
-    Header(RunHeader),
+    /// Boxed: the header carries the whole config. Serialized the same as
+    /// an unboxed one.
+    Header(Box<RunHeader>),
     Tick(TickInputs),
 }
 

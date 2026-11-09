@@ -1,6 +1,19 @@
 //! `genesis`: create, run, check and inspect worlds.
 
-use anyhow::{Context, Result, bail};
+/// `println!` that survives a closed reader (`genesis events | head`): see [`print_line`].
+/// Defined before `mod audit`, so that module prints through it too.
+macro_rules! println {
+    () => {
+        $crate::print_line(format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        $crate::print_line(format_args!($($arg)*))
+    };
+}
+
+mod audit;
+
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
@@ -10,10 +23,38 @@ use genesis_runtime::{
     Durability, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header, verify,
 };
 use genesis_view::{ViewOptions, text};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+
+/// Stop flag of the world this program runs, once it runs one.
+static RUNNING: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+/// Set once stdout's reader has gone: later lines are dropped.
+static STDOUT_GONE: AtomicBool = AtomicBool::new(false);
+
+/// Prints one line to stdout. When the reader has gone (`genesis events | head`), the write
+/// fails with BrokenPipe (EPIPE on Linux, ERROR_NO_DATA on Windows): from then on lines are
+/// dropped and the command finishes as usual (its exit code, errors on stderr, cleanup), and
+/// a running world stops as on Ctrl+C, closing its logs. Other write errors panic, as in `std`.
+fn print_line(args: std::fmt::Arguments<'_>) {
+    if !STDOUT_GONE.load(Ordering::SeqCst) {
+        let written = {
+            let mut out = io::stdout().lock();
+            out.write_fmt(args).and_then(|()| out.write_all(b"\n"))
+        };
+        match written {
+            Ok(()) => return,
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => STDOUT_GONE.store(true, Ordering::SeqCst),
+            Err(e) => panic!("failed printing to stdout: {e}"),
+        }
+    }
+    if let Some(stop) = RUNNING.get() {
+        stop.store(true, Ordering::SeqCst);
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "genesis", version, about = "Genesis — симуляция искусственной жизни", long_about = None)]
@@ -43,6 +84,9 @@ enum Command {
         /// Профиль публикации: personal (всё разрешено) или public (для показа другим, часть возможностей выключена)
         #[arg(long, default_value = "personal")]
         profile: String,
+        /// Климат: warm_dry_summer (тёплый, сухое лето), temperate (умеренный) или harsh (суровый)
+        #[arg(long)]
+        climate: Option<String>,
     },
     /// Запустить или продолжить мир. Остановка: Ctrl+C
     Run {
@@ -100,7 +144,7 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Замерить скорость на этом компьютере
+    /// Замерить скорость на этом компьютере; с --audit — проверить баланс мира
     Bench {
         #[arg(long, default_value_t = 10)]
         agents: u32,
@@ -111,6 +155,18 @@ enum Command {
         days: u64,
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        /// Аудит баланса: прожить годы в памяти и напечатать числа по месяцам и годам
+        #[arg(long)]
+        audit: bool,
+        /// Сколько лет считать (с --audit)
+        #[arg(long, default_value_t = 1)]
+        years: u64,
+        /// Зёрна через запятую (с --audit)
+        #[arg(long, default_value = "1,7,42")]
+        seeds: String,
+        /// Климат (с --audit): warm_dry_summer, temperate или harsh
+        #[arg(long)]
+        climate: Option<String>,
     },
 }
 
@@ -123,7 +179,9 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, size, salt, profile } => new(&dir, seed, agents, size, salt, &profile),
+        Command::New { dir, seed, agents, size, salt, profile, climate } => {
+            new(&dir, config(seed, agents, size, salt, climate.as_deref())?, &profile)
+        }
         Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open } => {
             let view = view.then_some(View { port, open: !no_open });
             run(&dir, &speed, duration.as_deref(), fsync.as_deref(), quiet, view)
@@ -134,17 +192,42 @@ fn real_main() -> Result<()> {
         Command::Verify { dir } => check(&dir),
         Command::Info { dir } => info(&dir),
         Command::Events { dir, last, all } => events(&dir, last, all),
-        Command::Bench { agents, size, days, seed } => bench(agents, size, days, seed),
+        Command::Bench { agents, size, days, seed, audit, years, seeds, climate } => {
+            if audit {
+                let seeds = seeds
+                    .split(',')
+                    .map(|s| {
+                        s.trim().parse::<u64>().map_err(|_| {
+                            anyhow!("непонятное зерно «{s}»: нужны целые числа через запятую, например 1,7,42")
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if seeds.is_empty() || years == 0 {
+                    bail!("нужно хотя бы одно зерно и хотя бы один год");
+                }
+                let config = config(seed, agents, size, 0, climate.as_deref())?;
+                audit::audit(&audit::AuditOptions { seeds, years, config })
+            } else {
+                bench(config(seed, agents, size, 0, climate.as_deref())?, days)
+            }
+        }
     }
 }
 
-fn config(seed: u64, agents: u32, size: u32, salt: u64) -> WorldConfig {
-    let mut c = WorldConfig::mvp(seed);
+fn config(seed: u64, agents: u32, size: u32, salt: u64, climate: Option<&str>) -> Result<WorldConfig> {
+    let mut c = genesis_pack::try_base().map(|catalog| WorldConfig::new(seed, catalog))?;
     c.agent_count = agents;
     c.width = size;
     c.height = size;
     c.rng_salt = salt;
-    c
+    if let Some(id) = climate {
+        if c.catalog.climate(id).is_none() {
+            bail!("нет климата «{id}»; есть: {}", genesis_pack::climate_ids(&c.catalog).join(", "));
+        }
+        c.climate = id.to_string();
+    }
+    c.validate().map_err(anyhow::Error::msg)?;
+    Ok(c)
 }
 
 fn brain_for(c: &WorldConfig) -> BrainV0 {
@@ -162,18 +245,21 @@ fn world_name(dir: &Path) -> String {
         .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-fn new(dir: &Path, seed: u64, agents: u32, size: u32, salt: u64, profile: &str) -> Result<()> {
+fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
     let profile = Profile::by_name(profile)?;
     authorize(Actor::Owner, &Action::CreateWorld { preset: None }, &profile)?;
-    let c = config(seed, agents, size, salt);
+    let (seed, size) = (c.seed, c.width);
+    let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
+    let start = text::when(&genesis_core::Calendar::new(c.start), 0);
     let rt = Runtime::create(dir, &world_name(dir), c.clone(), profile, brain_for(&c), Options::default())?;
     let alive = rt.world().alive();
     let profile_id = rt.profile().profile_id.clone();
     rt.close()?;
     println!(
-        "Мир создан в {}: зерно {seed}, карта {size}×{size}, агентов {alive}, профиль публикации {profile_id}.",
+        "Мир создан в {}: зерно {seed}, карта {size}×{size}, агентов {alive}, климат «{climate}», профиль публикации {profile_id}.",
         dir.display()
     );
+    println!("Начало: {start}.");
     println!("Запуск: genesis run {}", dir.display());
     Ok(())
 }
@@ -183,7 +269,8 @@ fn parse_speed(s: &str) -> Result<Pace> {
         "max" | "макс" => Pace::Max,
         "realtime" | "real" => Pace::Speed(1.0),
         other => {
-            let v: f64 = other.parse().with_context(|| format!("непонятная скорость «{s}»"))?;
+            let v: f64 =
+                other.parse().map_err(|_| anyhow!("непонятная скорость «{s}»: нужно число (например, 365) или max"))?;
             if !v.is_finite() || v <= 0.0 {
                 bail!("скорость должна быть больше нуля");
             }
@@ -196,7 +283,8 @@ fn parse_duration(s: &str) -> Result<Tick> {
     let s = s.trim().to_lowercase();
     let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
     let (num, unit) = s.split_at(split);
-    let n: u64 = num.parse().with_context(|| format!("непонятная длительность «{s}»"))?;
+    let n: u64 =
+        num.parse().map_err(|_| anyhow!("непонятная длительность «{s}»: нужно целое число и единица, например 3d"))?;
     let per = match unit.trim() {
         "" => 1,
         "m" | "м" | "мин" => 1,
@@ -219,9 +307,11 @@ fn parse_durability(s: Option<&str>, pace: Pace) -> Result<Durability> {
 }
 
 fn stop_flag() -> Result<Arc<AtomicBool>> {
-    let stop = Arc::new(AtomicBool::new(false));
+    // A reader that left before the world started stops it at once.
+    let stop = Arc::new(AtomicBool::new(STDOUT_GONE.load(Ordering::SeqCst)));
     let s = stop.clone();
     ctrlc::set_handler(move || s.store(true, Ordering::SeqCst)).context("не удалось перехватить Ctrl+C")?;
+    let _ = RUNNING.set(stop.clone());
     Ok(stop)
 }
 
@@ -258,8 +348,10 @@ fn run(
     let c = read_run_header(dir)?.config;
     authorize(Actor::Owner, &Action::RunWorld, &read_passport(dir)?.profile)?;
     let (mut rt, report) = Runtime::open(dir, brain_for(&c), opts)?;
+    let cal = rt.world().calendar();
     let start = rt.world().tick();
-    println!("Мир {}: {}, живых {}.", dir.display(), text::when(start), rt.world().alive());
+    println!("Мир {}: {}, живых {}.", dir.display(), text::when(&cal, start), rt.world().alive());
+    println!("  {}", weather_line(rt.world()));
     if report.torn_bytes > 0 {
         println!(
             "  После прошлого выключения отброшена недописанная запись ({} байт) — это нормально.",
@@ -267,7 +359,7 @@ fn run(
         );
     }
     if report.replayed > 0 {
-        let from = report.snapshot.map_or("начала".to_string(), |t| format!("снимка на {}", text::when(t)));
+        let from = report.snapshot.map_or("начала".to_string(), |t| format!("снимка на {}", text::when(&cal, t)));
         println!("  Восстановлено от {from}: повторено {}.", text::ticks(report.replayed));
     }
     if report.brain_divergences > 0 {
@@ -294,13 +386,21 @@ fn run(
             matches!(e.kind, EventKind::CommandApplied { .. } | EventKind::CommandRejected { .. })
         };
         for e in events.iter().filter(|e| e.kind.importance() >= 2 && (!quiet || command(e))) {
-            println!("{}", text::event(e));
+            println!("{}", text::event(&cal, e));
         }
         let tick = rt.world().tick();
         if tick.is_multiple_of(report_every) {
             let secs = window.0.elapsed().as_secs_f64();
             let actual = if secs > 0.0 { (tick - window.1) as f64 * 60.0 / secs } else { 0.0 };
-            println!("· {} · живых {} · скорость {}×", text::when(tick), rt.world().alive(), text::speed(actual));
+            let now = rt.world().now();
+            println!(
+                "· {} · {}, {} · живых {} · скорость {}×",
+                text::when(&cal, tick),
+                text::weather(now.weather),
+                text::temp(i32::from(now.air)),
+                rt.world().alive(),
+                text::speed(actual)
+            );
             window = (Instant::now(), tick);
         }
     };
@@ -333,7 +433,7 @@ fn run(
     rt.close()?;
     println!(
         "Остановлено на {}: прожито {} ({}), средняя скорость {}×, живых {}.",
-        text::when(end),
+        text::when(&cal, end),
         text::span(stats.ticks),
         text::ticks(stats.ticks),
         text::speed(stats.speed()),
@@ -354,10 +454,11 @@ fn check(dir: &Path) -> Result<()> {
     println!("Проверено повтором с нуля за {secs:.1} с:");
     println!("  тактов: {}, хешей состояния: {}", text::int(r.ticks), text::int(r.hashes_checked));
     println!(
-        "  звеньев цепочки: {}, часов событий: {}, снимков: {}",
+        "  звеньев цепочки: {}, часов событий: {}, снимков: {}, сводок за день: {}",
         text::int(r.segments_checked),
         text::int(r.event_batches_checked),
-        r.snapshots_checked
+        r.snapshots_checked,
+        text::int(r.stats_checked)
     );
     if r.torn_bytes > 0 {
         println!("  в конце журнала недописанная запись ({} байт): её отбросит следующий запуск", r.torn_bytes);
@@ -401,9 +502,13 @@ fn info(dir: &Path) -> Result<()> {
         Err(e) => println!("  ВНИМАНИЕ: паспорт мира или профиль изменены после создания: {e}"),
     }
     println!("  хеш паспорта мира (manifest.json): {}", i.header.manifest_hash);
-    println!("  время мира: {} (такт {})", text::when(w.tick()), text::int(w.tick()));
+    let cal = w.calendar();
+    let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
+    println!("  климат: {climate}; набор данных {}", genesis_pack::digest_hex(&c.catalog));
+    println!("  время мира: {} (такт {})", text::when(&cal, w.tick()), text::int(w.tick()));
+    println!("  {}", weather_line(w));
     println!("  живых: {}, умерших: {}", w.alive(), w.state().dead.len());
-    let snap = i.snapshot_used.map_or("нет".into(), |t| format!("последний на {}", text::when(t)));
+    let snap = i.snapshot_used.map_or("нет".into(), |t| format!("последний на {}", text::when(&cal, t)));
     println!("  снимков: {} ({snap})", i.snapshots);
     if let Some(l) = &i.last_link {
         println!("  последнее звено цепочки (час {}): {}", l.segment, hex(&l.link));
@@ -416,8 +521,10 @@ fn info(dir: &Path) -> Result<()> {
                 Some(Activity::Asleep { .. }) => "спит",
                 _ => "бодрствует",
             };
+            // The same words as the page and the API.
+            let feels = text::feels(body.core, body.felt, &c.physiology).1;
             println!(
-                "  {:<5} ({:>3}, {:>3})  голод {:>4}  жажда {:>4}  силы {:>4}  здоровье {:>4}  {state}",
+                "  {:<5} ({:>3}, {:>3})  голод {:>4}  жажда {:>4}  силы {:>4}  здоровье {:>4}  тело {}  ощущает {}  {state}, {feels}",
                 id.to_string(),
                 p.x,
                 p.y,
@@ -425,16 +532,14 @@ fn info(dir: &Path) -> Result<()> {
                 text::percent(body.thirst),
                 text::percent(body.energy),
                 text::percent(body.health),
+                text::temp(i32::from(body.core_temp())),
+                text::temp(i32::from(body.felt)),
             );
         }
     }
     for d in &w.state().dead {
-        let cause = match d.cause {
-            genesis_core::DeathCause::Starvation => "голод",
-            genesis_core::DeathCause::Dehydration => "жажда",
-            genesis_core::DeathCause::Exhaustion => "истощение",
-        };
-        println!("  {} умер на {}, причина: {cause}", d.id, text::when(d.died));
+        let cause = text::death_cause(d.cause).1;
+        println!("  {} умер {}, причина: {cause}", d.id, text::when(&cal, d.died));
     }
     Ok(())
 }
@@ -445,16 +550,38 @@ fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
         println!("Событий пока нет. События записываются по завершении каждого часа мира.");
         return Ok(());
     }
+    let cal = genesis_core::Calendar::new(read_run_header(dir)?.config.start);
     for e in &list[list.len().saturating_sub(last)..] {
-        println!("{}", text::event(e));
+        println!("{}", text::event(&cal, e));
     }
     Ok(())
 }
 
-fn bench(agents: u32, size: u32, days: u64, seed: u64) -> Result<()> {
+/// «весна, ясно, воздух +14,0 °C, воды 812 клеток».
+fn weather_line(w: &genesis_core::World) -> String {
+    let now = w.now();
+    let water = (0..w.terrain().cells()).filter(|i| w.env().water_depth(now, *i) > 0).count();
+    let mut line = format!(
+        "{}, {}, воздух {}, воды {} {}",
+        text::season(w.time().season),
+        text::weather(now.weather),
+        text::temp(i32::from(now.air)),
+        water,
+        text::plural(water as u64, "клетка", "клетки", "клеток")
+    );
+    if now.frost {
+        line.push_str(", мороз: мелкая вода замёрзла");
+    }
+    if now.snow_cover {
+        line.push_str(", лежит снег");
+    }
+    line
+}
+
+fn bench(c: WorldConfig, days: u64) -> Result<()> {
     let dir = std::env::temp_dir().join(format!("genesis-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let c = config(seed, agents, size, 0);
+    let (agents, size) = (c.agent_count, c.width);
     let ticks = days * TICKS_PER_DAY;
     println!("Замер: агентов {agents}, карта {size}×{size}, {days} сим. дн. ({})", text::ticks(ticks));
 

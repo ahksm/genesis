@@ -1,0 +1,546 @@
+//! Data packs: content as data.
+//!
+//! A pack is a folder with `pack.json` (id, version, the list of tables)
+//! and one JSON file per table. The built-in pack `genesis.base` lives in
+//! `packs/base/` and is embedded into the program. Packs are parsed and
+//! checked here, with Russian error texts, into the integer-only structs
+//! of [`genesis_core::catalog`]; the core never reads JSON.
+//!
+//! Dates in packs are written "MM-DD" (`"06-25"` is 25 June). Ranges are
+//! `[min, max]`, where `null` means "no limit". Temperatures are in
+//! deci-degrees Celsius (`150` is 15 °C), shares in per mille.
+
+#![forbid(unsafe_code)]
+
+use genesis_core::WorldConfig;
+use genesis_core::catalog::{
+    Catalog, ClimatePreset, CurvePoint, FoodProps, Fruiting, Growth, Habitat, PackRef, Placement, PlantSpecies, Range,
+    Vegetative,
+};
+use genesis_core::time::day_of_year;
+use serde::Deserialize;
+use std::sync::OnceLock;
+
+/// Id of the built-in pack.
+pub const BASE_ID: &str = "genesis.base";
+/// Format of `pack.json`.
+pub const PACK_FORMAT: &str = "genesis.pack.v1";
+
+const BASE_PACK: &str = include_str!("../../../packs/base/pack.json");
+const BASE_PLANTS: &str = include_str!("../../../packs/base/plants.json");
+const BASE_CLIMATES: &str = include_str!("../../../packs/base/climates.json");
+
+/// Why a pack cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackError {
+    /// The file with the problem.
+    pub file: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for PackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "набор данных, файл {}: {}", self.file, self.message)
+    }
+}
+
+impl std::error::Error for PackError {}
+
+fn err(file: &str, message: impl Into<String>) -> PackError {
+    PackError { file: file.into(), message: message.into() }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackJson {
+    format: String,
+    id: String,
+    version: u32,
+    name: String,
+    tables: Tables,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Tables {
+    plants: String,
+    climates: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlantsJson {
+    plants: Vec<PlantJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlantJson {
+    id: String,
+    name: String,
+    growth: GrowthJson,
+    #[serde(default)]
+    food: Option<FoodJson>,
+    placement: PlacementJson,
+    #[serde(default)]
+    shade: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum GrowthJson {
+    None,
+    Fruiting {
+        cap: u16,
+        season_start: String,
+        ripe: Vec<(String, u16)>,
+        rain_window_days: u16,
+        year_factor: (u16, u16),
+    },
+    Vegetative {
+        cap: u16,
+        cap_curve: Vec<(String, u16)>,
+        growth: u32,
+        temp: (i16, i16, i16, i16),
+        drought: u16,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FoodJson {
+    hunger_relief: u32,
+    #[serde(default)]
+    thirst_relief: u32,
+    #[serde(default = "one")]
+    units_per_eat: u16,
+    #[serde(default = "thousand")]
+    gather: u16,
+    #[serde(default)]
+    toxicity: u16,
+}
+
+fn one() -> u16 {
+    1
+}
+
+fn thousand() -> u16 {
+    1000
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlacementJson {
+    patch_spacing: u16,
+    patch_threshold: u16,
+    #[serde(default = "thousand")]
+    density: u16,
+    #[serde(default)]
+    habitats: Vec<HabitatJson>,
+    #[serde(default)]
+    richness_total: Option<u32>,
+}
+
+type Bounds = (Option<i32>, Option<i32>);
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct HabitatJson {
+    #[serde(default)]
+    water_dist: Option<Bounds>,
+    #[serde(default)]
+    height: Option<Bounds>,
+    #[serde(default)]
+    slope: Option<Bounds>,
+    #[serde(default)]
+    forest: Option<Bounds>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClimatesJson {
+    climates: Vec<ClimateJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClimateJson {
+    id: String,
+    name: String,
+    monthly_mean: [i16; 12],
+    diurnal_swing: i16,
+    anomaly: i16,
+    anomaly_days: u16,
+    rain_chance: [u16; 12],
+    wet_spell: u16,
+    wet_spell_days: u16,
+    rain_mm: (u16, u16),
+    storm_chance: u16,
+    cloud_chance: u16,
+    fog_chance: u16,
+    heat_wave: HeatWaveJson,
+    freezes: bool,
+    evaporation: EvaporationJson,
+    water_table: WaterTableJson,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeatWaveJson {
+    anomaly: i16,
+    mean: i16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvaporationJson {
+    base: i16,
+    per_deci: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaterTableJson {
+    balance_days: u16,
+    mm_per_dm: u16,
+    max_drop: u16,
+}
+
+fn parse_json<'a, T: Deserialize<'a>>(file: &str, text: &'a str) -> Result<T, PackError> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| {
+        err(file, format!("не читается как JSON нужного вида: {e} (строка {}, столбец {})", e.line(), e.column()))
+    })
+}
+
+/// "MM-DD" → 0-based day of the year.
+fn date(s: &str) -> Result<u16, String> {
+    let bad = || format!("дата «{s}» должна быть в виде ММ-ДД, например \"06-25\"");
+    let (m, d) = s.split_once('-').ok_or_else(bad)?;
+    let (m, d) = (m.parse::<u8>().map_err(|_| bad())?, d.parse::<u8>().map_err(|_| bad())?);
+    day_of_year(m, d).ok_or_else(|| format!("даты «{s}» нет в календаре (в году 365 дней, без 29 февраля)"))
+}
+
+fn range(b: Option<Bounds>) -> Range {
+    match b {
+        None => Range::ANY,
+        Some((lo, hi)) => Range { min: lo.unwrap_or(i32::MIN), max: hi.unwrap_or(i32::MAX) },
+    }
+}
+
+/// A curve by days of the year (`wrap`) or by days since `start` (a season).
+fn curve(points: &[(String, u16)], start: Option<u16>) -> Result<Vec<CurvePoint>, String> {
+    if points.is_empty() {
+        return Err("у кривой нет ни одной точки".into());
+    }
+    let mut out = Vec::new();
+    for (d, v) in points {
+        let doy = date(d)?;
+        if *v > 1000 {
+            return Err(format!("значение {v} на {d} больше 1000 промилле"));
+        }
+        let day = match start {
+            Some(s) => (doy + 365 - s) % 365,
+            None => doy,
+        };
+        if out.last().is_some_and(|p: &CurvePoint| p.day >= day) {
+            return Err(match start {
+                Some(_) => format!("дата {d} должна идти позже предыдущей в пределах сезона"),
+                None => format!("дата {d} должна идти позже предыдущей в пределах года"),
+            });
+        }
+        out.push(CurvePoint { day, permille: *v });
+    }
+    Ok(out)
+}
+
+fn plant(p: PlantJson) -> Result<PlantSpecies, String> {
+    if p.id.is_empty() || !p.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+        return Err(format!("id «{}» должен состоять из маленьких латинских букв, цифр и _", p.id));
+    }
+    let growth = match p.growth {
+        GrowthJson::None => Growth::None,
+        GrowthJson::Fruiting { cap, season_start, ripe, rain_window_days, year_factor } => {
+            let start = date(&season_start)?;
+            if rain_window_days > 400 {
+                return Err("окно дождей урожая не может быть длиннее 400 дней".into());
+            }
+            if year_factor.0 > year_factor.1 || year_factor.1 > 5000 {
+                return Err("множитель урожая задаётся как [сухой год, дождливый год], не больше 5000".into());
+            }
+            Growth::Fruiting(Fruiting {
+                cap,
+                season_start: start,
+                ripe: curve(&ripe, Some(start))?,
+                rain_window: rain_window_days,
+                dry_factor: year_factor.0,
+                wet_factor: year_factor.1,
+            })
+        }
+        GrowthJson::Vegetative { cap, cap_curve, growth, temp, drought } => {
+            if !(temp.0 <= temp.1 && temp.1 <= temp.2 && temp.2 <= temp.3) {
+                return Err(
+                    "температуры роста [мин, начало лучшего, конец лучшего, макс] должны идти по возрастанию".into()
+                );
+            }
+            if drought > 1000 {
+                return Err("потеря от засухи задаётся в промилле (0–1000)".into());
+            }
+            Growth::Vegetative(Vegetative {
+                cap,
+                cap_curve: curve(&cap_curve, None)?,
+                growth,
+                temp_min: temp.0,
+                temp_opt_low: temp.1,
+                temp_opt_high: temp.2,
+                temp_max: temp.3,
+                drought,
+            })
+        }
+    };
+    let food = match (p.food, &growth) {
+        (None, Growth::None) => {
+            FoodProps { hunger_relief: 0, thirst_relief: 0, units_per_eat: 1, gather: 0, toxicity: 0 }
+        }
+        (None, _) => return Err("у съедобного растения нужен раздел food".into()),
+        (Some(f), _) => {
+            if f.gather > 1000 {
+                return Err("сбор (gather) задаётся в промилле (0–1000)".into());
+            }
+            if f.units_per_eat == 0 {
+                return Err("за такт еды берётся хотя бы одна единица (units_per_eat)".into());
+            }
+            if f.hunger_relief > genesis_core::NEED_MAX || f.thirst_relief > genesis_core::NEED_MAX {
+                return Err("утоление голода и жажды не может превышать 1 000 000".into());
+            }
+            FoodProps {
+                hunger_relief: f.hunger_relief,
+                thirst_relief: f.thirst_relief,
+                units_per_eat: f.units_per_eat,
+                gather: f.gather,
+                toxicity: f.toxicity,
+            }
+        }
+    };
+    let pl = p.placement;
+    if pl.patch_spacing == 0 || pl.patch_spacing > 256 {
+        return Err("размер пятен (patch_spacing) должен быть от 1 до 256 клеток".into());
+    }
+    if pl.patch_threshold > 1000 || pl.density > 1000 {
+        return Err("порог пятен и плотность задаются в промилле (0–1000)".into());
+    }
+    if pl.richness_total.is_some_and(|t| t == 0 || t > 255 * 128 * 128) {
+        return Err("сумма богатства (richness_total) должна быть от 1 до 4 177 920 (255 × 128 × 128)".into());
+    }
+    let habitats = pl
+        .habitats
+        .into_iter()
+        .map(|h| Habitat {
+            water_dist: range(h.water_dist),
+            height: range(h.height),
+            slope: range(h.slope),
+            forest: range(h.forest),
+        })
+        .collect();
+    if p.shade > 200 {
+        return Err("тень не может охлаждать больше чем на 20 °C".into());
+    }
+    Ok(PlantSpecies {
+        id: p.id,
+        name: p.name,
+        growth,
+        food,
+        placement: Placement {
+            patch_spacing: pl.patch_spacing,
+            patch_threshold: pl.patch_threshold,
+            density: pl.density,
+            habitats,
+            richness_total: pl.richness_total,
+        },
+        shade: p.shade,
+    })
+}
+
+fn climate(c: ClimateJson) -> ClimatePreset {
+    ClimatePreset {
+        id: c.id,
+        name: c.name,
+        monthly_mean: c.monthly_mean,
+        diurnal_swing: c.diurnal_swing,
+        anomaly: c.anomaly,
+        anomaly_days: c.anomaly_days,
+        rain_chance: c.rain_chance,
+        wet_spell: c.wet_spell,
+        wet_spell_days: c.wet_spell_days,
+        rain_mm_min: c.rain_mm.0,
+        rain_mm_max: c.rain_mm.1,
+        storm_chance: c.storm_chance,
+        cloud_chance: c.cloud_chance,
+        fog_chance: c.fog_chance,
+        heat_wave_anomaly: c.heat_wave.anomaly,
+        heat_wave_mean: c.heat_wave.mean,
+        freezes: c.freezes,
+        evap_base: c.evaporation.base,
+        evap_per_deci: c.evaporation.per_deci,
+        balance_days: c.water_table.balance_days,
+        mm_per_dm: c.water_table.mm_per_dm,
+        max_drop: c.water_table.max_drop,
+    }
+}
+
+/// Parses and checks a pack. `read` gives the text of a table file by the
+/// name `pack.json` lists.
+pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<Catalog, PackError> {
+    let pack: PackJson = parse_json("pack.json", pack_json)?;
+    if pack.format != PACK_FORMAT {
+        return Err(err("pack.json", format!("формат «{}» не поддерживается, нужен «{PACK_FORMAT}»", pack.format)));
+    }
+    if pack.id.is_empty() || pack.name.trim().is_empty() {
+        return Err(err("pack.json", "у набора должны быть id и название"));
+    }
+    let load = |name: &str| read(name).ok_or_else(|| err(name, "файл не найден"));
+
+    let plants_file = pack.tables.plants;
+    let text = load(&plants_file)?;
+    let plants: PlantsJson = parse_json(&plants_file, &text)?;
+    let mut species = Vec::new();
+    for p in plants.plants {
+        let id = p.id.clone();
+        species.push(plant(p).map_err(|m| err(&plants_file, format!("вид {id}: {m}")))?);
+    }
+
+    let climates_file = pack.tables.climates;
+    let text = load(&climates_file)?;
+    let climates: ClimatesJson = parse_json(&climates_file, &text)?;
+    let climates: Vec<ClimatePreset> = climates.climates.into_iter().map(climate).collect();
+
+    let catalog = Catalog { packs: vec![PackRef { id: pack.id, version: pack.version }], plants: species, climates };
+    // The core's own checks (unique ids, ranges it divides by), each
+    // reported in the file of its table.
+    catalog.validate_plants().map_err(|m| err(&plants_file, m))?;
+    catalog.validate_climates().map_err(|m| err(&climates_file, m))?;
+    Ok(catalog)
+}
+
+/// The built-in pack, parsed, or why it is broken.
+pub fn try_base() -> Result<Catalog, PackError> {
+    parse(BASE_PACK, |name| match name {
+        "plants.json" => Some(BASE_PLANTS.to_string()),
+        "climates.json" => Some(BASE_CLIMATES.to_string()),
+        _ => None,
+    })
+}
+
+/// The built-in pack. It is checked by the tests, so it always parses.
+pub fn base() -> Catalog {
+    static BASE: OnceLock<Catalog> = OnceLock::new();
+    BASE.get_or_init(|| try_base().expect("встроенный набор данных genesis.base повреждён")).clone()
+}
+
+/// The first experiments' world (10 agents, 128 × 128, 1 April 06:00) with
+/// the built-in pack and its default climate.
+pub fn mvp(seed: u64) -> WorldConfig {
+    WorldConfig::new(seed, base())
+}
+
+/// Lowercase hex of the catalog digest, as in the world passport.
+pub fn digest_hex(catalog: &Catalog) -> String {
+    catalog.digest().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Ids of the built-in climate presets, the default first.
+pub fn climate_ids(catalog: &Catalog) -> Vec<&str> {
+    catalog.climates.iter().map(|c| c.id.as_str()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_base_pack_parses() {
+        let c = try_base().unwrap();
+        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 1 }]);
+        for id in ["grass", "berry_bush", "fruit_tree", "nut_tree", "roots", "greens", "tree"] {
+            assert!(c.plant_index(id).is_some(), "{id}");
+        }
+        assert_eq!(climate_ids(&c), ["warm_dry_summer", "temperate", "harsh"]);
+        let warm = c.climate("warm_dry_summer").unwrap();
+        assert_eq!(warm.monthly_mean, [70, 80, 110, 140, 180, 230, 260, 260, 220, 170, 120, 80]);
+        assert_eq!(warm.rain_chance, [350, 320, 280, 230, 150, 60, 20, 30, 100, 220, 320, 360]);
+        assert_eq!(mvp(1).climate, "warm_dry_summer");
+        assert!(mvp(1).validate().is_ok());
+        // Nuts: the season runs over the new year, by days since 1 August.
+        let Growth::Fruiting(nuts) = &c.plant(c.plant_index("nut_tree").unwrap()).unwrap().growth else { panic!() };
+        assert_eq!(nuts.season_start, 212);
+        assert!(nuts.ripe.windows(2).all(|w| w[0].day < w[1].day));
+        // Every food plant has a richness total, so seeds differ in where it
+        // grows, not in how much of it there is.
+        assert!(c.plants.iter().filter(|p| p.growth != Growth::None).all(|p| p.placement.richness_total.is_some()));
+        assert_eq!(digest_hex(&c).len(), 64);
+        assert_eq!(c.digest(), base().digest());
+    }
+
+    fn with_plants(plants: &str) -> Result<Catalog, PackError> {
+        let plants = plants.to_string();
+        parse(BASE_PACK, move |name| match name {
+            "plants.json" => Some(plants.clone()),
+            "climates.json" => Some(BASE_CLIMATES.to_string()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn mistakes_are_explained_in_russian() {
+        let e = with_plants("{ not json").unwrap_err();
+        assert_eq!(e.file, "plants.json");
+        assert!(e.message.starts_with("не читается как JSON"), "{e}");
+
+        let one = |growth: &str| {
+            format!(
+                r#"{{"plants": [{{"id": "x", "name": "икс", "growth": {growth}, "food": {{"hunger_relief": 1}},
+                "placement": {{"patch_spacing": 4, "patch_threshold": 0}}}}]}}"#
+            )
+        };
+        let fruit = |start: &str, ripe: &str| {
+            one(&format!(
+                r#"{{"kind": "fruiting", "cap": 5, "season_start": "{start}", "ripe": {ripe},
+                "rain_window_days": 10, "year_factor": [500, 1500]}}"#
+            ))
+        };
+        let e = with_plants(&fruit("13-01", r#"[["06-01", 0]]"#)).unwrap_err();
+        assert!(e.to_string().contains("вид x: дата «13-01» нет") || e.message.contains("даты «13-01» нет"), "{e}");
+        let e = with_plants(&fruit("06-01", r#"[["07-01", 0], ["06-15", 10]]"#)).unwrap_err();
+        assert!(e.message.contains("позже предыдущей в пределах сезона"), "{e}");
+        let e = with_plants(&fruit("06-01", r#"[["07-01", 2000]]"#)).unwrap_err();
+        assert!(e.message.contains("больше 1000 промилле"), "{e}");
+        assert!(with_plants(&fruit("08-01", r#"[["09-01", 0], ["01-15", 1000], ["03-01", 0]]"#)).is_ok());
+
+        let e = with_plants(
+            &one(r#"{"kind": "none"}"#)
+                .replace(r#""patch_threshold": 0"#, r#""patch_threshold": 0, "richness_total": 0"#),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("сумма богатства"), "{e}");
+        let e = with_plants(&one(r#"{"kind": "growing"}"#)).unwrap_err();
+        assert!(e.message.starts_with("не читается"), "{e}");
+        let twice = r#"{"plants": [
+            {"id": "a", "name": "а", "growth": {"kind": "none"}, "placement": {"patch_spacing": 4, "patch_threshold": 0}},
+            {"id": "a", "name": "а", "growth": {"kind": "none"}, "placement": {"patch_spacing": 4, "patch_threshold": 0}}
+        ]}"#;
+        let e = with_plants(twice).unwrap_err();
+        assert_eq!((e.file.as_str(), e.message.as_str()), ("plants.json", "вид a: id повторяется"));
+        // The core's climate checks name the climates file.
+        let climates = BASE_CLIMATES.replacen("\"rain_mm\": [2, 14]", "\"rain_mm\": [14, 2]", 1);
+        assert_ne!(climates, BASE_CLIMATES);
+        let e = parse(BASE_PACK, move |name| match name {
+            "plants.json" => Some(BASE_PLANTS.to_string()),
+            "climates.json" => Some(climates.clone()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert_eq!(e.file, "climates.json", "{e}");
+        assert!(e.message.contains("дождь задаётся в мм"), "{e}");
+        let e = parse(BASE_PACK, |_| None).unwrap_err();
+        assert_eq!(e.to_string(), "набор данных, файл plants.json: файл не найден");
+    }
+}

@@ -25,6 +25,12 @@ impl Keyed for crate::EventBatch {
     }
 }
 
+impl Keyed for genesis_core::DayStats {
+    fn key(&self) -> u64 {
+        self.day
+    }
+}
+
 impl Keyed for ChainLink {
     fn key(&self) -> u64 {
         self.segment
@@ -46,21 +52,29 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Keyed> Derived<T> {
     /// Opens an existing log, keeping entries with key `>= from`. A
     /// missing file is created empty.
     pub fn open(name: &'static str, path: &Path, magic: &[u8; 8], from: u64) -> Result<Self> {
+        Ok(Self::open_keeping(name, path, magic, from)?.0)
+    }
+
+    /// Like [`Derived::open`], and also returns the entries before `from`.
+    pub fn open_keeping(name: &'static str, path: &Path, magic: &[u8; 8], from: u64) -> Result<(Self, Vec<T>)> {
         if !path.exists() {
-            return Self::create(name, path, magic);
+            return Ok((Self::create(name, path, magic)?, Vec::new()));
         }
         let mut reader = FrameReader::open(path, magic)?;
         let mut pending = VecDeque::new();
+        let mut before = Vec::new();
         loop {
             let offset = reader.offset();
             let Some(bytes) = reader.next_frame()? else { break };
             let item: T = decode(name, &bytes)?;
             if item.key() >= from {
                 pending.push_back((offset, item));
+            } else {
+                before.push(item);
             }
         }
         let writer = FrameWriter::open_at(path, reader.offset())?;
-        Ok(Self { name, writer, pending })
+        Ok((Self { name, writer, pending }, before))
     }
 
     /// Adds an entry, or checks it against the stored one.

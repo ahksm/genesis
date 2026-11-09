@@ -1,10 +1,15 @@
 //! World configuration. Everything here is part of the run header and of
 //! the state hash, so two runs with different settings never look alike.
 
+use crate::catalog::Catalog;
+use crate::time::CalendarStart;
 use serde::{Deserialize, Serialize};
 
 /// Full scale of a need or body value (hunger, thirst, energy, health).
 pub const NEED_MAX: u32 = 1_000_000;
+
+/// Normal core body temperature, milli-°C.
+pub const CORE_NORMAL: i32 = 37_000;
 
 /// Settings fixed when a world is created.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,16 +24,24 @@ pub struct WorldConfig {
     pub height: u32,
     /// Number of agents created at the start.
     pub agent_count: u32,
-    /// How far agents see, in cells (Chebyshev distance).
+    /// How far agents see in daylight, in cells (Chebyshev distance).
     pub sight_radius: u8,
-    /// Share of the map covered by water, in per cent.
+    /// Share of the map covered by water at the wettest level, in per cent.
     pub water_percent: u8,
+    /// Calendar date and hour of tick 0.
+    pub start: CalendarStart,
+    /// Id of the climate preset in the catalog.
+    pub climate: String,
     pub physiology: Physiology,
+    /// The content the world is made of (data packs, parsed).
+    pub catalog: Catalog,
 }
 
 impl WorldConfig {
-    /// A small world for the first experiments: 10 agents on 128 × 128 cells.
-    pub fn mvp(seed: u64) -> Self {
+    /// A small world for the first experiments: 10 agents on 128 × 128
+    /// cells, starting on 1 April at 06:00, in the catalog's first climate.
+    pub fn new(seed: u64, catalog: Catalog) -> Self {
+        let climate = catalog.climates.first().map(|c| c.id.clone()).unwrap_or_default();
         Self {
             seed,
             rng_salt: 0,
@@ -36,30 +49,39 @@ impl WorldConfig {
             height: 128,
             agent_count: 10,
             sight_radius: 4,
-            water_percent: 10,
+            water_percent: 8,
+            start: CalendarStart::default(),
+            climate,
             physiology: Physiology::default(),
+            catalog,
         }
     }
 
     /// Checks limits the core relies on.
-    pub fn validate(&self) -> Result<(), &'static str> {
+    pub fn validate(&self) -> Result<(), String> {
         if !(16..=4096).contains(&self.width) || !(16..=4096).contains(&self.height) {
-            return Err("размер карты должен быть от 16 до 4096 клеток");
+            return Err("размер карты должен быть от 16 до 4096 клеток".into());
         }
         if self.agent_count == 0 || self.agent_count > 10_000 {
-            return Err("число агентов должно быть от 1 до 10 000");
+            return Err("число агентов должно быть от 1 до 10 000".into());
         }
         if self.sight_radius == 0 || self.sight_radius > 16 {
-            return Err("дальность зрения должна быть от 1 до 16 клеток");
+            return Err("дальность зрения должна быть от 1 до 16 клеток".into());
         }
         if !(1..=60).contains(&self.water_percent) {
-            return Err("доля воды должна быть от 1 до 60 %");
+            return Err("доля воды должна быть от 1 до 60 %".into());
         }
-        self.physiology.validate()
+        self.start.validate()?;
+        self.catalog.validate()?;
+        if self.catalog.climate(&self.climate).is_none() {
+            return Err(format!("в каталоге нет климата «{}»", self.climate));
+        }
+        self.physiology.validate().map_err(String::from)
     }
 }
 
-/// Body rules, per tick (one simulated minute). Scales use [`NEED_MAX`].
+/// Body rules, per tick (one simulated minute). Scales use [`NEED_MAX`];
+/// temperatures are deci-°C, the core temperature milli-°C.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Physiology {
     /// Hunger growth: from full to starving in about three days.
@@ -68,10 +90,14 @@ pub struct Physiology {
     pub thirst_per_tick: u32,
     /// Energy spent while awake: about 18 hours from rested to exhausted.
     pub energy_awake_per_tick: u32,
+    /// Energy spent while resting awake (lying down).
+    pub energy_rest_per_tick: u32,
     /// Extra energy spent on a step.
     pub energy_per_step: u32,
     /// Extra energy spent per decimetre climbed.
     pub energy_per_dm_climb: u32,
+    /// Extra energy spent on a step into water (wading).
+    pub energy_per_wading_step: u32,
     /// Energy restored while asleep: about 8 hours to full.
     pub energy_asleep_per_tick: u32,
     /// Health lost per tick while starving (hunger at maximum).
@@ -82,16 +108,52 @@ pub struct Physiology {
     pub health_loss_exhausted: u32,
     /// Health restored per tick when no need is critical.
     pub health_regen: u32,
-    /// Hunger removed by eating one unit of food.
+    /// Hunger removed by one unit of operator food.
     pub hunger_relief_per_unit: u32,
     /// Thirst removed by one tick of drinking.
     pub thirst_relief_per_tick: u32,
-    /// Ticks for a plant cell to regrow one unit of food at 100 % growth.
-    pub regrow_ticks_per_unit: u32,
+    /// Thirst removed by one tick of eating snow, ‰ of drinking.
+    pub snow_relief_permille: u32,
     /// A need above this value is critical.
     pub critical_level: u32,
     /// An agent below this energy wakes up only for an emergency.
     pub wake_energy: u32,
+
+    /// Felt temperature of comfort for an adult, deci-°C.
+    pub comfort_low: i16,
+    pub comfort_high: i16,
+    /// Cold below the comfort band that shivering makes up for, deci-°C.
+    pub cold_cover: u16,
+    /// Heat above the band that sweating makes up for, deci-°C.
+    pub heat_cover: u16,
+    /// Extra hunger per tick for each deci-°C of cold (shivering).
+    pub hunger_per_cold: u32,
+    /// Extra thirst per tick for each deci-°C of heat (sweat).
+    pub thirst_per_heat: u32,
+    /// Core change per tick for each °C of cold or heat not made up, milli-°C.
+    pub core_cool_per_degree: u32,
+    pub core_heat_per_degree: u32,
+    /// Core change per tick back towards normal in comfort, milli-°C.
+    pub core_recover: u32,
+    /// Core temperatures, milli-°C: below `hypothermia` and above
+    /// `heatstroke` health is lost; beyond the `_death` values the agent dies.
+    pub hypothermia: i32,
+    pub hypothermia_death: i32,
+    pub heatstroke: i32,
+    pub heatstroke_death: i32,
+    /// Health lost per tick for each 0.1 °C of core beyond the limits.
+    pub health_loss_per_cold: u32,
+    pub health_loss_per_heat: u32,
+    /// What changes the felt temperature, deci-°C.
+    pub felt_rain: i16,
+    pub felt_wading: i16,
+    pub felt_wind: i16,
+    pub felt_snow_chill: i16,
+    pub felt_per_neighbour: i16,
+    pub felt_huddle_max: i16,
+    pub felt_moving: i16,
+    /// A wet body dries by this much per tick (‰), plus 1 ‰ per 3 °C of air.
+    pub dry_per_tick: u16,
 }
 
 impl Default for Physiology {
@@ -100,18 +162,43 @@ impl Default for Physiology {
             hunger_per_tick: 231,
             thirst_per_tick: 694,
             energy_awake_per_tick: 926,
+            energy_rest_per_tick: 350,
             energy_per_step: 150,
             energy_per_dm_climb: 40,
+            energy_per_wading_step: 400,
             energy_asleep_per_tick: 2_083,
-            health_loss_starving: 116,
+            health_loss_starving: 90,
             health_loss_parched: 694,
             health_loss_exhausted: 200,
             health_regen: 50,
             hunger_relief_per_unit: 25_000,
             thirst_relief_per_tick: 100_000,
-            regrow_ticks_per_unit: 90,
+            snow_relief_permille: 250,
             critical_level: 800_000,
             wake_energy: 200_000,
+            comfort_low: 150,
+            comfort_high: 280,
+            cold_cover: 200,
+            heat_cover: 80,
+            hunger_per_cold: 1,
+            thirst_per_heat: 6,
+            core_cool_per_degree: 2,
+            core_heat_per_degree: 3,
+            core_recover: 15,
+            hypothermia: 35_000,
+            hypothermia_death: 28_000,
+            heatstroke: 39_500,
+            heatstroke_death: 42_000,
+            health_loss_per_cold: 15,
+            health_loss_per_heat: 30,
+            felt_rain: 30,
+            felt_wading: 50,
+            felt_wind: 30,
+            felt_snow_chill: 50,
+            felt_per_neighbour: 15,
+            felt_huddle_max: 45,
+            felt_moving: 20,
+            dry_per_tick: 4,
         }
     }
 }
@@ -122,8 +209,10 @@ impl Physiology {
             self.hunger_per_tick,
             self.thirst_per_tick,
             self.energy_awake_per_tick,
+            self.energy_rest_per_tick,
             self.energy_per_step,
             self.energy_per_dm_climb,
+            self.energy_per_wading_step,
             self.energy_asleep_per_tick,
             self.health_loss_starving,
             self.health_loss_parched,
@@ -133,12 +222,29 @@ impl Physiology {
             self.thirst_relief_per_tick,
             self.critical_level,
             self.wake_energy,
+            self.hunger_per_cold * 1000,
+            self.thirst_per_heat * 1000,
+            self.health_loss_per_cold * 100,
+            self.health_loss_per_heat * 100,
         ];
         if all.iter().any(|v| *v > NEED_MAX) {
             return Err("параметры тела не могут превышать шкалу 1 000 000");
         }
-        if self.regrow_ticks_per_unit == 0 {
-            return Err("скорость роста еды должна быть больше нуля");
+        if self.snow_relief_permille > 1000 || self.dry_per_tick > 1000 {
+            return Err("доли задаются в промилле (0–1000)");
+        }
+        if self.comfort_low >= self.comfort_high {
+            return Err("нижняя граница удобной температуры должна быть ниже верхней");
+        }
+        if !(self.hypothermia_death < self.hypothermia
+            && self.hypothermia < CORE_NORMAL
+            && CORE_NORMAL < self.heatstroke
+            && self.heatstroke < self.heatstroke_death)
+        {
+            return Err("пороги температуры тела должны идти по возрастанию вокруг 37 °C");
+        }
+        if self.core_cool_per_degree > 1000 || self.core_heat_per_degree > 1000 || self.core_recover > 1000 {
+            return Err("температура тела меняется не больше чем на 1 °C за такт");
         }
         Ok(())
     }

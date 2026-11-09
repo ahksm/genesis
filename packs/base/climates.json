@@ -1,0 +1,61 @@
+{
+  "climates": [
+    {
+      "id": "warm_dry_summer",
+      "name": "тёплый, сухое лето",
+      "monthly_mean": [70, 80, 110, 140, 180, 230, 260, 260, 220, 170, 120, 80],
+      "diurnal_swing": 60,
+      "anomaly": 50,
+      "anomaly_days": 5,
+      "rain_chance": [350, 320, 280, 230, 150, 60, 20, 30, 100, 220, 320, 360],
+      "wet_spell": 150,
+      "wet_spell_days": 7,
+      "rain_mm": [2, 14],
+      "storm_chance": 250,
+      "cloud_chance": 250,
+      "fog_chance": 120,
+      "heat_wave": { "anomaly": 30, "mean": 230 },
+      "freezes": false,
+      "evaporation": { "base": 50, "per_deci": 4 },
+      "water_table": { "balance_days": 60, "mm_per_dm": 8, "max_drop": 42 }
+    },
+    {
+      "id": "temperate",
+      "name": "умеренный",
+      "monthly_mean": [-50, -30, 30, 90, 150, 190, 210, 200, 150, 90, 30, -30],
+      "diurnal_swing": 50,
+      "anomaly": 60,
+      "anomaly_days": 5,
+      "rain_chance": [300, 280, 280, 300, 320, 330, 320, 300, 280, 300, 320, 320],
+      "wet_spell": 150,
+      "wet_spell_days": 7,
+      "rain_mm": [2, 12],
+      "storm_chance": 200,
+      "cloud_chance": 350,
+      "fog_chance": 150,
+      "heat_wave": { "anomaly": 40, "mean": 220 },
+      "freezes": true,
+      "evaporation": { "base": 50, "per_deci": 2 },
+      "water_table": { "balance_days": 60, "mm_per_dm": 8, "max_drop": 15 }
+    },
+    {
+      "id": "harsh",
+      "name": "суровый",
+      "monthly_mean": [-150, -130, -60, 20, 90, 150, 180, 160, 90, 10, -70, -130],
+      "diurnal_swing": 70,
+      "anomaly": 70,
+      "anomaly_days": 6,
+      "rain_chance": [200, 180, 200, 220, 250, 300, 320, 300, 260, 240, 220, 210],
+      "wet_spell": 150,
+      "wet_spell_days": 7,
+      "rain_mm": [1, 10],
+      "storm_chance": 150,
+      "cloud_chance": 350,
+      "fog_chance": 150,
+      "heat_wave": { "anomaly": 40, "mean": 200 },
+      "freezes": true,
+      "evaporation": { "base": 50, "per_deci": 2 },
+      "water_table": { "balance_days": 60, "mm_per_dm": 8, "max_drop": 20 }
+    }
+  ]
+}

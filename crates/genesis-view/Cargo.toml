@@ -21,5 +21,6 @@ futures-util.workspace = true
 getrandom.workspace = true
 
 [dev-dependencies]
+genesis-pack.workspace = true
 tower.workspace = true
 tempfile.workspace = true
