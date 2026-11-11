@@ -10,6 +10,7 @@
 
 import { bandageOf, BEING_ART, faceOf, FONT, FX_ART, ICON_ART, MARK_ART } from './art-beings';
 import { PLANT_ART } from './art-plants';
+import { overlayRasters } from './character';
 import { PAL, type RGB, type Skin } from './palette';
 import { art, blit, emptyRaster, ghostOf, rasterise, snowOn, type Raster, type Resolve } from './pixels';
 
@@ -149,6 +150,10 @@ function rasters(skin: Skin): Map<string, Raster> {
   }
 
   for (const [name, a] of Object.entries(MARK_ART)) out.set(`m_${name}`, rasterise(a, resolve));
+
+  // [персонажи] Лица по настроениям, повязки и капля пота — слои поверх
+  // собранных фигурок (сами фигурки собирает `character.ts` в свой кеш).
+  for (const [name, r] of overlayRasters()) out.set(name, r);
 
   // Пузырьки нужды: рамка плюс значок внутри, цвет значка — цвет нужды.
   const bubble = rasterise(MARK_ART['bubble'] ?? art([], {}), resolve);

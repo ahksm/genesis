@@ -8,7 +8,9 @@
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
     "mock": "node mock/server.mjs",
-    "atlas": "node scripts/atlas-sheet.mjs"
+    "atlas": "node scripts/atlas-sheet.mjs",
+    "characters": "node scripts/character-sheet.mjs",
+    "check:characters": "node scripts/check-characters.mjs"
   },
   "dependencies": {
     "pixi.js": "8.22.0"

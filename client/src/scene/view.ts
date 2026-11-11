@@ -14,6 +14,9 @@ import { Camera, OVERVIEW_PX, type ViewRect } from './camera';
 import { Cells, CELL } from './cells';
 import { CHUNK, Chunks } from './chunks';
 import { resolveLook, type AgentLook } from './look';
+// [персонажи] портрет в подсказке и кеш собранных фигурок
+import { drawPortrait, portraitCanvas } from './portrait';
+import { CharacterSheets } from './sheets';
 import { CLIFF_RAMP, drynessOf, legendColours, lightTint, PAL, skinOf, type RGB, type Skin } from './palette';
 import { bayer, emptyRaster, type Raster } from './pixels';
 import { Overview } from './overview';
@@ -129,6 +132,11 @@ export class SceneView {
   private readonly chunks: Chunks;
   private readonly talls: Talls;
   private readonly beings: Beings;
+  /** [персонажи] Собранные фигурки агентов: по рисунку на сочетание облика и состояния. */
+  private readonly sheets = new CharacterSheets();
+  /** [персонажи] Портрет и текст в подсказке над агентом. */
+  private tipFace: HTMLCanvasElement | null = null;
+  private tipText: HTMLElement | null = null;
   private readonly waterFx: WaterFx;
   private readonly overview: Overview;
   private readonly sky = new Sky();
@@ -186,6 +194,7 @@ export class SceneView {
     this.chunks = new Chunks(this.cells);
     this.talls = new Talls(this.cells, this.actors);
     this.beings = new Beings(this.actors, this.ghosts, this.marks, this.labels);
+    this.beings.setSheets(this.sheets);
     this.beings.hidesAt = (x, y) => this.talls.hides(x, y);
     this.waterFx = new WaterFx(this.cells);
     this.overview = new Overview(this.cells);
@@ -1079,7 +1088,7 @@ export class SceneView {
       this.tooltipEl.hidden = true;
       return;
     }
-    this.showTooltipText(this.cb.tooltip(id), px, py);
+    this.showTooltipText(this.cb.tooltip(id), px, py, id);
   }
 
   private setHoverCell(c: { x: number; y: number } | null): void {
@@ -1093,9 +1102,21 @@ export class SceneView {
     return this.hoveredCell;
   }
 
-  private showTooltipText(text: string, px: number, py: number): void {
+  private showTooltipText(text: string, px: number, py: number, agent: number | null = null): void {
     const tip = this.tooltipEl;
-    if (tip.textContent !== text) tip.textContent = text;
+    // [персонажи] В подсказке над агентом — его портрет с тем же лицом, что на карте
+    // (у жетонов портретов нет: там только текст).
+    if (!this.tipText || !this.tipFace) {
+      tip.textContent = '';
+      this.tipFace = portraitCanvas(2, 'portrait tip-face');
+      this.tipText = document.createElement('span');
+      this.tipText.className = 'tip-text';
+      tip.append(this.tipFace, this.tipText);
+    }
+    const face = agent !== null && this.look !== 'token' ? this.beings.faceOf(agent) : null;
+    this.tipFace.hidden = face === null;
+    if (face) drawPortrait(this.tipFace, face.look, this.look === 'figure_face' ? face.mood : null, face);
+    if (this.tipText.textContent !== text) this.tipText.textContent = text;
     tip.hidden = false;
     const w = tip.offsetWidth;
     const h = tip.offsetHeight;

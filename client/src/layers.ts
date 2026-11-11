@@ -7,7 +7,9 @@
 import { api, MARK_INCUBATING, MARK_INFECTIOUS, MARK_SICK, type DiseaseLayer, type Frame, type Plant, type WorldInfo } from './api';
 import { button, clear, el } from './dom';
 import { count, formatInt, formatTemp, plural } from './format';
+import { isFigureFrame, lookOf } from './scene/character'; // [персонажи]
 import { agentColour, hairColour } from './scene/look';
+import { figureCanvas } from './scene/portrait'; // [персонажи]
 import type { DiseaseDraw, OverlayKind, SceneView } from './scene/view';
 import { diseaseHex, foodSpecies, hexToRgb, OPERATOR_FOOD_HEX, OTHER_HEX, rgbCss, speciesHex, type RGB } from './palette';
 import { store } from './state';
@@ -537,6 +539,11 @@ export class Layers {
 
   /** Агент из атласа для легенды: тело, рубаха и волосы своим цветом, по желанию повязка. */
   private agentIcon(frame: string, bandage = false): HTMLCanvasElement | null {
+    // [персонажи] Человечек в легенде — собранная фигурка агента №3, как на карте.
+    if (isFigureFrame(frame)) {
+      const mood = this.map.agentLook === 'figure_face' ? (bandage ? 'pain' : 'calm') : null;
+      return figureCanvas(lookOf({ id: 3 }), frame, 2, { mood, bandage });
+    }
     const overs = [
       { frame: `t_${frame}`, tint: agentColour(3) },
       { frame: `h_${frame}`, tint: hairColour(3) },
@@ -557,7 +564,7 @@ export class Layers {
       el(
         'span',
         { class: 'legend-items' },
-        this.icon(this.agentIcon(look), token ? 'агент; у каждого свой цвет' : 'агент; у каждого свой цвет одежды'),
+        this.icon(this.agentIcon(look), token ? 'агент; у каждого свой цвет' : this.map.agentLook === 'figure_face' ? 'агент: у каждого свой облик, на лице — его состояние (таблица — в карточке агента)' : 'агент: у каждого свой облик'),
         this.icon(this.agentIcon(token ? 'tok_lie' : 'fig_lie'), 'лежит — спит'),
         token
           ? this.icon(this.map.iconCanvas('m_pip', 2), 'точка сбоку — ест, пьёт или отдыхает')

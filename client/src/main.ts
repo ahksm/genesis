@@ -24,6 +24,8 @@ import { button, byId, clear, el, setText } from './dom';
 import { agentName, formatInt, formatPercent, formatTemp } from './format';
 import { Layers } from './layers';
 import { Minimap } from './scene/minimap';
+// [персонажи] настроения агентов: одно на карту, список, карточку и подсказку
+import { moodOf, moods } from './scene/mood';
 import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
 import { AgentsPanel } from './panels/agents';
@@ -134,6 +136,7 @@ function frameAgents(f: Frame): MapAgent[] {
     lowHealth: a.health < 300000,
     marks: a.marks ?? 0,
     action: a.action,
+    mood: moods.of(a.id)?.mood ?? null,
   }));
 }
 
@@ -154,6 +157,8 @@ async function main(): Promise<void> {
   const world = await loadWorld();
   if (!world) return;
   store.world = world;
+  // [персонажи] Настроения считаются первыми на каждом кадре: остальные их только читают.
+  store.on('frame', (f) => moods.update(f.agents));
   const calendar = new WorldCalendar(world.calendar);
   topbar.setWorld(world, calendar);
   const data = new WorldData(world);
@@ -237,7 +242,10 @@ async function main(): Promise<void> {
       const a = store.agent(id);
       if (!a) return agentName(id);
       const sleep = a.asleep ? ' · спит' : '';
-      return `${agentName(id)} · голод ${formatPercent(a.hunger)} · жажда ${formatPercent(a.thirst)} · силы ${formatPercent(a.energy)} · здоровье ${formatPercent(a.health)}${sleep}${healthWords(a.marks ?? 0)}`;
+      // [персонажи] Первая строка — настроение и его причина (то же, что на лице).
+      const mood = moods.of(id);
+      const head = mood ? `${agentName(id)} · ${mood.reason}` : agentName(id);
+      return `${head}\nголод ${formatPercent(a.hunger)} · жажда ${formatPercent(a.thirst)} · силы ${formatPercent(a.energy)} · здоровье ${formatPercent(a.health)}${mood ? '' : sleep}${healthWords(a.marks ?? 0)}`;
     },
     contextLost: () => showMapMessage('Видеокарта сбросила изображение карты. Обычно помогает перезагрузка страницы.', true),
     contextRestored: () => hideMapMessage(),
@@ -353,6 +361,8 @@ async function main(): Promise<void> {
           marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0),
           hidden: a.hidden,
           action: null,
+          // [персонажи] В повторе известны только сон, болезнь и рана: лицо — по ним.
+          mood: moodOf({ asleep: a.asleep, marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0) }).mood,
         })),
         true,
       );

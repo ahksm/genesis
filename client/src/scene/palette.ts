@@ -131,6 +131,73 @@ export const PAL: Record<string, RGB> = {
   pick: rgb('#ffffff'),
 };
 
+// ---- персонажи (раздел 4 плана): кожа, волосы, волокно одежды, лицо ----
+// Лестницы от тени к свету. Тень уходит в красно-фиолетовый, свет — в жёлтый,
+// как у всей сцены; чистого чёрного и чистого белого нет.
+
+/** Лестница персонажа: глубокая тень, тень, основной тон, свет. */
+export type Ramp4 = readonly [RGB, RGB, RGB, RGB];
+
+/** Шесть тонов кожи, от светлого к тёмному. */
+export const SKIN_RAMPS: readonly Ramp4[] = [
+  [rgb('#9a6257'), rgb('#cf9a7c'), rgb('#eec3a0'), rgb('#fbe0c2')],
+  [rgb('#8c5846'), rgb('#bf8862'), rgb('#dfae86'), rgb('#f2cfa8')],
+  [rgb('#7c4c3a'), rgb('#aa744f'), rgb('#cb9a6e'), rgb('#e4bb8e')],
+  [rgb('#6b4034'), rgb('#946244'), rgb('#b5845c'), rgb('#d0a47a')],
+  [rgb('#57332e'), rgb('#7d4f3a'), rgb('#9c6b4b'), rgb('#b98a62')],
+  [rgb('#44282c'), rgb('#623b33'), rgb('#7e5240'), rgb('#9c6d52')],
+];
+
+/** Шесть цветов волос и седые (последняя лестница — для стариков). */
+export const HAIR_RAMPS: readonly Ramp4[] = [
+  [rgb('#1d1826'), rgb('#2b2536'), rgb('#3d374d'), rgb('#575170')],
+  [rgb('#2a1b1c'), rgb('#432c25'), rgb('#5d4030'), rgb('#7a5940')],
+  [rgb('#3f2219'), rgb('#643a23'), rgb('#8a5631'), rgb('#ac7644')],
+  [rgb('#531f18'), rgb('#84361f'), rgb('#b1562b'), rgb('#d27d41')],
+  [rgb('#5f4124'), rgb('#8c6a35'), rgb('#b8944f'), rgb('#d9bb74')],
+  [rgb('#7c6030'), rgb('#b0924a'), rgb('#d8bf6e'), rgb('#efdd9a')],
+  [rgb('#5e5c6c'), rgb('#8a8a9a'), rgb('#b4b5c2'), rgb('#d9dae2')],
+];
+/** Номер седой лестницы в `HAIR_RAMPS`. */
+export const HAIR_GREY = 6;
+
+/** Некрашеное волокно одежды: лён, шерсть, луб. */
+export const FIBRE_RAMPS: Record<string, Ramp4> = {
+  flax: [rgb('#7d705f'), rgb('#a99a7e'), rgb('#cfc2a0'), rgb('#e8dfc2')],
+  wool: [rgb('#4f4640'), rgb('#74685c'), rgb('#998b79'), rgb('#b8ab96')],
+  bast: [rgb('#5c4631'), rgb('#86683f'), rgb('#ad8b54'), rgb('#cdae74')],
+};
+
+/** Краски лица и отметок на фигурке. */
+export const FACE: Record<string, RGB> = {
+  eye: rgb('#241c2b'),
+  mouth: rgb('#5e2430'),
+  blush: rgb('#d9586a'),
+  flush: rgb('#d2402f'),
+  chill: rgb('#6f7fc4'),
+  tooth: rgb('#f4f1e8'),
+  sweat: rgb('#8fd3e6'),
+  sweatLight: rgb('#e4f6fa'),
+  /** К этому цвету уходит кожа больного: бледная, с зеленцой. */
+  pallor: rgb('#b7c39a'),
+};
+
+/**
+ * Лестница цвета-акцента агента (полоса на одежде) из одного цвета: тень
+ * темнее и синее, свет светлее и теплее.
+ */
+export function accentRamp(colour: number): Ramp4 {
+  const c: RGB = [(colour >> 16) & 255, (colour >> 8) & 255, colour & 255];
+  return [mixRgb(c, rgb('#2a1f3d'), 0.55), mixRgb(c, rgb('#3a2e5a'), 0.3), c, mixRgb(c, rgb('#fff2cf'), 0.35)];
+}
+
+/** Кожа больного: та же лестница, сдвинутая к бледно-зелёному. */
+export function sickSkin(ramp: Ramp4): Ramp4 {
+  const p = FACE['pallor'] as RGB;
+  return [mixRgb(ramp[0], p, 0.3), mixRgb(ramp[1], p, 0.38), mixRgb(ramp[2], p, 0.42), mixRgb(ramp[3], p, 0.42)];
+}
+// ---- конец блока персонажей ----
+
 /** Цвет значка «болен» на карте и в легендах (его же знают графики). */
 export const SICK_COLOUR = 0xff5cb8;
 

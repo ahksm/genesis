@@ -10,7 +10,12 @@ import { MARK_INJURED, MARK_SICK, type AgentAction, type Need } from '../api';
 import { Container, Sprite, Texture } from 'pixi.js';
 import type { ViewRect } from './camera';
 import { CELL } from './cells';
+// [персонажи] Облик и настроение приходят из `lookOf` и `moodOf`; фигурка
+// собирается из слоёв в кеше `CharacterSheets`.
+import { frameMeta, isFigureFrame, lookKey, lookOf, type CharacterLook, type FigureFrame } from './character';
 import { agentColour, hairColour } from './look';
+import type { Mood } from './mood';
+import type { CharacterSheets } from './sheets';
 import { GROUND_Y } from './talls';
 
 export interface MapAgent {
@@ -25,7 +30,13 @@ export interface MapAgent {
   hidden?: boolean;
   /** Что делает сейчас; в повторе неизвестно. */
   action?: AgentAction | string | null;
+  /** [персонажи] Настроение из `moodOf`: лицо, опущенная голова, дрожь, пот. */
+  mood?: Mood | null;
 }
+
+/** [персонажи] Шаг дрожи замёрзшего и шаг капли пота, мс. */
+const SHIVER_MS = 130;
+const SWEAT_MS = 520;
 
 /** Сколько миллисекунд длится один кадр шага. */
 const STEP_MS = 150;
@@ -56,6 +67,12 @@ interface Being {
   label: Container | null;
   colour: number;
   hairColour: number;
+  /** [персонажи] Облик, его ключ и собранные кадры (пока не сменилось состояние тела). */
+  look: CharacterLook;
+  lookId: string;
+  frames: Map<string, Texture>;
+  framesKey: string;
+  sweat: Sprite | null;
   facing: Facing;
   fromX: number;
   fromY: number;
@@ -88,6 +105,9 @@ export class Beings {
   private gen = 0;
   private lastFrameAt = 0;
   private far = false;
+  /** [персонажи] Кеш собранных фигурок (ставит сцена) и шаг дрожи на прошлом кадре. */
+  private sheets: CharacterSheets | null = null;
+  private shiverStep = -1;
   /** Проверка, заслонена ли клетка кроной (ставит сцена). */
   hidesAt: (x: number, y: number) => boolean = () => false;
 
@@ -102,6 +122,19 @@ export class Beings {
   setTextures(textures: Record<string, Texture>): void {
     this.textures = textures;
     for (const b of this.map.values()) this.applyLook(b, performance.now());
+  }
+
+  /** [персонажи] Кеш собранных фигурок: без него человечки не рисуются. */
+  setSheets(sheets: CharacterSheets): void {
+    this.sheets = sheets;
+  }
+
+  /** [персонажи] Что показать на портрете агента: облик, настроение, болен ли, ранен ли. */
+  faceOf(id: number): { look: CharacterLook; mood: Mood | null; sick: boolean; bandage: boolean } | null {
+    const b = this.map.get(id);
+    if (!b) return null;
+    const marks = b.data.marks ?? 0;
+    return { look: b.look, mood: b.data.mood ?? null, sick: (marks & MARK_SICK) !== 0, bandage: (marks & MARK_INJURED) !== 0 };
   }
 
   setLook(look: 'token' | 'figure' | 'figure_face'): void {
@@ -203,6 +236,8 @@ export class Beings {
     ghostLine.alpha = 0.9;
     // Здесь же найдётся место размеру и варианту рисунка (ребёнок, пол):
     // кадр выбирает `frameOf`, а всё остальное от кадра не зависит.
+    // [персонажи] Облик — из `lookOf`: сюда части 3 и 5 подадут гены и одежду.
+    const look = lookOf({ id: a.id });
     const b: Being = {
       id: a.id,
       data: a,
@@ -223,6 +258,11 @@ export class Beings {
       label: null,
       colour: agentColour(a.id),
       hairColour: hairColour(a.id),
+      look,
+      lookId: lookKey(look),
+      frames: new Map(),
+      framesKey: '',
+      sweat: null,
       facing: 's',
       fromX: a.x,
       fromY: a.y,
@@ -255,8 +295,47 @@ export class Beings {
     return `fig_${side}_walk${phase}`;
   }
 
+  /** [персонажи] Состояние тела, от которого зависит сам рисунок: бледная кожа больного, опущенная голова усталого. */
+  private bodyOf(b: Being): { sick: boolean; slump: boolean } {
+    return { sick: ((b.data.marks ?? 0) & MARK_SICK) !== 0, slump: b.data.mood === 'tired' };
+  }
+
+  /** [персонажи] Собранный кадр человечка из кеша (у агента — своя короткая память на кадры). */
+  private figureTexture(b: Being, sheets: CharacterSheets, frame: FigureFrame, ghost: '' | 'line' | 'fill' = ''): Texture {
+    const body = this.bodyOf(b);
+    const key = `${b.lookId}|${body.sick ? 1 : 0}${body.slump ? 1 : 0}`;
+    const stamp = `${key}#${sheets.generation}`;
+    if (b.framesKey !== stamp) {
+      b.framesKey = stamp;
+      b.frames.clear();
+    }
+    const id = ghost ? `${frame}|${ghost}` : frame;
+    let tex = b.frames.get(id);
+    if (!tex) {
+      if (ghost) {
+        const g = sheets.ghost(key, b.look, body, frame);
+        b.frames.set(`${frame}|line`, g.line);
+        b.frames.set(`${frame}|fill`, g.fill);
+        tex = ghost === 'line' ? g.line : g.fill;
+      } else {
+        tex = sheets.frame(key, b.look, body, frame);
+        b.frames.set(id, tex);
+      }
+    }
+    return tex;
+  }
+
   private applyLook(b: Being, now: number): string {
     const name = this.frameOf(b, now);
+    // [персонажи] Человечек — один собранный рисунок; жетон — как прежде, из слоёв атласа.
+    const sheets = this.sheets;
+    const figure = this.look !== 'token' && sheets !== null && isFigureFrame(name);
+    b.cloth.visible = !figure;
+    b.hair.visible = !figure;
+    if (figure) {
+      b.base.texture = this.figureTexture(b, sheets, name);
+      return name;
+    }
     const base = this.textures[`b_${name}`];
     const cloth = this.textures[`t_${name}`];
     const hair = this.textures[`h_${name}`];
@@ -279,6 +358,11 @@ export class Beings {
     let animating = false;
     const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now / 180));
     const raised = this.home !== this.layer;
+    // [персонажи] Дрожь и капля пота двигаются шагами: кадр нужен только на смене шага.
+    const shiverStep = Math.floor(now / SHIVER_MS);
+    const stepped = shiverStep !== this.shiverStep;
+    this.shiverStep = shiverStep;
+    const generation = this.sheets?.generation ?? 0;
     for (const b of this.map.values()) {
       if (b.dur > 0) {
         const k = Math.min(1, (now - b.start) / b.dur);
@@ -302,6 +386,12 @@ export class Beings {
       const frame = this.applyLook(b, now);
       this.place(b, now, pulse, frame, raised);
       if (b.dur > 0 || b.data.lowHealth) animating = true;
+      if (stepped && this.look !== 'token' && (b.data.mood === 'cold' || b.data.mood === 'hot')) animating = true;
+    }
+    // [персонажи] Новые рисунки — в видеопамять; если кеш начался заново, нужен ещё кадр.
+    if (this.sheets) {
+      if (this.sheets.generation !== generation) animating = true;
+      this.sheets.flush();
     }
     return animating;
   }
@@ -313,7 +403,11 @@ export class Beings {
     const w = tex.width;
     const h = tex.height;
     const mirror = this.look === 'figure' && b.facing === 'w' && !b.data.asleep;
-    const left = px - (w >> 1);
+    // [персонажи] Замёрзший дрожит: фигурка шагами сдвигается на пиксель туда-сюда.
+    const figure = this.look === 'figure' && isFigureFrame(frame);
+    const mood = figure ? (b.data.mood ?? null) : null;
+    const shiver = mood === 'cold' && !b.data.asleep ? Math.floor(now / SHIVER_MS) & 1 : 0;
+    const left = px - (w >> 1) + shiver;
     const top = py - h;
     b.box.position.set(0, 0);
     b.box.zIndex = py + 1;
@@ -350,8 +444,24 @@ export class Beings {
       b.ring.visible = false;
     }
 
-    // Простое лицо: глаза поверх головы (под повязкой).
-    const faceTex = this.faces ? this.textures[`e_${frame}`] : undefined;
+    // [персонажи] Лицо по настроению — слой поверх головы (под повязкой). Со
+    // спины лица нет; у вида `figure` и у жетона его нет совсем.
+    const meta = figure ? frameMeta(frame as FigureFrame) : null;
+    const slump = meta && meta.slumps && mood === 'tired' ? 1 : 0;
+    const lying = meta?.view === 'lie';
+    /** Где слой головы стоит в кадре (у лежащего слой — во весь кадр). */
+    const headX = meta && !lying ? meta.headX : 0;
+    const headY = meta && !lying ? meta.headY + slump : 0;
+    const layer = (s: Sprite): void => {
+      s.visible = true;
+      s.scale.x = mirror ? -1 : 1;
+      s.position.set(mirror ? left + w - headX : left + headX, top + headY);
+    };
+    let faceTex: Texture | undefined;
+    if (this.faces && meta && mood) {
+      if (lying) faceTex = this.textures['fc_lie'];
+      else if (meta.view !== 'n') faceTex = this.textures[meta.eat ? `fc_${mood}_eat` : `fc_${mood}_${meta.view}`] ?? this.textures[`fc_calm_${meta.view}`];
+    }
     if (faceTex) {
       if (!b.face) {
         b.face = new Sprite();
@@ -359,17 +469,16 @@ export class Beings {
         b.box.addChild(b.face);
       }
       b.face.texture = faceTex;
-      b.face.visible = true;
-      b.face.scale.x = mirror ? -1 : 1;
-      b.face.position.set(mirror ? left + w : left, top);
+      layer(b.face);
       b.face.tint = this.tint;
     } else if (b.face) {
       b.face.visible = false;
     }
 
-    // Повязка раненого — на самой фигурке.
+    // Повязка раненого — на самой фигурке (у человечка — вокруг головы).
     const marks = b.data.marks ?? 0;
-    const bandTex = (marks & MARK_INJURED) !== 0 ? this.textures[`x_${frame}`] : undefined;
+    const injured = (marks & MARK_INJURED) !== 0;
+    const bandTex = !injured ? undefined : meta ? this.textures[lying ? 'bd_lie' : `bd_${meta.view}`] : this.textures[`x_${frame}`];
     if (bandTex) {
       if (!b.bandage) {
         b.bandage = new Sprite();
@@ -377,11 +486,34 @@ export class Beings {
         b.box.addChild(b.bandage);
       }
       b.bandage.texture = bandTex;
-      b.bandage.visible = true;
-      b.bandage.scale.x = mirror ? -1 : 1;
-      b.bandage.position.set(mirror ? left + w : left, top);
+      if (meta) layer(b.bandage);
+      else {
+        b.bandage.visible = true;
+        b.bandage.scale.x = mirror ? -1 : 1;
+        b.bandage.position.set(mirror ? left + w : left, top);
+      }
+      b.bandage.tint = this.tint;
     } else if (b.bandage) {
       b.bandage.visible = false;
+    }
+
+    // [персонажи] Жарко: капля пота у виска, шагами сползает вниз.
+    const sweatTex = mood === 'hot' && meta && !lying ? this.textures['m_sweat'] : undefined;
+    if (sweatTex && meta) {
+      if (!b.sweat) {
+        b.sweat = new Sprite();
+        b.sweat.anchor.set(0, 0);
+        b.box.addChild(b.sweat);
+      }
+      b.sweat.texture = sweatTex;
+      b.sweat.visible = true;
+      const drop = Math.floor(now / SWEAT_MS + b.id) % 3;
+      // У виска со стороны затылка: слева от головы, а у отражённого кадра — справа.
+      const sx = mirror ? left + w - meta.headX - 2 : left + meta.headX - 1;
+      b.sweat.position.set(sx, top + headY + 2 + drop);
+      b.sweat.tint = this.tint;
+    } else if (b.sweat) {
+      b.sweat.visible = false;
     }
 
     // Жетон не меняет позы: чем он занят, говорит цветная точка сбоку.
@@ -435,6 +567,11 @@ export class Beings {
 
     // Контур сквозь крону: агента не теряем. Поверх накладок он и так на виду.
     if (!raised && this.hidesAt(Math.round(b.curX), Math.round(b.curY))) {
+      // [персонажи] У человечка контур свой — по его же собранному кадру.
+      if (figure && this.sheets) {
+        b.ghostLine.texture = this.figureTexture(b, this.sheets, frame as FigureFrame, 'line');
+        b.ghostFill.texture = this.figureTexture(b, this.sheets, frame as FigureFrame, 'fill');
+      }
       for (const g of [b.ghostFill, b.ghostLine]) {
         g.visible = true;
         g.scale.x = mirror ? -1 : 1;
@@ -486,7 +623,7 @@ export class Beings {
   pointOf(id: number): { x: number; y: number } | null {
     const b = this.map.get(id);
     if (!b || b.data.hidden) return null;
-    const tall = this.look === 'token' ? 13 : b.data.asleep ? 8 : 18;
+    const tall = this.look === 'token' ? 13 : b.data.asleep ? 12 : 18;
     return { x: b.curX + 0.5, y: b.curY + (GROUND_Y - tall / 2) / CELL };
   }
 

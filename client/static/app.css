@@ -997,3 +997,32 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 /* --mm-w is the measured width of the minimap box (minimap.ts): its bar is as wide as its words. */
 .cell-info { max-width: calc(100% - 30px - var(--mm-w, 246px)); }
 .layer-legends { max-width: calc(100% - 10px - var(--mm-w, 246px)); }
+
+/* ---- [персонажи] portraits and moods: card header, list rows, map tooltip, help table ---- */
+.portrait { flex: none; display: block; image-rendering: pixelated; background: #232c36; border: 1px solid var(--line); border-radius: 4px; }
+.mood-icon { flex: none; display: inline-block; image-rendering: pixelated; vertical-align: -2px; margin-right: 5px; }
+/* Card header: portrait at the left, name with the state chip and the button on the first line, the mood under them. */
+.agent-head { align-items: flex-start; }
+.agent-head-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.agent-head-top { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+.agent-face.dead { filter: grayscale(1) brightness(0.8); }
+.agent-mood { line-height: 1.35; }
+.agent-looks { margin: -4px 0 12px; font-size: 13px; line-height: 1.4; }
+.agent-look-line { color: var(--text); }
+.mood-help { margin-top: 5px; }
+.mood-help > summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.mood-help > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mood-table { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 4px; }
+.mood-row { display: flex; align-items: flex-start; gap: 10px; }
+.mood-row .mood-icon { margin: 3px 4px 0 0; }
+.mood-name { font-weight: 600; }
+.mood-cause, .mood-how { color: var(--muted); font-size: 12.5px; line-height: 1.35; }
+/* «Агенты» list: a 32 px portrait in the first column instead of the round marker. */
+.ag-head.ag-faces, .ag-row.ag-faces { grid-template-columns: 34px minmax(0, 1fr); column-gap: 7px; }
+.ag-faces .ag-marker-space { width: 34px; }
+.ag-face { border-radius: 3px; }
+.ag-face.danger { border-color: #ff2d2d; }
+/* Map tooltip: the portrait at the left, two lines of text at the right. */
+.tooltip { display: flex; align-items: center; gap: 8px; }
+.tooltip[hidden] { display: none; }
+.tip-text { white-space: pre; line-height: 1.4; }

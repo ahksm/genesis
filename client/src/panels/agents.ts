@@ -12,6 +12,9 @@ import { button, clear, el, setText } from '../dom';
 import { agentName, formatInt, formatPercent, toPercent } from '../format';
 import { DEATH_CAUSES, markAttrs, markPath } from '../palette';
 import { store } from '../state';
+import { moods } from '../scene/mood'; // [персонажи]
+import { portraitCanvas } from '../scene/portrait'; // [персонажи]
+import { drawAgentFace, pageLook } from './faces'; // [персонажи]
 
 const ACTIONS: Record<string, string> = {
   idle: 'стоит на месте',
@@ -122,6 +125,8 @@ function healthChips(marks: number): Array<{ text: string; cls: string; title: s
 interface Row {
   root: HTMLElement;
   marker: HTMLElement;
+  /** [персонажи] Маленький портрет вместо кружка (у жетонов его нет). */
+  face: HTMLCanvasElement | null;
   action: HTMLElement;
   chips: HTMLElement;
   need: HTMLElement;
@@ -204,7 +209,8 @@ export class AgentsPanel {
     }
     const bars = el('div', { class: 'ag-bars' });
     for (const b of BARS) bars.append(this.sortBtn(b.key, b.label, `По столбцу «${b.label}»: сначала те, кому хуже`));
-    return el('div', { class: 'ag-head' }, el('span', { class: 'ag-marker-space' }), el('div', { class: 'ag-head-cols' }, line, bars));
+    // [персонажи] С портретами первый столбец шире.
+    return el('div', { class: pageLook() === 'token' ? 'ag-head' : 'ag-head ag-faces' }, el('span', { class: 'ag-marker-space' }), el('div', { class: 'ag-head-cols' }, line, bars));
   }
 
   private sortBtn(key: SortKey, label: string, title: string): HTMLButtonElement {
@@ -351,6 +357,8 @@ export class AgentsPanel {
 
   private buildRow(id: number): Row {
     const marker = el('span', { class: 'ag-marker' });
+    // [персонажи] Портрет 32×32 с тем же лицом, что на карте.
+    const face = pageLook() === 'token' ? null : portraitCanvas(1, 'portrait ag-face');
     const action = el('span', { class: 'ag-action', text: '—' });
     const chips = el('span', { class: 'ag-chips' });
     const need = el('span', { class: 'ag-need', hidden: true });
@@ -378,7 +386,7 @@ export class AgentsPanel {
       barsBox.append(box);
       bars[b.key] = { box, fill };
     }
-    const root = el('div', { class: 'ag-row', attrs: { tabindex: '0' } }, marker, el('div', { class: 'ag-cols' }, line, barsBox));
+    const root = el('div', { class: face ? 'ag-row ag-faces' : 'ag-row', attrs: { tabindex: '0' } }, face ?? marker, el('div', { class: 'ag-cols' }, line, barsBox));
     root.title = `Выбрать агента ${agentName(id)} и показать его на карте`;
     const open = (): void => store.select(id, true);
     root.addEventListener('click', open);
@@ -387,17 +395,25 @@ export class AgentsPanel {
       ev.preventDefault();
       open();
     });
-    return { root, marker, action, chips, need, bars, key: '' };
+    return { root, marker, face, action, chips, need, bars, key: '' };
   }
 
   private fillRow(row: Row, a: FrameAgent): void {
     const marks = a.marks ?? 0;
-    const key = [a.action, a.asleep ? 1 : 0, marks, a.need ?? '', toPercent(a.hunger), toPercent(a.thirst), toPercent(a.energy), toPercent(a.health)].join('|');
+    const mood = moods.of(a.id); // [персонажи]
+    const key = [a.action, a.asleep ? 1 : 0, marks, a.need ?? '', toPercent(a.hunger), toPercent(a.thirst), toPercent(a.energy), toPercent(a.health), mood?.mood ?? ''].join('|');
     if (row.key === key) return;
     row.key = key;
+    if (row.face) {
+      drawAgentFace(row.face, a, pageLook());
+      const words = mood ? mood.reason : 'нет данных';
+      row.face.title = words;
+      row.face.setAttribute('aria-label', `портрет: ${words}`);
+      row.face.classList.toggle('danger', a.health < LOW_HEALTH);
+    }
     setText(row.action, actionText(a));
     row.marker.className = `ag-marker need-${a.need ?? 'none'}${a.asleep ? ' asleep' : ''}${a.health < LOW_HEALTH ? ' danger' : ''}`;
-    row.marker.title = a.need ? `самая острая потребность: ${NEED_WORDS[a.need] ?? a.need}` : 'острых потребностей нет';
+    row.marker.title = `${mood ? `${mood.reason}; ` : ''}${a.need ? `самая острая потребность: ${NEED_WORDS[a.need] ?? a.need}` : 'острых потребностей нет'}`;
     const chips = healthChips(marks);
     clear(row.chips);
     for (const c of chips) row.chips.append(el('span', { class: `chip ag-chip ${c.cls}`, text: c.text, title: c.title }));
