@@ -77,6 +77,8 @@ export class Overview {
         const flags = cells.flagsAt(i);
         let c: RGB;
         let dark: RGB;
+        // Скала посреди спуска: сплошной камень, без черты по краю.
+        let rock = false;
         if (depth > 0) {
           const ramp = (flags & WATER_FROZEN) !== 0 ? ICE_RAMP : (flags & WATER_STAGNANT) !== 0 ? MURK_RAMP : WATER_RAMP;
           const k = Math.min(1, depth / 40);
@@ -92,17 +94,17 @@ export class Overview {
           // Лес заметен крапинкой: один пиксель из четырёх темнее.
           dark = kind === Kind.Forest ? step(ramp, 0, shade) : c;
           const steep = cells.steepAt(i);
+          rock = steep === STEEP_FACE || steep === STEEP_E || steep === STEEP_W;
           if (steep === STEEP_FACE) {
-            c = CLIFF_RAMP[1];
-            dark = CLIFF_RAMP[0];
+            c = CLIFF_RAMP[2];
+            dark = CLIFF_RAMP[1];
           } else if (steep === STEEP_E) {
             c = CLIFF_RAMP[1];
-            dark = CLIFF_RAMP[1];
+            dark = CLIFF_RAMP[0];
           } else if (steep === STEEP_W) {
             c = CLIFF_RAMP[3];
             dark = CLIFF_RAMP[2];
-          }
-          if ((cells.edgesAt(i) & DROP_S) !== 0) dark = PAL['ink2'] as RGB;
+          } else if ((cells.edgesAt(i) & DROP_S) !== 0) dark = PAL['ink2'] as RGB;
         }
         for (let py = 0; py < OVERVIEW_PX; py++) {
           for (let px = 0; px < OVERVIEW_PX; px++) {
@@ -115,8 +117,8 @@ export class Overview {
             dst.rgba[o + 3] = 255;
           }
         }
-        // Обрыв виден тёмной чертой по южному краю клетки.
-        if (depth === 0 && (cells.edgesAt(i) & DROP_S) !== 0) {
+        // Обрыв виден тёмной чертой по южному краю клетки (у стены — только по её верху).
+        if (depth === 0 && !rock && (cells.edgesAt(i) & DROP_S) !== 0) {
           const ink = PAL['ink2'] as RGB;
           for (let px = 0; px < OVERVIEW_PX; px++) {
             const o = ((y * OVERVIEW_PX + OVERVIEW_PX - 1) * dst.w + x * OVERVIEW_PX + px) * 4;

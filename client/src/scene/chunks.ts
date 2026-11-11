@@ -832,7 +832,9 @@ export class Chunks {
       // Где бок склона кончается (сверху или снизу — обычная земля), его углы
       // скруглены, а край неровный: иначе скала выходит прямоугольником.
       const flank = steep !== STEEP_FACE;
-      const openN = flank && !(y > 0 && (isRock(cells.steepAt(i - W)) || (cells.edgesAt(i - W) & DROP_S) !== 0));
+      // Сверху — скала, обрыв или подножие стены: там бок склона упирается в камень.
+      const wallAbove = y > 0 && (isRock(cells.steepAt(i - W)) || (cells.edgesAt(i - W) & DROP_S) !== 0 || (y > 1 && (cells.edgesAt(i - 2 * W) & DROP_S) !== 0));
+      const openN = flank && !wallAbove;
       const openS = flank && (bits & DROP_S) === 0 && !(y + 1 < cells.height && isRock(cells.steepAt(i + W)));
       const freeL = !(x > 0 && isRock(cells.steepAt(i - 1)));
       const freeR = !(x + 1 < W && isRock(cells.steepAt(i + 1)));
@@ -849,7 +851,7 @@ export class Chunks {
         }
       }
       // Сверху над скалой — обычная земля: её край свисает бровкой.
-      if (y > 0 && steep !== STEEP_FACE && !isRock(cells.steepAt(i - W)) && (cells.edgesAt(i - W) & DROP_S) === 0) {
+      if (openN) {
         const up = skin.ground[KIND_NAME[cells.kindAt(i - W)]];
         for (let px = 0; px < CELL; px++) {
           const h = hash2(x * CELL + px, y, 9);
