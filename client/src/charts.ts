@@ -587,8 +587,10 @@ export function stepBandPath(ctx: DrawCtx, lo: (i: number) => number, hi: (i: nu
 /**
  * Стопка: серии снизу вверх. Каждая — полоса цвета серии с линией по верхнему
  * краю; между полосами — промежуток цвета фона. step — ступеньками (для целых счётов).
+ * solid — сплошная заливка без линии по краю: для порядковой шкалы одного цвета,
+ * где серию отличает светлота заливки.
  */
-export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (i: number) => number; hatch?: boolean }>, step = false): void {
+export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (i: number) => number; hatch?: boolean }>, step = false, solid = false): void {
   const n = ctx.i1 - ctx.i0 + 1;
   const acc = new Float64Array(n);
   const paths: Array<{ colour: string; area: string; edge: string; any: boolean; hatch: boolean }> = [];
@@ -616,14 +618,14 @@ export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (
   }
   for (const p of paths) {
     if (!p.any) continue;
-    ctx.plot.append(svg('path', { d: p.area, fill: p.colour, 'fill-opacity': 0.34, stroke: 'none' }));
+    ctx.plot.append(svg('path', { d: p.area, fill: p.colour, 'fill-opacity': solid ? 1 : 0.34, stroke: 'none' }));
     if (p.hatch) ctx.plot.append(svg('path', { d: p.area, fill: hatchFill(ctx, p.colour), stroke: 'none' }));
   }
   // Края полос: сначала промежуток цвета фона, сверху — линия цвета серии.
   for (const p of paths) {
     if (!p.any) continue;
-    ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: VIZ.surface, 'stroke-width': 3, 'stroke-linejoin': 'round' }));
-    ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: p.colour, 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+    ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: VIZ.surface, 'stroke-width': solid ? 2 : 3, 'stroke-linejoin': 'round' }));
+    if (!solid) ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: p.colour, 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
   }
 }
 

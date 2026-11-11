@@ -7,8 +7,8 @@
 
 import { api, ApiError, type AgentDetail, type AgentMemory, type Command, type Condition, type Disease, type Family, type FrameAgent, type Need, type Partner, type Relative, type Story } from '../api';
 import { button, clear, el, setText } from '../dom';
-import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, NO_BREAK, plural, toPercent } from '../format';
-import { agentLink, bySex, linkify, sexMark } from '../kin';
+import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, NO_BREAK, toPercent } from '../format';
+import { agentLink, bySex, descendantsText, linkify, sexMark, stateWord } from '../kin';
 import { diseaseHex, speciesHex } from '../palette';
 import { store } from '../state';
 
@@ -138,15 +138,16 @@ const STORY_SHORT = 10;
 const STORY_GAP_MS = 5000;
 
 /** Что сильнее всего движет агентом сейчас — по телу и ощущениям, без догадок о целях. */
-/** Слово и цвет значка здоровья: «болен», «ранен», «заражён», «здоров». */
-function healthChip(c: Condition): [string, string] {
+/** Слово (по полу) и цвет значка здоровья: «болен», «ранена», «заражён», «здорова». */
+function healthChip(c: Condition, sex: string): [string, string] {
   const ill = c.illnesses.some((x) => x.stage === 'sick');
   const hidden = c.illnesses.some((x) => x.stage === 'incubating');
-  if (ill && c.injury) return ['болен и ранен', 'chip-sick'];
-  if (ill) return [c.infectious ? 'болен, заразен' : 'болен', 'chip-sick'];
-  if (c.injury) return ['ранен', 'chip-hurt'];
-  if (hidden) return [c.infectious ? 'заражён, заразен' : 'заражён', 'chip-incubating'];
-  return ['здоров', 'chip-awake'];
+  const w = (key: Parameters<typeof stateWord>[1]): string => stateWord(sex, key);
+  if (ill && c.injury) return [`${w('sick')} и ${w('hurt')}`, 'chip-sick'];
+  if (ill) return [c.infectious ? `${w('sick')}, ${w('infectious')}` : w('sick'), 'chip-sick'];
+  if (c.injury) return [w('hurt'), 'chip-hurt'];
+  if (hidden) return [c.infectious ? `${w('infected')}, ${w('infectious')}` : w('infected'), 'chip-incubating'];
+  return [w('healthy'), 'chip-awake'];
 }
 
 function motive(action: string, asleep: boolean, hunger: number, thirst: number, energy: number, d: AgentDetail | null): string {
@@ -403,10 +404,10 @@ export class AgentPanel {
     if (!src) return;
     const alive = live ? true : d ? d.alive : true;
     setText(v.pos, `(${src.x}, ${src.y})`);
-    const state = !alive ? 'умер' : src.asleep ? 'спит' : 'бодрствует';
+    const sex = live?.sex ?? d?.sex ?? '';
+    const state = !alive ? stateWord(sex, 'dead') : src.asleep ? 'спит' : 'бодрствует';
     setText(v.stateChip, state);
     v.stateChip.className = `chip ${!alive ? 'chip-dead' : src.asleep ? 'chip-sleep' : 'chip-awake'}`;
-    const sex = live?.sex ?? d?.sex ?? '';
     v.token.className = `agent-token need-${live?.need ?? 'none'}${sex === 'male' ? ' male' : ''}${!alive ? ' dead' : src.asleep ? ' asleep' : ''}`;
     v.token.title = live?.need ? `самая острая потребность: ${NEED_WORDS[live.need]}` : 'острых потребностей нет';
     const action = live?.action ?? d?.action ?? (src.asleep ? 'sleep' : null);
@@ -481,9 +482,9 @@ export class AgentPanel {
     const home = el('dd', null);
     if (m.home) {
       const { x, y } = m.home;
-      home.append(`(${x}, ${y}), где последний раз заснул `, button('на карте', () => this.showCell(x, y), 'btn btn-link'));
+      home.append(`(${x}, ${y}), где последний раз ${bySex(d.sex, ['заснул', 'заснула'])} `, button('на карте', () => this.showCell(x, y), 'btn btn-link'));
     } else {
-      home.append(el('span', { class: 'muted', text: 'пока не спал' }));
+      home.append(el('span', { class: 'muted', text: bySex(d.sex, ['пока не спал', 'пока не спала']) }));
     }
     v.memory.append(
       el(
@@ -493,7 +494,7 @@ export class AgentPanel {
         el('dd', { text: `помнит ${count(m.water_places, ['место', 'места', 'мест'])}` }),
         el('dt', { text: 'Пересохло' }),
         // Счёт с рождения: высохшее место агент забывает, а наполнившееся и снова высохшее считается ещё раз.
-        el('dd', { text: m.water_dried > 0 ? `${count(m.water_dried, ['раз', 'раза', 'раз'])} с рождения находил знакомое место с водой сухим` : 'ни разу' }),
+        el('dd', { text: m.water_dried > 0 ? `${count(m.water_dried, ['раз', 'раза', 'раз'])} с рождения ${bySex(d.sex, ['находил', 'находила'])} знакомое место с водой сухим` : 'ни разу' }),
         el('dt', { text: 'Еда' }),
         el('dd', { text: `помнит ${count(m.food_places, ['место', 'места', 'мест'])}` }),
         el('dt', { text: 'Дом' }),
@@ -501,14 +502,14 @@ export class AgentPanel {
       ),
     );
     if (m.foods.length === 0) {
-      v.foods.append(el('span', { class: 'muted', text: 'Пока ничего не пробовал. Что съедобно, агент узнаёт сам.' }));
+      v.foods.append(el('span', { class: 'muted', text: `Пока ничего не ${bySex(d.sex, ['пробовал', 'пробовала'])}. Что съедобно, агент узнаёт сам.` }));
       return;
     }
     // То, что агент сейчас не ест (см. «Чему научился»), он не любит.
     const refused = new Set((m.aversions ?? []).map((a) => a.species));
     const liked = m.foods.filter((f) => !refused.has(f.species));
     if (liked.length === 0) {
-      v.foods.append(el('span', { class: 'muted', text: 'Всё, что пробовал, сейчас не ест.' }));
+      v.foods.append(el('span', { class: 'muted', text: `Всё, что ${bySex(d.sex, ['пробовал', 'пробовала'])}, сейчас не ест.` }));
       return;
     }
     const top = liked.slice(0, 5);
@@ -525,7 +526,7 @@ export class AgentPanel {
           el('span', { class: 'food-name', text: f.name }),
           el('span', { class: 'food-value', text: `−${formatDecimal(pct, pct < 10 ? 1 : 0)} % голода за кусок` }),
           el('span', { class: 'food-track' }, bar),
-          el('span', { class: 'food-hint', text: `узнал по ${count(f.bites, ['куску', 'кускам', 'кускам'])}` }),
+          el('span', { class: 'food-hint', text: `${bySex(d.sex, ['узнал', 'узнала'])} по ${count(f.bites, ['куску', 'кускам', 'кускам'])}` }),
         ),
       );
     }
@@ -604,7 +605,8 @@ export class AgentPanel {
     const h = v.health;
     const c = d.condition;
     setText(h.life, d.alive ? `Возраст ${d.age_text}` : `Возраст в день смерти ${d.age_text}`);
-    const chip = !d.alive ? ['умер', 'chip-dead'] : !c ? ['—', ''] : healthChip(c);
+    const chip = !d.alive ? [stateWord(d.sex, 'dead'), 'chip-dead'] : !c ? ['—', ''] : healthChip(c, d.sex);
+    setText(h.learnedTitle, bySex(d.sex, ['Чему научился', 'Чему научилась']));
     setText(h.chip, chip[0] ?? '');
     h.chip.className = `chip ${chip[1] ?? ''}`;
     h.chip.hidden = !d.alive || !c;
@@ -625,12 +627,12 @@ export class AgentPanel {
       h.key = key;
       clear(h.list);
       h.list.hidden = !c;
-      if (c) this.renderIllnesses(h.list, c);
+      if (c) this.renderIllnesses(h.list, c, d.sex);
     }
     this.renderLearned(v, d);
   }
 
-  private renderIllnesses(list: HTMLElement, c: Condition): void {
+  private renderIllnesses(list: HTMLElement, c: Condition, sex: string): void {
     for (const ill of c.illnesses) {
       const dot = el('span', { class: 'ill-dot' });
       dot.style.background = diseaseHex(ill.id);
@@ -670,7 +672,7 @@ export class AgentPanel {
         ),
       );
     }
-    if (c.illnesses.length === 0 && !inj) list.append(el('li', { class: 'ill-none muted', text: 'Не болеет и не ранен.' }));
+    if (c.illnesses.length === 0 && !inj) list.append(el('li', { class: 'ill-none muted', text: `Не болеет и не ${stateWord(sex, 'hurt')}.` }));
     for (const im of c.immunities) {
       list.append(
         el(
@@ -723,7 +725,7 @@ export class AgentPanel {
       h.learned.append(el('li', { class: 'learn' }, el('span', { class: 'learn-dot learn-avoid' }), names));
     }
     if (h.learned.childElementCount === 0) {
-      h.learned.append(el('li', { class: 'muted', text: 'Пока ничего: после еды или воды ему ни разу не становилось плохо.' }));
+      h.learned.append(el('li', { class: 'muted', text: `Пока ничего: после еды или воды ${bySex(d.sex, ['ему', 'ей'])} ни разу не становилось плохо.` }));
     }
     h.learned.append(
       el('li', { class: 'hint', text: 'Что ядовито, агенту не сказано: тошноту он связывает с тем, что ел и пил незадолго до неё, и иногда избегает безвредной еды.' }),
@@ -734,6 +736,7 @@ export class AgentPanel {
   private renderHealthTools(v: View, alive: boolean): void {
     const h = v.health;
     const c = this.detail?.condition ?? null;
+    const sex = this.detail?.sex ?? '';
     h.tools.hidden = !alive;
     if (!alive) return;
     const off = store.off.get('infect_agent') ?? null;
@@ -746,7 +749,7 @@ export class AgentPanel {
       if (!c) return null;
       if (c.immunities.some((im) => im.disease === dz.index)) return 'иммунитет';
       const ill = c.illnesses.find((x) => x.disease === dz.index);
-      if (ill) return ill.stage === 'incubating' ? 'уже заражён' : 'уже болен';
+      if (ill) return ill.stage === 'incubating' ? `уже ${stateWord(sex, 'infected')}` : `уже ${stateWord(sex, 'sick')}`;
       if (dz.kind === 'wound_infection' && !c.injury) return 'нет раны';
       return null;
     };
@@ -768,7 +771,7 @@ export class AgentPanel {
     const on = store.controlsEnabled && !this.careBusy;
     h.disease.disabled = !on || off !== null || !canInfect;
     h.infectBtn.disabled = !on || off !== null || !canInfect;
-    h.infectBtn.title = off ?? (canInfect ? 'Заразить агента выбранной болезнью. Сначала появится предложение в консоли оператора.' : 'Заразить нечем: ко всем болезням иммунитет или он уже заражён ими или болен.');
+    h.infectBtn.title = off ?? (canInfect ? 'Заразить агента выбранной болезнью. Сначала появится предложение в консоли оператора.' : 'Заразить нечем: к каждой болезни есть иммунитет, или она уже идёт, или для неё нет раны.');
     const nothing = c !== null && c.illnesses.length === 0 && c.injury === null;
     h.healBtn.disabled = !on || nothing || offHeal !== null;
     h.healBtn.title =
@@ -822,15 +825,7 @@ export class AgentPanel {
       return;
     }
     const gen = el('div', { class: 'family-gen' }, el('span', { text: capital(f.generation_text) }));
-    if (f.descendants > 0) {
-      const alive = f.living_descendants;
-      gen.append(
-        el('span', {
-          class: 'muted',
-          text: `потомков ${formatInt(f.descendants)}, ${alive === f.descendants ? 'все живы' : alive === 0 ? 'живых нет' : `из них ${plural(alive, ['жив', 'живы', 'живы'])} ${formatInt(alive)}`}`,
-        }),
-      );
-    }
+    if (f.descendants > 0) gen.append(el('span', { class: 'muted', text: descendantsText(f.descendants, f.living_descendants) }));
     v.family.append(gen);
     const parents = [f.mother, f.father].filter((r): r is Relative => r !== null);
     const groups: Array<{ title: string; rows: HTMLElement[] }> = [
@@ -911,7 +906,8 @@ export class AgentPanel {
         'li',
         { class: `story-item story-${e.kind}` },
         el('span', { class: 'story-dot' }),
-        el('div', { class: 'story-when' }, el('span', { class: 'story-date', text: e.date_text }), el('span', { class: 'story-age', text: e.age_text })),
+        // У записи о рождении возраст («0 дней») лишний.
+        el('div', { class: 'story-when' }, el('span', { class: 'story-date', text: e.date_text }), e.kind === 'born' ? '' : el('span', { class: 'story-age', text: e.age_text })),
         linkify(e.text, 'story-text'),
       );
       list.append(item);
@@ -950,7 +946,13 @@ export class AgentPanel {
     v.others.append(
       el('h4', { class: 'sub-title', text: 'О других' }),
       ...rows,
-      el('div', { class: 'hint', text: 'Это память самого агента: кто его родные, ему не сказано, он узнаёт их по тому, кто его кормил и носил и с кем он рос.' }),
+      el('div', {
+        class: 'hint',
+        text: bySex(d.sex, [
+          'Это его собственная память: кто его родные, ему не сказано, он узнаёт их по тому, кто его кормил и носил и с кем он рос.',
+          'Это её собственная память: кто её родные, ей не сказано, она узнаёт их по тому, кто её кормил и носил и с кем она росла.',
+        ]),
+      }),
     );
   }
 

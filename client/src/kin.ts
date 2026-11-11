@@ -3,7 +3,7 @@
 
 import type { Sex } from './api';
 import { el } from './dom';
-import { agentName } from './format';
+import { agentName, count, formatInt, plural } from './format';
 import { store } from './state';
 
 /**
@@ -78,4 +78,25 @@ export function linkify(text: string, cls = ''): HTMLElement {
   }
   if (at < text.length) out.append(text.slice(at));
   return out;
+}
+
+/** «5 потомков, из них живы 4»; «1 потомок, жив»; «3 потомка, живых нет». */
+export function descendantsText(all: number, alive: number): string {
+  if (all === 0) return 'потомков нет';
+  const living = alive === all ? (all === 1 ? 'жив' : 'все живы') : alive === 0 ? 'живых нет' : `из них ${plural(alive, ['жив', 'живы', 'живы'])} ${formatInt(alive)}`;
+  return `${count(all, ['потомок', 'потомка', 'потомков'])}, ${living}`;
+}
+
+/** Слова о состоянии по полу: «болен» / «больна». */
+const STATE_WORDS = {
+  sick: ['болен', 'больна'],
+  hurt: ['ранен', 'ранена'],
+  infected: ['заражён', 'заражена'],
+  infectious: ['заразен', 'заразна'],
+  healthy: ['здоров', 'здорова'],
+  dead: ['умер', 'умерла'],
+} as const;
+
+export function stateWord(sex: Sex | string | null | undefined, key: keyof typeof STATE_WORDS): string {
+  return bySex(sex, STATE_WORDS[key]);
 }

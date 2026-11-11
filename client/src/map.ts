@@ -79,9 +79,9 @@ export const PREGNANT_COLOUR = 0x4f8a9e;
 function sizeScale(size: number): number {
   return 0.5 + 0.5 * Math.max(0, Math.min(1000, size)) / 1000;
 }
-/** Ребёнок на руках: сдвиг от центра того, кто несёт, в его единицах (влево и вниз). */
-const CARRY_DX = -0.95 * R;
-const CARRY_DY = 0.55 * R;
+/** Ребёнок на руках: сдвиг от центра того, кто несёт, в его единицах (влево и чуть вниз). */
+const CARRY_DX = -1.05 * R;
+const CARRY_DY = 0.4 * R;
 const MAX_LERP_MS = 300;
 const MIN_TOKEN_PX = 7.5;
 /** С какого приближения (пикселей на клетку) видны значки растений, и где они уже в полную силу. */
@@ -204,13 +204,14 @@ const shapes = {
     .roundRect(-SQ - 5.5, -SQ - 5.5, 2 * SQ + 11, 2 * SQ + 11, SQ_R + 5)
     .stroke({ width: 3, color: 0xffffff }),
   dangerSq: new GraphicsContext().roundRect(-SQ - 3, -SQ - 3, 2 * SQ + 6, 2 * SQ + 6, SQ_R + 3).stroke({ width: 3, color: 0xff2d2d }),
-  // Беременна: маленький круг с точкой слева снизу (видит только наблюдатель).
+  // Беременна: маленький круг с точкой снизу, под жетоном (видит только
+  // наблюдатель); место слева снизу занято ребёнком на руках.
   pregnant: new GraphicsContext()
-    .circle(-9.5, 8.5, 5.2)
+    .circle(-1, 12.5, 5.2)
     .fill({ color: MARK_INK, alpha: 0.9 })
-    .circle(-9.5, 8.5, 4)
+    .circle(-1, 12.5, 4)
     .fill({ color: 0xf4f1e8 })
-    .circle(-9.5, 8.5, 1.9)
+    .circle(-1, 12.5, 1.9)
     .fill({ color: PREGNANT_COLOUR }),
   z: new GraphicsContext()
     .moveTo(8, -19)

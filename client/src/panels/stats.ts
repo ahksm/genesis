@@ -665,6 +665,7 @@ export class StatsPanel {
             ctx,
             LIFE.generations.map((colour, g) => ({ colour, value: (i: number) => genAt(g, i) })),
             true,
+            true,
           );
           return;
         }
@@ -744,7 +745,8 @@ export class StatsPanel {
           b = Math.max(b, m.births);
           d = Math.max(d, m.deaths);
         }
-        const top = niceMax(Math.max(b, d), 2, 2);
+        // Верх — сам шаг делений (1, 2, 5 × 10^k): тогда подписаны и верх, и низ.
+        const top = niceMax(Math.max(b, d), 2, 1);
         return [-top, top];
       },
       yFormat: (v) => formatInt(Math.abs(v)),

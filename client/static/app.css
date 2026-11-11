@@ -686,7 +686,13 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .tag-frost { color: #d7f6ff; border-color: #3a7d93; background: #12303b; }
 .tag-drought { color: #f3dfb0; border-color: #6b5a30; background: #272010; }
 .tag-drought-end { color: #e6d6b0; border-color: #4f4630; }
+.tag-birth { color: #c9f1e2; border-color: #1f6b52; background: #10271f; }
+.tag-people { color: #d4e6fb; border-color: #2b5b80; background: #111f2e; }
+.tag-people-down { color: #c8d6e6; border-color: #3d5266; }
 .kind-death { border-left-color: #7a2a30; }
+.kind-birth { border-left-color: #1f6b52; }
+.kind-people, .kind-people-down { border-left-color: #2b5b80; }
+.chron-text .agent-link { font-weight: 600; }
 .kind-health { border-left-color: #8a2f66; }
 
 /* agent tab: life cycle. Sex is a token shape (circle / rounded square), never a colour. */
@@ -736,10 +742,10 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .others .sub-title { margin: 4px 0 2px; }
 .other-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 2px 10px; align-items: baseline; }
 .other-title { color: var(--muted); }
-.other-items { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.other-items { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
 
 /* «Семейное древо»: a panel over the map. */
-.tree-panel { position: absolute; inset: 8px; z-index: 5; display: flex; flex-direction: column; background: rgba(16, 21, 26, 0.97); border: 1px solid #3a4652; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); min-width: 0; min-height: 0; }
+.tree-panel { position: absolute; inset: 8px; z-index: 5; display: flex; flex-direction: column; background: #10151a; border: 1px solid #3a4652; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.45); min-width: 0; min-height: 0; }
 .tree-head { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; padding: 10px 12px 6px; }
 .tree-title { margin: 0; font-size: 17px; flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree-head .seg-btn { padding: 4px 10px; font-size: 13px; }
@@ -748,7 +754,8 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .tree-scroll:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
 .tree-wait { padding: 30px; text-align: center; }
 .tree-scroll > .error-box { margin: 14px; }
-.tree-canvas { position: relative; }
+.tree-canvas { position: relative; margin: 0 auto; }
+.tree-legend [hidden] { display: none; }
 .tree-lines { position: absolute; left: 0; top: 0; pointer-events: none; }
 .tree-path { fill: none; stroke: #6b7886; stroke-width: 1.5; stroke-linejoin: round; }
 .tree-box { position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 4px 9px; text-align: left; background: var(--panel-2); border: 1px solid #3a4652; border-radius: 7px; cursor: pointer; font-size: 12px; line-height: 1.3; color: var(--text); overflow: hidden; }

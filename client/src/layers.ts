@@ -621,13 +621,13 @@ function markIcon(kind: 'pill' | 'bandage' | 'carried' | 'pregnant'): HTMLElemen
     for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
     s.append(e);
   };
-  add('circle', { cx: kind === 'carried' ? '2' : '0', cy: '1', r: '6.5', fill: '#f4f1e8', stroke: '#3a4250', 'stroke-width': '2.5' });
+  add('circle', { cx: kind === 'carried' ? '2' : '0', cy: kind === 'pregnant' ? '-2' : '1', r: '6.5', fill: '#f4f1e8', stroke: '#3a4250', 'stroke-width': '2.5' });
   if (kind === 'carried') {
-    add('circle', { cx: '-5.5', cy: '5', r: '4.2', fill: '#f4f1e8', stroke: '#0b0f14', 'stroke-width': '1.2' });
+    add('circle', { cx: '-5.5', cy: '3.6', r: '4.2', fill: '#f4f1e8', stroke: '#0b0f14', 'stroke-width': '1.2' });
   } else if (kind === 'pregnant') {
-    add('circle', { cx: '-6', cy: '5.5', r: '4.2', fill: '#0b0f14' });
-    add('circle', { cx: '-6', cy: '5.5', r: '3.2', fill: '#f4f1e8' });
-    add('circle', { cx: '-6', cy: '5.5', r: '1.5', fill: PREGNANT_HEX });
+    add('circle', { cx: '-0.6', cy: '5.8', r: '4.2', fill: '#0b0f14' });
+    add('circle', { cx: '-0.6', cy: '5.8', r: '3.2', fill: '#f4f1e8' });
+    add('circle', { cx: '-0.6', cy: '5.8', r: '1.5', fill: PREGNANT_HEX });
   } else if (kind === 'pill') {
     add('rect', { x: '-11', y: '-8.5', width: '11', height: '5.6', rx: '2.8', transform: 'rotate(45 -5.5 -5.7)', fill: '#0b0f14' });
     add('rect', { x: '-10.2', y: '-7.7', width: '9.4', height: '4', rx: '2', transform: 'rotate(45 -5.5 -5.7)', fill: '#f4f1e8' });

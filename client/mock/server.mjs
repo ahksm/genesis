@@ -1738,6 +1738,14 @@ const byId = (id) => (id != null && agents[id - 1]?.id === id ? agents[id - 1] :
 const sexIndex = (a) => (sexOf(a) === 'female' ? 0 : 1);
 const yearsOf = (a, t) => Math.floor(ageAt(a, t) / TPY);
 const deathBand = (years) => (years === 0 ? 0 : years < 5 ? 1 : Math.min(DEATH_BANDS - 1, 1 + Math.floor(years / 5)));
+/** Смерть в сводке дня: по причине и по полосе возраста. */
+function noteDeath(cause, ageTicks) {
+  today.deaths[cause]++;
+  const band = deathBand(Math.floor(ageTicks / TPY));
+  const row = today.death_ages.find((x) => x.cause === cause && x.band === band);
+  if (row) row.count++;
+  else today.death_ages.push({ cause, band, count: 1 });
+}
 
 /** Население в конце дня по стадиям и полосам возраста; роды за день — в counts. */
 function lifeRecord(living, t, counts = {}) {
@@ -1761,6 +1769,7 @@ function lifeRecord(living, t, counts = {}) {
     stages,
     pyramid,
     max_generation: living.reduce((m, a) => Math.max(m, a.generation ?? 0), 0),
+    death_ages: (counts.death_ages ?? []).map((x) => ({ ...x })),
     first_births: counts.first_births ?? 0,
     first_birth_age_days: counts.first_birth_age_days ?? 0,
     birth_intervals: counts.birth_intervals ?? 0,
@@ -2141,7 +2150,7 @@ function diePast(a, cause, why, facts = [], meta = {}) {
   a.death = { tick, cause, text };
   const ev = emit(a, 'died', 3, text, why, {}, { cause, age, ...meta });
   ev.facts = facts;
-  if (counting()) today.deaths[cause]++;
+  if (counting()) noteDeath(cause, age);
 }
 
 /** Во время наблюдения: беременность становится заметна, приходят роды. */
@@ -2777,6 +2786,7 @@ function startDay(cd) {
   today = {
     cd,
     deaths: Object.fromEntries(DEATH_CAUSES.map((c) => [c, 0])),
+    death_ages: [],
     eaten: PLANTS.map(() => 0),
     eatenOp: 0,
     infections: DISEASES.map(() => 0),
@@ -2874,6 +2884,15 @@ function startDay(cd) {
     settleAll(end, living());
     tick = end;
     Object.assign(rec, healthRecord(end, today));
+    // Смерти прошлых дней по возрасту — по самим умершим в этот день.
+    rec.death_ages = [];
+    for (const a of agents) {
+      if (!a.death || dayOfTick(a.death.tick) !== rec.day) continue;
+      const band = deathBand(Math.floor(ageAt(a, a.death.tick) / TPY));
+      const row = rec.death_ages.find((x) => x.cause === a.death.cause && x.band === band);
+      if (row) row.count++;
+      else rec.death_ages.push({ cause: a.death.cause, band, count: 1 });
+    }
     chronDay(rec);
   }
   for (; k < plan.length && plan[k].t < watch; k++) {
@@ -3083,7 +3102,7 @@ function die(a, cause) {
   a.injury = null;
   a.facts = facts;
   ev.facts = facts; // не уходит в JSON событий, см. publicEvent
-  today.deaths[cause]++;
+  noteDeath(cause, age);
 }
 
 const shadeAt = (i) => (species[i] === NO_PLANT ? 0 : PLANTS[species[i]].shade);

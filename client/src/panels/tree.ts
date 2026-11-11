@@ -4,18 +4,18 @@
 // выбирает этого агента, и древо строится от него. Вкладка «Роды» — первые
 // агенты мира и их потомки (/v1/lineages).
 
-import { api, ApiError, type Lineages, type Tree, type TreeNode, type TreePerson } from '../api';
+import { api, ApiError, type Lineage, type Lineages, type Tree, type TreeNode, type TreePerson } from '../api';
 import { button, clear, el, setText } from '../dom';
 import { agentName, count, formatInt, plural } from '../format';
-import { bySex, sexMark } from '../kin';
+import { bySex, descendantsText, sexMark } from '../kin';
 import { store } from '../state';
 
 /** Рамка человека, пикселей. */
-const BOX_W = 156;
+const BOX_W = 180;
 const BOX_H = 58;
 /** Промежуток между рамками в ряду и высота ряда. */
 const GAP_X = 14;
-const ROW_H = BOX_H + 46;
+const ROW_H = BOX_H + 56;
 const PAD = 16;
 const SLOT = BOX_W + GAP_X;
 const POLL_MS = 5000;
@@ -35,6 +35,8 @@ export class FamilyTree {
   private readonly note: HTMLElement;
   private readonly scroll: HTMLElement;
   private readonly modeBtns = new Map<Mode, HTMLButtonElement>();
+  /** Пояснения, нужные только древу (не родам). */
+  private readonly treeKeys: HTMLElement[] = [];
   private mode: Mode = 'tree';
   private agent: number | null = null;
   private tree: Tree | null = null;
@@ -69,9 +71,12 @@ export class FamilyTree {
       el('span', { class: 'legend-item' }, sexMark('female', 12), 'женщина'),
       el('span', { class: 'legend-item' }, sexMark('male', 12), 'мужчина'),
       el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-dead' }), 'умершие — серым'),
-      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-root' }), 'чьё это древо'),
-      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-line' }), 'линии — к матери и отцу'),
     );
+    this.treeKeys.push(
+      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-root' }), 'чьё это древо'),
+      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-line' }), 'линии — от родителей к детям'),
+    );
+    legend.append(...this.treeKeys);
     root.append(el('div', { class: 'tree-head' }, this.title, modes, close), this.note, this.scroll, legend);
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !this.root.hidden) this.close();
@@ -112,6 +117,7 @@ export class FamilyTree {
       b.classList.toggle('active', k === m);
       b.setAttribute('aria-pressed', String(k === m));
     }
+    for (const k of this.treeKeys) k.hidden = m !== 'tree';
     this.key = '';
     this.drawnFor = null;
     this.render();
@@ -249,8 +255,7 @@ export class FamilyTree {
       }, `lineage-who${dead ? ' dead' : ''}`);
       open.append(sexMark(f.sex, 12, dead), el('span', { text: agentName(f.agent) }));
       open.title = `Открыть древо ${agentName(f.agent)}`;
-      const colon = f.text.indexOf(': ');
-      const rest = colon >= 0 ? f.text.slice(colon + 2) : f.text;
+      const rest = lineageText(f);
       const bar = el('span', { class: 'lineage-bar', title: `потомков ${formatInt(f.descendants)}, живы ${formatInt(f.living_descendants)}` });
       const all = el('span', { class: 'lineage-all' });
       all.style.width = `${(f.descendants / most) * 100}%`;
@@ -280,6 +285,12 @@ export class FamilyTree {
     if (!l.complete) box.append(el('div', { class: 'hint', text: `В мире жило больше ${formatInt(l.max_people)} агентов: сводка по поколениям не показана.` }));
     this.scroll.append(box);
   }
+}
+
+/** «5 потомков, из них живы 4, до 2-го поколения»; «потомков нет». */
+function lineageText(f: Lineage): string {
+  const depth = f.descendants > 0 && f.generations > 0 ? `, до ${formatInt(f.generations)}-го поколения` : '';
+  return `${descendantsText(f.descendants, f.living_descendants)}${depth}`;
 }
 
 /** Сколько было и сколько живы в каждом поколении. */
@@ -419,7 +430,7 @@ function drawTree(placed: Placed[], rootId: number, pick: (id: number) => void):
   const couples = new Map<string, { x: number; y: number }>();
   const coupleCount = new Map<number, number>();
   /** Откуда идёт линия к ребёнку: от пары (полоска под обоими) или от одного родителя. */
-  const anchor = (c: TreeNode): { x: number; y: number; k: number } | null => {
+  const anchor = (c: TreeNode): { x: number; y: number } | null => {
     const m = c.mother !== null ? at.get(c.mother) : undefined;
     const f = c.father !== null ? at.get(c.father) : undefined;
     if (m && f && m.y === f.y) {
@@ -434,15 +445,25 @@ function drawTree(placed: Placed[], rootId: number, pick: (id: number) => void):
         a = { x: (m.x + f.x) / 2, y };
         couples.set(key, a);
       }
-      return { ...a, k: 0 };
+      return a;
     }
     const p = m ?? f;
-    return p ? { x: p.x, y: p.y + BOX_H, k: 0 } : null;
+    return p ? { x: p.x, y: p.y + BOX_H } : null;
   };
+  // Дети разных пар одного ряда — от шин на разной высоте: видно, чьи они.
+  const busOf = new Map<string, number>();
+  const busCount = new Map<number, number>();
   for (const q of placed) {
     const a = anchor(q.p);
     if (!a) continue;
-    const bus = q.y - 14;
+    const key = `${q.y}|${a.x}|${a.y}`;
+    let k = busOf.get(key);
+    if (k === undefined) {
+      k = busCount.get(q.y) ?? 0;
+      busCount.set(q.y, k + 1);
+      busOf.set(key, k);
+    }
+    const bus = q.y - 12 - (k % 4) * 5;
     d += `M${a.x},${a.y}V${bus}H${q.x}V${q.y}`;
   }
   const path = document.createElementNS(NS, 'path');

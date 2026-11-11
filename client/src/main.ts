@@ -33,6 +33,7 @@ import { ConsolePanel, type PickControl } from './panels/console';
 import { EventsPanel } from './panels/events';
 import { StatsPanel } from './panels/stats';
 import { TopBar } from './panels/topbar';
+import { stateWord } from './kin';
 import { FamilyTree } from './panels/tree';
 import { store, type TabName } from './state';
 import { cellAir } from './terrain';
@@ -179,11 +180,12 @@ function lifeWords(a: FrameAgent): string {
 }
 
 /** Болезнь и рана для подсказки над агентом: « · болен, заразен · ранен». */
-function healthWords(marks: number): string {
+function healthWords(marks: number, sex: string): string {
   const parts: string[] = [];
-  if (marks & MARK_SICK) parts.push(marks & MARK_INFECTIOUS ? 'болен, заразен' : 'болен');
-  else if (marks & MARK_INCUBATING) parts.push(marks & MARK_INFECTIOUS ? 'заражён, уже заразен' : 'заражён');
-  if (marks & MARK_INJURED) parts.push('ранен');
+  const w = (key: Parameters<typeof stateWord>[1]): string => stateWord(sex, key);
+  if (marks & MARK_SICK) parts.push(marks & MARK_INFECTIOUS ? `${w('sick')}, ${w('infectious')}` : w('sick'));
+  else if (marks & MARK_INCUBATING) parts.push(marks & MARK_INFECTIOUS ? `${w('infected')}, уже ${w('infectious')}` : w('infected'));
+  if (marks & MARK_INJURED) parts.push(w('hurt'));
   return parts.map((p) => ` · ${p}`).join('');
 }
 
@@ -271,13 +273,14 @@ async function main(): Promise<void> {
     tooltip: (id) => {
       if (store.replay.active) {
         const r = replayAgents.get(id);
-        const was = [r?.carried ? 'на руках' : '', r?.asleep ? 'спит' : '', r?.sick ? 'болен' : '', r?.injured ? 'ранен' : ''].filter((x) => x);
+        const sex = lastLook.get(id)?.male === false ? 'female' : 'male';
+        const was = [r?.carried ? 'на руках' : '', r?.asleep ? 'спит' : '', r?.sick ? stateWord(sex, 'sick') : '', r?.injured ? stateWord(sex, 'hurt') : ''].filter((x) => x);
         return [`${agentName(id)} · повтор`, ...was].join(' · ');
       }
       const a = store.agent(id);
       if (!a) return agentName(id);
       const sleep = a.asleep ? ' · спит' : '';
-      return `${agentName(id)} · ${stageWord(a)}${lifeWords(a)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}${healthWords(a.marks ?? 0)}`;
+      return `${agentName(id)} · ${stageWord(a)}${lifeWords(a)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}${healthWords(a.marks ?? 0, a.sex)}`;
     },
     contextLost: () => showMapMessage('Видеокарта сбросила изображение карты. Обычно помогает перезагрузка страницы.', true),
     contextRestored: () => hideMapMessage(),

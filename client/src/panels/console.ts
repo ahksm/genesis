@@ -3,6 +3,7 @@
 import { api, ApiError, commandIdOf, errorText, MARK_INCUBATING, MARK_INJURED, MARK_SICK, type Command, type Proposal, type WorldEvent } from '../api';
 import { button, el, setText } from '../dom';
 import { agentName } from '../format';
+import { stateWord } from '../kin';
 import { store } from '../state';
 
 interface Card {
@@ -27,6 +28,8 @@ const STATUS_TEXT: Record<string, string> = {
   queued: 'подтверждено, будет применено на следующем такте',
   rejected: 'отменено',
 };
+/** Самый большой возраст нового агента, лет (как на сервере). */
+const MAX_SPAWN_AGE = 100;
 const QUEUED_PAUSED = 'подтверждено, будет применено, когда мир продолжит или сделает шаг';
 
 export interface PickOptions {
@@ -92,6 +95,7 @@ export class ConsolePanel {
   private readonly healError: HTMLElement;
   private readonly healOff: HTMLElement;
   private readonly healNow: HTMLElement;
+  private readonly spawnSex: HTMLSelectElement;
   private readonly inputs: HTMLInputElement[] = [];
   private readonly tools: PickTool[] = [];
   private readonly pick: PickControl;
@@ -137,18 +141,41 @@ export class ConsolePanel {
       },
     };
 
-    // Новый агент.
+    // Добавить агента: пол и возраст — по желанию.
+    const spawnSex = el('select', { class: 'select', attrs: { 'aria-label': 'Пол' } });
+    for (const [value, text] of [
+      ['', 'случайный'],
+      ['female', 'женский'],
+      ['male', 'мужской'],
+    ] as Array<[string, string]>) {
+      spawnSex.append(el('option', { text, attrs: { value } }));
+    }
+    const spawnAge = numberInput(0, MAX_SPAWN_AGE, 25);
+    spawnAge.value = '';
+    spawnAge.placeholder = 'взрослый';
+    this.spawnSex = spawnSex;
     const spawn: PickTool = {
       btn: button('Выбрать клетку на карте', () => this.togglePick(spawn), 'btn btn-primary'),
       idleText: 'Выбрать клетку на карте',
       error: errorBox(),
-      begin: () => ({
-        pick: { radius: 0, hint: 'Нажмите на клетку суши, где появится новый агент.', landOnly: true },
-        command: (x, y) => ({ type: 'spawn_agent', x, y }),
-      }),
+      begin: () => {
+        const sex = spawnSex.value === 'female' || spawnSex.value === 'male' ? spawnSex.value : undefined;
+        const raw = spawnAge.value.trim();
+        const age = raw === '' ? undefined : intIn(spawnAge, 0, MAX_SPAWN_AGE);
+        if (age === null) return `Возраст — целое число лет от 0 до ${MAX_SPAWN_AGE}; пустое поле — взрослый случайного возраста.`;
+        return {
+          pick: { radius: 0, hint: 'Нажмите на клетку суши, где появится новый агент.', landOnly: true },
+          command: (x, y) => {
+            const c: Command = { type: 'spawn_agent', x, y };
+            if (sex !== undefined) c.sex = sex;
+            if (age !== undefined) c.age_years = age;
+            return c;
+          },
+        };
+      },
     };
     this.tools.push(add, clearFood, spawn);
-    this.inputs.push(addRadius, addUnits, clearRadius);
+    this.inputs.push(addRadius, addUnits, clearRadius, spawnAge);
 
     this.regrowth = el('input', { class: 'range', attrs: { type: 'range', min: '0', max: '300', step: '5', value: '100' } });
     this.regrowthLabel = el('span', { class: 'range-value' });
@@ -240,9 +267,13 @@ export class ConsolePanel {
       el(
         'section',
         { class: 'tool' },
-        el('h3', { text: 'Новый агент' }),
+        el('h3', { text: 'Добавить агента' }),
+        el('div', { class: 'form-row' }, selectField('Пол', spawnSex), field(`Возраст, лет (0–${MAX_SPAWN_AGE})`, spawnAge)),
         el('div', { class: 'form-row' }, spawn.btn),
-        el('div', { class: 'hint', text: 'Агент появится на выбранной клетке суши сытым и бодрым. Живых агентов может быть не больше 1000.' }),
+        el('div', {
+          class: 'hint',
+          text: `Агент появится на выбранной клетке суши сытым и бодрым, без родителей в мире (поколение 0). Если пол не выбран, он случайный; если возраст не указан — взрослый случайного возраста, как у первых агентов. У добавленного агента нет матери: младенец без материнского молока, скорее всего, не выживет. Живых агентов может быть не больше 1000.`,
+        }),
         spawn.error,
       ),
       el(
@@ -314,8 +345,9 @@ export class ConsolePanel {
       if (id === null) return setText(out, '');
       if (!a) return setText(out, `${agentName(id)}: такого живого агента сейчас нет.`);
       const m = a.marks ?? 0;
-      const parts = [m & MARK_SICK ? 'болен' : '', !(m & MARK_SICK) && m & MARK_INCUBATING ? 'заражён, признаков ещё нет' : '', m & MARK_INJURED ? 'ранен' : ''].filter((x) => x);
-      setText(out, `${agentName(id)} сейчас: ${parts.length ? parts.join(', ') : 'здоров'}.`);
+      const w = (key: Parameters<typeof stateWord>[1]): string => stateWord(a.sex, key);
+      const parts = [m & MARK_SICK ? w('sick') : '', !(m & MARK_SICK) && m & MARK_INCUBATING ? `${w('infected')}, признаков ещё нет` : '', m & MARK_INJURED ? w('hurt') : ''].filter((x) => x);
+      setText(out, `${agentName(id)} сейчас: ${parts.length ? parts.join(', ') : w('healthy')}.`);
     };
     say(this.infectAgent, this.infectNow);
     say(this.healAgent, this.healNow);
@@ -323,7 +355,7 @@ export class ConsolePanel {
 
   private renderEnabled(): void {
     const on = store.controlsEnabled;
-    for (const c of [...this.inputs, ...this.tools.map((t) => t.btn), this.proposeBtn, this.infectBtn, this.healBtn, this.infectDisease]) c.disabled = !on;
+    for (const c of [...this.inputs, ...this.tools.map((t) => t.btn), this.proposeBtn, this.infectBtn, this.healBtn, this.infectDisease, this.spawnSex]) c.disabled = !on;
     // Профиль публикации выключил команду: так и говорим, кнопку выключаем.
     const offInfect = store.off.get('infect_agent') ?? null;
     const offHeal = store.off.get('heal_agent') ?? null;
