@@ -18,7 +18,12 @@ export function rgbCss(c: RGB, alpha = 1): string {
   return alpha >= 1 ? `rgb(${c[0]}, ${c[1]}, ${c[2]})` : `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${alpha})`;
 }
 
-/** Цвет вида по его id. Неизвестный вид (новый в каталоге) — серый. */
+/**
+ * Цвет вида по его id. Восемь цветов палитры — на семь основных видов и еду
+ * оператора; виды сверх них (грибы, ядовитые ягоды, новые виды модов) —
+ * серые: на графиках еды они сложены в одну полосу «другие», на карте их
+ * различают выбор вида в легенде слоя, подпись клетки и значки вблизи.
+ */
 const SPECIES_HEX: Record<string, string> = {
   berry_bush: '#d55181',
   fruit_tree: '#e66767',
@@ -29,7 +34,7 @@ const SPECIES_HEX: Record<string, string> = {
   tree: '#008300',
 };
 export const OPERATOR_FOOD_HEX = '#3987e5';
-const OTHER_HEX = '#8a939e';
+export const OTHER_HEX = '#8a939e';
 
 export function speciesHex(id: string): string {
   return SPECIES_HEX[id] ?? OTHER_HEX;
@@ -41,6 +46,11 @@ export function speciesHex(id: string): string {
  * всегда сверху.
  */
 export const FOOD_STACK_ORDER = ['fruit_tree', 'roots', 'nut_tree', 'greens', 'grass', 'berry_bush'];
+
+/** Вид со своим цветом в стопке (остальные — в полосе «другое»). */
+export function hasOwnColour(p: Plant): boolean {
+  return FOOD_STACK_ORDER.includes(p.id);
+}
 
 /** Виды, которые дают еду, в порядке стопки; незнакомые — в конце. */
 export function foodSpecies(plants: Plant[]): Plant[] {
@@ -57,7 +67,13 @@ export function foodSpecies(plants: Plant[]): Plant[] {
  * оранжевый, усталость — фиолетовый, жара — жёлтый) и своя форма значка. Кроме
  * переохлаждения: голубое кольцо холода на жетоне слишком светлое для значка,
  * а голубой в полосе значков трудно отличить от синей жажды, поэтому здесь —
- * бирюзовый цвет палитры (проверено с соседями по стопке значков).
+ * бирюзовый цвет палитры (проверено с соседями по стопке значков). Старость,
+ * болезнь и рана — оставшиеся три цвета палитры; болезнь стоит между
+ * старостью и раной, чтобы два похожих розово-красных не были соседями
+ * (порядок проверен на различимость соседей, в том числе при дальтонизме).
+ * Восемь цветов попарно все не различить (особенно рану и старость при
+ * дальтонизме), поэтому у каждой причины своя форма, подсказка называет
+ * причину словами, а сводка «Смерти по причинам» подписывает каждую строку.
  */
 export const DEATH_CAUSES: ReadonlyArray<{ id: DeathCause; name: string; from: string; hex: string; shape: MarkShape }> = [
   { id: 'dehydration', name: 'жажда', from: 'от жажды', hex: '#3987e5', shape: 'circle' },
@@ -65,11 +81,49 @@ export const DEATH_CAUSES: ReadonlyArray<{ id: DeathCause; name: string; from: s
   { id: 'exhaustion', name: 'истощение', from: 'от истощения', hex: '#9085e9', shape: 'diamond' },
   { id: 'hypothermia', name: 'переохлаждение', from: 'от переохлаждения', hex: '#199e70', shape: 'down' },
   { id: 'heatstroke', name: 'тепловой удар', from: 'от теплового удара', hex: '#c98500', shape: 'up' },
+  { id: 'old_age', name: 'старость', from: 'от старости', hex: '#d55181', shape: 'ring' },
+  { id: 'illness', name: 'болезнь', from: 'от болезни', hex: '#008300', shape: 'pill' },
+  { id: 'injury', name: 'рана', from: 'от раны', hex: '#e66767', shape: 'cross' },
 ];
 
-export type MarkShape = 'circle' | 'square' | 'diamond' | 'down' | 'up';
+export type MarkShape = 'circle' | 'square' | 'diamond' | 'down' | 'up' | 'pill' | 'ring' | 'cross';
 
-/** Путь SVG значка с центром (x, y) и «радиусом» r. */
+/**
+ * Болезни по id: заразные — синий, оранжевый, бирюзовый; отравление —
+ * фиолетовый, воспаление раны — красный. Порядок каталога (простуда,
+ * лихорадка, кишечная инфекция, отравление, воспаление раны) — порядок
+ * стопки «Болезни». Соседние по порядку пары различимы, в том числе при
+ * дальтонизме, но болезнь, которой сейчас никто не болеет, из стопки
+ * пропадает, и встречаются любые пары: лихорадка и воспаление раны похожи
+ * для всех, простуда и отравление — при протанопии. Поэтому незаразные
+ * (отравление, воспаление раны) на графиках ещё и заштрихованы
+ * (diseaseHatched). Болезнь из мода — серая.
+ */
+const DISEASE_HEX: Record<string, string> = {
+  cold: '#3987e5',
+  fever: '#d95926',
+  gut_infection: '#199e70',
+  poisoning: '#9085e9',
+  wound_infection: '#e66767',
+};
+
+export function diseaseHex(id: string): string {
+  return DISEASE_HEX[id] ?? OTHER_HEX;
+}
+
+/** Болезни со штриховкой на графиках: второй признак, кроме цвета. */
+const HATCHED = new Set(['poisoning', 'wound_infection']);
+
+export function diseaseHatched(id: string): boolean {
+  return HATCHED.has(id);
+}
+
+/** Значок обведён, а не залит (кольцо, крестик): рисовать линией. */
+export function markStroked(shape: MarkShape): boolean {
+  return shape === 'ring' || shape === 'cross';
+}
+
+/** Путь SVG значка с центром (x, y) и «радиусом» r. Кольцо и крестик — линией (markStroked). */
 export function markPath(shape: MarkShape, x: number, y: number, r: number): string {
   switch (shape) {
     case 'circle':
@@ -84,7 +138,28 @@ export function markPath(shape: MarkShape, x: number, y: number, r: number): str
       return `M${x - r * 1.15},${y - r * 0.8}h${2.3 * r}L${x},${y + r * 1.2}Z`;
     case 'up':
       return `M${x - r * 1.15},${y + r * 0.8}h${2.3 * r}L${x},${y - r * 1.2}Z`;
+    case 'pill': {
+      // Капсула лёжа: полукруги по краям.
+      const h = r * 0.62;
+      const w = r * 1.25 - h;
+      return `M${x - w},${y - h}h${2 * w}a${h},${h} 0 0,1 0,${2 * h}h${-2 * w}a${h},${h} 0 0,1 0,${-2 * h}Z`;
+    }
+    case 'ring': {
+      const q = r * 0.8;
+      return `M${x - q},${y}a${q},${q} 0 1,0 ${2 * q},0a${q},${q} 0 1,0 ${-2 * q},0Z`;
+    }
+    case 'cross': {
+      const q = r * 0.8;
+      return `M${x - q},${y - q}L${x + q},${y + q}M${x + q},${y - q}L${x - q},${y + q}`;
+    }
   }
+}
+
+/** Атрибуты SVG для значка цвета colour: залитый или обведённый. */
+export function markAttrs(shape: MarkShape, colour: string, width = 2): Record<string, string | number> {
+  return markStroked(shape)
+    ? { fill: 'none', stroke: colour, 'stroke-width': width, 'stroke-linecap': 'round' }
+    : { fill: colour };
 }
 
 /** Вода, лёд, критическая доля — для графиков. */

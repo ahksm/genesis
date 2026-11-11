@@ -170,10 +170,15 @@ impl Terrain {
         // habitat fit takes the cell.
         let forest = value_noise(config.seed, 11, w, h, 20);
         let plants = &config.catalog.plants;
-        let layers: Vec<Vec<i64>> = plants
-            .iter()
-            .map(|p| value_noise(config.seed, id_key(&p.id), w, h, usize::from(p.placement.patch_spacing.max(1))))
-            .collect();
+        // A species may grow in the patches of an earlier one (look-alikes).
+        let mut layers: Vec<Vec<i64>> = Vec::with_capacity(plants.len());
+        for p in plants {
+            let layer = match p.placement.patch_of.and_then(|o| layers.get(usize::from(o))) {
+                Some(shared) => shared.clone(),
+                None => value_noise(config.seed, id_key(&p.id), w, h, usize::from(p.placement.patch_spacing.max(1))),
+            };
+            layers.push(layer);
+        }
         let mut thinning: Vec<_> =
             plants.iter().map(|p| stream(config.seed, 0, Subsystem::Flora, id_key(&p.id), 0)).collect();
         let mut species = vec![NO_SPECIES; n];

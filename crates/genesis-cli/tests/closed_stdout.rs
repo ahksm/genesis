@@ -1,5 +1,6 @@
 //! A closed reader (`genesis events | head`) is not an error: later lines are
 //! dropped, the command finishes as usual, and a running world stops as on Ctrl+C.
+//! `genesis events` on a missing world fails like `genesis info`.
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -95,4 +96,16 @@ fn closed_stdout_keeps_failures_and_cleanup() {
     quiet(closed(&mut bench));
     let left: Vec<_> = std::fs::read_dir(&temp).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert!(left.is_empty(), "left behind: {left:?}");
+}
+
+#[test]
+fn events_of_a_missing_world_is_the_same_error_as_info() {
+    let tmp = tempfile::tempdir().unwrap();
+    let world = tmp.path().join("nosuch");
+    let info = genesis(&["info"], &world).output().unwrap();
+    let events = genesis(&["events"], &world).output().unwrap();
+    assert!(!info.status.success() && !events.status.success());
+    let stderr = String::from_utf8_lossy(&events.stderr);
+    assert!(stderr.contains("нет мира"), "{stderr}");
+    assert_eq!(stderr, String::from_utf8_lossy(&info.stderr));
 }

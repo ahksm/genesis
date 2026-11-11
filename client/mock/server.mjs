@@ -14,6 +14,12 @@
 // сводка /v1/stats, вода успела высохнуть или замёрзнуть по сезону.
 // Как и сервер genesis, /v1/track прижимает from и to к хранимому диапазону,
 // а последний такт дорожки равен такту последнего кадра.
+// Болезни, раны и старость — как в правилах v3, но чаще: заражения друг от
+// друга, первые случаи и падения здесь в несколько раз вероятнее, чтобы за
+// несколько минут показа были видны болезни, эпидемия и раны. В прошлом мира
+// (GENESIS_PAST_DAYS) уже была эпидемия простуды, отравления ядовитыми
+// ягодами, рана; агент A7 — пожилой; всё это видно в /v1/stats и
+// /v1/chronicle.
 
 import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -149,7 +155,7 @@ function plural(n, one, few, many) {
 /** Десятые °C → «+12,5 °C», «−3,0 °C». */
 function tempText(deci) {
   const a = Math.abs(Math.round(deci));
-  return `${deci < 0 ? '−' : '+'}${Math.floor(a / 10)},${a % 10} °C`;
+  return `${deci < 0 ? '−' : '+'}${Math.floor(a / 10)},${a % 10}\u00a0°C`;
 }
 
 // ---------------------------------------------------------------- климат (как packs/base/climates.json)
@@ -399,12 +405,98 @@ const PLANTS = [
   { id: 'roots', name: 'съедобные корни', kind: 'vegetative', cap: 11, curve: [['01-01', 1000]], growth: 74, temp: [30, 80, 250, 320], hunger: 30000, thirst: 0, shade: 0 },
   { id: 'greens', name: 'съедобная зелень', kind: 'vegetative', cap: 15, curve: [['02-20', 0], ['03-15', 700], ['04-15', 1000], ['06-05', 1000], ['07-01', 300], ['07-20', 0]], growth: 1100, temp: [50, 100, 200, 280], hunger: 8000, thirst: 5000, shade: 0 },
   { id: 'tree', name: 'деревья', kind: 'none', cap: 0, hunger: 0, thirst: 0, shade: 30 },
+  { id: 'toxic_berries', name: 'ядовитые ягоды', kind: 'fruiting', cap: 55, start: '06-01', curve: [['06-20', 0], ['07-15', 600], ['08-10', 1000], ['09-30', 1000], ['10-25', 300], ['11-10', 0]], year: [500, 1500], hunger: 25000, thirst: 15000, shade: 0 },
+  { id: 'mushroom', name: 'съедобные грибы', kind: 'vegetative', cap: 6, curve: [['08-20', 0], ['09-10', 1000], ['11-10', 1000], ['12-01', 0]], growth: 3000, temp: [50, 100, 220, 300], hunger: 15000, thirst: 2000, shade: 0 },
+  { id: 'toadstool', name: 'ядовитые грибы', kind: 'vegetative', cap: 6, curve: [['08-20', 0], ['09-10', 1000], ['11-10', 1000], ['12-01', 0]], growth: 3000, temp: [50, 100, 220, 300], hunger: 15000, thirst: 2000, shade: 0 },
   { id: 'grass', name: 'трава со злаками', kind: 'vegetative', cap: 4, curve: [['07-01', 0], ['08-01', 600], ['09-01', 1000], ['10-15', 1000], ['11-30', 300], ['12-15', 0]], growth: 40, temp: [50, 120, 300, 380], hunger: 12000, thirst: 0, shade: 0 },
 ];
-const [BERRY, FRUIT, NUT, ROOTS, GREENS, TREE, GRASS] = [0, 1, 2, 3, 4, 5, 6];
+const [BERRY, FRUIT, NUT, ROOTS, GREENS, TREE, TOXIC, MUSHROOM, TOADSTOOL, GRASS] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 const NO_PLANT = 255;
 const OPERATOR_RELIEF = 25000;
 const PLANTS_OUT = PLANTS.map((p, index) => ({ index, id: p.id, name: p.name, kind: p.kind, hunger_relief: p.hunger, thirst_relief: p.thirst, shade: p.shade }));
+
+// ---------------------------------------------------------------- болезни и возраст (как packs/base/diseases.json)
+
+const DISEASES = [
+  { id: 'cold', name: 'простуда', kind: 'infection', via: ['contact', 'environment'], contact: 50, season: [3000, 3000, 2000, 1000, 600, 400, 400, 400, 700, 1500, 2500, 3000], intro: 8000, incubation: [24, 72], before: 12, sick: [4, 8], immunity: [60, 120], severity: [100, 300], frailty: 500, symptoms: { energy: 300, hunger: 1100, thirst: 1200, health_loss: 20, fever: 600 } },
+  { id: 'fever', name: 'лихорадка', kind: 'infection', via: ['contact', 'environment'], contact: 50, season: [1500, 1500, 1200, 1000, 800, 800, 800, 800, 1000, 1200, 1500, 1500], intro: 800, incubation: [48, 120], before: 24, sick: [7, 14], immunity: [365, 1095], severity: [300, 600], frailty: 800, symptoms: { energy: 600, thirst: 1500, health_loss: 40, fever: 1800 } },
+  { id: 'gut_infection', name: 'кишечная инфекция', kind: 'infection', via: ['contact', 'water'], contact: 5, water: 500, incubation: [12, 48], before: 6, sick: [3, 6], immunity: [20, 40], severity: [200, 500], frailty: 600, symptoms: { energy: 300, hunger: 900, thirst: 3000, health_loss: 60, fever: 300, nausea: 800 } },
+  { id: 'poisoning', name: 'отравление', kind: 'poisoning', via: ['food'], food: [[6, 500], [8, 700]], incubation: [1, 3], before: 0, sick: [1, 2], immunity: [0, 0], severity: [150, 350], frailty: 600, dose: 40, symptoms: { energy: 500, hunger: 800, thirst: 2500, health_loss: 120, nausea: 1000 } },
+  { id: 'wound_infection', name: 'воспаление раны', kind: 'wound_infection', via: ['wound'], wound: 400, incubation: [12, 48], before: 0, sick: [0, 0], immunity: [0, 0], severity: [200, 500], frailty: 700, symptoms: { energy: 300, thirst: 1300, health_loss: 75, fever: 1200 } },
+];
+const [COLD, FEVER, GUT, POISONING, WOUND] = [0, 1, 2, 3, 4];
+const DISEASES_OUT = DISEASES.map((d, index) => ({
+  index,
+  id: d.id,
+  name: d.name,
+  kind: d.kind,
+  contagious: d.kind === 'infection',
+  via: d.via,
+  food: (d.food ?? []).map(([s]) => s),
+  sick_days: d.sick,
+  immunity_days: d.immunity,
+}));
+const isContagious = (d) => DISEASES[d].kind === 'infection';
+/** Во сколько раз учебный сервер чаще мира: заражения рядом, первые случаи, вода. */
+const MOCK_CONTACT = 20;
+const MOCK_INTRO = 6;
+const MOCK_WATER = 20;
+/** Шанс пораниться за шаг вниз с обрыва в темноте, ‰: в мире 10, но агенты учебного сервера бродят и ночью. */
+const FALL_PERMILLE = 1;
+const VISIBLE_SEVERITY = 250;
+const FEVER_FELT = 500;
+const HUNGRY = 600_000;
+// Как мозг v0: что съедено за 12 ч до тошноты (или выпито за 48 ч, если
+// подозрительной еды не было), того агент избегает 180 дней — если после
+// четверти его трапез тошнило; знакомую еду, виноватую однажды, он ест.
+const FOOD_BLAME = 12 * 60;
+const WATER_BLAME = 48 * 60;
+const MEAL_GAP = 60;
+const AVERSE_RISK = 250;
+const AVERSION_TICKS = 180 * 1440;
+const HUNGER_DESPERATE = 900_000;
+const VIA_WORD = {
+  contact: 'от другого агента',
+  water: 'от стоячей воды',
+  wound: 'через рану',
+  environment: 'не от другого агента — подхватил сам',
+  operator: 'по команде оператора',
+};
+
+const TPY = 365 * 1440;
+const ELDER_YEARS = 45;
+const LIFE_STAGES = [
+  { id: 'infant', name: 'младенец', from_years: 0 },
+  { id: 'child', name: 'ребёнок', from_years: 3 },
+  { id: 'adolescent', name: 'подросток', from_years: 12 },
+  { id: 'adult', name: 'взрослый', from_years: 16 },
+  { id: 'elder', name: 'пожилой', from_years: 45 },
+];
+/** Шанс умереть от старости за день, миллионные, с 45 лет по году (как lifecycle.rs). */
+const OLD_AGE_HAZARD_PPM = [
+  8, 9, 10, 11, 13, 14, 16, 18, 20, 23, 25, 29, 32, 36, 40, 45, 51, 57, 64, 72, 81, 91, 102, 114, 128, 144, 161, 181,
+  203, 228, 256, 287, 323, 362, 406, 456, 512, 575, 645, 724, 813, 912, 1024, 1149, 1290, 1448, 1625, 1825, 2048,
+  2299, 2580, 2896, 3251, 3649, 4096, 4598, 5161, 5793, 6502, 7298, 8192, 9195, 10321, 11585, 13004, 14596,
+];
+const stageOf = (age) => [...LIFE_STAGES].reverse().find((st) => age >= st.from_years * TPY);
+/** «27 лет», «5 дней». */
+function ageText(ticks) {
+  const y = Math.floor(ticks / TPY);
+  if (y > 0) return `${y} ${plural(y, 'год', 'года', 'лет')}`;
+  const d = Math.floor(ticks / 1440);
+  return `${d} ${plural(d, 'день', 'дня', 'дней')}`;
+}
+/** После «в возрасте»: «72 лет», «21 года». */
+function ageOfText(ticks) {
+  const y = Math.floor(ticks / TPY);
+  const one = (n) => n % 10 === 1 && n % 100 !== 11;
+  if (y > 0) return `${y} ${one(y) ? 'года' : 'лет'}`;
+  const d = Math.floor(ticks / 1440);
+  return `${d} ${one(d) ? 'дня' : 'дней'}`;
+}
+const daysWord = (n) => `${n} ${plural(n, 'день', 'дня', 'дней')}`;
+const agentsWord = (n) => `${n} ${plural(n, 'агент', 'агента', 'агентов')}`;
+const percentText = (permille) => `${Math.floor((permille + 5) / 10)}\u00a0%`;
 
 // Кривые: урожай — по дням от начала сезона, остальное — по кругу года. ‰.
 for (const p of PLANTS) {
@@ -480,7 +572,7 @@ function makeNoise(seed, period) {
 const octaves = [makeNoise(1, 48), makeNoise(2, 24), makeNoise(3, 12), makeNoise(4, 6)];
 const forestNoise = makeNoise(21, 18);
 const moistNoise = makeNoise(9, 20);
-const patchNoise = PLANTS.map((_, s) => makeNoise(30 + s, [6, 10, 8, 4, 5, 20, 16][s] * 1.2));
+const patchNoise = PLANTS.map((_, s) => makeNoise(30 + s, [6, 10, 8, 4, 5, 20, 6, 5, 5, 16][s] * 1.2));
 
 const elevation = new Int16Array(N);
 /** Глубина котловины в самый влажный день, дм; 0 — всегда суша. */
@@ -590,8 +682,12 @@ function distanceTo(from) {
         s = TREE;
         rich = 1 + Math.round((forest - 650) / 2);
       } else if (wd >= 1 && wd <= 6 && (rich = patch(BERRY, x, y, 0.58))) s = BERRY;
+      // Ядовитые ягоды растут там же, где ягодные кусты, но реже.
+      else if (wd >= 1 && wd <= 6 && (rich = patch(TOXIC, x, y, 0.64))) s = TOXIC;
       else if (forest >= 400 && wd >= 2 && (rich = patch(FRUIT, x, y, 0.7))) s = FRUIT;
       else if (high >= 0.35 && (rich = patch(NUT, x, y, 0.6))) s = NUT;
+      else if (forest >= 450 && wd >= 2 && wd <= 10 && (rich = patch(MUSHROOM, x, y, 0.64))) s = MUSHROOM;
+      else if (forest >= 450 && wd >= 2 && wd <= 10 && (rich = patch(TOADSTOOL, x, y, 0.66))) s = TOADSTOOL;
       else if (wd >= 1 && wd <= 12 && (rich = patch(GREENS, x, y, 0.6))) s = GREENS;
       else if ((rich = patch(ROOTS, x, y, 0.64))) s = ROOTS;
       else rich = 20 + Math.round(moistNoise(x, y) * 120);
@@ -617,6 +713,8 @@ const FEATURES = [
   'console.set_regrowth',
   'console.spawn_agent',
   'console.tend_agent',
+  'console.infect_agent',
+  'console.heal_agent',
   'console.give_ideas',
   'preset.P1',
   'preset.P2',
@@ -625,7 +723,7 @@ const FEATURES = [
 ];
 const PROFILE_ID = process.env.GENESIS_PROFILE === 'public' ? 'public' : 'personal';
 const OFF = new Set((process.env.GENESIS_OFF || '').split(',').map((f) => f.trim()).filter(Boolean));
-if (PROFILE_ID === 'public') for (const f of ['preset.P2', 'console.give_ideas', 'ui.agent_faces']) OFF.add(f);
+if (PROFILE_ID === 'public') for (const f of ['preset.P2', 'console.give_ideas', 'console.infect_agent', 'ui.agent_faces']) OFF.add(f);
 const PROFILE = {
   profile_id: PROFILE_ID,
   class: PROFILE_ID,
@@ -641,7 +739,7 @@ const PROFILE = {
 };
 // Учебный сервер считает хеши через SHA-256, а не BLAKE3 канонического JSON, как genesis.
 const fakeHash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const BRAIN = { name: 'genesis.brain.v0.associative', version: 7 };
+const BRAIN = { name: 'genesis.brain.v0.associative', version: 9 };
 const MANIFEST = {
   format: 'genesis.manifest.v1',
   world: 'first',
@@ -650,14 +748,14 @@ const MANIFEST = {
   rng_salt: '0',
   lineage_class: 'research',
   mode: 'C',
-  core: { version: '0.1.0', rules_version: 2, format_version: 3, det_profile: 'det-v1', target: 'mock' },
-  systems: [{ id: 'genesis.commands', version: 1 }],
+  core: { version: '0.1.0', rules_version: 3, format_version: 4, det_profile: 'det-v1', target: 'mock' },
+  systems: [{ id: 'genesis.commands', version: 2 }],
   scenario: { preset: null, config: { seed: '42', rng_salt: '0', width: W, height: H, agent_count: 12, climate: CLIMATE_ID } },
   innate_package: [],
   seed: '42',
   rng: 'chacha8/rand_chacha-0.10/derive-v1',
   plugins: [],
-  data_packs: [{ id: 'genesis.base', version: 1, hash: fakeHash({ PLANTS, CLIMATES }) }],
+  data_packs: [{ id: 'genesis.base', version: 1, hash: fakeHash({ PLANTS, CLIMATES, DISEASES }) }],
   brain: BRAIN,
   publication_profile: { id: PROFILE.profile_id, class: PROFILE.class, version: 1, hash: fakeHash(PROFILE), features_used: [] },
 };
@@ -672,7 +770,7 @@ const WORLD = {
   sea_level: SEA,
   max_elevation: MAX_ELEV,
   max_food_cap: MAX_FOOD_CAP,
-  rules_version: 2,
+  rules_version: 3,
   brain: BRAIN,
   created_by: 'genesis mock 0.1.0',
   ticks_per_hour: TPH,
@@ -688,6 +786,8 @@ const WORLD = {
   },
   climate: { id: CLIMATE_ID, name: CL.name, freezes: CL.freezes, monthly_mean: CL.monthly_mean, diurnal_swing: CL.diurnal_swing },
   plants: PLANTS_OUT,
+  diseases: DISEASES_OUT,
+  life_stages: LIFE_STAGES,
   weather_kinds: WEATHER_KINDS,
   temperature: { lapse_per_km: LAPSE_PER_KM, comfort_low: COMFORT_LOW, comfort_high: COMFORT_HIGH, shade_light: SHADE_LIGHT, shade_air: SHADE_AIR },
   water: { wade_depth: WADE_DEPTH, freeze_depth: FREEZE_DEPTH, stagnant_depth: STAGNANT_DEPTH, stagnant_temp: STAGNANT_TEMP },
@@ -701,6 +801,8 @@ const COMMAND_TITLE = {
   set_regrowth: 'изменить рост растений',
   spawn_agent: 'новый агент',
   tend_agent: 'позаботиться об агенте',
+  infect_agent: 'заразить агента',
+  heal_agent: 'вылечить агента',
 };
 const ACTION_VERB = {
   control_clock: 'управлять ходом времени',
@@ -815,8 +917,12 @@ let outbox = []; // для потока
 const proposals = [];
 const commandQueue = [];
 
-function emit(agent, kind, importance, text, cause = null, extra = {}) {
+// meta — что знает о событии сервер (болезнь, как заразился, причина смерти);
+// в JSON событий не уходит, см. publicEvent.
+function emit(agent, kind, importance, text, cause = null, extra = {}, meta = null) {
   const ev = { id: nextEventId++, tick, time_text: timeText(tick), agent: agent ? agent.id : null, kind, importance, text, cause, command_id: null, ...extra };
+  if (meta) ev.meta = meta;
+  chronEvent(ev);
   allEvents.set(ev.id, ev);
   if (allEvents.size > 20000) allEvents.delete(allEvents.keys().next().value);
   if (kind === 'died') {
@@ -885,6 +991,17 @@ function makeAgent(id, x, y, body) {
     lost: null,
     healthLoss: 1500,
     spawnEvent: null,
+    // Возраст: первые агенты — взрослые 16–35 лет.
+    ageAtSpawn: (16 + randInt(20)) * TPY + randInt(365) * TPD,
+    elder: false,
+    ills: [], // { d, stage: incubating | sick | immune, … }
+    injury: null,
+    aversions: new Map(), // вид -> { since, until, sick, illness }
+    badWater: [],
+    avoiding: new Map(), // агент -> такт
+    meals: new Map(), // вид -> сколько раз ел
+    recentMeals: [],
+    recentDrinks: [],
   };
 }
 
@@ -906,10 +1023,11 @@ function needOf(a) {
   return best;
 }
 
-/** Как text::feels в genesis. */
+/** Как text::feels в genesis: тепло от жара не считается перегревом. */
 function feelsOf(a) {
-  if (a.core < 36500 || a.felt < COMFORT_LOW - 100) return ['freezing', 'мёрзнет'];
-  if (a.core > 37500) return ['overheating', 'перегрев'];
+  const core = a.core - Math.min(feverOf(a), Math.max(0, a.core - 37000));
+  if (core < 36500 || a.felt < COMFORT_LOW - 100) return ['freezing', 'мёрзнет'];
+  if (core > 37500) return ['overheating', 'перегрев'];
   if (a.felt < COMFORT_LOW) return ['cool', 'прохладно'];
   if (a.felt > COMFORT_HIGH) return ['hot', 'жарко'];
   return ['comfortable', 'комфортно'];
@@ -920,6 +1038,636 @@ const ACTION_TEXT = { move: 'идёт', eat: 'ест', drink: 'пьёт', sleep:
 const updateHome = (a) => {
   a.home = { x: a.x, y: a.y };
 };
+
+// ---------------------------------------------------------------- болезни, раны, старость (как health.rs и lifecycle.rs)
+
+const between = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const ageAt = (a, t) => a.ageAtSpawn + Math.max(0, t - a.born);
+const illOf = (a, d) => a.ills.find((x) => x.d === d);
+const sickIlls = (a) => a.ills.filter((x) => x.stage === 'sick');
+const worstSeverity = (a) => sickIlls(a).reduce((m, x) => Math.max(m, x.severity), 0);
+const isSick = (a) => a.ills.some((x) => x.stage === 'sick');
+const needsHealing = (a) => a.injury !== null || a.ills.some((x) => x.stage !== 'immune');
+const looksIll = (a) => worstSeverity(a) >= VISIBLE_SEVERITY || a.injury !== null;
+const infectiousWith = (x) => isContagious(x.d) && (x.stage === 'sick' || (x.stage === 'incubating' && tick >= x.infectiousAt));
+const isInfectious = (a) => a.ills.some(infectiousWith);
+const healTicks = (sev) => Math.max(TPH, Math.floor(((3 * 1000 + 25 * sev) * TPD) / 1000));
+/** Наибольшее здоровье в этом возрасте: с 45 лет −0,8 % в год, не ниже половины. */
+const maxHealth = (age) => NEED_MAX - Math.min(NEED_MAX / 2, Math.max(0, Math.floor(age / TPY) - ELDER_YEARS) * 8000);
+
+function injuryNow(inj, t = tick) {
+  if (t >= inj.healsAt) return 0;
+  const total = Math.max(1, inj.healsAt - inj.since);
+  return Math.floor((inj.severity * Math.min(total, inj.healsAt - t)) / total);
+}
+
+/** Отметки для карты, как FrameAgent.marks у genesis. */
+function marksOf(a) {
+  if (!a.alive) return 0;
+  return (isSick(a) ? 1 : 0) | (looksIll(a) ? 2 : 0) | (a.injury ? 4 : 0) | (isInfectious(a) ? 8 : 0) | (a.ills.some((x) => x.stage === 'incubating') ? 16 : 0);
+}
+
+const feverOf = (a) => sickIlls(a).reduce((m, x) => Math.max(m, Math.floor(((DISEASES[x.d].symptoms.fever ?? 0) * x.severity) / 1000)), 0);
+
+/** Как Health::feeling: сильнейшая болезнь плюс половина остальных. */
+function feelingOf(a) {
+  const fold = (v) => {
+    if (v.length === 0) return 0;
+    const m = Math.max(...v);
+    return Math.min(1000, m + Math.floor((v.reduce((s, k) => s + k, 0) - m) / 2));
+  };
+  const ills = sickIlls(a);
+  const pain = a.injury ? Math.min(1000, injuryNow(a.injury) + (a.injury.infected ? 200 : 0)) : 0;
+  return {
+    malaise: fold(ills.map((x) => x.severity)),
+    pain,
+    nausea: fold(ills.map((x) => Math.floor(((DISEASES[x.d].symptoms.nausea ?? 0) * x.severity) / 1000))),
+    fever: feverOf(a) >= FEVER_FELT,
+  };
+}
+
+/** Слабость, ‰: возраст с 45 лет, голод, остывшее тело, другая болезнь, рана. */
+function frailtyOf(a, except) {
+  let f = Math.min(750, Math.max(0, Math.floor(ageAt(a, tick) / TPY) - ELDER_YEARS) * 25);
+  if (a.hunger > HUNGRY) f += Math.floor(((a.hunger - HUNGRY) * 500) / (NEED_MAX - HUNGRY));
+  if (a.core < 36500) f += 200;
+  if (a.ills.some((x) => x.stage === 'sick' && x.d !== except)) f += 200;
+  if (a.injury) f += 100;
+  return Math.min(1000, f);
+}
+
+const viaText = (via, species) => (via === 'food' ? `съел: ${PLANTS[species].name}` : VIA_WORD[via]);
+
+function infectedText(a, d, via, species) {
+  const how = viaText(via, species);
+  if (DISEASES[d].kind === 'poisoning') return `агент A${a.id} отравился (${how})`;
+  if (DISEASES[d].kind === 'wound_infection') {
+    return via === 'wound' ? `в рану агента A${a.id} попала зараза` : `в рану агента A${a.id} попала зараза (${how})`;
+  }
+  return `агент A${a.id} заразился: ${DISEASES[d].name} (${how})`;
+}
+
+/** Заражение: скрытый период, потом болезнь. cause — событие, от которого оно. */
+function infect(a, d, via, cause = null, species = null) {
+  const dis = DISEASES[d];
+  const onsetAt = tick + Math.max(1, between(dis.incubation[0] * TPH, dis.incubation[1] * TPH));
+  const ev = emit(a, 'infected', 1, infectedText(a, d, via, species), cause, {}, { disease: d, via, species });
+  a.ills = a.ills.filter((x) => x.d !== d);
+  a.ills.push({ d, stage: 'incubating', infectiousAt: onsetAt - dis.before * TPH, onsetAt, since: null, until: null, severity: 0, dose: 0, infected: ev.id, fellIll: null });
+  a.ills.sort((p, q) => p.d - q.d);
+  if (today) today.infections[d]++;
+  return ev;
+}
+
+function fallIll(a, x) {
+  const dis = DISEASES[x.d];
+  const base = between(dis.severity[0], dis.severity[1]);
+  const frail = frailtyOf(a, x.d);
+  x.severity = clamp(base + Math.floor((((1000 - base) * frail) / 1000) * (dis.frailty / 1000)) + x.dose, 1, 1000);
+  x.stage = 'sick';
+  x.since = tick;
+  x.until = dis.kind === 'wound_infection' ? Infinity : tick + between(dis.sick[0] * TPD, dis.sick[1] * TPD);
+  x.fellIll = emit(a, 'fell_ill', 2, `агент A${a.id} заболел: ${dis.name}, тяжесть ${percentText(x.severity)}`, x.infected, {}, { disease: x.d }).id;
+  if (dis.symptoms.nausea) learnAversion(a, x);
+}
+
+/** Как мозг агента: тошнит — значит, виновато съеденное и выпитое незадолго до того. */
+function learnAversion(a, x) {
+  const blamed = new Set(a.recentMeals.filter((m) => tick - m.tick <= FOOD_BLAME).map((m) => m.species));
+  for (const s of blamed) {
+    const v = a.aversions.get(s) ?? { sick: 0 };
+    a.aversions.set(s, { since: tick, sick: v.sick + 1, illness: x.d });
+  }
+  if (blamed.size > 0) return;
+  for (const w of a.recentDrinks) {
+    if (tick - w.tick > WATER_BLAME) continue;
+    a.badWater = a.badWater.filter((b) => b.x !== w.x || b.y !== w.y);
+    a.badWater.push({ x: w.x, y: w.y, since: tick, until: tick + AVERSION_TICKS, illness: x.d });
+  }
+}
+
+/** До какого такта агент избегает вида; 0 — не избегает. */
+function aversionUntil(a, s) {
+  const v = a.aversions.get(s);
+  if (!v || v.sick * 1000 < AVERSE_RISK * Math.max(1, a.meals.get(s) ?? 0)) return 0;
+  const until = v.since + AVERSION_TICKS * 2 ** Math.min(4, v.sick - 1);
+  return until > tick ? until : 0;
+}
+
+/** Выздоровление: иммунитет, если он у болезни есть (у слабого короче). */
+function recover(a, x) {
+  const dis = DISEASES[x.d];
+  emit(a, 'recovered', 1, `агент A${a.id} выздоровел: ${dis.name}`, x.fellIll, {}, { disease: x.d });
+  if (today) today.recoveries[x.d]++;
+  if (dis.immunity[1] === 0) {
+    a.ills = a.ills.filter((y) => y !== x);
+    return;
+  }
+  const frail = frailtyOf(a, x.d);
+  const days = between(dis.immunity[0], dis.immunity[1]);
+  x.stage = 'immune';
+  x.until = tick + Math.max(1, Math.floor((days * TPD * (1000 - frail / 2)) / 1000));
+  x.since = null;
+  x.severity = 0;
+}
+
+function injure(a, severity) {
+  const ev = emit(a, 'injured', 2, `агент A${a.id} поранился, тяжесть ${percentText(severity)}`, null, {}, {});
+  if (a.injury) {
+    // Новая рана поверх открытой складывается с ней.
+    const sev = Math.min(1000, injuryNow(a.injury) + severity);
+    a.injury = { ...a.injury, severity: sev, since: tick, healsAt: tick + healTicks(sev), event: ev.id };
+  } else {
+    a.injury = { severity, since: tick, healsAt: tick + healTicks(severity), infected: false, event: ev.id, walked: 0 };
+  }
+  if (today) today.injuries++;
+}
+
+function healWound(a) {
+  const inj = a.injury;
+  if (!inj) return;
+  a.injury = null;
+  emit(a, 'wound_healed', 1, `у агента A${a.id} зажила рана`, inj.event);
+  // Воспаление раны кончается вместе с ней.
+  const w = illOf(a, WOUND);
+  if (w && w.stage === 'sick') recover(a, w);
+  else if (w && w.stage === 'incubating') a.ills = a.ills.filter((y) => y !== w);
+}
+
+function becomeElder(a) {
+  a.elder = true;
+  emit(a, 'became_elder', 1, `агент A${a.id}: исполнилось 45 лет, начинается старость`, null, {}, {});
+}
+
+/** Ближайшее, что само случится со здоровьем агента: такт и что сделать. */
+function nextHealth(a) {
+  if (!a.alive) return null;
+  let best = null;
+  const take = (t, fn) => {
+    if (best === null || t < best.t) best = { t, fn };
+  };
+  for (const x of a.ills) {
+    if (x.stage === 'incubating') take(x.onsetAt, () => fallIll(a, x));
+    else if (x.stage === 'sick' && Number.isFinite(x.until)) take(x.until, () => recover(a, x));
+    else if (x.stage === 'immune') take(x.until, () => (a.ills = a.ills.filter((y) => y !== x)));
+  }
+  if (a.injury) take(a.injury.healsAt, () => healWound(a));
+  if (!a.elder) take(a.born + Math.max(0, ELDER_YEARS * TPY - a.ageAtSpawn), () => becomeElder(a));
+  return best;
+}
+
+/** Всё, что должно было случиться к такту t, по порядку времени у всех агентов. */
+function settleAll(t, who = agents) {
+  for (let n = 0; n < 10000; n++) {
+    let best = null;
+    for (const a of who) {
+      const nx = nextHealth(a);
+      if (nx && nx.t <= t && (best === null || nx.t < best.t)) best = nx;
+    }
+    if (!best) return;
+    tick = Math.max(tick, best.t);
+    best.fn();
+  }
+}
+
+/** Признаки болезней и кровь из свежей тяжёлой раны: за такт. */
+function suffer(a) {
+  let loss = 0;
+  for (const x of sickIlls(a)) {
+    const sy = DISEASES[x.d].symptoms;
+    const k = x.severity / 1000;
+    a.hunger = Math.min(NEED_MAX, a.hunger + Math.round((260 * ((sy.hunger ?? 1000) - 1000) * k) / 1000));
+    a.thirst = Math.min(NEED_MAX, a.thirst + Math.round((520 * ((sy.thirst ?? 1000) - 1000) * k) / 1000));
+    if (!a.asleep) a.energy = Math.max(0, a.energy - Math.round((420 * (sy.energy ?? 0) * k) / 1000));
+    loss += sy.health_loss * k;
+  }
+  if (a.injury) {
+    const now = injuryNow(a.injury);
+    if (now > 500) loss += (40 * (now - 500)) / 500;
+    // Во сне и в отдыхе рана заживает вдвое быстрее, при голоде и воспалении — медленнее.
+    if (a.asleep || a.action === 'rest') a.injury.healsAt -= 1;
+    else if ((a.hunger > HUNGRY || a.injury.infected) && tick % 2 === 0) a.injury.healsAt += 1;
+  }
+  a.health = Math.max(0, a.health - Math.round(loss));
+}
+
+/** Заражение рядом: заразный в той же или соседней клетке. */
+function spreadContact() {
+  const living = agents.filter((a) => a.alive);
+  const month = dateOfDay(dayOfTick(tick)).month - 1;
+  for (const s of living) {
+    for (const x of s.ills) {
+      if (!infectiousWith(x)) continue;
+      const dis = DISEASES[x.d];
+      for (const b of living) {
+        if (b === s || Math.max(Math.abs(b.x - s.x), Math.abs(b.y - s.y)) > 1 || illOf(b, x.d)) continue;
+        const sleep = s.asleep && b.asleep ? 2 : b.asleep ? 0.5 : 1;
+        const ppm = dis.contact * ((dis.season?.[month] ?? 1000) / 1000) * sleep * MOCK_CONTACT;
+        if (rand() * 1e6 < ppm) infect(b, x.d, 'contact', x.infected);
+      }
+    }
+  }
+}
+
+/** Первые случаи (агент подхватил сам): раз в день, в полдень. */
+function introduce() {
+  const month = dateOfDay(dayOfTick(tick)).month - 1;
+  for (const d of [COLD, FEVER]) {
+    const dis = DISEASES[d];
+    if (rand() * 1e6 >= dis.intro * (dis.season[month] / 1000) * MOCK_INTRO) continue;
+    const pool = agents.filter((a) => a.alive && !a.asleep && !illOf(a, d));
+    if (pool.length) infect(pool[randInt(pool.length)], d, 'environment');
+  }
+}
+
+/** Отравление: каждая съеденная единица ядовитого вида — со своим шансом. */
+function poisonFrom(a, species) {
+  DISEASES.forEach((dis, d) => {
+    const src = dis.food?.find(([s]) => s === species);
+    if (!src || rand() * 1000 >= src[1]) return;
+    const x = illOf(a, d);
+    if (!x) infect(a, d, 'food', null, species);
+    else if (x.stage === 'incubating') x.dose += dis.dose ?? 0;
+    else if (x.stage === 'sick') x.severity = Math.min(1000, x.severity + (dis.dose ?? 0));
+  });
+}
+
+/** В 23:59: воспаление раны, на которой много ходили, и старость. */
+function dayEndHealth() {
+  for (const a of agents) {
+    if (!a.alive) continue;
+    if (a.injury) {
+      const { walked, infected, event } = a.injury;
+      a.injury.walked = 0;
+      if (walked > 120 && !infected && !illOf(a, WOUND) && rand() * 1000 < DISEASES[WOUND].wound) {
+        infect(a, WOUND, 'wound', event);
+        a.injury.infected = true;
+      }
+    }
+    const years = Math.floor(ageAt(a, tick) / TPY);
+    if (years >= ELDER_YEARS && rand() * 1e6 < OLD_AGE_HAZARD_PPM[Math.min(OLD_AGE_HAZARD_PPM.length - 1, years - ELDER_YEARS)]) die(a, 'old_age');
+  }
+}
+
+/** Отходит от того, кто выглядит больным (в двух клетках). */
+function avoidIll(a) {
+  if (looksIll(a)) return false;
+  const ill = agents.find((b) => b !== a && b.alive && looksIll(b) && Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y)) <= 2);
+  if (!ill || rand() < 0.3) return false;
+  a.avoiding.set(ill.id, tick);
+  randomStep(a, (x, y) => Math.max(Math.abs(ill.x - x), Math.abs(ill.y - y)) + rand() * 0.3);
+  return true;
+}
+
+const averse = (a, s) => a.hunger < HUNGER_DESPERATE && aversionUntil(a, s) > 0;
+/** Можно ли агенту есть здесь: еду оператора — всегда, растение — если не помнит, что от него плохо. */
+const canEat = (a, i) => food[i] > 0 && (opFood[i] > 0 || !averse(a, species[i]));
+
+function infectCheck(a, id) {
+  const d = DISEASES.findIndex((x) => x.id === id);
+  if (d < 0) return 'такой болезни нет';
+  const x = illOf(a, d);
+  if (x && x.stage === 'immune') return 'у агента иммунитет к этой болезни';
+  if (x) return 'агент уже заражён этой болезнью или болен ею';
+  if (DISEASES[d].kind === 'wound_infection' && !a.injury) return 'у агента нет раны, воспалиться нечему';
+  return null;
+}
+
+/** Здоровье глазами наблюдателя, как condition в /v1/agents/{id}. */
+function conditionOut(a) {
+  const f = feelingOf(a);
+  const illnesses = a.ills
+    .filter((x) => x.stage !== 'immune')
+    .map((x) => {
+      const dis = DISEASES[x.d];
+      const out = { disease: x.d, id: dis.id, name: dis.name, stage: x.stage, onset_tick: null, since_tick: null, until_tick: null, severity: null, day: null, days: null, infectious: infectiousWith(x), infected_event: x.infected, fell_ill_event: x.fellIll, text: '' };
+      if (x.stage === 'incubating') {
+        out.onset_tick = x.onsetAt;
+        out.text = out.infectious ? 'скрытый период, уже заразен' : 'скрытый период';
+      } else {
+        const day = Math.floor((tick - x.since) / TPD) + 1;
+        Object.assign(out, { since_tick: x.since, severity: x.severity, day });
+        if (Number.isFinite(x.until)) {
+          const days = Math.max(day, Math.ceil((x.until - x.since) / TPD));
+          Object.assign(out, { until_tick: x.until, days, text: `болеет, ${day}-й день из ~${days}` });
+        } else out.text = `болеет, ${day}-й день; пройдёт, когда заживёт рана`;
+      }
+      return out;
+    });
+  const immunities = a.ills
+    .filter((x) => x.stage === 'immune')
+    .map((x) => ({ disease: x.d, id: DISEASES[x.d].id, name: DISEASES[x.d].name, until_tick: x.until, text: `иммунитет до ${dayText(dayOfTick(x.until))}` }));
+  let injury = null;
+  if (a.injury) {
+    const i = a.injury;
+    const daysLeft = Math.floor((Math.max(0, i.healsAt - tick) + TPD / 2) / TPD);
+    const when = daysLeft === 0 ? 'скоро заживёт' : `заживёт примерно через ${daysWord(daysLeft)}`;
+    // Воспалилась — когда воспаление раны уже идёт; до того в рану только попала зараза.
+    const festers = a.ills.some((x) => x.d === WOUND && x.stage === 'sick');
+    const what = festers ? 'рана воспалилась' : i.infected ? 'в рану попала зараза' : 'рана';
+    injury = { severity: i.severity, severity_now: injuryNow(i), since_tick: i.since, heals_tick: i.healsAt, days_left: daysLeft, infected: i.infected, event: i.event, text: `${what}, ${when}` };
+  }
+  const parts = [];
+  const names = (stage) => illnesses.filter((x) => x.stage === stage).map((x) => x.name);
+  if (names('sick').length) parts.push(`болен: ${names('sick').join(', ')}`);
+  if (names('incubating').length) parts.push(`заражён: ${names('incubating').join(', ')}, признаков ещё нет`);
+  if (a.injury) parts.push('ранен');
+  const m = marksOf(a);
+  return {
+    malaise: f.malaise,
+    pain: f.pain,
+    nausea: f.nausea,
+    fever: f.fever,
+    sick: (m & 1) !== 0,
+    looks_ill: (m & 2) !== 0,
+    infectious: (m & 8) !== 0,
+    illnesses,
+    immunities,
+    injury,
+    text: parts.length ? parts.join('; ') : 'здоров',
+  };
+}
+
+function afterSick(d, t) {
+  const date = dayText(dayOfTick(t));
+  if (d === null || d === undefined) return `после того как ему стало плохо ${date}`;
+  return DISEASES[d].kind === 'poisoning' ? `после отравления ${date}` : `после болезни (${DISEASES[d].name}) ${date}`;
+}
+
+/** Факты «Почему?» о болезнях и ране умершего, как health_facts у genesis. */
+function healthFacts(a) {
+  const facts = [];
+  for (const x of a.ills) {
+    const dis = DISEASES[x.d];
+    if (x.stage === 'sick') facts.push(`Болезнь: ${dis.name}, тяжесть ${percentText(x.severity)}; заболел ${timeText(x.since)}, за ${spanText(tick - x.since)} до смерти.`);
+    else if (x.stage === 'incubating') facts.push(`Заражён: ${dis.name}, признаков ещё не было.`);
+    else continue;
+    const i = infections.get(x.infected);
+    if (!i) continue;
+    const at = timeText(i.tick);
+    if (i.via === 'contact') facts.push(i.from !== null ? `Заразился ${at}: от агента A${i.from}.` : `Заразился ${at}: от другого агента.`);
+    else if (i.via === 'food') facts.push(`Отравился ${at}: съел ${PLANTS[i.species].name}.`);
+    else if (i.via === 'wound') facts.push(`Зараза попала в рану ${at}.`);
+    else facts.push(`Заразился ${at}: ${VIA_WORD[i.via]}.`);
+  }
+  if (a.injury) {
+    const i = a.injury;
+    facts.push(`Рана: тяжесть ${percentText(i.severity)} (перед смертью ${percentText(injuryNow(i))}); поранился ${timeText(i.since)}, за ${spanText(tick - i.since)} до смерти.`);
+  }
+  return facts;
+}
+
+// ---------------------------------------------------------------- летопись и слой болезней (как history.rs у genesis)
+
+const EPIDEMIC_SICK = 3;
+const HEAT_DAYS = 3;
+const FROST_DAYS = 3;
+const DROUGHT_START = 500;
+const DROUGHT_END = 600;
+const FAMINE_START = 300;
+const FAMINE_END = 100;
+const CHRONICLE_KEPT = 5000;
+const INFECTIONS_FOR = 60 * TPD;
+/** Клеток котловин: столько воды в самый влажный день. */
+const WATER_MAX = deeper[0];
+/** Заражения за последние 60 дней: id события infected → кто, чем, как, от кого. */
+const infections = new Map();
+const chron = {
+  entries: [],
+  nextId: 1,
+  seen: new Set(),
+  caught: new Map(),
+  open: new Map(),
+  sick: new Map(),
+  epidemics: new Map(),
+  elderSeen: false,
+  hungry: new Set(),
+  hungryToday: new Set(),
+  famine: null,
+  heat: null,
+  frost: null,
+  drought: null,
+  lastDay: null,
+};
+/** Последний такт календарного дня. */
+const dayEndTick = (cd) => (cd - START_DAY + 1) * TPD - START_HOUR * TPH - 1;
+
+function chronAdd(t, kind, text, agent = null, event = null, disease = null) {
+  const day = dayOfTick(t);
+  chron.entries.push({ id: chron.nextId++, tick: t, day, date_text: dayText(day), kind, text, agent, event, disease });
+  if (chron.entries.length > CHRONICLE_KEPT) chron.entries.shift();
+}
+
+/** Больных болезнью d снова нет — эпидемия кончилась. */
+function chronWell(a, d, t, event) {
+  const sick = chron.sick.get(d);
+  if (!sick) return;
+  sick.delete(a);
+  if (sick.size > 0) return;
+  const ep = chron.epidemics.get(d);
+  if (!ep) return;
+  chron.epidemics.delete(d);
+  const lasted = Math.max(1, Math.ceil((t - ep.start) / TPD));
+  const n = ep.agents.size;
+  const died = ep.deaths ? ` (из них ${plural(ep.deaths, 'умер', 'умерли', 'умерли')} ${ep.deaths})` : '';
+  chronAdd(t, 'epidemic_end', `Эпидемия кончилась: ${DISEASES[d].name}. Она длилась ${daysWord(lasted)}, ${plural(n, 'переболел', 'переболели', 'переболели')} ${agentsWord(n)}${died}, больше всего больных сразу — ${ep.peak}.`, null, event, d);
+}
+
+/** Событие мира — в летопись и в слой болезней. */
+function chronEvent(ev) {
+  const a = ev.agent;
+  const m = ev.meta ?? {};
+  if (a === null) return;
+  if (ev.kind === 'infected') {
+    chron.caught.set(ev.id, { tick: ev.tick, via: m.via, species: m.species });
+    for (const [id, c] of chron.caught) if (c.tick < ev.tick - INFECTIONS_FOR) chron.caught.delete(id);
+    const from = m.via === 'contact' ? infections.get(ev.cause)?.agent ?? null : null;
+    infections.set(ev.id, { event: ev.id, tick: ev.tick, agent: a, disease: m.disease, via: m.via, from, species: m.via === 'food' ? m.species : null });
+    for (const [id, i] of infections) {
+      if (i.tick >= ev.tick - INFECTIONS_FOR) break;
+      infections.delete(id);
+    }
+  } else if (ev.kind === 'fell_ill') {
+    const d = m.disease;
+    const c = chron.caught.get(ev.cause);
+    chron.caught.delete(ev.cause);
+    if (!chron.seen.has(d)) {
+      chron.seen.add(d);
+      const how = c ? ` (${viaText(c.via, c.species)})` : '';
+      chronAdd(ev.tick, 'first_case', `Впервые в мире: ${DISEASES[d].name}. Заболел агент A${a}${how}.`, a, ev.id, d);
+    }
+    chron.open.set(ev.id, { a, d });
+    const sick = chron.sick.get(d) ?? new Set();
+    sick.add(a);
+    chron.sick.set(d, sick);
+    const ep = chron.epidemics.get(d);
+    if (ep) {
+      ep.agents.add(a);
+      ep.peak = Math.max(ep.peak, sick.size);
+    } else if (sick.size >= EPIDEMIC_SICK && isContagious(d)) {
+      chron.epidemics.set(d, { start: ev.tick, agents: new Set(sick), peak: sick.size, deaths: 0 });
+      const n = sick.size;
+      chronAdd(ev.tick, 'epidemic_start', `Началась эпидемия: ${DISEASES[d].name} — ${plural(n, 'болен', 'больны', 'больны')} ${agentsWord(n)} сразу.`, null, ev.id, d);
+    }
+  } else if (ev.kind === 'recovered') {
+    const o = chron.open.get(ev.cause);
+    if (o) {
+      chron.open.delete(ev.cause);
+      chronWell(o.a, o.d, ev.tick, ev.id);
+    }
+  } else if (ev.kind === 'died') {
+    const illness = m.cause === 'illness' ? chron.open.get(ev.cause)?.d ?? null : null;
+    for (const [id, o] of [...chron.open]) {
+      if (o.a !== a) continue;
+      chron.open.delete(id);
+      if (o.d === illness && chron.epidemics.has(o.d)) chron.epidemics.get(o.d).deaths++;
+      chronWell(a, o.d, ev.tick, ev.id);
+    }
+    chron.hungry.delete(a);
+    if (m.cause === 'starvation' && chron.famine) chron.famine.deaths++;
+    const what = illness !== null ? ` (${DISEASES[illness].name})` : '';
+    chronAdd(ev.tick, 'death', `Агент A${a} умер ${DEATH_WORD[m.cause]}${what} в возрасте ${ageOfText(m.age)}.`, a, ev.id, illness);
+  } else if (ev.kind === 'became_elder' && !chron.elderSeen) {
+    chron.elderSeen = true;
+    chronAdd(ev.tick, 'first_elder', `Впервые агент дожил до старости: агенту A${a} исполнилось 45 лет.`, a, ev.id);
+  } else if (ev.kind === 'need_critical' && m.need === 'hunger') {
+    chron.hungry.add(a);
+    chron.hungryToday.add(a);
+  } else if (ev.kind === 'need_relieved' && m.need === 'hunger') {
+    chron.hungry.delete(a);
+  }
+}
+
+/** «с 3 по 7 июля, 2-й год». */
+function dayRange(first, last) {
+  const a = dateOfDay(first);
+  const b = dateOfDay(last);
+  if (first === last) return dayText(first);
+  if (a.year !== b.year) return `с ${dayText(first)}, по ${dayText(last)}`;
+  if (a.month === b.month) return `с ${a.day} по ${b.day} ${MONTH_GEN[b.month - 1]}, ${b.year}-й год`;
+  return `с ${a.day} ${MONTH_GEN[a.month - 1]} по ${b.day} ${MONTH_GEN[b.month - 1]}, ${b.year}-й год`;
+}
+
+/** Серия отмеченных дней; возвращает только что кончившуюся. */
+function streak(key, marked, day, value, pick) {
+  const s = chron[key];
+  if (s && marked && day === s.last + 1) {
+    s.last = day;
+    s.extreme = pick(s.extreme, value);
+    return null;
+  }
+  chron[key] = marked ? { first: day, last: day, extreme: value } : null;
+  return s;
+}
+
+/** Запись прошедшего дня — после событий этого дня. */
+function chronDay(rec) {
+  if (chron.lastDay !== null && rec.day <= chron.lastDay) return;
+  chron.lastDay = rec.day;
+  const t = dayEndTick(rec.day);
+  const died = Object.values(rec.deaths).reduce((s, n) => s + n, 0);
+  const living = Math.max(1, rec.alive + died);
+  const hungry = chron.hungryToday.size;
+  const share = Math.floor((hungry * 1000) / living);
+  if (!chron.famine && hungry >= 2 && share >= FAMINE_START) {
+    chron.famine = { first: rec.day, deaths: 0 };
+    chronAdd(t, 'famine_start', `Голод: за день критически ${plural(hungry, 'голодал', 'голодали', 'голодали')} ${agentsWord(hungry)} из ${living}.`);
+  } else if (chron.famine && share < FAMINE_END) {
+    const f = chron.famine;
+    chron.famine = null;
+    const deaths = f.deaths ? `от голода ${plural(f.deaths, 'умер', 'умерли', 'умерли')} ${agentsWord(f.deaths)}` : 'никто не умер от голода';
+    chronAdd(t, 'famine_end', `Голод кончился. Он длился ${daysWord(rec.day - f.first)}, ${deaths}.`);
+  }
+  chron.hungryToday = new Set(chron.hungry);
+  // Жара и морозы — в день, когда серия кончилась.
+  const hot = streak('heat', rec.weather === 'heat', rec.day, rec.temp_max, Math.max);
+  if (hot && hot.last - hot.first + 1 >= HEAT_DAYS) {
+    chronAdd(t, 'heat_wave', `Жара: ${dayRange(hot.first, hot.last)}, ${daysWord(hot.last - hot.first + 1)} подряд, до ${tempText(hot.extreme)}.`);
+  }
+  const cold = streak('frost', rec.temp_min < 0, rec.day, rec.temp_min, Math.min);
+  if (cold && cold.last - cold.first + 1 >= FROST_DAYS) {
+    chronAdd(t, 'frost', `Морозы: ${dayRange(cold.first, cold.last)}, ${daysWord(cold.last - cold.first + 1)} подряд ниже нуля, до ${tempText(cold.extreme)}.`);
+  }
+  if (WATER_MAX > 0) {
+    const water = Math.floor((rec.water_cells * 1000) / WATER_MAX);
+    if (!chron.drought && water < DROUGHT_START) {
+      chron.drought = { first: rec.day, lowest: water };
+      chronAdd(t, 'drought_start', `Засуха: воды на карте осталось меньше половины — ${Math.floor(water / 10)}\u00a0% (${rec.water_cells} из ${WATER_MAX} ${plural(WATER_MAX, 'клетки', 'клеток', 'клеток')}).`);
+    } else if (chron.drought && water >= DROUGHT_END) {
+      const dr = chron.drought;
+      chron.drought = null;
+      chronAdd(t, 'drought_end', `Засуха кончилась: воды снова ${Math.floor(water / 10)}\u00a0%. Она длилась ${daysWord(rec.day - dr.first)}; меньше всего воды было ${Math.floor(dr.lowest / 10)}\u00a0%.`);
+    } else if (chron.drought) chron.drought.lowest = Math.min(chron.drought.lowest, water);
+  }
+}
+
+/** /v1/chronicle: записи с id меньше before, новые первыми, по временам года. */
+function chronicleOut(before, limit) {
+  const all = chron.entries;
+  let end = all.findIndex((e) => e.id >= before);
+  if (end < 0) end = all.length;
+  const start = Math.max(0, end - limit);
+  const picked = all.slice(start, end).reverse();
+  const seasons = [];
+  for (const e of picked) {
+    const d = dateOfDay(e.day);
+    // Зима — год своего января.
+    const year = d.month === 12 ? d.year + 1 : d.year;
+    const key = `${year}-${d.season}`;
+    if (seasons.length === 0 || seasons[seasons.length - 1].key !== key) {
+      const name = SEASON_NAME[d.season];
+      const head = name[0].toUpperCase() + name.slice(1);
+      const title = d.season === 'winter' && year > 1 ? `${head}, ${year - 1}-й — ${year}-й год` : `${head}, ${year}-й год`;
+      seasons.push({ key, year, season: d.season, title, entries: [] });
+    }
+    seasons[seasons.length - 1].entries.push(e);
+  }
+  return { seasons, next_before: start > 0 && picked.length ? picked[picked.length - 1].id : null, total: all.length };
+}
+
+/** /v1/layers/disease. */
+function diseaseLayer(days) {
+  const from = Math.max(0, tick - days * TPD);
+  const list = [...infections.values()].filter((i) => i.tick >= from).slice(-1000);
+  const ids = new Set(agents.filter((a) => a.alive && needsHealing(a)).map((a) => a.id));
+  for (const i of list) {
+    ids.add(i.agent);
+    if (i.from !== null) ids.add(i.from);
+  }
+  const out = [...ids]
+    .sort((p, q) => p - q)
+    .map((id) => agents.find((a) => a.id === id))
+    .filter(Boolean)
+    .map((a) => ({
+      id: a.id,
+      alive: a.alive,
+      x: a.x,
+      y: a.y,
+      marks: marksOf(a),
+      illnesses: a.alive
+        ? a.ills.filter((x) => x.stage !== 'immune').map((x) => ({ disease: x.d, stage: x.stage, severity: x.stage === 'sick' ? x.severity : null, infectious: infectiousWith(x) }))
+        : [],
+    }));
+  return { tick, days, from_tick: from, agents: out, infections: list };
+}
+
+/** Здоровье живых в конце дня — для сводки. */
+function healthRecord(t, counts) {
+  const living = agents.filter((a) => a.born <= t && (a.alive || (a.death && a.death.tick > t)));
+  const per = (stage) => DISEASES.map((_, d) => living.filter((a) => illOf(a, d)?.stage === stage).length);
+  return {
+    sick: per('sick'),
+    incubating: per('incubating'),
+    immune: per('immune'),
+    infections: [...counts.infections],
+    recoveries: [...counts.recoveries],
+    sick_agents: living.filter(isSick).length,
+    injured: living.filter((a) => a.injury).length,
+    injuries: counts.injuries,
+    age_days: spreadOf(living.map((a) => Math.floor(ageAt(a, t) / TPD))),
+    elders: living.filter((a) => ageAt(a, t) >= ELDER_YEARS * TPY).length,
+  };
+}
 
 // ---------------------------------------------------------------- прошлое мира: сводка по дням
 
@@ -984,6 +1732,7 @@ function pastDay(cd, alive, deaths) {
     temp_max: d.max,
     rain_mm: d.rainMm,
     weather: d.kind,
+    ...healthRecord(-1, { infections: DISEASES.map(() => 0), recoveries: DISEASES.map(() => 0), injuries: 0 }),
   };
 }
 
@@ -1006,8 +1755,11 @@ const DEATH_WORD = {
   exhaustion: 'от истощения',
   hypothermia: 'от переохлаждения',
   heatstroke: 'от теплового удара',
+  illness: 'от болезни',
+  old_age: 'от старости',
+  injury: 'от раны',
 };
-const DEATH_CAUSES = ['dehydration', 'exhaustion', 'heatstroke', 'hypothermia', 'starvation'];
+const DEATH_CAUSES = ['dehydration', 'exhaustion', 'heatstroke', 'hypothermia', 'illness', 'injury', 'old_age', 'starvation'];
 /** Какая потребность убивает при каждой причине смерти. */
 const LETHAL_NEED = { dehydration: 'thirst', starvation: 'hunger', hypothermia: 'cold', heatstroke: 'heat', exhaustion: 'energy' };
 const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'критическая жажда', energy: 'критическая усталость', cold: 'переохлаждение', heat: 'перегрев' };
@@ -1044,12 +1796,18 @@ const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'к
         if (basin[i] > 0 && basin[i] <= 30) a.waterMem.add(i);
       }
       // Знает на вкус то, что в прошлом было съедобным.
-      const known = PLANTS.map((_, s) => s).filter((s) => stats.some((d) => d.eaten[s] > 0) && rand() < 0.8);
-      for (const s of known) a.foods.set(s, { relief: PLANTS[s].hunger * (0.92 + rand() * 0.06), bites: 5 + randInt(400) });
+      const known = PLANTS.map((_, s) => s).filter((s) => s !== TOXIC && s !== TOADSTOOL && stats.some((d) => d.eaten[s] > 0) && rand() < 0.8);
+      for (const s of known) {
+        const bites = 5 + randInt(400);
+        a.foods.set(s, { relief: PLANTS[s].hunger * (0.92 + rand() * 0.06), bites });
+        a.meals.set(s, Math.max(1, Math.round(bites / 3)));
+      }
       a.home = { x: clamp(x + randInt(9) - 4, 0, W - 1), y: clamp(y + randInt(9) - 4, 0, H - 1) };
     }
     agents.push(a);
   }
+  // A7 — старше всех: ему исполняется 45 лет за 35 дней до открытия страницы.
+  agents[6].ageAtSpawn = ELDER_YEARS * TPY - Math.max(5, PAST_DAYS - 35) * TPD;
   for (const d of dead) {
     const [x, y] = landCellNear(16 + randInt(W - 32), 16 + randInt(H - 32));
     const a = makeAgent(d.id, x, y, { hunger: 0, thirst: 0, energy: 0 });
@@ -1058,7 +1816,7 @@ const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'к
     a.generation = null;
     a.noMemory = true;
     const at = (d.cd - START_DAY) * TPD + 600 + randInt(300);
-    a.death = { tick: at, cause: d.cause, text: `агент A${a.id} умер ${DEATH_WORD[d.cause]} в возрасте ${spanText(at)}` };
+    a.death = { tick: at, cause: d.cause, text: `агент A${a.id} умер ${DEATH_WORD[d.cause]} в возрасте ${ageOfText(ageAt(a, at))}` };
     agents.push(a);
   }
 }
@@ -1071,21 +1829,6 @@ agents[9].waterMem.clear();
 agents[8].lost = 'hunger';
 agents[8].hunger = 700000;
 agents[8].healthLoss = 600;
-{
-  // Появились они в такт 0, когда мир создали.
-  const at = tick;
-  tick = 0;
-  for (const a of agents) if (a.alive) a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} появился в клетке (${a.x}, ${a.y})`).id;
-  // Умершие до запуска: критическая потребность и смерть в свои такты, как в журнале мира.
-  for (const a of agents.filter((b) => !b.alive).sort((p, q) => p.death.tick - q.death.tick)) {
-    const need = LETHAL_NEED[a.death.cause];
-    tick = a.death.tick - (need === 'cold' || need === 'heat' ? 180 : 900);
-    const critical = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`).id;
-    tick = a.death.tick;
-    emit(a, 'died', 3, a.death.text, critical);
-  }
-  tick = at;
-}
 
 // ---------------------------------------------------------------- сутки идут
 
@@ -1093,7 +1836,88 @@ agents[8].healthLoss = 600;
 let today = null;
 
 function startDay(cd) {
-  today = { cd, deaths: Object.fromEntries(DEATH_CAUSES.map((c) => [c, 0])), eaten: PLANTS.map(() => 0), eatenOp: 0 };
+  today = {
+    cd,
+    deaths: Object.fromEntries(DEATH_CAUSES.map((c) => [c, 0])),
+    eaten: PLANTS.map(() => 0),
+    eatenOp: 0,
+    infections: DISEASES.map(() => 0),
+    recoveries: DISEASES.map(() => 0),
+    injuries: 0,
+  };
+}
+// Прошлое мира по дням: события в свои такты (появление, болезни, раны,
+// смерти), здоровье в сводке и летопись — как их восстановил бы сервер genesis.
+{
+  const watch = tick;
+  const A = (id) => agents.find((a) => a.id === id);
+  const plan = [];
+  const add = (day, hour, minute, fn) => {
+    const t = day * TPD + (hour - START_HOUR) * TPH + minute;
+    if (t >= 0 && t < watch) plan.push({ t, fn });
+  };
+  const from = (b, src, d) => () => {
+    const x = illOf(A(src), d);
+    if (x && x.stage !== 'immune' && !illOf(A(b), d)) infect(A(b), d, 'contact', x.infected);
+  };
+  const meal = (id, s) => () => {
+    const a = A(id);
+    a.meals.set(s, (a.meals.get(s) ?? 0) + 1);
+    a.recentMeals.push({ tick, species: s });
+    if (!a.foods.has(s)) a.foods.set(s, { relief: PLANTS[s].hunger * 0.95, bites: 1 });
+    infect(a, POISONING, 'food', null, s);
+  };
+  const stagnantDrink = (id) => () => {
+    const a = A(id);
+    const i = [...a.waterMem][0] ?? idx(a.x, a.y);
+    a.recentDrinks.push({ tick, x: i % W, y: (i / W) | 0 });
+    infect(a, GUT, 'water');
+  };
+  // Весной — эпидемия простуды: A4 подхватил сам, от него и дальше — ещё четверо.
+  add(9, 12, 0, () => infect(A(4), COLD, 'environment'));
+  add(11, 22, 40, from(2, 4, COLD));
+  add(12, 2, 15, from(6, 4, COLD));
+  add(13, 23, 5, from(10, 2, COLD));
+  add(15, 21, 30, from(1, 6, COLD));
+  // A3 сорвался с обрыва в темноте.
+  add(27, 4, 10, () => injure(A(3), 420));
+  // В жару — кишечная инфекция от стоячей воды; летом — ядовитые ягоды.
+  add(70, 15, 20, stagnantDrink(6));
+  add(86, 15, 30, meal(5, TOXIC));
+  add(93, 11, 5, meal(8, TOXIC));
+  // Совсем недавно: простуда у пожилого A7 и рана у A2 — видно сразу.
+  add(PAST_DAYS - 2, 13, 0, () => infect(A(7), COLD, 'environment'));
+  add(PAST_DAYS - 1, 23, 40, () => injure(A(2), 560));
+  // Умершие до запуска: критическая потребность и смерть в свои такты.
+  for (const a of agents.filter((b) => !b.alive)) {
+    const need = LETHAL_NEED[a.death.cause];
+    plan.push({ t: a.death.tick - (need === 'cold' || need === 'heat' ? 180 : 900), fn: () => (a.pastCritical = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`, null, {}, { need }).id) });
+    plan.push({ t: a.death.tick, fn: () => emit(a, 'died', 3, a.death.text, a.pastCritical, {}, { cause: a.death.cause, age: ageAt(a, a.death.tick) }) });
+  }
+  plan.sort((p, q) => p.t - q.t);
+
+  tick = 0;
+  // Появились все в такт 0, когда мир создали.
+  for (const a of agents) a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} появился в клетке (${a.x}, ${a.y})`).id;
+  // До смерти умершие считаются живыми: их болезни мир не придумывает.
+  const living = () => agents.filter((a) => a.alive);
+  let k = 0;
+  for (const rec of stats) {
+    startDay(rec.day);
+    const end = dayEndTick(rec.day);
+    while (k < plan.length && plan[k].t <= end) {
+      settleAll(plan[k].t, living());
+      tick = plan[k].t;
+      plan[k].fn();
+      k++;
+    }
+    settleAll(end, living());
+    tick = end;
+    Object.assign(rec, healthRecord(end, today));
+    chronDay(rec);
+  }
+  settleAll(watch, living());
+  tick = watch;
 }
 startDay(dayOfTick(tick));
 
@@ -1128,7 +1952,9 @@ function finishDay() {
     temp_max: d.max,
     rain_mm: d.rainMm,
     weather: d.kind,
+    ...healthRecord(tick - 1, today),
   });
+  chronDay(stats[stats.length - 1]);
 }
 
 // Дорожка: по такту на запись, у каждой — тройки для всех агентов.
@@ -1136,7 +1962,7 @@ const track = []; // { tick, entries }
 const trailCount = new Uint32Array(N);
 
 function recordTrack() {
-  const entries = agents.map((a) => [a.x, a.y, (a.asleep ? 1 : 0) | (a.alive ? 0 : 2)]);
+  const entries = agents.map((a) => [a.x, a.y, (a.asleep ? 1 : 0) | (a.alive ? 0 : 2) | (a.alive && isSick(a) ? 4 : 0) | (a.alive && a.injury ? 8 : 0)]);
   track.push({ tick, entries });
   for (const e of entries) if (!(e[2] & 2)) trailCount[idx(e[0], e[1])]++;
   while (track.length > TRACK) {
@@ -1147,9 +1973,13 @@ function recordTrack() {
 
 function moveTo(a, nx, ny) {
   if (!inBounds(nx, ny) || !passable(idx(nx, ny))) return false;
+  const drop = elevation[idx(a.x, a.y)] - elevation[idx(nx, ny)];
   a.x = nx;
   a.y = ny;
   a.action = 'move';
+  if (a.injury) a.injury.walked++;
+  // Шаг вниз с крутого перепада в темноте или без сил может поранить.
+  if (drop >= 30 && (now.light < 300 || a.energy < 150000) && rand() * 1000 < FALL_PERMILLE) injure(a, between(150, 900));
   return true;
 }
 
@@ -1170,10 +2000,10 @@ function checkCritical(a, need) {
   const level = levelOf(a, need);
   if (level >= CRITICAL && a.critical[need] === null) {
     // У need_critical причины нет: это первое звено цепочки (как в ядре).
-    a.critical[need] = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`).id;
+    a.critical[need] = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`, null, {}, { need }).id;
     a.criticalSince[need] = tick;
   } else if (level < 500000 && a.critical[need] !== null) {
-    emit(a, 'need_relieved', 1, `агент A${a.id} ${RELIEVED_WORD[need]}`, a.critical[need]);
+    emit(a, 'need_relieved', 1, `агент A${a.id} ${RELIEVED_WORD[need]}`, a.critical[need], {}, { need });
     a.critical[need] = null;
     delete a.criticalSince[need];
   }
@@ -1196,9 +2026,9 @@ function die(a, cause) {
   a.alive = false;
   a.asleep = false;
   const i = idx(a.x, a.y);
-  const age = tick - a.born;
+  const age = ageAt(a, tick);
   const lethal = LETHAL_NEED[cause];
-  const text = `агент A${a.id} умер ${DEATH_WORD[cause]} в возрасте ${spanText(age)}`;
+  const text = `агент A${a.id} умер ${DEATH_WORD[cause]} в возрасте ${ageOfText(age)}`;
   const facts = [];
   // Как у genesis: что было до запуска сервера, неизвестно.
   const since = a.born >= WATCH_START ? 'за всю жизнь' : `с начала наблюдения (${timeText(WATCH_START)})`;
@@ -1225,6 +2055,23 @@ function die(a, cause) {
     facts.push(...tended('hunger', 'накормил агента'));
   } else if (cause === 'exhaustion') {
     facts.push(...tended('energy', 'дал агенту отдохнуть'));
+  } else if (cause === 'illness' || cause === 'injury') {
+    facts.push(...healthFacts(a));
+    if (cause === 'injury' && a.injury) facts.push('Свежая тяжёлая рана (тяжелее 50\u00a0%) кровоточит: здоровье уходит, пока она не подживёт; во сне и в отдыхе рана заживает вдвое быстрее.');
+    if (a.hunger >= HUNGRY) facts.push(`Голод перед смертью: ${Math.floor(a.hunger / 10000)}\u00a0%; голодному болезнь тяжелее, а рана заживает медленнее.`);
+    if (a.thirst >= CRITICAL) facts.push(`Жажда перед смертью: ${Math.floor(a.thirst / 10000)}\u00a0%.`);
+    if (age >= ELDER_YEARS * TPY) facts.push('С 45 лет болезни тяжелее, а иммунитет после них короче.');
+    facts.push(last(a.lastAte, 'ел'));
+    facts.push(last(a.lastDrank, 'пил'));
+  } else if (cause === 'old_age') {
+    facts.push('Смерть от старости: с 45 лет шанс умереть растёт с каждым годом.');
+    const years = Math.floor(age / TPY);
+    const daily = OLD_AGE_HAZARD_PPM[clamp(years - ELDER_YEARS, 0, OLD_AGE_HAZARD_PPM.length - 1)] / 1e6;
+    const yearly = (1 - (1 - daily) ** 365) * 100;
+    const chance = yearly < 1 ? 'меньше 1\u00a0%' : yearly >= 99.5 ? 'больше 99\u00a0%' : `около ${Math.round(yearly)}\u00a0%`;
+    facts.push(`В ${ageText(age)} шанс умереть от старости — ${chance} в год.`);
+    facts.push(`Наибольшее здоровье в этом возрасте: ${Math.floor(maxHealth(age) / 10000)}\u00a0%.`);
+    facts.push(...healthFacts(a));
   } else {
     const cold = cause === 'hypothermia';
     const here = lapse(elevation[i]);
@@ -1238,8 +2085,8 @@ function die(a, cause) {
     }
     facts.push(`Воздух в момент смерти: ${tempText(now.air - here)}, погода: ${WEATHER_WORD[now.day.kind]}; с начала суток от ${tempText(low)} до ${tempText(high)}.`);
     facts.push(`Перед смертью: тело ${tempText(Math.round(a.core / 100))}, ощущалось ${tempText(a.felt)}.`);
-    if (cold && a.hunger >= CRITICAL) facts.push(`Голод перед смертью: ${Math.floor(a.hunger / 10000)} %; голодный дрожит слабее и мёрзнет быстрее.`);
-    if (!cold && a.thirst >= CRITICAL) facts.push(`Жажда перед смертью: ${Math.floor(a.thirst / 10000)} %; без воды пот почти не охлаждает.`);
+    if (cold && a.hunger >= CRITICAL) facts.push(`Голод перед смертью: ${Math.floor(a.hunger / 10000)}\u00a0%; голодный дрожит слабее и мёрзнет быстрее.`);
+    if (!cold && a.thirst >= CRITICAL) facts.push(`Жажда перед смертью: ${Math.floor(a.thirst / 10000)}\u00a0%; без воды пот почти не охлаждает.`);
     if (a.wet >= 500) facts.push('Тело было мокрым (от дождя или воды).');
     if (depth[i] > 0) facts.push('Агент стоял в воде.');
     if (cold) {
@@ -1255,9 +2102,14 @@ function die(a, cause) {
     }
     facts.push(...tended(lethal, cold ? 'согрел агента' : 'охладил агента'));
   }
-  facts.push(`Возраст: ${spanText(age)}.`);
-  const ev = emit(a, 'died', 3, text, a.critical[lethal] ?? a.spawnEvent);
+  facts.push(`Возраст: ${ageText(age)}.`);
+  const worst = sickIlls(a).sort((p, q) => q.severity - p.severity)[0];
+  const why = cause === 'illness' ? worst?.fellIll ?? null : cause === 'injury' ? a.injury?.event ?? null : cause === 'old_age' ? null : a.critical[lethal] ?? a.spawnEvent;
+  const ev = emit(a, 'died', 3, text, why, {}, { cause, age });
   a.death = { tick, cause, text };
+  // Тело и здоровье умершего не хранятся.
+  a.ills = [];
+  a.injury = null;
   a.facts = facts;
   ev.facts = facts; // не уходит в JSON событий, см. publicEvent
   today.deaths[cause]++;
@@ -1295,7 +2147,7 @@ function warmBody(a, i) {
     const sweat = a.thirst < CRITICAL ? 10 : 2;
     a.core += Math.max(0, (a.felt - COMFORT_HIGH) * 0.12 - sweat);
   }
-  if (a.felt >= COMFORT_LOW - 50 && a.felt <= COMFORT_HIGH + 30) a.core += clamp(37000 - a.core, -15, 15);
+  if (a.felt >= COMFORT_LOW - 50 && a.felt <= COMFORT_HIGH + 30) a.core += clamp(37000 + feverOf(a) - a.core, -15, 15);
   a.core = Math.round(clamp(a.core, 25000, 44000));
 }
 
@@ -1328,6 +2180,12 @@ function eat(a, i) {
     k.relief = k.relief * 0.8 + p.hunger * (0.9 + rand() * 0.1) * 0.2;
     k.bites++;
     a.foods.set(s, k);
+    // Куски одного вида подряд — одна трапеза.
+    const lastBite = a.recentMeals.findLast((m) => m.species === s);
+    if (!lastBite || tick - lastBite.tick >= MEAL_GAP) a.meals.set(s, (a.meals.get(s) ?? 0) + 1);
+    a.recentMeals.push({ tick, species: s });
+    if (a.recentMeals.length > 30) a.recentMeals.shift();
+    poisonFrom(a, s);
   }
   food[i] = Math.min(MAX_CELL_FOOD, plant[i] + opFood[i]);
   a.lastAte = tick;
@@ -1343,7 +2201,7 @@ function seekFood(a) {
       for (let cx = a.x - r; cx <= a.x + r; cx++) {
         if (Math.max(Math.abs(cx - a.x), Math.abs(cy - a.y)) !== r || !inBounds(cx, cy)) continue;
         const j = idx(cx, cy);
-        if (food[j] > 0 && passable(j)) {
+        if (canEat(a, j) && passable(j)) {
           target = [cx, cy];
           break;
         }
@@ -1364,6 +2222,8 @@ function seekFood(a) {
 
 function stepAgent(a) {
   if (!a.alive) return;
+  settleAll(tick, [a]);
+  suffer(a);
   a.hunger = Math.min(NEED_MAX, a.hunger + 260);
   a.thirst = Math.min(NEED_MAX, a.thirst + (now.air > 250 ? 700 : 520));
   if (a.asleep) a.energy = Math.min(NEED_MAX, a.energy + 1500);
@@ -1399,21 +2259,30 @@ function stepAgent(a) {
       a.action = 'drink';
       a.lastDrank = tick;
       emit(a, 'drank', 0, `агент A${a.id} попил`);
-      if (!drinkable(i)) {
-        for (const [dx, dy] of DIRS()) {
-          const j = idx(clamp(a.x + dx, 0, W - 1), clamp(a.y + dy, 0, H - 1));
-          if (drinkable(j)) {
-            a.waterMem.add(j);
-            break;
-          }
-        }
-      } else a.waterMem.add(i);
+      let w = drinkable(i) ? i : -1;
+      for (const [dx, dy] of DIRS()) {
+        if (w >= 0) break;
+        const j = idx(clamp(a.x + dx, 0, W - 1), clamp(a.y + dy, 0, H - 1));
+        if (drinkable(j)) w = j;
+      }
+      if (w >= 0) {
+        a.waterMem.add(w);
+        a.recentDrinks.push({ tick, x: w % W, y: (w / W) | 0 });
+        if (a.recentDrinks.length > 10) a.recentDrinks.shift();
+        // Стоячая тёплая вода изредка даёт кишечную инфекцию.
+        if (waterFlags[w] & 2 && !illOf(a, GUT) && rand() * 1e6 < DISEASES[GUT].water * MOCK_WATER) infect(a, GUT, 'water');
+      }
     } else {
       randomStep(a, (x, y) => (inBounds(x, y) && distWater[idx(x, y)] >= 0 ? -distWater[idx(x, y)] + rand() * 0.5 : -999));
     }
   } else if (a.hunger > 600000 && a.lost !== 'hunger') {
-    if (food[i] > 0) eat(a, i);
+    if (canEat(a, i)) eat(a, i);
     else seekFood(a);
+  } else if ((feelingOf(a).malaise >= 250 || feelingOf(a).pain >= 150) && rand() < 0.9) {
+    // Плохо или больно: лежит, бережёт рану.
+    a.action = 'rest';
+  } else if (avoidIll(a)) {
+    // Отошёл от больного на вид.
   } else if (cold) {
     // Холодно: к другим агентам, рядом с ними — лечь.
     const others = agents.filter((b) => b !== a && b.alive);
@@ -1427,7 +2296,7 @@ function stepAgent(a) {
     // Жарко: в тень, там переждать.
     if (shadeAt(i) > 0) a.action = 'rest';
     else randomStep(a, (x, y) => (inBounds(x, y) ? shadeAt(idx(x, y)) + rand() * 6 : -999));
-  } else if (a.hunger > 300000 && food[i] > 0 && rand() < 0.4) {
+  } else if (a.hunger > 300000 && canEat(a, i) && rand() < 0.4) {
     eat(a, i);
   } else if (rand() < 0.55) {
     randomStep(a, a.lost === 'hunger' ? (x, y) => (inBounds(x, y) ? -food[idx(x, y)] + rand() * 10 : -999) : null);
@@ -1442,10 +2311,17 @@ function stepAgent(a) {
 
   const lethal = a.thirst >= NEED_MAX || a.hunger >= NEED_MAX || coldOf(a) >= NEED_MAX || heatOf(a) >= NEED_MAX;
   if (lethal) a.health = Math.max(0, a.health - a.healthLoss);
-  else if (a.hunger < 500000 && a.thirst < 500000) a.health = Math.min(NEED_MAX, a.health + 300);
+  // Пока болен или кровоточит рана, здоровье само не восстанавливается; с 45 лет его предел ниже.
+  else if (a.hunger < 500000 && a.thirst < 500000 && !isSick(a) && !(a.injury && injuryNow(a.injury) > 500)) a.health = Math.min(maxHealth(ageAt(a, tick)), a.health + 300);
   if (a.health <= 0) {
     const cause =
-      a.thirst >= NEED_MAX ? 'dehydration' : a.hunger >= NEED_MAX ? 'starvation' : coldOf(a) >= NEED_MAX ? 'hypothermia' : heatOf(a) >= NEED_MAX ? 'heatstroke' : 'exhaustion';
+      a.thirst >= NEED_MAX ? 'dehydration'
+      : a.hunger >= NEED_MAX ? 'starvation'
+      : coldOf(a) >= NEED_MAX ? 'hypothermia'
+      : heatOf(a) >= NEED_MAX ? 'heatstroke'
+      : isSick(a) ? 'illness'
+      : a.injury ? 'injury'
+      : 'exhaustion';
     die(a, cause);
   }
 }
@@ -1492,6 +2368,7 @@ function applyCommand(cmd) {
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return reject(`агентов уже слишком много (не больше ${MAX_AGENTS})`);
     const a = makeAgent(agents.length + 1, c.x, c.y, { hunger: 200000, thirst: 200000, energy: 900000 });
     a.born = tick;
+    a.elder = a.ageAtSpawn >= ELDER_YEARS * TPY;
     agents.push(a);
     a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} появился в клетке (${a.x}, ${a.y})`).id;
     done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
@@ -1504,10 +2381,26 @@ function applyCommand(cmd) {
     else a.core = 37000;
     a.lastTended[c.need] = tick;
     if (a.critical[c.need] !== null) {
-      emit(a, 'need_relieved', 1, `агент A${a.id} ${RELIEVED_WORD[c.need]}`, a.critical[c.need]);
+      emit(a, 'need_relieved', 1, `агент A${a.id} ${RELIEVED_WORD[c.need]}`, a.critical[c.need], {}, { need: c.need });
       a.critical[c.need] = null;
       delete a.criticalSince[c.need];
     }
+    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
+  } else if (c.type === 'infect_agent') {
+    const a = agents.find((x) => x.id === c.agent && x.alive);
+    if (!a) return reject('такого живого агента нет');
+    const why = infectCheck(a, c.disease);
+    if (why) return reject(why);
+    const d = DISEASES.findIndex((x) => x.id === c.disease);
+    infect(a, d, 'operator', d === WOUND ? a.injury.event : null);
+    if (d === WOUND) a.injury.infected = true;
+    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
+  } else if (c.type === 'heal_agent') {
+    const a = agents.find((x) => x.id === c.agent && x.alive);
+    if (!a) return reject('такого живого агента нет');
+    if (!needsHealing(a)) return reject('агент здоров: лечить нечего');
+    for (const x of a.ills.filter((y) => y.stage !== 'immune')) recover(a, x);
+    healWound(a);
     done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
   } else {
     regrowth = c.percent;
@@ -1528,7 +2421,10 @@ function step() {
     updateWater();
   }
   while (commandQueue.length) applyCommand(commandQueue.shift());
+  if (minuteOfTick(tick) === 12 * TPH) introduce();
   for (const a of agents) stepAgent(a);
+  spreadContact();
+  if (minuteOfTick(tick) === TPD - 1) dayEndHealth();
   if (tick % TPH === 0) updatePlants(cd, 1);
   recordTrack();
 }
@@ -1578,6 +2474,7 @@ function frame() {
       energy: a.energy,
       health: a.health,
       need: needOf(a),
+      marks: marksOf(a),
     })),
     last_link: tick >= TPH ? { segment: Math.floor(tick / TPH), hash: hashHex(Math.floor(tick / TPH)) } : null,
   };
@@ -1591,8 +2488,9 @@ function hashHex(n) {
 }
 
 function publicEvent(ev) {
-  const { facts, ...rest } = ev;
+  const { facts, meta, ...rest } = ev;
   void facts;
+  void meta;
   return rest;
 }
 
@@ -1694,6 +2592,8 @@ const GET_PATHS = new Set([
   '/v1/layers/water',
   '/v1/layers/plants',
   '/v1/layers/trail',
+  '/v1/layers/disease',
+  '/v1/chronicle',
   '/v1/state',
   '/v1/stream',
   '/v1/events',
@@ -1808,6 +2708,17 @@ function statsOut(q) {
     temp_max: col((d) => d.temp_max),
     rain_mm: col((d) => d.rain_mm),
     weather: col((d) => d.weather),
+    diseases: DISEASES_OUT,
+    sick: DISEASES.map((_, k) => col((d) => d.sick[k])),
+    incubating: DISEASES.map((_, k) => col((d) => d.incubating[k])),
+    immune: DISEASES.map((_, k) => col((d) => d.immune[k])),
+    infections: DISEASES.map((_, k) => col((d) => d.infections[k])),
+    recoveries: DISEASES.map((_, k) => col((d) => d.recoveries[k])),
+    sick_agents: col((d) => d.sick_agents),
+    injured: col((d) => d.injured),
+    injuries: col((d) => d.injuries),
+    age_days: spread('age_days'),
+    elders: col((d) => d.elders),
   };
 }
 
@@ -1818,6 +2729,8 @@ const COMMAND_FIELDS = {
   clear_food: ['x', 'y', 'radius'],
   spawn_agent: ['x', 'y'],
   tend_agent: ['agent'],
+  infect_agent: ['agent'],
+  heal_agent: ['agent'],
 };
 const NOT_CONTRACT = 'запрос не по договору: проверьте поля и их типы по docs/api-v1.md';
 
@@ -1827,6 +2740,7 @@ function commandShapeError(c) {
   if (!c || typeof c !== 'object' || !Object.hasOwn(COMMAND_FIELDS, c.type)) return NOT_CONTRACT;
   if (!COMMAND_FIELDS[c.type].every((f) => Number.isInteger(c[f]))) return NOT_CONTRACT;
   if (c.type === 'tend_agent' && !NEEDS.includes(c.need)) return NOT_CONTRACT;
+  if (c.type === 'infect_agent' && typeof c.disease !== 'string') return NOT_CONTRACT;
   return null;
 }
 
@@ -1861,7 +2775,10 @@ function validateCommand(c) {
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return `агентов уже слишком много (не больше ${MAX_AGENTS})`;
     return { type: 'spawn_agent', x: c.x, y: c.y };
   }
-  if (!agents.some((a) => a.id === c.agent && a.alive)) return 'такого живого агента нет';
+  const a = agents.find((x) => x.id === c.agent && x.alive);
+  if (!a) return 'такого живого агента нет';
+  if (c.type === 'infect_agent') return infectCheck(a, c.disease) ?? { type: 'infect_agent', agent: c.agent, disease: c.disease };
+  if (c.type === 'heal_agent') return needsHealing(a) ? { type: 'heal_agent', agent: c.agent } : 'агент здоров: лечить нечего';
   return { type: 'tend_agent', agent: c.agent, need: c.need };
 }
 
@@ -1886,12 +2803,21 @@ function summaryOf(c) {
   }
   if (c.type === 'spawn_agent') return `Новый агент в клетке (${c.x}, ${c.y})`;
   if (c.type === 'tend_agent') return TEND_SUMMARY[c.need](c.agent);
+  if (c.type === 'infect_agent') return `Заразить агента A${c.agent}: ${DISEASES.find((d) => d.id === c.disease).name}`;
+  if (c.type === 'heal_agent') {
+    const a = agents.find((x) => x.id === c.agent);
+    const what = a.ills.filter((x) => x.stage !== 'immune').map((x) => DISEASES[x.d].name);
+    if (a.injury) what.push('рана');
+    return `Вылечить агента A${c.agent}: ${what.join(', ')}`;
+  }
   const drought = c.percent === 0 ? ' (засуха: съеденные растения не отрастают)' : '';
-  return `Рост растений: ${c.percent} % от обычного, сейчас ${regrowth} %${drought}`;
+  return `Рост растений: ${c.percent}\u00a0% от обычного, сейчас ${regrowth}\u00a0%${drought}`;
 }
 
 function agentOut(a) {
   const body = a.alive;
+  const age = ageAt(a, a.death ? a.death.tick : tick);
+  const stage = stageOf(age);
   const [feels, feelsText] = body ? feelsOf(a) : [null, null];
   const foods = [...a.foods.entries()]
     .map(([s, k]) => ({ species: s, id: PLANTS[s].id, name: PLANTS[s].name, relief: Math.round(k.relief), bites: k.bites }))
@@ -1915,11 +2841,40 @@ function agentOut(a) {
     feels,
     feels_text: feelsText,
     born_tick: a.born,
-    age_text: spanText((a.death ? a.death.tick : tick) - a.born),
+    age_text: ageText(age),
+    age_days: Math.floor(age / TPD),
+    age_years: Math.floor(age / TPY),
+    life_stage: stage.id,
+    life_stage_text: stage.name,
+    life_text: `${stage.name}, ${ageText(age)}`,
     generation: a.generation,
+    condition: a.alive ? conditionOut(a) : null,
     memory: a.noMemory
       ? null
-      : { water_places: a.waterMem.size, food_places: a.foodMem.size, water_dried: a.waterDried, home: a.home, foods },
+      : {
+          water_places: a.waterMem.size,
+          food_places: a.foodMem.size,
+          water_dried: a.waterDried,
+          home: a.home,
+          foods,
+          aversions: [...a.aversions.entries()]
+            .filter(([s]) => aversionUntil(a, s) > 0)
+            .map(([s, v]) => ({
+              species: s,
+              id: PLANTS[s].id,
+              name: PLANTS[s].name,
+              since_tick: v.since,
+              until_tick: aversionUntil(a, s),
+              meals: Math.max(v.sick, a.meals.get(s) ?? 0),
+              sick: v.sick,
+              illness: DISEASES[v.illness].id,
+              text: `не ест: ${PLANTS[s].name} — ${afterSick(v.illness, v.since)}`,
+            })),
+          bad_water: a.badWater
+            .filter((w) => w.until > tick)
+            .map((w) => ({ x: w.x, y: w.y, since_tick: w.since, until_tick: w.until, text: `не пьёт воду у (${w.x}, ${w.y}) — ${afterSick(w.illness, w.since)}` })),
+          avoiding: [...a.avoiding.entries()].filter(([, t]) => tick - t <= TPH).map(([id]) => id).sort((p, q) => p - q),
+        },
     recent_events: a.recent.slice(-10).map(publicEvent),
     death: a.death,
   };
@@ -2095,6 +3050,22 @@ async function handle(req, res) {
     }
     case '/v1/proposals':
       return send(res, 200, { proposals });
+    case '/v1/layers/disease': {
+      const raw = q.get('days');
+      if (raw !== null && !/^\d+$/.test(raw)) return fail(res, 400, 'неверный параметр days');
+      const days = raw === null ? 7 : Number(raw);
+      if (days < 1 || days > 30) return fail(res, 400, 'days должно быть от 1 до 30');
+      return send(res, 200, diseaseLayer(days));
+    }
+    case '/v1/chronicle': {
+      const before = q.get('before');
+      const limit = q.get('limit');
+      if (before !== null && !/^\d+$/.test(before)) return fail(res, 400, 'неверный параметр before');
+      if (limit !== null && !/^\d+$/.test(limit)) return fail(res, 400, 'неверный параметр limit');
+      const n = limit === null ? 50 : Number(limit);
+      if (n < 1 || n > 200) return fail(res, 400, 'limit должно быть от 1 до 200');
+      return send(res, 200, chronicleOut(before === null ? Number.MAX_SAFE_INTEGER : Number(before), n));
+    }
     default:
       break;
   }

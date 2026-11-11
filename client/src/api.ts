@@ -9,7 +9,20 @@ export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'fog'
 /** fruiting — урожай за сезон, vegetative — отрастает, none — еды не даёт. */
 export type PlantKind = 'fruiting' | 'vegetative' | 'none';
 export type Feels = 'freezing' | 'cool' | 'comfortable' | 'hot' | 'overheating';
-export type DeathCause = 'starvation' | 'dehydration' | 'exhaustion' | 'hypothermia' | 'heatstroke';
+export type DeathCause =
+  | 'starvation'
+  | 'dehydration'
+  | 'exhaustion'
+  | 'hypothermia'
+  | 'heatstroke'
+  | 'illness'
+  | 'old_age'
+  | 'injury';
+/** infection — заразная болезнь, poisoning — отравление едой, wound_infection — воспаление раны. */
+export type DiseaseKind = 'infection' | 'poisoning' | 'wound_infection';
+/** Как заражаются: от больного рядом, от стоячей воды, едой, через рану, сам (не от другого агента), по команде оператора. */
+export type Transmission = 'contact' | 'water' | 'food' | 'wound' | 'environment' | 'operator';
+export type LifeStageId = 'infant' | 'child' | 'adolescent' | 'adult' | 'elder';
 
 /** Машинное имя и слово по-русски: погода, время года. */
 export interface Kind {
@@ -66,6 +79,30 @@ export interface Plant {
   shade: number;
 }
 
+/** Болезнь каталога; index — номер в массивах болезней /v1/stats. */
+export interface Disease {
+  index: number;
+  id: string;
+  name: string;
+  kind: DiseaseKind | string;
+  /** Передаётся от агента к агенту. */
+  contagious: boolean;
+  via: Array<Transmission | string>;
+  /** Номера видов растений, от которых бывает эта болезнь. */
+  food: number[];
+  /** Сколько дней длится, от и до; [0, 0] — пока не заживёт рана. */
+  sick_days: [number, number];
+  /** Дней иммунитета после выздоровления, от и до; [0, 0] — нет. */
+  immunity_days: [number, number];
+}
+
+/** Возраст жизни: с какого полного года начинается. */
+export interface LifeStage {
+  id: LifeStageId | string;
+  name: string;
+  from_years: number;
+}
+
 /** Как считать воздух в клетке: weather.air − max(высота, 0) × lapse_per_km / 10 000 (целая часть). */
 export interface TemperatureRules {
   lapse_per_km: number;
@@ -108,6 +145,10 @@ export interface WorldInfo {
   climate: Climate;
   /** Виды растений по порядку номеров. */
   plants: Plant[];
+  /** Болезни по порядку номеров. */
+  diseases: Disease[];
+  /** Возрасты жизни, младшие первыми. */
+  life_stages: LifeStage[];
   weather_kinds: Kind[];
   temperature: TemperatureRules;
   water: WaterRules;
@@ -180,7 +221,21 @@ export interface FrameAgent {
   energy: number;
   health: number;
   need: Need | null;
+  /** Отметки здоровья: биты MARK_*; 0 — здоров. */
+  marks: number;
 }
+
+/** Биты FrameAgent.marks. */
+/** Болен: есть признаки болезни. */
+export const MARK_SICK = 1;
+/** Выглядит больным (тяжесть от 25 % или рана): это видят и другие агенты. */
+export const MARK_LOOKS_ILL = 2;
+/** Открытая рана. */
+export const MARK_INJURED = 4;
+/** Может заразить других сейчас (видит только наблюдатель). */
+export const MARK_INFECTIOUS = 8;
+/** Заражён, признаков ещё нет. */
+export const MARK_INCUBATING = 16;
 
 export interface Frame {
   /** Тот же номер запуска, что в WorldInfo: другой — программа перезапущена. */
@@ -210,7 +265,13 @@ export type EventKind =
   | 'need_relieved'
   | 'died'
   | 'command_applied'
-  | 'command_rejected';
+  | 'command_rejected'
+  | 'infected'
+  | 'fell_ill'
+  | 'recovered'
+  | 'injured'
+  | 'wound_healed'
+  | 'became_elder';
 
 export interface WorldEvent {
   id: number;
@@ -256,11 +317,112 @@ export interface AgentDetail {
   feels_text: string | null;
   born_tick: number;
   age_text: string;
+  /** Возраст в днях и полных годах (у умершего — в день смерти). */
+  age_days: number;
+  age_years: number;
+  life_stage: LifeStageId | string;
+  /** «взрослый» */
+  life_stage_text: string;
+  /** «взрослый, 27 лет» */
+  life_text: string;
   /** null у агента, умершего до этого запуска программы. */
   generation: number | null;
+  /** Здоровье глазами наблюдателя; null у умершего. */
+  condition: Condition | null;
   memory: AgentMemory | null;
   recent_events: WorldEvent[];
   death: { tick: number; cause: DeathCause | string; text: string } | null;
+}
+
+export interface Illness {
+  disease: number;
+  id: string;
+  name: string;
+  /** incubating — скрытый период, sick — болеет. */
+  stage: 'incubating' | 'sick' | string;
+  /** Скрытый период: когда начнутся признаки. */
+  onset_tick: number | null;
+  /** Болеет: с какого такта и до какого (null у воспаления раны). */
+  since_tick: number | null;
+  until_tick: number | null;
+  /** Тяжесть, ‰. */
+  severity: number | null;
+  /** Какой день болезни (от 1) и сколько дней она должна длиться. */
+  day: number | null;
+  days: number | null;
+  infectious: boolean;
+  /** Событие infected (для «Почему?») и fell_ill. */
+  infected_event: number;
+  fell_ill_event: number | null;
+  /** «скрытый период», «болеет, 3-й день из ~6» */
+  text: string;
+}
+
+export interface Immunity {
+  disease: number;
+  id: string;
+  name: string;
+  until_tick: number;
+  /** «иммунитет до 12 марта, 2-й год» */
+  text: string;
+}
+
+export interface Injury {
+  /** Тяжесть, когда поранился, и сейчас, ‰. */
+  severity: number;
+  severity_now: number;
+  since_tick: number;
+  /** Когда заживёт, если заживать так же, и полных дней до этого. */
+  heals_tick: number;
+  days_left: number;
+  /** В рану попала зараза (воспаление раны в скрытом периоде или уже идёт). */
+  infected: boolean;
+  /** Событие injured. */
+  event: number;
+  /** «рана, заживёт примерно через 5 дней» */
+  text: string;
+}
+
+export interface Condition {
+  /** Насколько плохо, боль, тошнота — 0–1000; жар. */
+  malaise: number;
+  pain: number;
+  nausea: number;
+  fever: boolean;
+  sick: boolean;
+  /** Выглядит больным для других. */
+  looks_ill: boolean;
+  /** Может заразить других сейчас (видит только наблюдатель). */
+  infectious: boolean;
+  illnesses: Illness[];
+  immunities: Immunity[];
+  injury: Injury | null;
+  /** «здоров», «болен: простуда; ранен» */
+  text: string;
+}
+
+/** Еда, которую агент не ест: после неё ему было плохо. */
+export interface FoodAversion {
+  species: number;
+  id: string;
+  name: string;
+  since_tick: number;
+  until_tick: number;
+  meals: number;
+  sick: number;
+  /** id болезни, от которой было плохо, или null. */
+  illness: string | null;
+  /** «не ест: ядовитые ягоды — после отравления 21 июня, 1-й год» */
+  text: string;
+}
+
+/** Место с водой, где агент не пьёт. */
+export interface BadWater {
+  x: number;
+  y: number;
+  since_tick: number;
+  until_tick: number;
+  text: string;
 }
 
 /** Что агент знает о еде на вкус. */
@@ -283,6 +445,10 @@ export interface AgentMemory {
   home: { x: number; y: number } | null;
   /** Самые сытные первыми. */
   foods: FoodKnown[];
+  aversions: FoodAversion[];
+  bad_water: BadWater[];
+  /** Больные на вид агенты, от которых он отходил за последний час. */
+  avoiding: number[];
 }
 
 /** Среднее, наименьшее и наибольшее по дням. */
@@ -334,6 +500,94 @@ export interface Stats {
   temp_max: number[];
   rain_mm: number[];
   weather: Array<WeatherKind | string>;
+  /** Болезни: sick[i] и другие массивы болезней — про болезнь с index = i. */
+  diseases: Disease[];
+  /** sick[болезнь][день]: болеют в конце дня (с признаками). */
+  sick: number[][];
+  /** Заражены, признаков ещё нет. */
+  incubating: number[][];
+  /** С иммунитетом. */
+  immune: number[][];
+  /** Новых заражений и выздоровлений за день. */
+  infections: number[][];
+  recoveries: number[][];
+  /** Больных хоть чем-то в конце дня. */
+  sick_agents: number[];
+  /** С открытой раной в конце дня; новых ран за день. */
+  injured: number[];
+  injuries: number[];
+  /** Возраст живых, дни. */
+  age_days: Spread;
+  /** Живых от 45 лет. */
+  elders: number[];
+}
+
+/** /v1/layers/disease: кто болен сейчас и кто от кого заразился. */
+export interface DiseaseLayer {
+  tick: number;
+  days: number;
+  from_tick: number;
+  agents: Array<{
+    id: number;
+    alive: boolean;
+    x: number;
+    y: number;
+    marks: number;
+    illnesses: Array<{ disease: number; stage: 'incubating' | 'sick' | string; severity: number | null; infectious: boolean }>;
+  }>;
+  /** Старые первыми. Линия «кто кого заразил» — от from к agent. */
+  infections: Array<{
+    event: number;
+    tick: number;
+    agent: number;
+    disease: number;
+    via: Transmission | string;
+    from: number | null;
+    species: number | null;
+  }>;
+}
+
+export type ChronicleKind =
+  | 'first_case'
+  | 'epidemic_start'
+  | 'epidemic_end'
+  | 'death'
+  | 'first_elder'
+  | 'famine_start'
+  | 'famine_end'
+  | 'heat_wave'
+  | 'frost'
+  | 'drought_start'
+  | 'drought_end';
+
+export interface ChronicleEntry {
+  /** Растёт со временем; по нему листают (before). */
+  id: number;
+  tick: number;
+  day: number;
+  date_text: string;
+  kind: ChronicleKind | string;
+  text: string;
+  agent: number | null;
+  /** Событие для «Почему?». */
+  event: number | null;
+  disease: number | null;
+}
+
+/** /v1/chronicle: летопись, новые первыми, по временам года. */
+export interface Chronicle {
+  seasons: Array<{
+    /** «2-spring»; зима — год своего января. */
+    key: string;
+    year: number;
+    season: SeasonId;
+    /** «Весна, 2-й год», «Зима, 1-й — 2-й год» */
+    title: string;
+    entries: ChronicleEntry[];
+  }>;
+  /** before для следующей, более старой, страницы; null — старше нет. */
+  next_before: number | null;
+  total: number;
 }
 
 /** Слой воды: 2·W·H байт (глубина в дм, потом отметки) и его версия. */
@@ -350,8 +604,15 @@ export const WATER_SNOW = 4;
 /** Номер вида в /v1/layers/plants, когда растения нет. */
 export const NO_PLANT = 255;
 
-/** x, y, флаги (бит 0 — спит, бит 1 — уже умер или ещё не родился). */
+/** x, y, флаги: биты TRACK_*. */
 export type TrackEntry = [number, number, number];
+
+/** Биты флагов дорожки. */
+export const TRACK_ASLEEP = 1;
+/** Уже умер или ещё не родился. */
+export const TRACK_ABSENT = 2;
+export const TRACK_SICK = 4;
+export const TRACK_INJURED = 8;
 
 export interface Track {
   from: number;
@@ -365,7 +626,10 @@ export type Command =
   | { type: 'set_regrowth'; percent: number }
   | { type: 'clear_food'; x: number; y: number; radius: number }
   | { type: 'spawn_agent'; x: number; y: number }
-  | { type: 'tend_agent'; agent: number; need: Need };
+  | { type: 'tend_agent'; agent: number; need: Need }
+  /** disease — id болезни из WorldInfo.diseases. В профиле public выключено. */
+  | { type: 'infect_agent'; agent: number; disease: string }
+  | { type: 'heal_agent'; agent: number };
 
 export type ProposalStatus = 'pending' | 'queued' | 'rejected';
 
@@ -591,6 +855,17 @@ export const api = {
     if (q.to_day !== undefined) p.set('to_day', String(q.to_day));
     const qs = p.toString();
     return getJson<Stats>(qs ? `/v1/stats?${qs}` : '/v1/stats', signal);
+  },
+  /** Заражения за последние days дней (1–30, по умолчанию 7). */
+  diseaseLayer: (days?: number, signal?: AbortSignal) =>
+    getJson<DiseaseLayer>(days === undefined ? '/v1/layers/disease' : `/v1/layers/disease?days=${days}`, signal),
+  /** Записи с id меньше before (по умолчанию — самые новые), не больше limit (1–200). */
+  chronicle: (q: { before?: number; limit?: number } = {}, signal?: AbortSignal) => {
+    const p = new URLSearchParams();
+    if (q.before !== undefined) p.set('before', String(q.before));
+    if (q.limit !== undefined) p.set('limit', String(q.limit));
+    const qs = p.toString();
+    return getJson<Chronicle>(qs ? `/v1/chronicle?${qs}` : '/v1/chronicle', signal);
   },
   control: (body: ControlBody) => postJson<ControlResponse>('/v1/control', body),
   propose: (command: Command) => postJson<Proposal>('/v1/proposals', { command }),

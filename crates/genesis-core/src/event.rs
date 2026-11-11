@@ -50,6 +50,31 @@ pub enum EventKind {
         command_id: u64,
         reason: RejectReason,
     },
+    /// Caught a disease (incubation starts). Agents do not notice it; the
+    /// observer does. The cause is the infection of the agent it came from
+    /// (contact) or the injury (wound); none for a first case.
+    Infected {
+        disease: u16,
+        via: Transmission,
+    },
+    /// The first symptoms; the cause is the `Infected` event. It is the
+    /// cause of a death from this illness.
+    FellIll {
+        disease: u16,
+        severity: u16,
+    },
+    /// The illness is over; the cause is the `FellIll` event (none when
+    /// the operator ended it before the symptoms).
+    Recovered {
+        disease: u16,
+    },
+    Injured {
+        severity: u16,
+    },
+    /// The injury healed; the cause is the `Injured` event.
+    WoundHealed,
+    /// Reached the elder age (45 years).
+    BecameElder,
 }
 
 impl EventKind {
@@ -64,6 +89,11 @@ impl EventKind {
             | EventKind::CommandApplied { .. }
             | EventKind::CommandRejected { .. } => 2,
             EventKind::Died { .. } => 3,
+            EventKind::Infected { .. }
+            | EventKind::Recovered { .. }
+            | EventKind::WoundHealed
+            | EventKind::BecameElder => 1,
+            EventKind::FellIll { .. } | EventKind::Injured { .. } => 2,
         }
     }
 }
@@ -95,6 +125,23 @@ impl Need {
     }
 }
 
+/// How a disease was caught. Part of the stored format: only append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Transmission {
+    /// From an infectious agent within one cell.
+    Contact,
+    /// From drinking stagnant water.
+    Water,
+    /// From eating a plant of this species.
+    Food { species: u16 },
+    /// An open injury went bad.
+    Wound,
+    /// A first case, from the surroundings.
+    Environment,
+    /// The operator's command «Заразить агента».
+    Operator,
+}
+
 /// Causes of death. Part of the stored format: only append.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DeathCause {
@@ -105,15 +152,24 @@ pub enum DeathCause {
     Hypothermia,
     /// Core temperature rose too high.
     Heatstroke,
+    /// A disease; the `FellIll` event that caused it names which.
+    Illness,
+    /// Old age (the yearly hazard of the old).
+    OldAge,
+    /// An injury (a severe one bleeds while it is fresh).
+    Injury,
 }
 
 impl DeathCause {
-    pub const ALL: [DeathCause; 5] = [
+    pub const ALL: [DeathCause; 8] = [
         DeathCause::Starvation,
         DeathCause::Dehydration,
         DeathCause::Exhaustion,
         DeathCause::Hypothermia,
         DeathCause::Heatstroke,
+        DeathCause::Illness,
+        DeathCause::OldAge,
+        DeathCause::Injury,
     ];
 }
 
@@ -128,4 +184,14 @@ pub enum RejectReason {
     TooMany,
     /// No living agent with this id.
     NoSuchAgent,
+    /// The agent is immune to this disease.
+    Immune,
+    /// The agent already has this disease.
+    AlreadyIll,
+    /// No disease with this index in the catalog.
+    NoSuchDisease,
+    /// Nothing to heal: no illness and no injury.
+    NotIll,
+    /// A wound infection needs an open injury.
+    NoInjury,
 }

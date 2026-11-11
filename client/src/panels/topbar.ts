@@ -8,8 +8,8 @@ import { formatInt, formatSpeed, formatTemp, pad2 } from '../format';
 import { weatherIcon } from '../icons';
 import { store } from '../state';
 
-/** Свет ниже этого — ночь (луна вместо солнца на значке). */
-const NIGHT_LIGHT = 150;
+/** Свет ниже этого — ночь (луна вместо солнца на значке): как у мозга агентов (NIGHT в genesis-brain); луна даёт до 200, день — от 400. */
+const NIGHT_LIGHT = 300;
 
 /** Слово о погоде сейчас: в дождливый день дождь идёт не всё время. */
 function weatherWords(f: Frame): string {
@@ -160,6 +160,7 @@ export class TopBar {
       setText(this.wxTemp, formatTemp(w.air));
       const words = weatherWords(f);
       setText(this.wxText, night ? `${words}, ночь` : words);
+      // Целиком (с климатом) — в подсказке всего столбца, и над обрезанными «…» словами тоже.
       const climate = this.climate ? `. Климат мира: ${this.climate}` : '';
       setTitle(this.wxBox, `${this.wxTemp.textContent}, ${this.wxText.textContent}${climate}`);
       this.wxBox.hidden = false;

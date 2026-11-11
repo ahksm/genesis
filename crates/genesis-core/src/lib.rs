@@ -23,8 +23,10 @@ pub mod ecs;
 pub mod env;
 pub mod event;
 pub mod flora;
+pub mod health;
 pub mod ids;
 pub mod input;
+pub mod lifecycle;
 pub mod obs;
 pub mod params;
 pub mod rng;
@@ -34,12 +36,17 @@ pub mod terrain;
 pub mod time;
 pub mod world;
 
-pub use catalog::{Catalog, ClimatePreset, FoodProps, Growth, NO_SPECIES, PackRef, PlantSpecies};
+pub use catalog::{
+    Catalog, ClimatePreset, Disease, DiseaseKind, FoodProps, FoodSource, Growth, NO_SPECIES, PackRef, PlantSpecies,
+    Symptoms,
+};
 pub use climate::{ClimateTable, DayClimate, Now, WeatherKind};
 pub use ecs::Store;
-pub use event::{DeathCause, Event, EventKind, Need, RejectReason};
+pub use event::{DeathCause, Event, EventKind, Need, RejectReason, Transmission};
+pub use health::{DayCounts, Feeling, Health, Illness, Injury, Stage};
 pub use ids::{EntityId, EventId};
 pub use input::{Action, CommandEnvelope, Decision, Dir, TickInputs, WorldCommand};
+pub use lifecycle::{ELDER_YEARS, LifeStage};
 pub use obs::{AgentObs, CellObs, Observation};
 pub use params::{CORE_NORMAL, NEED_MAX, Physiology, WorldConfig};
 pub use stats::{DayStats, Spread};
@@ -52,4 +59,6 @@ pub use world::{Activity, Body, Life, MAX_AGENTS, Pos, StateHash, World, WorldSt
 /// outcome of any tick, so old runs are never replayed with new rules.
 /// 2: calendar, climate and weather, changing water, plant species with
 /// seasons, body heat, rule systems, the catalog in the config.
-pub const RULES_VERSION: u32 = 2;
+/// 3: diseases (catalog), illness and injuries, ageing and old age,
+/// poisonous plants.
+pub const RULES_VERSION: u32 = 3;

@@ -18,6 +18,9 @@ const CLASS_OF: Record<string, Veg> = {
   tree: Veg.Forest,
   fruit_tree: Veg.Fruit,
   nut_tree: Veg.Nut,
+  toxic_berries: Veg.Bush,
+  mushroom: Veg.Greens,
+  toadstool: Veg.Greens,
 };
 
 /** Цвета классов: середина зимы, весны, лета, осени. */

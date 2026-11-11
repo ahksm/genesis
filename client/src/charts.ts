@@ -5,7 +5,7 @@
 import type { WorldCalendar } from './calendar';
 import { MONTH_SHORT, MONTH_SHORT_OF } from './calendar';
 import { clear, el } from './dom';
-import { markPath, VIZ, type MarkShape } from './palette';
+import { markAttrs, markPath, markStroked, VIZ, type MarkShape } from './palette';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -20,12 +20,17 @@ export interface LegendItem {
   colour: string;
   kind: 'area' | 'line' | 'band' | 'mark';
   shape?: MarkShape;
+  /** Линия на графике пунктирная: ключ тоже пунктир. */
+  dash?: boolean;
+  /** Полоса на графике заштрихована: ключ тоже. */
+  hatch?: boolean;
 }
 
 export interface TipRow {
   colour?: string;
   kind?: 'line' | 'area' | 'mark';
   shape?: MarkShape;
+  dash?: boolean;
   value: string;
   label: string;
 }
@@ -330,6 +335,19 @@ export class TimeChart {
       if ((t.month - 1) % every !== 0) return false;
       return yearEvery === 1 || (t.month === 1 && (t.y - 1) % yearEvery === 0);
     };
+    // Подпись у края рисунка не обрезается: её прижимает к краю (ширина — на глаз,
+    // около 6,5 px на букву при 11 px; рисунок ещё не в документе, измерить нельзя).
+    const width = left + plotW + MARGIN.right;
+    const fit = (text: SVGTextElement, xx: number, chars: number): void => {
+      const half = (chars * 6.5) / 2;
+      if (xx + half > width - 1) {
+        text.setAttribute('x', String(width - 1));
+        text.setAttribute('text-anchor', 'end');
+      } else if (xx - half < 1) {
+        text.setAttribute('x', '1');
+        text.setAttribute('text-anchor', 'start');
+      }
+    };
     ticks.forEach((t, k) => {
       const xx = Math.round(toX(t.day)) + 0.5;
       const show = labelled(t, k);
@@ -339,10 +357,12 @@ export class TimeChart {
       if (!show) return;
       const label = svg('text', { x: xx, y: y0 + 17, 'text-anchor': 'middle', class: 'tick' });
       label.textContent = t.label;
+      fit(label, xx, t.label.length);
       g.append(label);
       if (t.year) {
         const yl = svg('text', { x: xx, y: y0 + 30, 'text-anchor': 'middle', class: 'tick tick-year' });
         yl.textContent = t.year;
+        fit(yl, xx, t.year.length);
         g.append(yl);
       }
     });
@@ -431,10 +451,10 @@ export class TimeChart {
 }
 
 function legendKey(item: LegendItem): HTMLElement {
-  const key = el('span', { class: `key key-${item.kind}` });
+  const key = el('span', { class: `key key-${item.kind}${item.dash ? ' key-dash' : ''}${item.hatch ? ' key-hatch' : ''}` });
   if (item.kind === 'mark' && item.shape) {
     const s = svg('svg', { width: 12, height: 12, viewBox: '0 0 12 12' });
-    s.append(svg('path', { d: markPath(item.shape, 6, 6, 4), fill: item.colour }));
+    s.append(svg('path', { d: markPath(item.shape, 6, 6, 4), ...markAttrs(item.shape, item.colour) }));
     key.append(s);
   } else {
     key.style.setProperty('--key', item.colour);
@@ -443,10 +463,10 @@ function legendKey(item: LegendItem): HTMLElement {
 }
 
 function tipKey(r: TipRow): HTMLElement {
-  const key = el('span', { class: `tip-key tip-key-${r.kind ?? 'line'}` });
+  const key = el('span', { class: `tip-key tip-key-${r.kind ?? 'line'}${r.dash ? ' key-dash' : ''}` });
   if (r.kind === 'mark' && r.shape) {
     const s = svg('svg', { width: 10, height: 10, viewBox: '0 0 12 12' });
-    s.append(svg('path', { d: markPath(r.shape, 6, 6, 4), fill: r.colour ?? VIZ.ink }));
+    s.append(svg('path', { d: markPath(r.shape, 6, 6, 4), ...markAttrs(r.shape, r.colour ?? VIZ.ink) }));
     key.append(s);
   } else {
     key.style.setProperty('--key', r.colour ?? VIZ.ink);
@@ -513,14 +533,51 @@ export function stepPath(ctx: DrawCtx, value: (i: number) => number): string {
   return d;
 }
 
+/** Верхний край ступенчатой полосы: только дни, где полоса не нулевая, и ступени к ним. */
+export function stepEdge(ctx: DrawCtx, hi: (i: number) => number, own: (i: number) => number): string {
+  if (ctx.i0 === ctx.i1) return own(ctx.i0) > 0 ? stepPath(ctx, hi) : '';
+  let d = '';
+  let px = NaN;
+  let py = NaN;
+  const seg = (x0: number, y0: number, x1: number, y1: number): void => {
+    if (Number.isNaN(px) || Math.abs(px - x0) > 0.05 || Math.abs(py - y0) > 0.05) d += `M${x0.toFixed(1)},${y0.toFixed(1)}`;
+    d += `L${x1.toFixed(1)},${y1.toFixed(1)}`;
+    px = x1;
+    py = y1;
+  };
+  for (let i = ctx.i0; i < ctx.i1; i++) {
+    const x0 = ctx.x(i);
+    const x1 = ctx.x(i + 1);
+    const y0 = ctx.y(hi(i));
+    const y1 = ctx.y(hi(i + 1));
+    if (own(i) > 0) seg(x0, y0, x1, y0);
+    if ((own(i) > 0 || own(i + 1) > 0) && Math.abs(y1 - y0) > 0.05) seg(x1, y0, x1, y1);
+  }
+  return d;
+}
+
+/** Ступенчатая полоса между двумя ступенчатыми линиями (как stepPath). */
+export function stepBandPath(ctx: DrawCtx, lo: (i: number) => number, hi: (i: number) => number): string {
+  if (ctx.i0 === ctx.i1) return bandPath(ctx, lo, hi);
+  let d = '';
+  for (let i = ctx.i0; i <= ctx.i1; i++) {
+    const x = ctx.x(i).toFixed(1);
+    const y = ctx.y(hi(i)).toFixed(1);
+    d += i === ctx.i0 ? `M${x},${y}` : `H${x}V${y}`;
+  }
+  d += `V${ctx.y(lo(ctx.i1)).toFixed(1)}`;
+  for (let i = ctx.i1 - 1; i >= ctx.i0; i--) d += `V${ctx.y(lo(i)).toFixed(1)}H${ctx.x(i).toFixed(1)}`;
+  return `${d}Z`;
+}
+
 /**
  * Стопка: серии снизу вверх. Каждая — полоса цвета серии с линией по верхнему
- * краю; между полосами — промежуток цвета фона.
+ * краю; между полосами — промежуток цвета фона. step — ступеньками (для целых счётов).
  */
-export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (i: number) => number }>): void {
+export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (i: number) => number; hatch?: boolean }>, step = false): void {
   const n = ctx.i1 - ctx.i0 + 1;
   const acc = new Float64Array(n);
-  const paths: Array<{ colour: string; area: string; edge: string; any: boolean }> = [];
+  const paths: Array<{ colour: string; area: string; edge: string; any: boolean; hatch: boolean }> = [];
   for (const s of series) {
     const lower = acc.slice();
     let any = false;
@@ -531,20 +588,22 @@ export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (
     }
     const upper = acc.slice();
     const sub: DrawCtx = ctx;
+    const lo = (i: number): number => lower[i - ctx.i0] ?? 0;
+    const hi = (i: number): number => upper[i - ctx.i0] ?? 0;
+    // Край полосы только там, где она есть: иначе нулевые серии рисуют линию по краю соседней.
+    const own = (i: number): number => (i < ctx.i0 || i > ctx.i1 ? 0 : hi(i) - lo(i));
     paths.push({
       colour: s.colour,
-      area: bandPath(
-        sub,
-        (i) => lower[i - ctx.i0] ?? 0,
-        (i) => upper[i - ctx.i0] ?? 0,
-      ),
-      edge: linePath(sub, (i) => upper[i - ctx.i0] ?? 0),
+      area: step ? stepBandPath(sub, lo, hi) : bandPath(sub, lo, hi),
+      edge: step ? stepEdge(sub, hi, own) : linePath(sub, (i) => (own(i) > 0 || own(i - 1) > 0 || own(i + 1) > 0 ? hi(i) : null)),
       any,
+      hatch: s.hatch === true,
     });
   }
   for (const p of paths) {
     if (!p.any) continue;
     ctx.plot.append(svg('path', { d: p.area, fill: p.colour, 'fill-opacity': 0.34, stroke: 'none' }));
+    if (p.hatch) ctx.plot.append(svg('path', { d: p.area, fill: hatchFill(ctx, p.colour), stroke: 'none' }));
   }
   // Края полос: сначала промежуток цвета фона, сверху — линия цвета серии.
   for (const p of paths) {
@@ -552,6 +611,21 @@ export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (
     ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: VIZ.surface, 'stroke-width': 3, 'stroke-linejoin': 'round' }));
     ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: p.colour, 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
   }
+}
+
+let hatchSeq = 0;
+
+/**
+ * Узор косой штриховки для fill: линии цвета colour поверх бледной заливки;
+ * с gap — линии цвета фона поверх сплошной заливки (для узких столбиков).
+ */
+export function hatchFill(ctx: DrawCtx, colour: string, gap = false): string {
+  const id = `chart-hatch-${++hatchSeq}`;
+  const step = gap ? 3.5 : 5;
+  const p = svg('pattern', { id, width: step, height: step, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' });
+  p.append(svg('rect', { x: 0, y: 0, width: gap ? 1.2 : 1.8, height: step, fill: gap ? VIZ.surface : colour, 'fill-opacity': gap ? 1 : 0.85 }));
+  ctx.plot.append(p);
+  return `url(#${id})`;
 }
 
 /** Значки по дням в полосе под графиком, стопкой вверх (по одному на событие). */
@@ -562,6 +636,12 @@ export function drawMarks(ctx: DrawCtx, marks: Array<{ i: number; colour: string
     const x = ctx.x(m.i);
     const y = ctx.stripTop + ctx.stripHeight - 6 - m.stack * 10;
     // Кольцо цвета фона: значки не сливаются, когда стоят рядом.
-    g.append(svg('path', { d: markPath(m.shape, x, y, 4), fill: m.colour, stroke: VIZ.surface, 'stroke-width': 2, 'paint-order': 'stroke' }));
+    const d = markPath(m.shape, x, y, 4);
+    if (markStroked(m.shape)) {
+      g.append(svg('path', { d, fill: 'none', stroke: VIZ.surface, 'stroke-width': 4.5, 'stroke-linecap': 'round' }));
+      g.append(svg('path', { d, ...markAttrs(m.shape, m.colour) }));
+    } else {
+      g.append(svg('path', { d, fill: m.colour, stroke: VIZ.surface, 'stroke-width': 2, 'paint-order': 'stroke' }));
+    }
   }
 }

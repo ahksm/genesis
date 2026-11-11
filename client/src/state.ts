@@ -25,7 +25,7 @@ export class Emitter<M extends object> {
 }
 
 export type AuthState = 'ok' | 'missing' | 'rejected';
-export type TabName = 'agent' | 'events' | 'stats' | 'console';
+export type TabName = 'agent' | 'events' | 'stats' | 'chronicle' | 'console';
 
 interface StoreEvents {
   frame: Frame;
@@ -36,6 +36,8 @@ interface StoreEvents {
   events: WorldEvent[];
   tab: TabName;
   replay: { active: boolean; tick: number };
+  /** Команда консоли выключена профилем публикации: тип команды и текст отказа. */
+  off: { type: string; text: string };
 }
 
 const MAX_EVENTS = 5000;
@@ -52,6 +54,8 @@ export class Store extends Emitter<StoreEvents> {
   offline = false;
   tab: TabName = 'agent';
   replay = { active: false, tick: 0 };
+  /** Команды, которые профиль публикации мира выключил (узнаём по отказу 403): тип → текст отказа. */
+  readonly off = new Map<string, string>();
 
   /** События от важности 1, по возрастанию id. */
   readonly events: WorldEvent[] = [];
@@ -119,6 +123,13 @@ export class Store extends Emitter<StoreEvents> {
   setTab(tab: TabName): void {
     this.tab = tab;
     this.emit('tab', tab);
+  }
+
+  /** Профиль мира не разрешает команду этого типа (профиль не меняется за жизнь мира). */
+  setOff(type: string, text: string): void {
+    if (this.off.get(type) === text) return;
+    this.off.set(type, text);
+    this.emit('off', { type, text });
   }
 
   setReplay(active: boolean, tick: number): void {

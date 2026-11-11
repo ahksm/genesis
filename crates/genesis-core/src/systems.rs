@@ -10,8 +10,10 @@ use crate::climate::Now;
 use crate::env::{Env, SHADE_AIR, SHADE_LIGHT};
 use crate::event::{DeathCause, Event, EventKind, Need, RejectReason};
 use crate::flora::{Eaten, PlantRecord};
+use crate::health::{Harm, Health, HealthRules, infect_check, operator_heal, operator_infect};
 use crate::ids::{EntityId, EventId};
 use crate::input::{Action, CommandEnvelope, TickInputs, WorldCommand};
+use crate::lifecycle::{Lifecycle, draw_adult_age};
 use crate::params::{CORE_NORMAL, NEED_MAX};
 use crate::rng::{Subsystem, chance, stream};
 use crate::time::{Tick, is_segment_end};
@@ -42,6 +44,11 @@ impl<'a> Events<'a> {
     pub(crate) fn into_events(self) -> Vec<Event> {
         self.out
     }
+
+    /// The tick the events belong to.
+    pub fn tick(&self) -> Tick {
+        self.tick
+    }
 }
 
 /// What an agent did in this tick, for the systems after `genesis.actions`.
@@ -51,12 +58,23 @@ pub struct Act {
     pub rested: bool,
     /// Ate snow: it chills.
     pub chilled: bool,
+    /// How far the step went down, dm (0 for level or up).
+    pub descent: u16,
+    /// Species and units of a plant eaten in this tick.
+    pub ate: Option<(u16, u16)>,
+    /// Drank from stagnant water.
+    pub drank_stagnant: bool,
+    /// The step failed (illness or injury).
+    pub stumbled: bool,
 }
 
 /// Per-tick working data shared by the systems; not part of the state.
 #[derive(Clone, Debug, Default)]
 pub struct Scratch {
     pub acts: BTreeMap<EntityId, Act>,
+    /// The worst harm of a need at its limit in this tick, for the health
+    /// system's choice of a cause of death.
+    pub need_harm: BTreeMap<EntityId, Harm>,
     /// A plant record was set or dropped in this tick: the world hashes
     /// the records again (they are the largest part of the state).
     pub plants_changed: bool,
@@ -65,6 +83,7 @@ pub struct Scratch {
 impl Scratch {
     pub(crate) fn clear(&mut self) {
         self.acts.clear();
+        self.need_harm.clear();
         self.plants_changed = false;
     }
 
@@ -92,7 +111,8 @@ pub trait RuleSystem {
 }
 
 /// The systems of these rules, in the order they run.
-pub static SYSTEMS: [&(dyn RuleSystem + Sync); 6] = [&Commands, &Climate, &Actions, &Thermo, &Metabolism, &Flora];
+pub static SYSTEMS: [&(dyn RuleSystem + Sync); 8] =
+    [&Commands, &Climate, &Actions, &Thermo, &Metabolism, &HealthRules, &Lifecycle, &Flora];
 
 /// Ids and versions of the systems, in order.
 pub fn system_list() -> Vec<(&'static str, u32)> {
@@ -103,6 +123,43 @@ fn is_asleep(state: &WorldState, id: EntityId) -> bool {
     matches!(state.activity.get(id), Some(Activity::Asleep { .. }))
 }
 
+/// An agent dies: its components go, the dead list and the `Died` event get it.
+pub(crate) fn kill(
+    w: &mut WorldMut<'_>,
+    id: EntityId,
+    cause: DeathCause,
+    cause_event: Option<EventId>,
+    ev: &mut Events<'_>,
+) {
+    let t = w.state.tick;
+    let s = &mut *w.state;
+    let pos = s.pos.remove(id).unwrap_or(Pos { x: 0, y: 0 });
+    let life = s.life.remove(id);
+    s.body.remove(id);
+    s.activity.remove(id);
+    s.health.remove(id);
+    let born = life.as_ref().map_or(0, |l| l.born);
+    let age = life.map_or(0, |l| l.age(t));
+    s.dead.push(DeadAgent { id, born, died: t, cause, pos, age });
+    ev.emit(Some(id), EventKind::Died { cause, age_ticks: age }, cause_event);
+}
+
+/// A new adult agent with a healthy body.
+pub(crate) fn add_agent(w: &mut WorldMut<'_>, pos: Pos, body: Body, ev: &mut Events<'_>) -> EntityId {
+    let t = w.state.tick;
+    let c = w.env.config;
+    let id = EntityId(w.state.next_entity);
+    w.state.next_entity += 1;
+    let age_at_spawn = draw_adult_age(&c.physiology, c.seed, c.rng_salt, id, t);
+    w.state.pos.insert(id, pos);
+    w.state.body.insert(id, body);
+    w.state.life.insert(id, Life { born: t, generation: 0, age_at_spawn });
+    w.state.activity.insert(id, Activity::Awake);
+    w.state.health.insert(id, Health::default());
+    ev.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
+    id
+}
+
 /// Operator commands, in the order they came.
 pub struct Commands;
 
@@ -111,7 +168,8 @@ impl RuleSystem for Commands {
         "genesis.commands"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: infect_agent and heal_agent.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         for cmd in &w.inputs.commands {
@@ -228,14 +286,8 @@ fn apply_command(w: &mut WorldMut<'_>, cmd: &CommandEnvelope, ev: &mut Events<'_
             if w.state.body.len() >= MAX_AGENTS {
                 return reject(ev, RejectReason::TooMany);
             }
-            let id = EntityId(w.state.next_entity);
-            w.state.next_entity += 1;
             let felt = w.env.air_at(w.now, idx) as i16;
-            w.state.pos.insert(id, Pos { x, y });
-            w.state.body.insert(id, Body::new(200_000, 200_000, 900_000, felt));
-            w.state.life.insert(id, Life { born: t, generation: 0 });
-            w.state.activity.insert(id, Activity::Awake);
-            ev.emit(Some(id), EventKind::Spawned { x, y }, None);
+            add_agent(w, Pos { x, y }, Body::new(200_000, 200_000, 900_000, felt), ev);
             ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
         }
         WorldCommand::TendAgent { agent, need } => {
@@ -257,6 +309,26 @@ fn apply_command(w: &mut WorldMut<'_>, cmd: &CommandEnvelope, ev: &mut Events<'_
             if body.critical[need.index()].take().is_some() {
                 ev.emit(Some(agent), EventKind::NeedRelieved { need }, None);
             }
+            ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
+        }
+        WorldCommand::InfectAgent { agent, disease } => {
+            let Some(health) = w.state.health.get(agent) else {
+                return reject(ev, RejectReason::NoSuchAgent);
+            };
+            if let Err(reason) = infect_check(&w.env.config.catalog, health, disease) {
+                return reject(ev, reason);
+            }
+            operator_infect(w, agent, disease, ev);
+            ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
+        }
+        WorldCommand::HealAgent { agent } => {
+            let Some(health) = w.state.health.get(agent) else {
+                return reject(ev, RejectReason::NoSuchAgent);
+            };
+            if !health.needs_healing() {
+                return reject(ev, RejectReason::NotIll);
+            }
+            operator_heal(w, agent, ev);
             ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
         }
     }
@@ -286,7 +358,8 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: stumbles, drinking from the deepest water.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -340,19 +413,40 @@ fn act(w: &mut WorldMut<'_>, id: EntityId, action: Action, ev: &mut Events<'_>) 
             if let Some(body) = w.state.body.get_mut(id) {
                 body.energy = body.energy.saturating_sub(cost);
             }
+            // Illness and injuries make steps fail (the effort is spent).
+            let stumble = w.state.health.get(id).map_or(0, |h| h.stumble(&w.env.config.catalog, phys, t));
+            if stumble > 0 {
+                let c = w.env.config;
+                let mut rng = stream(c.seed, c.rng_salt, Subsystem::Injury, id.0 | (1 << 56), t);
+                if chance(&mut rng, stumble) {
+                    done.stumbled = true;
+                    return done;
+                }
+            }
             w.state.pos.insert(id, Pos { x: nx, y: ny });
             done.moved = true;
+            done.descent = (-climb).clamp(0, i32::from(u16::MAX)) as u16;
         }
-        Action::Eat => eat(w, id, pos, ev),
+        Action::Eat => done.ate = eat(w, id, pos, ev),
         Action::Drink => {
-            let near_water = (-1..=1).any(|dy| {
-                (-1..=1).any(|dx| {
+            // The agent drinks from the deepest water within reach.
+            let mut deepest: Option<(u8, usize)> = None;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
                     let (x, y) = (pos.x + dx, pos.y + dy);
-                    terrain.in_bounds(x, y) && w.env.drinkable(w.now, terrain.idx(x, y))
-                })
-            });
+                    if !terrain.in_bounds(x, y) || !w.env.drinkable(w.now, terrain.idx(x, y)) {
+                        continue;
+                    }
+                    let idx = terrain.idx(x, y);
+                    let depth = w.env.water_depth(w.now, idx);
+                    if deepest.is_none_or(|(d, _)| depth > d) {
+                        deepest = Some((depth, idx));
+                    }
+                }
+            }
             let snow = w.env.snow(w.now, terrain.idx(pos.x, pos.y));
-            let relief = if near_water {
+            let relief = if let Some((_, idx)) = deepest {
+                done.drank_stagnant = w.env.stagnant(w.now, idx);
                 phys.thirst_relief_per_tick
             } else if snow {
                 done.chilled = true;
@@ -370,7 +464,8 @@ fn act(w: &mut WorldMut<'_>, id: EntityId, action: Action, ev: &mut Events<'_>) 
 }
 
 /// Eats one bite: operator food first, then the plant of the cell.
-fn eat(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, ev: &mut Events<'_>) {
+/// Returns the plant species and units eaten (none for operator food).
+fn eat(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, ev: &mut Events<'_>) -> Option<(u16, u16)> {
     let t = w.state.tick;
     let idx = w.env.terrain.idx(pos.x, pos.y);
     let mut rec = record(w.state, idx);
@@ -381,17 +476,17 @@ fn eat(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, ev: &mut Events<'_>) {
         (1, w.env.config.physiology.hunger_relief_per_unit, 0, catalog.plants.len())
     } else {
         let sp = w.env.terrain.species_at(idx);
-        let Some(species) = catalog.plant(sp) else { return };
+        let species = catalog.plant(sp)?;
         let available = w.env.plant_units(w.state, w.now, idx);
         if available == 0 {
-            return;
+            return None;
         }
         let food = species.food;
         if food.gather < 1000 {
             let c = w.env.config;
             let mut rng = stream(c.seed, c.rng_salt, Subsystem::Physiology, id.0, t);
             if !chance(&mut rng, u32::from(food.gather)) {
-                return;
+                return None;
             }
         }
         let n = food.units_per_eat.min(available);
@@ -414,6 +509,7 @@ fn eat(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, ev: &mut Events<'_>) {
         *c += u64::from(units);
     }
     ev.emit(Some(id), EventKind::Ate { units }, None);
+    (slot < catalog.plants.len()).then_some((slot as u16, units))
 }
 
 /// Body heat: what the skin feels, shivering and sweating, and the core
@@ -425,7 +521,8 @@ impl RuleSystem for Thermo {
         "genesis.thermo"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: the fever set point.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
         let phys = &w.env.config.physiology;
@@ -450,6 +547,8 @@ impl RuleSystem for Thermo {
             }
             let wading = w.env.water_depth(&now, idx) > 0;
             let shade = w.env.shade(idx);
+            // A fever raises the set point the core returns to.
+            let fever = w.state.health.get(id).map_or(0, |h| h.fever(&w.env.config.catalog));
             let Some(body) = w.state.body.get_mut(id) else { continue };
 
             let mut felt = air;
@@ -482,7 +581,8 @@ impl RuleSystem for Thermo {
             let critical = phys.critical_level;
             let (low, high) = (i32::from(phys.comfort_low), i32::from(phys.comfort_high));
             // Cold or heat beyond what shivering or sweat covers moves the
-            // core (at least 1 m°C a tick); otherwise it returns to normal.
+            // core (at least 1 m°C a tick); otherwise it returns to normal
+            // (raised by a fever).
             let mut drift = None;
             if felt < low {
                 let cold = (low - felt) as u32;
@@ -503,7 +603,7 @@ impl RuleSystem for Thermo {
             }
             let drift = drift.unwrap_or_else(|| {
                 let back = phys.core_recover as i32;
-                (CORE_NORMAL - body.core).clamp(-back, back)
+                (CORE_NORMAL + fever - body.core).clamp(-back, back)
             });
             body.core = (body.core + drift).clamp(20_000, 45_000);
         }
@@ -518,7 +618,8 @@ impl RuleSystem for Metabolism {
         "genesis.metabolism"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: no healing while ill or bleeding.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let ids: Vec<EntityId> = w.state.body.ids().collect();
@@ -533,6 +634,8 @@ fn metabolize(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
     let phys = &w.env.config.physiology;
     let asleep = is_asleep(w.state, id);
     let rested = w.scratch.act(id).rested;
+    // A sick body, or one with a bleeding wound, does not heal by itself.
+    let sick = w.state.health.get(id).is_some_and(|h| h.is_sick() || h.is_bleeding(t));
     let Some(body) = w.state.body.get_mut(id) else { return };
 
     body.hunger = (body.hunger + phys.hunger_per_tick).min(NEED_MAX);
@@ -589,23 +692,29 @@ fn metabolize(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
     }
     if loss > 0 {
         body.health = body.health.saturating_sub(loss);
-    } else if body.critical.iter().all(Option::is_none) {
+    } else if !sick && body.critical.iter().all(Option::is_none) {
         body.health = (body.health + phys.health_regen).min(NEED_MAX);
     }
 
-    let died = body.health == 0;
-    let cause_event = worst.and_then(|(_, _, need)| body.critical[need.index()]);
-
-    if died {
-        let (_, cause, _) = worst.expect("health only drops through harm");
-        let pos = w.state.pos.remove(id).unwrap_or(Pos { x: 0, y: 0 });
-        let life = w.state.life.remove(id);
-        w.state.body.remove(id);
-        w.state.activity.remove(id);
-        let born = life.map_or(0, |l| l.born);
-        w.state.dead.push(DeadAgent { id, born, died: t, cause, pos });
-        ev.emit(Some(id), EventKind::Died { cause, age_ticks: t - born }, cause_event);
-    } else if collapsed {
+    let need_harm = worst.map(|(amount, cause, need)| Harm {
+        amount: u64::from(amount),
+        cause,
+        event: body.critical[need.index()],
+    });
+    if body.health == 0 {
+        // The largest harm of the tick is the cause: an illness or the
+        // injury only if it hurt more than the worst need.
+        let need = need_harm.expect("health only drops through harm");
+        let c = w.env.config;
+        let ill = w.state.health.get(id).and_then(|h| crate::health::harm(h, &c.catalog, &c.physiology, t).1);
+        let cause = ill.filter(|i| i.amount > need.amount).unwrap_or(need);
+        kill(w, id, cause.cause, cause.event, ev);
+        return;
+    }
+    if let Some(need) = need_harm {
+        w.scratch.need_harm.insert(id, need);
+    }
+    if collapsed {
         w.state.activity.insert(id, Activity::Asleep { since: t });
         let cause = w.state.body.get(id).and_then(|b| b.critical[Need::Energy.index()]);
         ev.emit(Some(id), EventKind::Collapsed, cause);

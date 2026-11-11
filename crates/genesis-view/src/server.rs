@@ -4,7 +4,10 @@
 //! Every handler names its [`Action`] and asks [`authorize`]: the owner is
 //! whoever sends the key of this launch, everyone else is a viewer.
 
-use crate::live::{Confirmed, Live, MAX_STATS_DAYS, MAX_STEP_TICKS, PROPOSALS_KEPT, Shared};
+use crate::live::{
+    CHRONICLE_DEFAULT, CHRONICLE_LIMIT, Confirmed, LAYER_DAYS, LAYER_INFECTIONS, LAYER_MAX_DAYS, Live, MAX_STATS_DAYS,
+    MAX_STEP_TICKS, PROPOSALS_KEPT, Shared, TRACK_ABSENT,
+};
 use crate::model::*;
 use crate::text;
 use axum::body::{Body, Bytes};
@@ -19,7 +22,9 @@ use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
 use genesis_access::{Action, Actor, Denied, DenyCode, authorize};
-use genesis_core::{DayStats, DeathCause, MAX_AGENTS, RejectReason, SimTime, WorldCommand};
+use genesis_core::{
+    DayStats, DeathCause, EntityId, Health, MAX_AGENTS, RejectReason, SimTime, Stage, TICKS_PER_DAY, WorldCommand,
+};
 use genesis_runtime::Pace;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -52,6 +57,7 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/layers/water", Method::GET, get(layer_water)),
         ("/v1/layers/plants", Method::GET, get(layer_plants)),
         ("/v1/layers/trail", Method::GET, get(layer_trail)),
+        ("/v1/layers/disease", Method::GET, get(layer_disease)),
         ("/v1/state", Method::GET, get(state)),
         ("/v1/stream", Method::GET, get(stream_handler)),
         ("/v1/events", Method::GET, get(events)),
@@ -59,6 +65,7 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/agents/{id}", Method::GET, get(agent)),
         ("/v1/track", Method::GET, get(track)),
         ("/v1/stats", Method::GET, get(stats)),
+        ("/v1/chronicle", Method::GET, get(chronicle)),
         ("/v1/control", Method::POST, post(control)),
         ("/v1/proposals", Method::GET, get(list_proposals)),
         ("/v1/proposals", Method::POST, post(create_proposal)),
@@ -387,10 +394,10 @@ async fn track(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<S
                 .iter()
                 .map(|id| match t.agents.binary_search_by_key(id, |a| a.0) {
                     Ok(i) => {
-                        let (_, x, y, asleep) = t.agents[i];
-                        [x, y, i32::from(asleep)]
+                        let (_, x, y, flags) = t.agents[i];
+                        [x, y, i32::from(flags)]
                     }
-                    Err(_) => [0, 0, 2],
+                    Err(_) => [0, 0, i32::from(TRACK_ABSENT)],
                 })
                 .collect()
         })
@@ -422,12 +429,14 @@ fn stats_range(first: u64, last: u64, from: Option<u64>, to: Option<u64>) -> Res
 /// the first one (what was eaten until then), if any.
 pub fn stats_out(
     species: Vec<PlantOut>,
+    diseases: Vec<DiseaseOut>,
     weather_kinds: Vec<KindOut>,
     days: &[DayStats],
     before: Option<&DayStats>,
     first: Option<u64>,
     last: Option<u64>,
 ) -> StatsOut {
+    let per_disease = vec![Vec::with_capacity(days.len()); diseases.len()];
     let mut out = StatsOut {
         first_day: first,
         last_day: last,
@@ -438,6 +447,12 @@ pub fn stats_out(
         eaten: vec![Vec::with_capacity(days.len()); species.len()],
         species,
         weather_kinds,
+        sick: per_disease.clone(),
+        incubating: per_disease.clone(),
+        immune: per_disease.clone(),
+        infections: per_disease.clone(),
+        recoveries: per_disease,
+        diseases,
         deaths: DeathCause::ALL.iter().map(|c| (text::death_cause(*c).0, Vec::new())).collect(),
         ..StatsOut::default()
     };
@@ -486,6 +501,21 @@ pub fn stats_out(
         out.temp_max.push(d.temp_max);
         out.rain_mm.push(d.rain_mm);
         out.weather.push(text::weather_id(d.weather));
+        let by_disease = |lists: &mut Vec<Vec<u32>>, values: &[u32]| {
+            for (i, list) in lists.iter_mut().enumerate() {
+                list.push(values.get(i).copied().unwrap_or(0));
+            }
+        };
+        by_disease(&mut out.sick, &d.sick);
+        by_disease(&mut out.incubating, &d.incubating);
+        by_disease(&mut out.immune, &d.immune);
+        by_disease(&mut out.infections, &d.infections);
+        by_disease(&mut out.recoveries, &d.recoveries);
+        out.sick_agents.push(d.sick_agents);
+        out.injured.push(d.injured);
+        out.injuries.push(d.injuries);
+        spread(&mut out.age_days, &d.age_days);
+        out.elders.push(d.elders);
     }
     out
 }
@@ -505,8 +535,94 @@ async fn stats(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<S
         let before = a.checked_sub(1).map(|i| all[i].clone());
         (all[a..b].to_vec(), before, first, last)
     };
-    let out = stats_out(s.info.plants.clone(), s.info.weather_kinds.clone(), &days, before.as_ref(), first, last);
+    let (plants, diseases, kinds) = (s.info.plants.clone(), s.info.diseases.clone(), s.info.weather_kinds.clone());
+    let out = stats_out(plants, diseases, kinds, &days, before.as_ref(), first, last);
     Ok(Json(out).into_response())
+}
+
+/// `/v1/layers/disease`: who is ill now and who infected whom lately.
+async fn layer_disease(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let days: u64 = param(&q, "days", LAYER_DAYS)?;
+    if !(1..=LAYER_MAX_DAYS).contains(&days) {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, format!("days должно быть от 1 до {LAYER_MAX_DAYS}")));
+    }
+    let live = s.live();
+    let tick = live.frame.tick;
+    let from_tick = tick.saturating_sub(days * TICKS_PER_DAY);
+    let mut infections: Vec<InfectionOut> =
+        live.history.infections.since(from_tick).rev().take(LAYER_INFECTIONS).map(|i| i.out()).collect();
+    infections.reverse();
+    let catalog = &s.catalog;
+    let mut ids: std::collections::BTreeSet<u64> =
+        live.health.iter().filter(|(_, h)| h.needs_healing()).map(|(id, _)| *id).collect();
+    ids.extend(infections.iter().flat_map(|i| [Some(i.agent), i.from]).flatten());
+    let none = Health::default();
+    let agents = ids
+        .into_iter()
+        .filter_map(|id| {
+            let a = live.agents.get(&id)?;
+            let h = live.health.get(&id).filter(|_| a.alive).unwrap_or(&none);
+            let illnesses = h
+                .illnesses
+                .iter()
+                .filter_map(|i| {
+                    let (stage, severity) = match i.stage {
+                        Stage::Incubating { .. } => ("incubating", None),
+                        Stage::Sick { severity, .. } => ("sick", Some(severity)),
+                        Stage::Immune { .. } => return None,
+                    };
+                    let infectious = catalog.disease(i.disease).is_some_and(genesis_core::Disease::contagious)
+                        && h.infectious(i.disease, tick);
+                    Some(LayerIllnessOut { disease: i.disease, stage, severity, infectious })
+                })
+                .collect();
+            let marks = crate::live::marks(h, catalog, tick);
+            Some(DiseaseAgentOut { id, alive: a.alive, x: a.x, y: a.y, marks, illnesses })
+        })
+        .collect();
+    drop(live);
+    Ok(Json(DiseaseLayerOut { tick, days, from_tick, agents, infections }).into_response())
+}
+
+/// `/v1/chronicle`: entries older than `before`, newest first, by season.
+async fn chronicle(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let before: u64 = param(&q, "before", u64::MAX)?;
+    let limit: usize = param(&q, "limit", CHRONICLE_DEFAULT)?;
+    if !(1..=CHRONICLE_LIMIT).contains(&limit) {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, format!("limit должно быть от 1 до {CHRONICLE_LIMIT}")));
+    }
+    let (picked, older, total) = {
+        let live = s.live();
+        let all = live.history.chronicle.entries();
+        let end = all.partition_point(|e| e.id < before);
+        let start = end.saturating_sub(limit);
+        let picked: Vec<ChronicleEntry> = all.range(start..end).rev().cloned().collect();
+        (picked, start > 0, all.len())
+    };
+    let next_before = if older { picked.last().map(|e| e.id) } else { None };
+    let mut seasons: Vec<ChronicleSeason> = Vec::new();
+    for e in picked {
+        let t = SimTime::from_calendar_day(e.day);
+        // A winter belongs to the year of its January.
+        let year = if t.month == 12 { t.year + 1 } else { t.year };
+        let key = format!("{year}-{}", text::season_id(t.season));
+        if seasons.last().is_none_or(|g| g.key != key) {
+            let name = text::season(t.season);
+            let mut title: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+            title.push_str(&name.chars().skip(1).collect::<String>());
+            let title = match t.season {
+                genesis_core::Season::Winter if year > 1 => format!("{title}, {}-й — {year}-й год", year - 1),
+                _ => format!("{title}, {year}-й год"),
+            };
+            seasons.push(ChronicleSeason { key, year, season: text::season_id(t.season), title, entries: Vec::new() });
+        }
+        if let Some(g) = seasons.last_mut() {
+            g.entries.push(e);
+        }
+    }
+    Ok(Json(ChronicleOut { seasons, next_before, total }).into_response())
 }
 
 /// Not JSON at all is 400; JSON of the wrong shape (unknown type, missing
@@ -619,7 +735,7 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
             };
             let cmd = WorldCommand::SetRegrowth { percent: percent as u16 };
             let now = live.regrowth_percent;
-            Ok((cmd, format!("Рост растений: {percent} % от обычного, сейчас {now} %{what}")))
+            Ok((cmd, format!("Рост растений: {percent}\u{a0}% от обычного, сейчас {now}\u{a0}%{what}")))
         }
         CommandIn::ClearFood { x, y, radius } => {
             let (xi, yi) = cell(s, x, y)?;
@@ -657,7 +773,38 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
             };
             Ok((WorldCommand::TendAgent { agent: id, need: need.into() }, summary))
         }
+        CommandIn::InfectAgent { agent, ref disease } => {
+            let (id, health) = living(live, agent)?;
+            let index =
+                s.catalog.disease_index(disease).ok_or_else(|| text::reject_reason(RejectReason::NoSuchDisease))?;
+            genesis_core::health::infect_check(&s.catalog, &health, index).map_err(text::reject_reason)?;
+            let summary = format!("Заразить агента {id}: {}", text::disease_name(&s.catalog, index));
+            Ok((WorldCommand::InfectAgent { agent: id, disease: index }, summary))
+        }
+        CommandIn::HealAgent { agent } => {
+            let (id, health) = living(live, agent)?;
+            if !health.needs_healing() {
+                return Err(text::reject_reason(RejectReason::NotIll));
+            }
+            let mut what: Vec<&str> = health
+                .illnesses
+                .iter()
+                .filter(|i| !matches!(i.stage, Stage::Immune { .. }))
+                .map(|i| text::disease_name(&s.catalog, i.disease))
+                .collect();
+            if health.injury.is_some() {
+                what.push("рана");
+            }
+            Ok((WorldCommand::HealAgent { agent: id }, format!("Вылечить агента {id}: {}", what.join(", "))))
+        }
     }
+}
+
+/// A living agent and its illnesses now, or the core's refusal in words.
+fn living(live: &Live, agent: i64) -> Result<(EntityId, Health), String> {
+    let id = u64::try_from(agent).ok().filter(|id| live.agents.get(id).is_some_and(|a| a.alive));
+    let Some(id) = id else { return Err(text::reject_reason(RejectReason::NoSuchAgent)) };
+    Ok((EntityId(id), live.health.get(&id).cloned().unwrap_or_default()))
 }
 
 async fn create_proposal(State(s): State<AppState>, who: Caller, body: Bytes) -> Reply {
@@ -775,10 +922,21 @@ mod tests {
             temp_max: 260,
             rain_mm: 12,
             weather: WeatherKind::Storm,
+            sick: vec![1, 0, 0, 0, 0],
+            incubating: vec![0; 5],
+            immune: vec![0; 5],
+            infections: vec![0; 5],
+            recoveries: vec![0; 5],
+            sick_agents: 1,
+            injured: 0,
+            injuries: 0,
+            age_days: Spread { mean: 9000, min: 6000, max: 12_000 },
+            elders: 0,
         };
         let days: Vec<DayStats> = (0..MAX_STATS_DAYS).map(|i| day(100 + i, 1000 + 40 * i)).collect();
         let before = day(99, 990);
-        let out = stats_out(species, kinds, &days, Some(&before), Some(90), Some(100 + MAX_STATS_DAYS - 1));
+        let diseases = crate::live::diseases_out(&catalog);
+        let out = stats_out(species, diseases, kinds, &days, Some(&before), Some(90), Some(100 + MAX_STATS_DAYS - 1));
         assert_eq!(out.eaten[2][0], 10);
         assert_eq!(out.eaten[2][1], 40);
         assert_eq!(out.eaten_operator[0], 10);

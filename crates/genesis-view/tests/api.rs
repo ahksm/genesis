@@ -213,7 +213,8 @@ impl<B: Brain + Send + 'static> World<B> {
     }
 
     async fn wait_for(&self, what: &str, mut ok: impl FnMut(&Value) -> bool, path: &str) -> Value {
-        for _ in 0..200 {
+        // Up to 30 s: debug builds on a busy machine are slow.
+        for _ in 0..600 {
             let (_, v) = self.get(path).await;
             if ok(&v) {
                 return v;
@@ -897,7 +898,7 @@ async fn the_world_tells_its_calendar_climate_and_plants() {
     );
     assert_eq!(world["water"]["wade_depth"], 3);
     assert_eq!(world["stats_max_days"], 730);
-    assert_eq!(world["rules_version"], 2);
+    assert_eq!(world["rules_version"], 3);
     // The richest cell, as in the terrain.
     let (_, terrain) = w.call("GET", "/v1/terrain", Some(HOST), None, "").await;
     let cap = terrain[10 + 4 * 128 * 128..].iter().max().unwrap();
@@ -1060,17 +1061,17 @@ async fn stats_give_one_entry_per_day() {
     assert_eq!(v["date_text"][0], "1 апреля, 1-й год");
     assert_eq!((v["month"][1].as_u64(), v["day_of_month"][1].as_u64()), (Some(4), Some(2)));
     let species = v["species"].as_array().unwrap();
-    assert_eq!(species.len(), 7);
+    assert_eq!(species.len(), 10);
     assert_eq!(species[0]["id"], "berry_bush");
-    assert_eq!(v["food"].as_array().unwrap().len(), 7);
-    assert_eq!(v["eaten"].as_array().unwrap().len(), 7);
+    assert_eq!(v["food"].as_array().unwrap().len(), 10);
+    assert_eq!(v["eaten"].as_array().unwrap().len(), 10);
     assert!(v["food"].as_array().unwrap().iter().all(|f| f.as_array().unwrap().len() == len));
     // Spring: roots and greens are there, berries are not ripe yet.
     assert_eq!(v["food"][0][0], 0);
     assert!(v["food"][3][0].as_u64().unwrap() > 0 && v["food"][4][0].as_u64().unwrap() > 0);
     // The idle agents die of thirst within the first days.
     let deaths = v["deaths"].as_object().unwrap();
-    assert_eq!(deaths.len(), 5);
+    assert_eq!(deaths.len(), 8);
     let thirst: u64 = deaths["dehydration"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
     let all: u64 = deaths.values().flat_map(|l| l.as_array().unwrap()).map(|n| n.as_u64().unwrap()).sum();
     assert_eq!((thirst, all), (10, 10));
@@ -1080,7 +1081,7 @@ async fn stats_give_one_entry_per_day() {
     // The eaten counters of the core, day by day.
     let stored = w.shared.live().stats.clone();
     assert_eq!(stored.len(), len);
-    for i in 0..7 {
+    for i in 0..10 {
         let sum: u64 = v["eaten"][i].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
         assert_eq!(sum, stored[len - 1].eaten[i]);
     }
@@ -1166,4 +1167,567 @@ async fn why_explains_a_death_from_cold() {
     assert!(cold >= 1, "{}", v["deaths"]);
     assert_eq!(v["first_day"], 14);
     w.finish();
+}
+
+impl<B: Brain + Send + 'static> World<B> {
+    /// Steps `ticks` on pause and waits for the last frame of the step.
+    async fn step(&self, ticks: u64) -> u64 {
+        let t0 = self.tick().await;
+        let body = format!(r#"{{"action":"step","ticks":{ticks}}}"#);
+        assert_eq!(self.post("/v1/control", &body).await.0, StatusCode::OK);
+        self.wait_for("the step", |v| v["tick"] == t0 + ticks, "/v1/state").await;
+        // The agent tab is published with the frame.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        t0 + ticks
+    }
+
+    /// Proposes and confirms a command; returns the event that applied or rejected it.
+    async fn command(&self, command: &str) -> (Value, Value) {
+        let (code, p) = self.post("/v1/proposals", &format!(r#"{{"command":{command}}}"#)).await;
+        assert_eq!(code, StatusCode::CREATED, "{command}: {p}");
+        let (code, c) = self.post(&format!("/v1/proposals/{}/confirm", p["id"]), "").await;
+        assert_eq!(code, StatusCode::OK, "{c}");
+        self.step(1).await;
+        (p, self.command_result(c["command_id"].as_u64().unwrap()).await)
+    }
+
+    async fn refused(&self, command: &str) -> (StatusCode, String) {
+        let (code, v) = self.post("/v1/proposals", &format!(r#"{{"command":{command}}}"#)).await;
+        (code, v["error"].as_str().unwrap_or_default().to_string())
+    }
+}
+
+fn frame_agent(frame: &Value, id: u64) -> Value {
+    frame["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap_or(Value::Null)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_infected_agent_shows_its_illness_everywhere() {
+    let w = start(BrainV0::new(5, 0), Pace::Speed(600.0), None);
+    let (agent, _, _) = first_agent(&w).await;
+    w.pause().await;
+    // The brain has met the agent.
+    w.step(1).await;
+    // The world tells its diseases and life stages.
+    let (_, world) = w.get("/v1/world").await;
+    let ids: Vec<&str> = world["diseases"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["cold", "fever", "gut_infection", "poisoning", "wound_infection"]);
+    let cold = &world["diseases"][0];
+    assert_eq!(
+        (&cold["name"], &cold["kind"], &cold["contagious"]),
+        (&"простуда".into(), &"infection".into(), &true.into())
+    );
+    assert_eq!(cold["via"], serde_json::json!(["contact", "environment"]));
+    assert_eq!(cold["immunity_days"], serde_json::json!([60, 120]));
+    let poisoning = &world["diseases"][3];
+    assert_eq!((&poisoning["kind"], &poisoning["via"]), (&"poisoning".into(), &serde_json::json!(["food"])));
+    let catalog = genesis_pack::base();
+    let toxic = [catalog.plant_index("toxic_berries").unwrap(), catalog.plant_index("toadstool").unwrap()];
+    assert_eq!(poisoning["food"], serde_json::json!(toxic));
+    assert_eq!(world["diseases"][4]["via"], serde_json::json!(["wound"]));
+    let stages: Vec<(&str, u64)> = world["life_stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["from_years"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(stages, [("infant", 0), ("child", 3), ("adolescent", 12), ("adult", 16), ("elder", 45)]);
+    assert_eq!(world["life_stages"][4]["name"], "пожилой");
+
+    // A healthy adult founder.
+    let (_, a) = w.get(&format!("/v1/agents/{agent}")).await;
+    let years = a["age_years"].as_u64().unwrap();
+    assert!((16..=35).contains(&years), "{a}");
+    assert_eq!(a["age_days"].as_u64().unwrap() / 365, years);
+    assert_eq!((&a["life_stage"], &a["life_stage_text"]), (&"adult".into(), &"взрослый".into()));
+    assert_eq!(a["life_text"], format!("взрослый, {}", a["age_text"].as_str().unwrap()));
+    let c = &a["condition"];
+    assert_eq!(c["text"], "здоров");
+    assert_eq!(
+        (&c["malaise"], &c["pain"], &c["fever"], &c["sick"]),
+        (&0.into(), &0.into(), &false.into(), &false.into())
+    );
+    assert!(c["illnesses"].as_array().unwrap().is_empty() && c["injury"].is_null(), "{c}");
+    assert_eq!(frame_agent(&w.get("/v1/state").await.1, agent)["marks"], 0);
+    let m = &a["memory"];
+    assert!(m["aversions"].is_array() && m["bad_water"].is_array() && m["avoiding"].is_array(), "{m}");
+
+    // What the core refuses, the server refuses in the same words.
+    let infect = |d: &str| format!(r#"{{"type":"infect_agent","agent":{agent},"disease":"{d}"}}"#);
+    let heal = format!(r#"{{"type":"heal_agent","agent":{agent}}}"#);
+    for (command, error) in [
+        (infect("plague"), "такой болезни нет"),
+        (infect("wound_infection"), "у агента нет раны, воспалиться нечему"),
+        (heal.clone(), "агент здоров: лечить нечего"),
+        (r#"{"type":"infect_agent","agent":999,"disease":"cold"}"#.to_string(), "такого живого агента нет"),
+        (r#"{"type":"heal_agent","agent":-1}"#.to_string(), "такого живого агента нет"),
+    ] {
+        assert_eq!(w.refused(&command).await, (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()), "{command}");
+    }
+    for bad in [
+        format!(r#"{{"type":"infect_agent","agent":{agent},"disease":3}}"#),
+        format!(r#"{{"type":"infect_agent","agent":{agent}}}"#),
+        r#"{"type":"heal_agent"}"#.to_string(),
+    ] {
+        assert_eq!(w.refused(&bad).await.0, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+
+    // Poisoning: incubation of 1–3 hours.
+    let (p, applied) = w.command(&infect("poisoning")).await;
+    assert_eq!(p["summary"], format!("Заразить агента A{agent}: отравление"));
+    assert_eq!(p["command"], serde_json::from_str::<Value>(&infect("poisoning")).unwrap());
+    assert_eq!(applied["kind"], "command_applied", "{applied}");
+    let (_, a) = w.get(&format!("/v1/agents/{agent}")).await;
+    let ill = &a["condition"]["illnesses"][0];
+    assert_eq!(
+        (&ill["id"], &ill["name"], &ill["stage"]),
+        (&"poisoning".into(), &"отравление".into(), &"incubating".into())
+    );
+    assert_eq!(ill["text"], "скрытый период");
+    assert!(ill["onset_tick"].as_u64().unwrap() > applied["tick"].as_u64().unwrap(), "{ill}");
+    assert!(ill["severity"].is_null() && ill["fell_ill_event"].is_null() && ill["infectious"] == false, "{ill}");
+    assert_eq!(a["condition"]["text"], "заражён: отравление, признаков ещё нет");
+    assert_eq!(frame_agent(&w.get("/v1/state").await.1, agent)["marks"], 16);
+    assert_eq!(w.refused(&infect("poisoning")).await.1, "агент уже заражён этой болезнью или болен ею");
+    // The disease layer: the agent and how it caught it.
+    let (code, layer) = w.get("/v1/layers/disease").await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(layer["days"], 7);
+    let infected = layer["infections"].as_array().unwrap().iter().find(|i| i["agent"] == agent).cloned().unwrap();
+    assert_eq!((&infected["disease"], &infected["via"]), (&3.into(), &"operator".into()));
+    assert!(infected["from"].is_null() && infected["species"].is_null());
+    assert_eq!(infected["event"], ill["infected_event"]);
+    let entry = layer["agents"].as_array().unwrap().iter().find(|a| a["id"] == agent).cloned().unwrap();
+    assert_eq!(
+        entry["illnesses"][0],
+        serde_json::json!({"disease": 3, "stage": "incubating", "severity": null, "infectious": false})
+    );
+    assert_eq!(entry["alive"], true);
+    for bad in ["days=0", "days=31", "days=abc"] {
+        assert_eq!(w.get(&format!("/v1/layers/disease?{bad}")).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // After three hours it is ill: the card, the frame, the track.
+    w.step(180).await;
+    let (_, a) = w.get(&format!("/v1/agents/{agent}")).await;
+    let ill = &a["condition"]["illnesses"][0];
+    assert_eq!(ill["stage"], "sick", "{a}");
+    let days = ill["days"].as_u64().unwrap();
+    assert!((1..=2).contains(&days), "{ill}");
+    assert_eq!(ill["text"], format!("болеет, 1-й день из ~{days}"));
+    assert!(ill["severity"].as_u64().unwrap() >= 150 && ill["fell_ill_event"].is_u64(), "{ill}");
+    assert_eq!(a["condition"]["text"], "болен: отравление");
+    assert!(a["condition"]["malaise"].as_u64().unwrap() > 0 && a["condition"]["nausea"].as_u64().unwrap() > 0);
+    let marks = frame_agent(&w.get("/v1/state").await.1, agent)["marks"].as_u64().unwrap();
+    assert_eq!(marks & 1, 1, "sick: {marks}");
+    let (_, track) = w.get("/v1/track").await;
+    let col = track["agents"].as_array().unwrap().iter().position(|a| *a == agent).unwrap();
+    let last = track["frames"].as_array().unwrap().last().unwrap()[col][2].as_u64().unwrap();
+    assert_eq!(last & 4, 4, "sick in the track: {last}");
+    // The chronicle has its first case.
+    let (code, ch) = w.get("/v1/chronicle").await;
+    assert_eq!(code, StatusCode::OK);
+    let season = &ch["seasons"][0];
+    assert_eq!(
+        (&season["key"], &season["title"], &season["season"]),
+        (&"1-spring".into(), &"Весна, 1-й год".into(), &"spring".into())
+    );
+    let first = season["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "first_case").cloned().unwrap();
+    assert_eq!(first["text"], format!("Впервые в мире: отравление. Заболел агент A{agent} (по команде оператора)."));
+    assert_eq!(
+        (&first["agent"], &first["disease"], &first["event"]),
+        (&agent.into(), &3.into(), &ill["fell_ill_event"])
+    );
+    assert_eq!(first["date_text"], "1 апреля, 1-й год");
+
+    // Healing ends it; poisoning leaves no immunity.
+    let (p, applied) = w.command(&heal).await;
+    assert_eq!(p["summary"], format!("Вылечить агента A{agent}: отравление"));
+    assert_eq!(applied["kind"], "command_applied");
+    let (_, a) = w.get(&format!("/v1/agents/{agent}")).await;
+    assert_eq!(a["condition"]["text"], "здоров", "{a}");
+    assert!(a["condition"]["immunities"].as_array().unwrap().is_empty());
+    // A cold healed in its hidden stage leaves immunity, as a recovery would.
+    w.command(&infect("cold")).await;
+    let (p, _) = w.command(&heal).await;
+    assert_eq!(p["summary"], format!("Вылечить агента A{agent}: простуда"));
+    let (_, a) = w.get(&format!("/v1/agents/{agent}")).await;
+    let immune = &a["condition"]["immunities"][0];
+    assert_eq!((&immune["id"], &immune["name"]), (&"cold".into(), &"простуда".into()));
+    assert!(immune["text"].as_str().unwrap().starts_with("иммунитет до "), "{immune}");
+    assert!(immune["until_tick"].as_u64().unwrap() > w.tick().await + 59 * TICKS_PER_DAY / 2, "{immune}");
+    assert_eq!(w.refused(&infect("cold")).await.1, "у агента иммунитет к этой болезни");
+
+    // The day's record counts it all.
+    w.step(TICKS_PER_DAY).await;
+    let (_, v) = w.get("/v1/stats").await;
+    let len = v["day"].as_array().unwrap().len();
+    assert!(len >= 1);
+    assert_eq!(v["diseases"], world["diseases"]);
+    for key in ["sick", "incubating", "immune", "infections", "recoveries"] {
+        let rows = v[key].as_array().unwrap();
+        assert_eq!(rows.len(), 5, "{key}");
+        assert!(rows.iter().all(|r| r.as_array().unwrap().len() == len), "{key}");
+    }
+    for key in ["sick_agents", "injured", "injuries", "elders"] {
+        assert_eq!(v[key].as_array().unwrap().len(), len, "{key}");
+    }
+    let sum = |key: &str, d: usize| -> u64 { v[key][d].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum() };
+    assert!(sum("infections", 3) >= 1 && sum("recoveries", 3) >= 1, "{}", v["infections"]);
+    assert!(sum("infections", 0) >= 1 && sum("recoveries", 0) >= 1, "{}", v["recoveries"]);
+    assert!(v["immune"][0].as_array().unwrap().last().unwrap().as_u64().unwrap() >= 1);
+    let mean = v["age_days"]["mean"][0].as_u64().unwrap();
+    assert!((16 * 365..36 * 365).contains(&mean), "{}", v["age_days"]);
+    assert!(v["age_days"]["min"][0].as_u64().unwrap() <= mean && mean <= v["age_days"]["max"][0].as_u64().unwrap());
+    assert_eq!(v["elders"][0], 0);
+    let (root, _guard) = w.finish();
+    assert!(verify(&root).unwrap().ok());
+}
+
+/// A catalog in which poisoning kills within the hour.
+fn deadly_poison(agents: u32) -> WorldConfig {
+    let mut c = genesis_pack::mvp(5);
+    c.agent_count = agents;
+    let d = c.catalog.disease_index("poisoning").unwrap();
+    c.catalog.diseases[usize::from(d)].symptoms.health_loss = 100_000;
+    c
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_death_from_illness_is_explained_and_chronicled() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = Options { durability: Durability::Hour, ..Options::default() };
+    let mut rt = Runtime::create(dir.path(), "test", deadly_poison(10), Profile::personal(), IdleBrain, opts).unwrap();
+    rt.queue_command(WorldCommand::InfectAgent { agent: EntityId(1), disease: 3 });
+    let w = serve(dir, rt, Pace::Max, Some(2 * TICKS_PER_DAY));
+    let died = |v: &Value| v["events"].as_array().is_some_and(|l| l.iter().any(|e| e["agent"] == 1));
+    let v = w.wait_for("the poisoned agent's death", died, "/v1/events?min_importance=3").await;
+    let death = v["events"].as_array().unwrap().iter().find(|e| e["agent"] == 1).unwrap().clone();
+    assert!(death["text"].as_str().unwrap().starts_with("агент A1 умер от болезни в возрасте "), "{death}");
+    let (_, why) = w.get(&format!("/v1/events/{}/why", death["id"])).await;
+    let chain: Vec<&str> = why["chain"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(chain, ["fell_ill", "infected"], "{why}");
+    let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert!(
+        facts
+            .iter()
+            .any(|f| f.starts_with("Болезнь: отравление, тяжесть ") && f.contains("; заболел 1 апреля, 1-й год, ")),
+        "{facts:?}"
+    );
+    assert!(facts.contains(&"Заразился 1 апреля, 1-й год, 06:00: по команде оператора."), "{facts:?}");
+    assert!(facts.iter().any(|f| f.starts_with("Не ел ни разу")), "{facts:?}");
+    assert!(facts.last().unwrap().starts_with("Возраст: "), "{facts:?}");
+    let (_, a) = w.get("/v1/agents/1").await;
+    assert_eq!((&a["death"]["cause"], &a["alive"]), (&"illness".into(), &false.into()));
+    assert!(a["condition"].is_null(), "{a}");
+    assert_eq!(a["life_stage"], "adult");
+    assert!(a["life_text"].as_str().unwrap().starts_with("взрослый, "), "{a}");
+    // The chronicle names the disease and the age.
+    // Both day records are in, so the chronicle is complete: the first case,
+    // ten deaths and the famine of the second day (no one ate).
+    w.wait_for("two days", |v| v["day"].as_array().is_some_and(|d| d.len() >= 2), "/v1/stats").await;
+    let (_, v) = w.get("/v1/chronicle").await;
+    assert_eq!(v["total"], 12, "{v}");
+    let entries: Vec<&Value> =
+        v["seasons"].as_array().unwrap().iter().flat_map(|s| s["entries"].as_array().unwrap()).collect();
+    let years = a["age_years"].as_u64().unwrap();
+    let word = if years % 10 == 1 && years % 100 != 11 { "года" } else { "лет" };
+    let entry = entries.iter().find(|e| e["kind"] == "death" && e["agent"] == 1).unwrap();
+    assert_eq!(entry["text"], format!("Агент A1 умер от болезни (отравление) в возрасте {years} {word}."));
+    assert_eq!(entry["event"], death["id"]);
+    // Newest first, and paged by `before`.
+    let ids: Vec<u64> = entries.iter().map(|e| e["id"].as_u64().unwrap()).collect();
+    assert!(ids.windows(2).all(|p| p[0] > p[1]), "{ids:?}");
+    assert!(entries.iter().filter(|e| e["kind"] == "death").count() == 10);
+    assert_eq!(entries[0]["kind"], "famine_start");
+    let (_, page) = w.get("/v1/chronicle?limit=3").await;
+    let first: Vec<u64> =
+        page["seasons"][0]["entries"].as_array().unwrap().iter().map(|e| e["id"].as_u64().unwrap()).collect();
+    assert_eq!(first, ids[..3]);
+    assert_eq!(page["next_before"], ids[2]);
+    let (_, rest) = w.get(&format!("/v1/chronicle?before={}&limit=200", ids[2])).await;
+    let more: Vec<u64> =
+        rest["seasons"][0]["entries"].as_array().unwrap().iter().map(|e| e["id"].as_u64().unwrap()).collect();
+    assert_eq!(more, ids[3..]);
+    assert!(rest["next_before"].is_null());
+    for bad in ["limit=0", "limit=201", "before=abc"] {
+        assert_eq!(w.get(&format!("/v1/chronicle?{bad}")).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // The day's record counts the death by its cause.
+    let v = w.wait_for("a day", |v| v["day"].as_array().is_some_and(|d| !d.is_empty()), "/v1/stats").await;
+    let ill: u64 = v["deaths"]["illness"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
+    assert_eq!(ill, 1);
+    let (_, guard) = w.finish();
+
+    // After a restart the chronicle is read back from the logs.
+    let w = reopen(guard, IdleBrain, Pace::Speed(1.0));
+    let (_, again) = w.get("/v1/chronicle").await;
+    assert_eq!(again["seasons"], one_spring(&entries));
+    let (_, why) = w.get(&format!("/v1/events/{}/why", death["id"])).await;
+    assert_eq!(why["chain"][0]["kind"], "fell_ill");
+    w.finish();
+}
+
+/// «Почему?» on the end of an epidemic in the chronicle still answers when
+/// the recovery it points to is long gone from the event feed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_epidemic_end_is_explained_after_the_feed_moved_on() {
+    let mut c = genesis_pack::mvp(5);
+    for d in &mut c.catalog.diseases {
+        d.introduction_ppm = 0;
+    }
+    let cold = c.catalog.disease_index("cold").unwrap();
+    let d = &mut c.catalog.diseases[usize::from(cold)];
+    (d.contact_ppm, d.incubation_hours, d.infectious_before_hours, d.sick_days) = (1, (1, 1), 0, (1, 1));
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = Runtime::create(dir.path(), "test", c, Profile::personal(), FlipBrain, Options::default()).unwrap();
+    for a in 1..=3 {
+        rt.queue_command(WorldCommand::InfectAgent { agent: EntityId(a), disease: cold });
+    }
+    let end = TICKS_PER_DAY + 3 * 60 + 1000;
+    let w = serve(dir, rt, Pace::Max, Some(end));
+    w.wait_for("the end of the run", |v| v["tick"] == end, "/v1/state").await;
+    let (_, v) = w.get("/v1/chronicle?limit=200").await;
+    let entries: Vec<&Value> =
+        v["seasons"].as_array().unwrap().iter().flat_map(|s| s["entries"].as_array().unwrap()).collect();
+    let over = entries.iter().find(|e| e["kind"] == "epidemic_end").expect("the epidemic ended");
+    let id = over["event"].as_u64().unwrap();
+    assert!(w.shared.live().events.front().is_some_and(|e| e.id > id), "the feed still holds the recovery");
+    let (code, why) = w.get(&format!("/v1/events/{id}/why")).await;
+    assert_eq!(code, StatusCode::OK, "{why}");
+    assert_eq!(why["event"]["kind"], "recovered");
+    assert_eq!(why["chain"][0]["kind"], "fell_ill");
+    let (_, guard) = w.finish();
+
+    // After a restart too.
+    let w = reopen(guard, FlipBrain, Pace::Speed(1.0));
+    let (code, why) = w.get(&format!("/v1/events/{id}/why")).await;
+    assert_eq!(code, StatusCode::OK, "{why}");
+    w.finish();
+}
+
+/// The chronicle as one season holding `entries`, for comparing after a restart.
+fn one_spring(entries: &[&Value]) -> Value {
+    serde_json::json!([{
+        "key": "1-spring",
+        "year": 1,
+        "season": "spring",
+        "title": "Весна, 1-й год",
+        "entries": entries,
+    }])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_death_of_old_age_is_explained() {
+    let mut config = genesis_pack::mvp(5);
+    config.agent_count = 60;
+    config.physiology.founder_age = (110, 110);
+    let w = start_config(config, Profile::personal(), IdleBrain, Pace::Max, Some(3 * TICKS_PER_DAY));
+    let old = |v: &Value| {
+        v["events"].as_array().is_some_and(|l| l.iter().any(|e| e["text"].as_str().unwrap().contains("от старости")))
+    };
+    let v = w.wait_for("a death of old age", old, "/v1/events?min_importance=3").await;
+    let death = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["text"].as_str().unwrap().contains("от старости"))
+        .unwrap()
+        .clone();
+    assert!(death["text"].as_str().unwrap().ends_with("от старости в возрасте 110 лет"), "{death}");
+    let (_, why) = w.get(&format!("/v1/events/{}/why", death["id"])).await;
+    assert!(why["chain"].as_array().unwrap().is_empty(), "{why}");
+    let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert_eq!(
+        facts,
+        [
+            "Смерть от старости: с 45 лет шанс умереть растёт с каждым годом.",
+            "В 110 лет шанс умереть от старости — больше 99\u{a0}% в год.",
+            "Наибольшее здоровье в этом возрасте: 50\u{a0}%.",
+            "Возраст: 110 лет.",
+        ]
+    );
+    let (_, a) = w.get(&format!("/v1/agents/{}", death["agent"])).await;
+    assert_eq!(
+        (&a["death"]["cause"], &a["life_stage"], &a["age_years"]),
+        (&"old_age".into(), &"elder".into(), &110.into())
+    );
+    assert_eq!(a["life_text"], "пожилой, 110 лет");
+    let v = w.wait_for("a day", |v| v["day"].as_array().is_some_and(|d| !d.is_empty()), "/v1/stats").await;
+    assert_eq!(v["elders"][0], v["alive"][0]);
+    assert_eq!(v["age_days"]["min"][0].as_u64().unwrap() / 365, 110);
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_injury_shows_on_the_card_and_can_be_healed() {
+    // Every step down in less than full light injures.
+    let mut config = genesis_pack::mvp(5);
+    config.physiology.fall_chance = 1000;
+    config.physiology.fall_drop = 1;
+    config.physiology.fall_light = 1000;
+    config.physiology.fall_energy = genesis_core::NEED_MAX;
+    let w = start_config(config, Profile::personal(), BrainV0::new(5, 0), Pace::Speed(600.0), None);
+    let hurt =
+        |v: &Value| v["agents"].as_array().is_some_and(|l| l.iter().any(|a| a["marks"].as_u64().unwrap_or(0) & 4 != 0));
+    w.wait_for("an injury", hurt, "/v1/state").await;
+    w.pause().await;
+    let (_, f) = w.get("/v1/state").await;
+    let a = f["agents"].as_array().unwrap().iter().find(|a| a["marks"].as_u64().unwrap() & 4 != 0).unwrap().clone();
+    let agent = a["id"].as_u64().unwrap();
+    assert_eq!(a["marks"].as_u64().unwrap() & 2, 2, "an injured agent looks ill: {a}");
+    let (_, d) = w.get(&format!("/v1/agents/{agent}")).await;
+    let injury = &d["condition"]["injury"];
+    assert!(injury["severity_now"].as_u64().unwrap() <= injury["severity"].as_u64().unwrap(), "{injury}");
+    assert!(injury["heals_tick"].as_u64().unwrap() > f["tick"].as_u64().unwrap() && injury["infected"] == false);
+    let text = injury["text"].as_str().unwrap();
+    let days = injury["days_left"].as_u64().unwrap();
+    if days == 0 {
+        assert_eq!(text, "рана, скоро заживёт");
+    } else {
+        assert!(text.starts_with("рана, заживёт примерно через ") && text.contains(&days.to_string()), "{text}");
+    }
+    assert!(d["condition"]["pain"].as_u64().unwrap() > 0 && d["condition"]["looks_ill"] == true, "{d}");
+    assert!(d["condition"]["text"].as_str().unwrap().ends_with("ранен"), "{d}");
+    // A wound can be infected on purpose, and healed with its infection.
+    let infect = format!(r#"{{"type":"infect_agent","agent":{agent},"disease":"wound_infection"}}"#);
+    let (p, applied) = w.command(&infect).await;
+    assert_eq!(p["summary"], format!("Заразить агента A{agent}: воспаление раны"));
+    assert_eq!(applied["kind"], "command_applied", "{applied}");
+    let (_, d) = w.get(&format!("/v1/agents/{agent}")).await;
+    assert_eq!(d["condition"]["illnesses"][0]["id"], "wound_infection", "{d}");
+    assert_eq!(d["condition"]["injury"]["infected"], true);
+    // Still hidden: the wound is not inflamed yet.
+    assert_eq!(d["condition"]["illnesses"][0]["stage"], "incubating", "{d}");
+    assert!(d["condition"]["injury"]["text"].as_str().unwrap().starts_with("в рану попала зараза, "), "{d}");
+    let (p, _) = w.command(&format!(r#"{{"type":"heal_agent","agent":{agent}}}"#)).await;
+    assert_eq!(p["summary"], format!("Вылечить агента A{agent}: воспаление раны, рана"));
+    let (_, d) = w.get(&format!("/v1/agents/{agent}")).await;
+    assert!(d["condition"]["injury"].is_null() && d["condition"]["illnesses"].as_array().unwrap().is_empty(), "{d}");
+    let (root, _guard) = w.finish();
+    assert!(verify(&root).unwrap().ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_world_may_heal_but_not_infect() {
+    let w = start_with(Profile::public(), BrainV0::new(5, 0), Pace::Speed(600.0), None);
+    let (agent, _, _) = first_agent(&w).await;
+    let infect = format!(r#"{{"command":{{"type":"infect_agent","agent":{agent},"disease":"cold"}}}}"#);
+    let (code, v) = w.post("/v1/proposals", &infect).await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    assert_eq!(v["type"], "disabled-by-publication-profile");
+    assert_eq!(v["error"], "профиль публикации «public» не разрешает команду «заразить агента»");
+    assert_eq!(w.post_as(None, "/v1/proposals", &infect).await.0, StatusCode::UNAUTHORIZED);
+    // Healing is allowed: the answer is about the agent, not the profile.
+    let heal = format!(r#"{{"command":{{"type":"heal_agent","agent":{agent}}}}}"#);
+    let (code, v) = w.post("/v1/proposals", &heal).await;
+    assert_eq!((code, v["error"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("агент здоров: лечить нечего")));
+    w.finish();
+}
+
+#[test]
+fn the_card_tells_each_stage_in_words() {
+    use genesis_core::{Calendar, CalendarStart, EventId, Health, Illness, Injury, Stage};
+    let catalog = genesis_pack::base();
+    let cal = Calendar::new(CalendarStart { day_of_year: 90, hour: 6 });
+    let d = |id: &str| catalog.disease_index(id).unwrap();
+    let t = 10 * TICKS_PER_DAY;
+    let mut h = Health::default();
+    let ill = |disease, stage| Illness { disease, stage, infected: EventId(5), fell_ill: Some(EventId(6)) };
+    h.illnesses = vec![
+        ill(d("cold"), Stage::Incubating { infectious_at: t - 10, onset_at: t + 600, dose: 1 }),
+        ill(d("fever"), Stage::Sick { since: t - 2 * TICKS_PER_DAY - 5, until: t + 5 * TICKS_PER_DAY, severity: 456 }),
+        ill(d("gut_infection"), Stage::Immune { until: 30 * TICKS_PER_DAY }),
+        ill(d("wound_infection"), Stage::Sick { since: t - 30, until: Tick::MAX, severity: 300 }),
+    ];
+    h.injury = Some(Injury {
+        severity: 600,
+        since: t - TICKS_PER_DAY,
+        heals_at: t + 5 * TICKS_PER_DAY + 100,
+        infected: true,
+        walked: 0,
+        event: EventId(4),
+    });
+    let c = live::condition_out(&h, &catalog, &cal, t);
+    let texts: Vec<&str> = c.illnesses.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["скрытый период, уже заразен", "болеет, 3-й день из ~8", "болеет, 1-й день; пройдёт, когда заживёт рана"]
+    );
+    assert_eq!(c.illnesses[1].severity, Some(456));
+    assert_eq!(c.illnesses[2].until_tick, None);
+    assert_eq!(c.immunities[0].text, "иммунитет до 1 мая, 1-й год");
+    let injury = c.injury.as_ref().unwrap();
+    assert_eq!(injury.text, "рана воспалилась, заживёт примерно через 5 дней");
+    assert_eq!(injury.days_left, 5);
+    // While the wound infection is hidden, the wound is not inflamed yet.
+    let mut hidden = h.clone();
+    let wound = hidden.illnesses.iter_mut().find(|i| i.disease == d("wound_infection")).unwrap();
+    wound.stage = Stage::Incubating { infectious_at: Tick::MAX, onset_at: t + 60, dose: 1 };
+    let text = live::condition_out(&hidden, &catalog, &cal, t).injury.unwrap().text;
+    assert_eq!(text, "в рану попала зараза, заживёт примерно через 5 дней");
+    assert_eq!(c.text, "болен: лихорадка, воспаление раны; заражён: простуда, признаков ещё нет; ранен");
+    assert!(c.sick && c.looks_ill && c.infectious && c.fever && c.pain > 0);
+    let marks = live::marks(&h, &catalog, t);
+    assert_eq!(marks, 1 | 2 | 4 | 8 | 16);
+}
+
+#[test]
+fn aversions_name_what_made_the_agent_sick() {
+    use genesis_brain::{BadWater, FoodAversion, MemorySummary};
+    use genesis_core::{Calendar, CalendarStart, Event, EventId, EventKind, Transmission};
+    let catalog = genesis_pack::base();
+    let cal = Calendar::new(CalendarStart { day_of_year: 90, hour: 6 });
+    let mut history = genesis_view::history::History::new(catalog.clone(), cal, 1000);
+    let berries = catalog.plant_index("toxic_berries").unwrap();
+    let mushroom = catalog.plant_index("mushroom").unwrap();
+    let poisoning = catalog.disease_index("poisoning").unwrap();
+    let t = 2 * TICKS_PER_DAY;
+    let event = |id, tick, kind, cause: Option<u64>| Event {
+        id: EventId(id),
+        tick,
+        agent: Some(EntityId(3)),
+        kind,
+        cause: cause.map(EventId),
+    };
+    history.feed(
+        &[
+            event(
+                1,
+                t - 120,
+                EventKind::Infected { disease: poisoning, via: Transmission::Food { species: berries } },
+                None,
+            ),
+            event(2, t, EventKind::FellIll { disease: poisoning, severity: 300 }, Some(1)),
+        ],
+        &[],
+    );
+    let summary = MemorySummary {
+        water_places: 1,
+        food_places: 2,
+        home: None,
+        water_dried: 0,
+        foods: vec![],
+        aversions: vec![
+            FoodAversion { species: berries, since: t + 1, until: t + 180 * TICKS_PER_DAY, meals: 4, sick: 2 },
+            FoodAversion {
+                species: mushroom,
+                since: 20 * TICKS_PER_DAY,
+                until: 200 * TICKS_PER_DAY,
+                meals: 2,
+                sick: 1,
+            },
+        ],
+        bad_water: vec![BadWater { x: 12, y: 40, since: t + 1, until: t + 180 * TICKS_PER_DAY }],
+        avoiding: vec![EntityId(7)],
+    };
+    let plants = live::plants_out(&catalog);
+    let m = live::memory_out(&plants, &catalog, &cal, &history, 3, summary);
+    assert_eq!(m.aversions[0].text, "не ест: ядовитые ягоды — после отравления 3 апреля, 1-й год");
+    assert_eq!(m.aversions[0].illness.as_deref(), Some("poisoning"));
+    assert_eq!((m.aversions[0].meals, m.aversions[0].sick), (4, 2));
+    assert_eq!(m.aversions[1].text, "не ест: съедобные грибы — после того как ему стало плохо 21 апреля, 1-й год");
+    assert_eq!(m.aversions[1].illness, None);
+    assert_eq!(m.bad_water[0].text, "не пьёт воду у (12, 40) — после отравления 3 апреля, 1-й год");
+    assert_eq!(m.avoiding, [7]);
 }

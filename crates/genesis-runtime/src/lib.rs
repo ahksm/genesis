@@ -91,6 +91,8 @@ pub fn command_kind(command: &genesis_core::WorldCommand) -> genesis_access::Com
         WorldCommand::ClearFood { .. } => CommandKind::ClearFood,
         WorldCommand::SpawnAgent { .. } => CommandKind::SpawnAgent,
         WorldCommand::TendAgent { .. } => CommandKind::TendAgent,
+        WorldCommand::InfectAgent { .. } => CommandKind::InfectAgent,
+        WorldCommand::HealAgent { .. } => CommandKind::HealAgent,
     }
 }
 

@@ -109,6 +109,70 @@
       "shade": 30
     },
     {
+      "id": "toxic_berries",
+      "name": "ядовитые ягоды",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 55,
+        "season_start": "06-01",
+        "ripe": [["06-20", 0], ["07-15", 600], ["08-10", 1000], ["09-30", 1000], ["10-25", 300], ["11-10", 0]],
+        "rain_window_days": 150,
+        "year_factor": [500, 1500]
+      },
+      "food": { "hunger_relief": 25000, "thirst_relief": 15000, "units_per_eat": 1, "gather": 1000 },
+      "placement": {
+        "patch_of": "berry_bush",
+        "patch_spacing": 6,
+        "patch_threshold": 440,
+        "richness_total": 25000,
+        "density": 1000,
+        "habitats": [{ "water_dist": [1, 6] }, { "forest": [540, 649] }]
+      }
+    },
+    {
+      "id": "mushroom",
+      "name": "съедобные грибы",
+      "growth": {
+        "kind": "vegetative",
+        "cap": 6,
+        "cap_curve": [["08-20", 0], ["09-10", 1000], ["11-10", 1000], ["12-01", 0]],
+        "growth": 3000,
+        "temp": [50, 100, 220, 300],
+        "drought": 300,
+        "rain": { "days": 7, "mm": 6 }
+      },
+      "food": { "hunger_relief": 15000, "thirst_relief": 2000, "units_per_eat": 1, "gather": 1000 },
+      "placement": {
+        "patch_spacing": 5,
+        "patch_threshold": 640,
+        "richness_total": 20000,
+        "density": 500,
+        "habitats": [{ "forest": [450, 649] }, { "water_dist": [2, 10] }]
+      }
+    },
+    {
+      "id": "toadstool",
+      "name": "ядовитые грибы",
+      "growth": {
+        "kind": "vegetative",
+        "cap": 6,
+        "cap_curve": [["08-20", 0], ["09-10", 1000], ["11-10", 1000], ["12-01", 0]],
+        "growth": 3000,
+        "temp": [50, 100, 220, 300],
+        "drought": 300,
+        "rain": { "days": 7, "mm": 6 }
+      },
+      "food": { "hunger_relief": 15000, "thirst_relief": 2000, "units_per_eat": 1, "gather": 1000 },
+      "placement": {
+        "patch_of": "mushroom",
+        "patch_spacing": 5,
+        "patch_threshold": 640,
+        "richness_total": 20000,
+        "density": 1000,
+        "habitats": [{ "forest": [450, 649] }, { "water_dist": [2, 10] }]
+      }
+    },
+    {
       "id": "grass",
       "name": "трава со злаками",
       "growth": {
@@ -120,7 +184,7 @@
         "drought": 500
       },
       "food": { "hunger_relief": 12000, "thirst_relief": 0, "units_per_eat": 1, "gather": 700 },
-      "placement": { "patch_spacing": 16, "patch_threshold": 0, "richness_total": 880000, "density": 1000 }
+      "placement": { "patch_spacing": 16, "patch_threshold": 0, "richness_total": 870000, "density": 1000 }
     }
   ]
 }

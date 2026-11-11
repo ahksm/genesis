@@ -7,15 +7,17 @@ use crate::ecs::Store;
 use crate::env::{Env, frozen_at, snow_at, stagnant_at};
 use crate::event::{DeathCause, Event, EventKind, Need};
 use crate::flora::{FloraTable, PlantRecord};
+use crate::health::{DayCounts, Health, Stage};
 use crate::ids::{EntityId, EventId};
 use crate::input::TickInputs;
+use crate::lifecycle::{ELDER_YEARS, LifeStage, draw_adult_age};
 use crate::obs::{AgentObs, CellObs, Observation};
 use crate::params::{CORE_NORMAL, NEED_MAX, WorldConfig};
 use crate::rng::{Subsystem, below, stream};
 use crate::stats::{DayStats, Spread};
 use crate::systems::{Events, SYSTEMS, Scratch, WorldMut};
 use crate::terrain::Terrain;
-use crate::time::{Calendar, SimTime, Tick};
+use crate::time::{Calendar, SimTime, TICKS_PER_DAY, TICKS_PER_YEAR, Tick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -96,8 +98,23 @@ impl Body {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Life {
+    /// The tick the agent appeared in the world (0 for founders).
     pub born: Tick,
     pub generation: u32,
+    /// Age when it appeared, ticks: founders and agents the operator adds
+    /// are adults (part 3 adds births at age 0).
+    pub age_at_spawn: u64,
+}
+
+impl Life {
+    /// Age at a tick, ticks.
+    pub fn age(&self, tick: Tick) -> u64 {
+        self.age_at_spawn + tick.saturating_sub(self.born)
+    }
+
+    pub fn stage(&self, tick: Tick) -> LifeStage {
+        LifeStage::of_age(self.age(tick))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +130,8 @@ pub struct DeadAgent {
     pub died: Tick,
     pub cause: DeathCause,
     pub pos: Pos,
+    /// Age at death, ticks.
+    pub age: u64,
 }
 
 /// Everything that changes during a run. Terrain, weather and plant growth
@@ -127,6 +146,8 @@ pub struct WorldState {
     pub body: Store<Body>,
     pub life: Store<Life>,
     pub activity: Store<Activity>,
+    /// Illnesses and injuries of every living agent.
+    pub health: Store<Health>,
     /// Cells whose food differs from what their plant gives untouched, by cell index.
     pub plants: BTreeMap<u32, PlantRecord>,
     /// Plant growth in per cent of normal.
@@ -134,6 +155,8 @@ pub struct WorldState {
     /// Units eaten since the world began, by species index; the last entry
     /// is operator food.
     pub eaten: Vec<u64>,
+    /// Infections, recoveries and injuries of the current calendar day.
+    pub day_counts: DayCounts,
     pub dead: Vec<DeadAgent>,
 }
 
@@ -196,9 +219,11 @@ struct HashedState<'a> {
     body: &'a Store<Body>,
     life: &'a Store<Life>,
     activity: &'a Store<Activity>,
+    health: &'a Store<Health>,
     plants: &'a [u8; 32],
     regrowth_percent: u16,
     eaten: &'a [u64],
+    day_counts: &'a DayCounts,
     dead: &'a [DeadAgent],
 }
 
@@ -238,9 +263,11 @@ impl World {
             body: Store::default(),
             life: Store::default(),
             activity: Store::default(),
+            health: Store::default(),
             plants: BTreeMap::new(),
             regrowth_percent: 100,
             eaten: vec![0; config.catalog.plants.len() + 1],
+            day_counts: DayCounts::new(config.catalog.diseases.len()),
             dead: Vec::new(),
         };
         let mut world = World::build(config, state)?;
@@ -251,11 +278,20 @@ impl World {
     /// Rebuilds a world from a saved state.
     pub fn from_state(config: WorldConfig, state: WorldState) -> Result<World, WorldError> {
         let n = state.body.len();
-        if state.pos.len() != n || state.life.len() != n || state.activity.len() != n {
+        if state.pos.len() != n || state.life.len() != n || state.activity.len() != n || state.health.len() != n {
             return Err(WorldError::BadState("компоненты агентов не совпадают"));
         }
         if state.eaten.len() != config.catalog.plants.len() + 1 {
             return Err(WorldError::BadState("счётчики съеденного не совпадают с каталогом"));
+        }
+        let diseases = config.catalog.diseases.len();
+        if state.day_counts.infections.len() != diseases || state.day_counts.recoveries.len() != diseases {
+            return Err(WorldError::BadState("счётчики болезней не совпадают с каталогом"));
+        }
+        let known = |h: &Health| h.illnesses.iter().all(|i| usize::from(i.disease) < diseases);
+        let sorted = |h: &Health| h.illnesses.windows(2).all(|p| p[0].disease < p[1].disease);
+        if state.health.iter().any(|(_, h)| !known(h) || !sorted(h)) {
+            return Err(WorldError::BadState("болезни агентов не совпадают с каталогом"));
         }
         let world = World::build(config, state)?;
         let (t, state) = (&world.terrain, &world.state);
@@ -265,7 +301,8 @@ impl World {
         if state.pos.iter().any(|(_, p)| !t.in_bounds(p.x, p.y)) {
             return Err(WorldError::BadState("агент за пределами карты"));
         }
-        if state.body.ids().any(|id| !state.pos.contains(id) || id.0 >= state.next_entity) {
+        let complete = |id| state.pos.contains(id) && state.health.contains(id) && state.life.contains(id);
+        if state.body.ids().any(|id| !complete(id) || id.0 >= state.next_entity) {
             return Err(WorldError::BadState("компоненты агентов не совпадают"));
         }
         Ok(world)
@@ -342,9 +379,11 @@ impl World {
             body: &s.body,
             life: &s.life,
             activity: &s.activity,
+            health: &s.health,
             plants: &self.plants_digest,
             regrowth_percent: s.regrowth_percent,
             eaten: &s.eaten,
+            day_counts: &s.day_counts,
             dead: &s.dead,
         };
         let bytes = postcard::to_allocvec(&view).expect("state serializes");
@@ -398,13 +437,17 @@ impl World {
             placed.push((pos, Body::new(hunger, thirst, energy, felt)));
         }
         let mut events = Events::new(&mut self.state.next_event, 0);
+        let (seed, salt) = (self.config.seed, self.config.rng_salt);
         for (pos, body) in placed {
             let id = EntityId(self.state.next_entity);
             self.state.next_entity += 1;
+            // Ages come from their own stream: positions and bodies stay as they were.
+            let age_at_spawn = draw_adult_age(&self.config.physiology, seed, salt, id, 0);
             self.state.pos.insert(id, pos);
             self.state.body.insert(id, body);
-            self.state.life.insert(id, Life { born: 0, generation: 0 });
+            self.state.life.insert(id, Life { born: 0, generation: 0, age_at_spawn });
             self.state.activity.insert(id, Activity::Awake);
+            self.state.health.insert(id, Health::default());
             events.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
         }
         Ok(events.into_events())
@@ -465,6 +508,9 @@ impl World {
         let mut next_event = self.state.next_event;
         let mut ev = Events::new(&mut next_event, t);
         self.scratch.clear();
+        if self.calendar.minute_of_day(t) == 0 {
+            self.state.day_counts.clear();
+        }
         {
             let mut w = WorldMut {
                 env: Env {
@@ -518,7 +564,13 @@ impl World {
         let asleep = matches!(self.state.activity.get(id), Some(Activity::Asleep { .. }));
         let env = self.env();
         let now = &self.now;
-        let r = i32::from(self.sight_radius());
+        let catalog = &self.config.catalog;
+        let tick = self.state.tick;
+        let health = self.state.health.get(id);
+        let feeling = health.map(|h| h.feeling(catalog, tick)).unwrap_or_default();
+        // Illness can blur sight, never below one cell.
+        let loss = health.map_or(0, |h| h.sight_loss(catalog));
+        let r = i32::from(self.sight_radius().saturating_sub(loss).max(1));
         let mut cells = Vec::new();
         let mut others = Vec::new();
         if !asleep {
@@ -556,7 +608,16 @@ impl World {
                 let (dx, dy) = (p.x - pos.x, p.y - pos.y);
                 if other != id && dx.abs() <= r && dy.abs() <= r {
                     let other_asleep = matches!(self.state.activity.get(other), Some(Activity::Asleep { .. }));
-                    others.push(AgentObs { id: other, dx: dx as i8, dy: dy as i8, asleep: other_asleep });
+                    let visibly_ill = self.state.health.get(other).is_some_and(Health::visibly_ill);
+                    let life_stage = self.state.life.get(other).map_or(LifeStage::Adult, |l| l.stage(tick));
+                    others.push(AgentObs {
+                        id: other,
+                        dx: dx as i8,
+                        dy: dy as i8,
+                        asleep: other_asleep,
+                        visibly_ill,
+                        life_stage,
+                    });
                 }
             }
         }
@@ -575,6 +636,10 @@ impl World {
             wet: body.wet,
             light: now.light,
             asleep,
+            malaise: feeling.malaise,
+            pain: feeling.pain,
+            fever: feeling.fever,
+            nausea: feeling.nausea,
             cells,
             others,
         })
@@ -615,6 +680,25 @@ impl World {
                 }
             }
         }
+        let diseases = self.config.catalog.diseases.len();
+        let (mut sick, mut incubating, mut immune) = (vec![0u32; diseases], vec![0u32; diseases], vec![0u32; diseases]);
+        let (mut sick_agents, mut injured) = (0u32, 0u32);
+        for (_, h) in self.state.health.iter() {
+            for i in &h.illnesses {
+                let slot = match i.stage {
+                    Stage::Incubating { .. } => &mut incubating,
+                    Stage::Sick { .. } => &mut sick,
+                    Stage::Immune { .. } => &mut immune,
+                };
+                if let Some(n) = slot.get_mut(usize::from(i.disease)) {
+                    *n += 1;
+                }
+            }
+            sick_agents += u32::from(h.is_sick());
+            injured += u32::from(h.injury.is_some());
+        }
+        let ages = || self.state.life.iter().map(|(_, l)| l.age(last));
+        let counts = &self.state.day_counts;
         DayStats {
             day,
             date: SimTime::from_calendar_day(day),
@@ -638,6 +722,16 @@ impl World {
             temp_max: weather.max,
             rain_mm: weather.rain_mm,
             weather: weather.kind,
+            sick,
+            incubating,
+            immune,
+            infections: counts.infections.clone(),
+            recoveries: counts.recoveries.clone(),
+            sick_agents,
+            injured,
+            injuries: counts.injuries,
+            age_days: Spread::of(ages().map(|a| (a / TICKS_PER_DAY) as i64)),
+            elders: ages().filter(|a| *a >= ELDER_YEARS * TICKS_PER_YEAR).count() as u32,
         }
     }
 }

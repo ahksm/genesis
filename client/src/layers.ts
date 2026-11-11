@@ -1,15 +1,16 @@
-// Слои поверх карты («Еда», «Растения», «Температура», «Где ходили»):
+// Слои поверх карты («Еда», «Растения», «Температура», «Где ходили», «Болезни»):
 // переключатели, раскраска и легенды. Легенды слоёв показываются прямо на карте
 // под переключателями (своей панелью: она занимает всю ширину карты и
 // прокручивается, если не помещается), а полоса под картой (вода, земля,
 // агенты) от слоёв не зависит: иначе включение слоя меняло бы высоту карты.
 
-import { api, type Frame, type WorldInfo } from './api';
-import { clear, el } from './dom';
-import { formatInt, formatTemp } from './format';
+import { api, MARK_INCUBATING, MARK_INFECTIOUS, MARK_SICK, type DiseaseLayer, type Frame, type Plant, type WorldInfo } from './api';
+import { button, clear, el } from './dom';
+import { count, formatInt, formatTemp, plural } from './format';
 import { LEGEND_COLOURS, seasonSwatch, WATER_DEEP, WATER_SHALLOW } from './ground';
-import type { MapView, OverlayKind } from './map';
-import { foodSpecies, hexToRgb, OPERATOR_FOOD_HEX, rgbCss, speciesHex, type RGB } from './palette';
+import { SICK_COLOUR, type DiseaseDraw, type MapView, type OverlayKind } from './map';
+import { diseaseHex, foodSpecies, hexToRgb, OPERATOR_FOOD_HEX, OTHER_HEX, rgbCss, speciesHex, type RGB } from './palette';
+import { store } from './state';
 import { colourFood, colourPlants, colourTemp, colourTrail, TEMP_LEGEND_CSS, TRAIL_LEGEND_CSS, type TempRules } from './terrain';
 import type { WorldData } from './worlddata';
 
@@ -30,9 +31,18 @@ const TITLES: Record<OverlayKind, string> = {
 const ORDER: OverlayKind[] = ['food', 'plants', 'temp', 'trail'];
 /** Выбор «только еда оператора» в легенде «Еды». */
 const OPERATOR_PICK = 255;
+/** Пункт «другие»: все виды без своего цвета (серые) разом. */
+const OTHER_PICK = 254;
 type PickLayer = 'food' | 'plants';
 const TRAIL_EVERY_MS = 5000;
 const TEMP_MIN_GAP_MS = 400;
+/** Слой «Болезни»: как часто спрашивать, кто кого заразил, и за сколько дней. */
+const DISEASE_EVERY_MS = 2000;
+const DISEASE_DAYS: ReadonlyArray<{ days: number; label: string }> = [
+  { days: 1, label: 'сутки' },
+  { days: 7, label: '7 дней' },
+  { days: 30, label: '30 дней' },
+];
 
 export class Layers {
   private readonly map: MapView;
@@ -52,12 +62,20 @@ export class Layers {
   private tempTimer: number | null = null;
   private legendKey = '';
   private plantsPainted = false;
+  private diseaseOn = false;
+  private diseaseDays = 7;
+  private diseaseTimer: number | null = null;
+  private diseaseBusy = false;
+  private diseaseData: DiseaseLayer | null = null;
+  private diseaseError: string | null = null;
+  private diseaseKey = '';
   /**
    * Вид, который показан один (нажатием в легенде слоя). Семь цветов видов на
    * карте рядом не различить наверняка, особенно при дальтонизме: так любой
    * вид можно посмотреть отдельно.
    */
   private readonly pick: Record<PickLayer, number | null> = { food: null, plants: null };
+  private readonly greyIndex = new Set<number>();
 
   constructor(map: MapView, world: WorldInfo, data: WorldData, togglesEl: HTMLElement, layerLegendEl: HTMLElement, legendEl: HTMLElement) {
     this.map = map;
@@ -71,9 +89,10 @@ export class Layers {
       trail: this.blank('trail'),
     };
     for (const p of world.plants ?? []) {
-      if (p.index >= 0 && p.index < 255) {
+      if (p.index >= 0 && p.index < OTHER_PICK) {
         this.colours[p.index] = hexToRgb(speciesHex(p.id));
         this.shadeOf[p.index] = p.shade;
+        if (isGrey(p)) this.greyIndex.add(p.index);
       }
     }
     clear(togglesEl);
@@ -83,12 +102,26 @@ export class Layers {
       box.addEventListener('change', () => this.setEnabled(kind, box.checked));
       row.append(el('label', { class: 'check' }, box, TITLES[kind]));
     }
+    const sick = el('input', { attrs: { type: 'checkbox' } });
+    sick.addEventListener('change', () => this.setDisease(sick.checked));
+    row.append(el('label', { class: 'check' }, sick, 'Болезни'));
     togglesEl.append(row);
     this.layerLegendEl = layerLegendEl;
     clear(layerLegendEl);
     layerLegendEl.hidden = true;
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && this.state.trail.enabled) void this.fetchTrail();
+      if (document.visibilityState !== 'visible') return;
+      if (this.state.trail.enabled) void this.fetchTrail();
+      if (this.diseaseOn) void this.fetchDisease();
+    });
+    // В повторе агенты стоят в прошлом, а слой болезней — про сейчас: прячем,
+    // и легенда говорит об этом (перерисовываем её, только когда повтор начался или кончился).
+    let wasReplay = store.replay.active;
+    store.on('replay', () => {
+      this.applyDisease();
+      if (store.replay.active === wasReplay) return;
+      wasReplay = store.replay.active;
+      this.renderLayerLegends();
     });
     data.on('food', () => this.paintFood());
     data.on('plants', () => {
@@ -108,6 +141,7 @@ export class Layers {
 
   onFrame(f: Frame): void {
     this.frame = f;
+    if (this.diseaseOn) this.applyDisease();
     if (this.state.temp.enabled) this.paintTemp(false);
     const doy = f.date?.day_of_year ?? 1;
     const key = `${Math.floor((doy - 1) / 7)}|${f.water?.snow_cover ? 1 : 0}|${f.date?.season ?? ''}`;
@@ -142,6 +176,121 @@ export class Layers {
     this.renderLayerLegends();
   }
 
+  // ---- «Болезни» ----
+
+  private setDisease(on: boolean): void {
+    this.diseaseOn = on;
+    this.diseaseError = null;
+    if (this.diseaseTimer !== null) clearInterval(this.diseaseTimer);
+    this.diseaseTimer = null;
+    if (on) {
+      void this.fetchDisease();
+      this.diseaseTimer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') void this.fetchDisease();
+      }, DISEASE_EVERY_MS);
+    } else {
+      this.diseaseData = null;
+    }
+    this.applyDisease();
+    this.renderLayerLegends();
+  }
+
+  private setDiseaseDays(days: number): void {
+    if (days === this.diseaseDays) return;
+    this.diseaseDays = days;
+    this.diseaseData = null;
+    this.applyDisease();
+    this.renderLayerLegends();
+    void this.fetchDisease();
+  }
+
+  private async fetchDisease(): Promise<void> {
+    if (this.diseaseBusy || !this.diseaseOn) return;
+    this.diseaseBusy = true;
+    const days = this.diseaseDays;
+    try {
+      const d = await api.diseaseLayer(days);
+      if (!this.diseaseOn || days !== this.diseaseDays) return;
+      this.diseaseData = d;
+      this.diseaseError = null;
+      this.applyDisease();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (this.diseaseError !== msg) {
+        this.diseaseError = msg;
+        this.renderLayerLegends();
+      }
+    } finally {
+      this.diseaseBusy = false;
+    }
+  }
+
+  /** Кто заразен сейчас — по кадру (он свежее), кто кого заразил — по слою. */
+  private applyDisease(): void {
+    if (!this.diseaseOn || store.replay.active) {
+      this.map.setDisease(null);
+      return;
+    }
+    const f = this.frame;
+    const infectious = new Set<number>();
+    const incubating = new Set<number>();
+    for (const a of f?.agents ?? []) {
+      const m = a.marks ?? 0;
+      if (m & MARK_INFECTIOUS) infectious.add(a.id);
+      else if (m & MARK_INCUBATING) incubating.add(a.id);
+    }
+    const draw: DiseaseDraw = { infectious, incubating, links: [] };
+    const d = this.diseaseData;
+    if (d) {
+      const at = new Map(d.agents.map((a) => [a.id, { x: a.x, y: a.y }]));
+      for (const l of d.infections) {
+        if (l.from === null || l.from === l.agent) continue;
+        const fromAt = at.get(l.from);
+        const toAt = at.get(l.agent);
+        if (!fromAt || !toAt) continue;
+        draw.links.push({ from: l.from, to: l.agent, colour: hexToNum(diseaseHex(this.diseaseId(l.disease))), fromAt, toAt });
+      }
+    }
+    this.map.setDisease(draw);
+    const key = this.diseaseNote();
+    if (key !== this.diseaseKey) {
+      this.diseaseKey = key;
+      this.renderLayerLegends();
+    }
+  }
+
+  private diseaseId(index: number): string {
+    return this.world.diseases?.find((x) => x.index === index)?.id ?? '';
+  }
+
+  /** Подпись слоя: сколько больных и заразных сейчас, сколько заражений за эти дни. */
+  private diseaseNote(): string {
+    let sick = 0;
+    let infectious = 0;
+    let hidden = 0;
+    for (const a of this.frame?.agents ?? []) {
+      const m = a.marks ?? 0;
+      if (m & MARK_SICK) sick++;
+      if (m & MARK_INFECTIOUS) infectious++;
+      if (m & MARK_INFECTIOUS && !(m & MARK_SICK)) hidden++;
+    }
+    const quiet = hidden > 0 ? `, из них без признаков болезни ${formatInt(hidden)}` : '';
+    const now =
+      sick === 0 && infectious === 0
+        ? 'Сейчас никто не болен.'
+        : `Сейчас ${plural(sick, ['болеет', 'болеют', 'болеют'])} ${formatInt(sick)}, ${plural(infectious, ['заразен', 'заразны', 'заразны'])} ${formatInt(infectious)}${quiet}.`;
+    const d = this.diseaseData;
+    if (!d) return `${now} Загружаю заражения…`;
+    const span = this.diseaseDays === 1 ? 'за сутки' : `за ${count(this.diseaseDays, ['день', 'дня', 'дней'])}`;
+    const total = d.infections.length;
+    const contact = d.infections.filter((l) => l.from !== null).length;
+    const caught = `${capital(span)} — ${count(total, ['заражение', 'заражения', 'заражений'])}`;
+    if (total === 0) return `${now} ${capital(span)} заражений не было.`;
+    if (contact === 0) return `${now} ${caught}, ни одного от другого агента — линий нет.`;
+    if (contact === total) return `${now} ${caught}, все от других агентов (линии).`;
+    return `${now} ${caught}, из них от других агентов (линии) — ${formatInt(contact)}.`;
+  }
+
   private buffer(st: LayerState): Uint8Array {
     const n = this.world.width * this.world.height * 4;
     if (!st.rgba || st.rgba.length !== n) st.rgba = new Uint8Array(n);
@@ -160,7 +309,7 @@ export class Layers {
     const plants = this.data.plants;
     if (!st.enabled || !food || !plants) return;
     const only = this.pick.food;
-    const colours = only === null ? this.colours : this.colours.map((c, i) => (i === only ? c : null));
+    const colours = only === null ? this.colours : this.colours.map((c, i) => (this.picked(only, i) ? c : null));
     const operator = only === null || only === OPERATOR_PICK ? this.operator : null;
     colourFood(food, plants.species, colours, operator, this.world.max_food_cap, this.buffer(st));
     this.show(st);
@@ -173,7 +322,7 @@ export class Layers {
     // Растения за жизнь мира не меняются: раскрашиваем один раз.
     if (!this.plantsPainted) {
       const only = this.pick.plants;
-      const colours = only === null ? this.colours : this.colours.map((c, i) => (i === only ? c : null));
+      const colours = only === null ? this.colours : this.colours.map((c, i) => (this.picked(only, i) ? c : null));
       colourPlants(plants.species, plants.richness, colours, this.buffer(st));
       this.plantsPainted = true;
     }
@@ -189,6 +338,19 @@ export class Layers {
       this.paintFood();
     }
     this.renderLayerLegends();
+  }
+
+  private picked(only: number, index: number): boolean {
+    return only === OTHER_PICK ? this.greyIndex.has(index) : index === only;
+  }
+
+  /** Пункты легенды для видов: свои цвета по одному, серые — одним пунктом «другие». */
+  private speciesItems(layer: PickLayer, plants: Plant[]): HTMLElement[] {
+    const own = plants.filter((p) => !isGrey(p));
+    const grey = plants.filter(isGrey);
+    const items = (grey.length > 1 ? own : plants).map((p) => this.pickItem(layer, p.index, hexToRgb(speciesHex(p.id)), p.name));
+    if (grey.length > 1) items.push(this.pickItem(layer, OTHER_PICK, hexToRgb(OTHER_HEX), `другие: ${grey.map((p) => p.name).join(', ')}`));
+    return items;
   }
 
   /** Пункт легенды, который по нажатию оставляет на слое только этот вид (повторное — все). */
@@ -303,22 +465,19 @@ export class Layers {
     box.append(water, land, agentLegend());
   }
 
-  /** Легенды включённых слоёв — на карте, под переключателями. */
+  /** Легенды включённых слоёв — на карте, своей панелью под переключателями. */
   private renderLayerLegends(): void {
     const box = this.layerLegendEl;
+    const top = box.scrollTop;
     clear(box);
     if (this.state.food.enabled) {
-      const items = foodSpecies(this.world.plants ?? [])
-        .reverse()
-        .map((p) => this.pickItem('food', p.index, hexToRgb(speciesHex(p.id)), p.name));
+      const items = this.speciesItems('food', foodSpecies(this.world.plants ?? []).reverse());
       items.unshift(this.pickItem('food', OPERATOR_PICK, this.operator, 'еда оператора'));
       const note = `единиц на клетке: бледнее — меньше, ярче — ${formatInt(this.world.max_food_cap)} и больше. ${PICK_HINT}`;
       box.append(layerLegend('Еда', note, items));
     }
     if (this.state.plants.enabled) {
-      const items = [...(this.world.plants ?? [])]
-        .sort((a, b) => a.index - b.index)
-        .map((p) => this.pickItem('plants', p.index, hexToRgb(speciesHex(p.id)), p.name));
+      const items = this.speciesItems('plants', [...(this.world.plants ?? [])].sort((a, b) => a.index - b.index));
       box.append(layerLegend('Растения', `чем ярче, тем богаче клетка. ${PICK_HINT}`, items));
     }
     if (this.state.temp.enabled) {
@@ -336,6 +495,30 @@ export class Layers {
       const scale = el('span', { class: 'layer-scale' }, el('span', { text: 'редко' }), gradient(TRAIL_LEGEND_CSS), el('span', { text: 'часто' }));
       box.append(layerLegend('Где ходили', 'за последние сутки мира', [scale]));
     }
+    if (this.diseaseOn && store.replay.active) {
+      box.append(layerLegend('Болезни', 'В повторе слой не показан: он о том, что сейчас.', []));
+    } else if (this.diseaseOn) {
+      const items: HTMLElement[] = [
+        el('span', { class: 'legend-item' }, el('span', { class: 'legend-zone' }), 'заразен: может заразить соседей'),
+        el('span', { class: 'legend-item' }, el('span', { class: 'legend-dashed' }), 'заражён, признаков ещё нет'),
+      ];
+      const shown = new Set(this.diseaseData?.infections.filter((l) => l.from !== null).map((l) => l.disease) ?? []);
+      for (const dz of [...(this.world.diseases ?? [])].sort((a, b) => a.index - b.index)) {
+        if (!shown.has(dz.index)) continue;
+        const line = el('span', { class: 'legend-link' });
+        line.style.setProperty('--key', diseaseHex(dz.id));
+        items.push(el('span', { class: 'legend-item' }, line, dz.name));
+      }
+      const days = el('span', { class: 'seg seg-tiny', attrs: { role: 'group', 'aria-label': 'Заражения за' } });
+      for (const o of DISEASE_DAYS) {
+        const b = button(o.label, () => this.setDiseaseDays(o.days), `seg-btn${o.days === this.diseaseDays ? ' active' : ''}`);
+        b.setAttribute('aria-pressed', String(o.days === this.diseaseDays));
+        days.append(b);
+      }
+      items.push(el('span', { class: 'legend-item legend-days' }, 'линии за', days));
+      box.append(layerLegend('Болезни', this.diseaseNote(), items));
+      if (this.diseaseError) box.append(el('div', { class: 'legend-error', text: `Болезни: не удалось загрузить (${this.diseaseError})` }));
+    }
     for (const kind of ORDER) {
       const st = this.state[kind];
       if (st.error && st.enabled) {
@@ -343,7 +526,23 @@ export class Layers {
       }
     }
     box.hidden = box.childElementCount === 0;
+    box.scrollTop = top;
+    // Прокрутка могла появиться или пропасть и без смены размера панели.
+    this.map.markLegends();
   }
+}
+
+/** Вид без своего цвета палитры: на слоях серый. */
+function isGrey(p: Plant): boolean {
+  return speciesHex(p.id) === OTHER_HEX;
+}
+
+function hexToNum(hex: string): number {
+  return Number.parseInt(hex.slice(1), 16);
+}
+
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function gradient(css: string): HTMLElement {
@@ -366,13 +565,40 @@ function layerLegend(name: string, note: string, items: HTMLElement[]): HTMLElem
     'div',
     { class: 'layer-legend' },
     el('span', { class: 'legend-name', text: name }),
-    el('div', { class: 'legend-body' }, el('span', { class: 'layer-items' }, ...items), el('span', { class: 'legend-hint', text: note })),
+    el('div', { class: 'legend-body' }, items.length > 0 && el('span', { class: 'layer-items' }, ...items), el('span', { class: 'legend-hint', text: note })),
   );
 }
 
 function ring(cls: string, label: string): HTMLElement {
   return el('span', { class: 'legend-item' }, el('span', { class: `legend-ring ${cls}` }), label);
 }
+
+/** Жетон с отметкой «болен» (капсула) или «ранен» (повязка), как на карте. */
+function markIcon(kind: 'pill' | 'bandage'): HTMLElement {
+  const NS = 'http://www.w3.org/2000/svg';
+  const s = document.createElementNS(NS, 'svg');
+  s.setAttribute('width', '18');
+  s.setAttribute('height', '16');
+  s.setAttribute('viewBox', '-11 -10 22 20');
+  s.setAttribute('class', 'legend-mark');
+  const add = (tag: string, attrs: Record<string, string>): void => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    s.append(e);
+  };
+  add('circle', { cx: '0', cy: '1', r: '6.5', fill: '#f4f1e8', stroke: '#3a4250', 'stroke-width': '2.5' });
+  if (kind === 'pill') {
+    add('rect', { x: '-11', y: '-8.5', width: '11', height: '5.6', rx: '2.8', transform: 'rotate(45 -5.5 -5.7)', fill: '#0b0f14' });
+    add('rect', { x: '-10.2', y: '-7.7', width: '9.4', height: '4', rx: '2', transform: 'rotate(45 -5.5 -5.7)', fill: '#f4f1e8' });
+    add('rect', { x: '-5.5', y: '-7.7', width: '4.7', height: '4', rx: '2', transform: 'rotate(45 -5.5 -5.7)', fill: SICK_HEX });
+  } else {
+    add('rect', { x: '-1', y: '3', width: '12', height: '5.4', transform: 'rotate(-45 5 5.7)', fill: '#0b0f14' });
+    add('rect', { x: '0', y: '3.8', width: '10', height: '3.8', transform: 'rotate(-45 5 5.7)', fill: '#f4f1e8' });
+  }
+  return s as unknown as HTMLElement;
+}
+
+const SICK_HEX = `#${SICK_COLOUR.toString(16).padStart(6, '0')}`;
 
 function agentLegend(): HTMLElement {
   return el(
@@ -390,6 +616,8 @@ function agentLegend(): HTMLElement {
       ring('ring-none', 'в норме'),
       ring('ring-danger', 'здоровье < 30 %'),
       ring('ring-asleep', 'спит (z)'),
+      el('span', { class: 'legend-item' }, markIcon('pill'), 'болен'),
+      el('span', { class: 'legend-item' }, markIcon('bandage'), 'ранен'),
     ),
   );
 }

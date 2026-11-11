@@ -38,6 +38,38 @@ pub struct MemorySummary {
     pub water_dried: u32,
     /// What the agent learned about foods, the most filling first.
     pub foods: Vec<FoodValue>,
+    /// Foods it avoids now because it felt sick after eating them.
+    pub aversions: Vec<FoodAversion>,
+    /// Water places it avoids now because it felt sick after drinking there.
+    pub bad_water: Vec<BadWater>,
+    /// Others who look ill that it kept away from in the last hour.
+    pub avoiding: Vec<EntityId>,
+}
+
+/// A food avoided after nausea (learned, not innate).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoodAversion {
+    /// Plant species index in the catalog.
+    pub species: u16,
+    /// When nausea last followed a meal of it.
+    pub since: Tick,
+    /// Until when it is avoided (unless the agent is starving).
+    pub until: Tick,
+    /// Meals of it, and how many of them were followed by nausea.
+    pub meals: u32,
+    pub sick: u32,
+}
+
+/// A place where drinking was followed by nausea: water within 3 cells of
+/// it is avoided unless the agent is very thirsty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BadWater {
+    /// Where the agent stood when it drank.
+    pub x: i32,
+    pub y: i32,
+    /// When the nausea came.
+    pub since: Tick,
+    pub until: Tick,
 }
 
 /// A species as an agent knows it from eating.

@@ -1,7 +1,7 @@
 // Карта на PixiJS (WebGL): рельеф, слои, агенты, камера и мышь.
 
 import { BufferImageSource, CanvasSource, Container, Graphics, GraphicsContext, Sprite, Texture, WebGLRenderer } from 'pixi.js';
-import type { Need } from './api';
+import { MARK_INJURED, MARK_SICK, type Need } from './api';
 import { GLYPH_PX, type GlyphTile, type PlantGlyphs } from './glyphs';
 import { lightTint, WeatherFx, type WeatherLook } from './weather';
 
@@ -12,8 +12,22 @@ export interface MapAgent {
   asleep: boolean;
   need: Need | null;
   lowHealth: boolean;
+  /** Отметки здоровья: биты MARK_* (в повторе — только болен и ранен). */
+  marks: number;
   hidden?: boolean;
 }
+
+/** Слой «Болезни»: кто заразен, кто в скрытом периоде, кто кого заразил. */
+export interface DiseaseDraw {
+  infectious: Set<number>;
+  incubating: Set<number>;
+  /** Линия от from к to; x, y — где агент, если жетона нет (умер). */
+  links: Array<{ from: number; to: number; colour: number; fromAt: { x: number; y: number }; toAt: { x: number; y: number } }>;
+}
+
+/** Цвет болезни на карте: значок «болен» и слой «Болезни». */
+export const SICK_COLOUR = 0xff5cb8;
+const MARK_INK = 0x0b0f14;
 
 export type OverlayKind = 'plants' | 'temp' | 'food' | 'trail';
 /** Порядок слоёв снизу вверх. */
@@ -82,7 +96,62 @@ function circleStroke(radius: number, width: number, color: number, alpha = 1): 
   return new GraphicsContext().circle(0, 0, radius).stroke({ width, color, alpha });
 }
 
+/** Значок «болен»: капсула наискосок слева сверху от жетона. */
+function pillShape(): GraphicsContext {
+  const g = new GraphicsContext();
+  const L = 6.2;
+  const W = 3.1;
+  const rot = (x: number, y: number): [number, number] => {
+    const c = Math.SQRT1_2;
+    return [-10 + (x - y) * c, -9 + (x + y) * c];
+  };
+  // Контур, потом две половинки: светлая и цветная.
+  const capsule = (w: number, l: number): GraphicsContext => {
+    const pts: number[] = [];
+    for (let k = 0; k <= 12; k++) {
+      const a = Math.PI / 2 + (k / 12) * Math.PI;
+      pts.push(...rot(-l + Math.cos(a) * w, Math.sin(a) * w));
+    }
+    for (let k = 0; k <= 12; k++) {
+      const a = -Math.PI / 2 + (k / 12) * Math.PI;
+      pts.push(...rot(l + Math.cos(a) * w, Math.sin(a) * w));
+    }
+    return g.poly(pts);
+  };
+  capsule(W + 1.5, L).fill({ color: MARK_INK, alpha: 0.9 });
+  const half = (sign: number, color: number): void => {
+    const pts: number[] = [];
+    for (let k = 0; k <= 12; k++) {
+      const a = (sign > 0 ? -Math.PI / 2 : Math.PI / 2) + (k / 12) * Math.PI;
+      pts.push(...rot(sign * L + Math.cos(a) * W, Math.sin(a) * W));
+    }
+    pts.push(...rot(0, sign > 0 ? W : -W), ...rot(0, sign > 0 ? -W : W));
+    g.poly(pts).fill({ color });
+  };
+  half(-1, 0xf4f1e8);
+  half(1, SICK_COLOUR);
+  return g;
+}
+
+/** Значок «ранен»: повязка наискосок через правый нижний край жетона. */
+function bandageShape(): GraphicsContext {
+  const g = new GraphicsContext();
+  const c = Math.SQRT1_2;
+  const at = (x: number, y: number): [number, number] => [7 + (x + y) * c, 7 + (y - x) * c];
+  const rect = (hw: number, hh: number): number[] => [...at(-hw, -hh), ...at(hw, -hh), ...at(hw, hh), ...at(-hw, hh)];
+  g.poly(rect(7.6, 3.9)).fill({ color: MARK_INK, alpha: 0.9 });
+  g.poly(rect(6.4, 2.7)).fill({ color: 0xf4f1e8 });
+  g.poly(rect(2.2, 2.7)).fill({ color: 0xd8cfbd });
+  for (const dx of [-4.2, 4.2]) {
+    const [x, y] = at(dx, 0);
+    g.circle(x, y, 0.75).fill({ color: 0x8a8070 });
+  }
+  return g;
+}
+
 const shapes = {
+  pill: pillShape(),
+  bandage: bandageShape(),
   halo: new GraphicsContext()
     .circle(0, 0, R + 5.5)
     .stroke({ width: 5.5, color: 0x000000, alpha: 0.45 })
@@ -116,6 +185,8 @@ interface Token {
   body: Container;
   ring: Graphics;
   z: Graphics;
+  sick: Graphics;
+  hurt: Graphics;
   data: MapAgent;
   fromX: number;
   fromY: number;
@@ -158,6 +229,9 @@ export class MapView {
   private readonly overlayLayer = new Container();
   private readonly tokenLayer = new Container();
   private readonly preview = new Graphics();
+  /** Слой «Болезни» в координатах экрана: под жетонами, над землёй и погодой. */
+  private readonly diseaseG = new Graphics();
+  private disease: DiseaseDraw | null = null;
   private readonly fx = new WeatherFx();
   private terrain: Sprite | null = null;
   private terrainSource: BufferImageSource | null = null;
@@ -225,7 +299,7 @@ export class MapView {
     this.ground.addChild(this.glyphLayer);
     this.world.addChild(this.ground, this.overlayLayer, this.preview);
     this.preview.visible = false;
-    this.stage.addChild(this.world, this.fx.root, this.tokenLayer);
+    this.stage.addChild(this.world, this.fx.root, this.diseaseG, this.tokenLayer);
 
     canvas.addEventListener('webglcontextlost', () => {
       this.lost = true;
@@ -359,6 +433,86 @@ export class MapView {
     this.dirty = true;
   }
 
+  /** Слой «Болезни»; null — выключен. */
+  setDisease(d: DiseaseDraw | null): void {
+    this.disease = d;
+    if (!d) this.diseaseG.clear();
+    this.dirty = true;
+  }
+
+  private drawDisease(): void {
+    const g = this.diseaseG;
+    g.clear();
+    const d = this.disease;
+    if (!d) return;
+    const s = this.cam.s;
+    const rTok = this.tokenRadiusPx();
+    const pos = (id: number, fallback: { x: number; y: number }): { x: number; y: number; token: boolean } => {
+      const t = this.tokens.get(id);
+      if (t && t.root.visible) return { x: this.cam.x + (t.curX + 0.5) * s, y: this.cam.y + (t.curY + 0.5) * s, token: true };
+      return { x: this.cam.x + (fallback.x + 0.5) * s, y: this.cam.y + (fallback.y + 0.5) * s, token: false };
+    };
+    // Кто кого заразил: тонкая линия цвета болезни со стрелкой у заразившегося.
+    for (const l of d.links) {
+      const a = pos(l.from, l.fromAt);
+      const b = pos(l.to, l.toAt);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      const gap = rTok + 3;
+      if (len < gap * 2 + 4) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const x0 = a.x + ux * (a.token ? gap : 2);
+      const y0 = a.y + uy * (a.token ? gap : 2);
+      const x1 = b.x - ux * (b.token ? gap : 2);
+      const y1 = b.y - uy * (b.token ? gap : 2);
+      g.moveTo(x0, y0).lineTo(x1, y1).stroke({ width: 3.5, color: MARK_INK, alpha: 0.35, cap: 'round' });
+      g.moveTo(x0, y0).lineTo(x1, y1).stroke({ width: 1.6, color: l.colour, alpha: 0.85, cap: 'round' });
+      const ah = 7;
+      g.poly([x1, y1, x1 - ux * ah - uy * ah * 0.55, y1 - uy * ah + ux * ah * 0.55, x1 - ux * ah + uy * ah * 0.55, y1 - uy * ah - ux * ah * 0.55]).fill({
+        color: l.colour,
+        alpha: 0.95,
+      });
+      if (!b.token) g.circle(b.x, b.y, 3).fill({ color: 0x8a939e, alpha: 0.9 });
+    }
+    for (const t of this.tokens.values()) {
+      if (!t.root.visible) continue;
+      const x = this.cam.x + (t.curX + 0.5) * s;
+      const y = this.cam.y + (t.curY + 0.5) * s;
+      const ring = rTok + 4.5;
+      if (d.infectious.has(t.id)) {
+        // Кому он может передать болезнь: соседние клетки.
+        // Обрезаем по краю карты: за краем соседей нет.
+        const half = Math.max(1.5 * s, ring + 3);
+        const zx0 = Math.max(x - half, this.cam.x);
+        const zy0 = Math.max(y - half, this.cam.y);
+        const zx1 = Math.min(x + half, this.cam.x + this.W * s);
+        const zy1 = Math.min(y + half, this.cam.y + this.H * s);
+        if (zx1 > zx0 && zy1 > zy0) {
+          g.rect(zx0, zy0, zx1 - zx0, zy1 - zy0)
+            .fill({ color: SICK_COLOUR, alpha: 0.14 })
+            .stroke({ width: 1.5, color: SICK_COLOUR, alpha: 0.7, alignment: 1 });
+        }
+        g.circle(x, y, ring).stroke({ width: 4.5, color: MARK_INK, alpha: 0.55 });
+        g.circle(x, y, ring).stroke({ width: 2.5, color: SICK_COLOUR, alpha: 1 });
+      } else if (d.incubating.has(t.id)) {
+        // Скрытый период: пунктирное кольцо.
+        const n = 8;
+        for (let k = 0; k < n; k++) {
+          const a0 = (k / n) * Math.PI * 2;
+          const a1 = a0 + (Math.PI * 2) / n / 1.8;
+          g.moveTo(x + Math.cos(a0) * ring, y + Math.sin(a0) * ring)
+            .arc(x, y, ring, a0, a1)
+            .stroke({ width: 4, color: MARK_INK, alpha: 0.5, cap: 'round' });
+          g.moveTo(x + Math.cos(a0) * ring, y + Math.sin(a0) * ring)
+            .arc(x, y, ring, a0, a1)
+            .stroke({ width: 2, color: SICK_COLOUR, alpha: 1, cap: 'round' });
+        }
+      }
+    }
+  }
+
   // ---- агенты ----
 
   /** Живые кадры: плавно двигаем от прошлого положения к новому. */
@@ -405,8 +559,10 @@ export class MapView {
     const fill = new Graphics(shapes.fill);
     const ring = new Graphics(shapes.ring);
     const z = new Graphics(shapes.z);
+    const sick = new Graphics(shapes.pill);
+    const hurt = new Graphics(shapes.bandage);
     body.addChild(fill, ring);
-    root.addChild(halo, danger, body, z);
+    root.addChild(halo, danger, body, hurt, sick, z);
     this.tokenLayer.addChild(root);
     const t: Token = {
       id: a.id,
@@ -416,6 +572,8 @@ export class MapView {
       body,
       ring,
       z,
+      sick,
+      hurt,
       data: a,
       fromX: a.x,
       fromY: a.y,
@@ -436,6 +594,8 @@ export class MapView {
     t.ring.tint = NEED_COLOURS[a.need ?? 'none'];
     t.body.alpha = a.asleep ? 0.7 : 1;
     t.z.visible = a.asleep;
+    t.sick.visible = (a.marks & MARK_SICK) !== 0;
+    t.hurt.visible = (a.marks & MARK_INJURED) !== 0;
     t.danger.visible = a.lowHealth;
     t.halo.visible = this.selected === a.id;
     t.root.visible = !a.hidden;
@@ -513,8 +673,11 @@ export class MapView {
     this.applyCamera();
   }
 
-  /** Легенды ловят мышь, только когда их нужно прокручивать; иначе мышь достаётся карте. */
-  private markLegends(): void {
+  /**
+   * Легенды ловят мышь, только когда их нужно прокручивать; иначе мышь достаётся
+   * карте. Слои зовут это и сами, когда меняют строки легенд.
+   */
+  markLegends(): void {
     const el = this.overlays[2];
     if (el) el.classList.toggle('scrollable', !el.hidden && el.scrollHeight > el.clientHeight + 1);
   }
@@ -930,6 +1093,7 @@ export class MapView {
     }
     if (!this.dirty && !animating) return;
     this.dirty = false;
+    if (this.disease) this.drawDisease();
     this.renderer.render(this.stage);
   };
 

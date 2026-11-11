@@ -1,6 +1,24 @@
 // Точка входа: связывает API, карту, панели и перемотку.
 
-import { api, ApiError, hasToken, initToken, NO_PLANT, onUnauthorized, retire, Stream, WATER_FROZEN, WATER_SNOW, WATER_STAGNANT, type Frame, type WorldInfo } from './api';
+import {
+  api,
+  ApiError,
+  hasToken,
+  initToken,
+  MARK_INCUBATING,
+  MARK_INFECTIOUS,
+  MARK_INJURED,
+  MARK_SICK,
+  NO_PLANT,
+  onUnauthorized,
+  retire,
+  Stream,
+  WATER_FROZEN,
+  WATER_SNOW,
+  WATER_STAGNANT,
+  type Frame,
+  type WorldInfo,
+} from './api';
 import { WorldCalendar } from './calendar';
 import { button, byId, clear, el, setText } from './dom';
 import { agentName, formatInt, formatTemp, shortPercent } from './format';
@@ -9,6 +27,7 @@ import { Ground } from './ground';
 import { Layers } from './layers';
 import { MapView, type MapAgent } from './map';
 import { AgentPanel } from './panels/agent';
+import { ChroniclePanel } from './panels/chronicle';
 import { ConsolePanel, type PickControl } from './panels/console';
 import { EventsPanel } from './panels/events';
 import { StatsPanel } from './panels/stats';
@@ -113,7 +132,17 @@ function frameAgents(f: Frame): MapAgent[] {
     asleep: a.asleep,
     need: a.need,
     lowHealth: a.health < 300000,
+    marks: a.marks ?? 0,
   }));
+}
+
+/** Болезнь и рана для подсказки над агентом: « · болен, заразен · ранен». */
+function healthWords(marks: number): string {
+  const parts: string[] = [];
+  if (marks & MARK_SICK) parts.push(marks & MARK_INFECTIOUS ? 'болен, заразен' : 'болен');
+  else if (marks & MARK_INCUBATING) parts.push(marks & MARK_INFECTIOUS ? 'заражён, уже заразен' : 'заражён');
+  if (marks & MARK_INJURED) parts.push('ранен');
+  return parts.map((p) => ` · ${p}`).join('');
 }
 
 async function main(): Promise<void> {
@@ -200,12 +229,13 @@ async function main(): Promise<void> {
     tooltip: (id) => {
       if (store.replay.active) {
         const r = replayAgents.get(id);
-        return `${agentName(id)} · повтор${r?.asleep ? ' · спит' : ''}`;
+        const was = [r?.asleep ? 'спит' : '', r?.sick ? 'болен' : '', r?.injured ? 'ранен' : ''].filter((x) => x);
+        return [`${agentName(id)} · повтор`, ...was].join(' · ');
       }
       const a = store.agent(id);
       if (!a) return agentName(id);
       const sleep = a.asleep ? ' · спит' : '';
-      return `${agentName(id)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}`;
+      return `${agentName(id)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}${healthWords(a.marks ?? 0)}`;
     },
     contextLost: () => showMapMessage('Видеокарта сбросила изображение карты. Обычно помогает перезагрузка страницы.', true),
     contextRestored: () => hideMapMessage(),
@@ -324,13 +354,9 @@ async function main(): Promise<void> {
   };
   new EventsPanel(byId('tab-events'), (id) => store.select(id, true));
   new StatsPanel(byId('tab-stats'), world, calendar);
+  new ChroniclePanel(byId('tab-chronicle'));
   const consolePanel = new ConsolePanel(byId('tab-console'), pick);
-  new AgentPanel(
-    byId('tab-agent'),
-    centerOn,
-    (agent, need) => consolePanel.proposeAndShow({ type: 'tend_agent', agent, need }),
-    (x, y) => map.centerOn(x, y),
-  );
+  new AgentPanel(byId('tab-agent'), centerOn, (command) => consolePanel.proposeAndShow(command), (x, y) => map.centerOn(x, y));
 
   store.on('select', ({ id, center }) => {
     map.setSelected(id);
@@ -342,7 +368,16 @@ async function main(): Promise<void> {
       if (!agents) return;
       replayAgents = new Map(agents.map((a) => [a.id, a]));
       map.updateAgents(
-        agents.map((a) => ({ id: a.id, x: a.x, y: a.y, asleep: a.asleep, need: null, lowHealth: false, hidden: a.hidden })),
+        agents.map((a) => ({
+          id: a.id,
+          x: a.x,
+          y: a.y,
+          asleep: a.asleep,
+          need: null,
+          lowHealth: false,
+          marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0),
+          hidden: a.hidden,
+        })),
         true,
       );
       map.refreshTooltip();

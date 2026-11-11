@@ -26,6 +26,12 @@ pub enum Subsystem {
     Weather = 4,
     /// Plant placement at generation.
     Flora = 5,
+    /// Diseases: contagion, onset, recovery, first cases.
+    Health = 6,
+    /// Falls and failed steps.
+    Injury = 7,
+    /// Ages of new agents, old-age deaths.
+    Lifecycle = 8,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }
@@ -61,6 +67,16 @@ pub fn below<R: Rng + ?Sized>(rng: &mut R, n: u32) -> u32 {
 /// True with probability `per_mille / 1000`.
 pub fn chance<R: Rng + ?Sized>(rng: &mut R, per_mille: u32) -> bool {
     below(rng, 1000) < per_mille
+}
+
+/// True with probability `ppm / 1 000 000`.
+pub fn chance_ppm<R: Rng + ?Sized>(rng: &mut R, ppm: u32) -> bool {
+    below(rng, 1_000_000) < ppm
+}
+
+/// Uniform integer in the inclusive range `lo..=hi` (`lo` if `hi < lo`).
+pub fn between<R: Rng + ?Sized>(rng: &mut R, lo: u32, hi: u32) -> u32 {
+    lo + below(rng, hi.saturating_sub(lo).saturating_add(1))
 }
 
 #[cfg(test)]
