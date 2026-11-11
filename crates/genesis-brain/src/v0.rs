@@ -29,14 +29,27 @@
 //! brain is deterministic and a resumed run decides exactly like an
 //! uninterrupted one.
 
-use crate::{BadWater, Brain, BrainError, BrainInfo, FoodAversion, FoodValue, MemorySummary};
+use crate::{BadWater, Brain, BrainError, BrainInfo, CareNow, FoodAversion, FoodValue, MemorySummary};
 use genesis_core::rng::{Stream, Subsystem, below, chance, stream};
-use genesis_core::{Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, TICKS_PER_DAY, Tick};
+use genesis_core::{
+    Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, Sex, TICKS_PER_DAY, Temperament, Tick,
+};
+use kin::Bond;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod kin;
+
 const NAME: &str = "genesis.brain.v0.associative";
-/// 10: life cycle reflexes, a placeholder until the full drives come:
+/// 11: life cycle drives: a mating urge that grows with calm and a
+/// learned partner preference (familiar and healthy-looking partners,
+/// not those grown up with); kin learned from nursing, carrying and
+/// growing up together, never chosen as partners (or, grown up together,
+/// only when no one else has been met for a year); a mother nurses,
+/// carries, waits for and feeds her young; kin answer a crying infant;
+/// a child follows the one who nursed and carried it; children sleep
+/// more; temperament genes tune exploring, company and shyness (the
+/// checkpoint layout changed). 10: life cycle reflexes, a placeholder until the full drives come:
 /// an adult whose needs are not pressing, neither cold nor hot, chooses `Mate` toward an
 /// adjacent awake adult of the other sex at most every 12 hours; a
 /// lactating mother nurses the child she carries when it cries and for a
@@ -71,7 +84,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -233,14 +246,6 @@ const SHUN_LIMIT: usize = 8;
 /// A remembered place this much farther than the nearest one is still
 /// kept as the target, cells.
 const SWITCH_CELLS: i32 = 6;
-
-// Life cycle reflexes (placeholder).
-/// Pause after choosing `Mate` before choosing it again.
-const MATE_PAUSE: Tick = 12 * 60;
-/// A lactating mother nurses the child she carries for `NURSE_TICKS`
-/// every `NURSE_EVERY` ticks, and whenever it cries.
-const NURSE_EVERY: Tick = 180;
-const NURSE_TICKS: Tick = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Goal {
@@ -414,8 +419,28 @@ struct Mind {
     shied: Option<(EntityId, Tick)>,
     /// When it last decided.
     now: Tick,
-    /// When it last chose `Mate`.
-    courted: Option<Tick>,
+    /// Others it knows: care, closeness, matings, kin cues (learned).
+    bonds: BTreeMap<EntityId, Bond>,
+    /// Kept by `social` from the bonds: who raised it, and the most time
+    /// spent near any one young other while small.
+    carer_id: Option<EntityId>,
+    reared_max: u32,
+    /// Some young one is in its care (`Bond::in_my_care`).
+    cares: bool,
+    /// The mating urge, and the partner being courted since when.
+    urge: u16,
+    courting: Option<(EntityId, Tick)>,
+    /// When it last saw an adult of the other sex who is not kin.
+    eligible_seen: Tick,
+    /// A nursing bout: the child, until when.
+    nurse_bout: Option<(EntityId, Tick)>,
+    /// What it does for a child at this decision (for the observer).
+    care: Option<CareNow>,
+    /// Its temperament, sex and stage (from the observation).
+    temperament: Temperament,
+    me: Option<(Sex, LifeStage)>,
+    /// Hunger at the decision before (to learn from a bite given).
+    last_hunger: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -911,6 +936,8 @@ impl Mind {
             let d = chebyshev(cx, cy, obs.x, obs.y) / REGION;
             worth * 4 / (d as u64 + 2)
         };
+        // A curious agent thinks more of the unknown.
+        let unseen = UNSEEN_WORTH * (500 + u64::from(self.temperament.curiosity)) / 1000;
         let mut best: Option<(u64, (i32, i32))> = None;
         let mut consider = |s: u64, r: (i32, i32)| {
             if s > 0 && best.is_none_or(|(b, br)| s > b || (s == b && r < br)) {
@@ -931,7 +958,7 @@ impl Mind {
                 let r = (here.0 + dx, here.1 + dy);
                 let (cx, cy) = region_center(r);
                 if !self.regions.contains_key(&r) && self.edges.inside(cx, cy) {
-                    consider(score(r, UNSEEN_WORTH), r);
+                    consider(score(r, unseen), r);
                 }
             }
         }
@@ -1124,8 +1151,14 @@ impl Mind {
         if need || overheating {
             return Action::Idle;
         }
-        // Ill or hurt, it sleeps longer by day.
-        let rested = if unwell(obs) { ENERGY_RESTED_ILL } else { ENERGY_RESTED };
+        // Ill or hurt, it sleeps longer by day; so does a small child.
+        let rested = if unwell(obs) {
+            ENERGY_RESTED_ILL
+        } else if obs.size < kin::CHILD_SIZE {
+            kin::ENERGY_RESTED_CHILD
+        } else {
+            ENERGY_RESTED
+        };
         if night || obs.energy < rested { Action::Sleep } else { Action::Idle }
     }
 
@@ -1196,6 +1229,7 @@ impl Mind {
     fn decide(&mut self, obs: &Observation, rng: &mut Stream) -> Action {
         let view = View::new(obs);
         self.learn(obs);
+        self.learn_fed(obs);
         // Nausea setting in or getting worse: what was eaten and drunk
         // before is to blame.
         if obs.nausea > self.nausea {
@@ -1205,104 +1239,54 @@ impl Mind {
         self.now = obs.tick;
         self.update_avoid(obs);
         self.remember(obs, &view);
+        self.social(obs);
         self.moved = self.last.is_some_and(|p| p != (obs.x, obs.y));
         let air = self.open_air(obs, &view);
         self.last = Some((obs.x, obs.y));
+        self.last_hunger = obs.hunger;
 
         if obs.core_temp >= CORE_CHILLED {
             self.woke_cold = None;
         }
-        if let Some(a) = self.life_reflex(obs, &view) {
+        if let Some(a) = self.young(obs, &view) {
+            return a;
+        }
+        if let Some(a) = self.tend(obs, &view) {
             return a;
         }
         if obs.asleep {
             return self.sleeping(obs);
         }
-        let action = self.awake(obs, &view, rng, air);
+        let mut action = self.awake(obs, &view, rng, air);
         // Woken by cold: lying down again so soon would only chill it more.
         if action == Action::Sleep
             && self.woke_cold.is_some_and(|t| obs.tick < t + COLD_AWAKE)
             && obs.energy >= ENERGY_COLD_AWAKE
         {
-            return self.warm_up(obs, &view, rng);
+            action = self.warm_up(obs, &view, rng);
         }
-        action
+        let done = self.keep_young(obs, &view, rng, action);
+        // A bite not taken after all (the child came first) teaches nothing.
+        if action == Action::Eat && done != Action::Eat {
+            self.bite = None;
+        }
+        done
     }
 
-    /// Mating and care (a placeholder for the life cycle drives).
-    fn life_reflex(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
-        let night = obs.light < NIGHT;
-        // A bite given by another counts as a meal (for taste aversion).
-        if let Some(f) = obs.fed
-            && f.species != NO_SPECIES
-        {
-            self.note_bite(f.species, obs.tick);
+    /// A bite given by another: a meal of that species (for taste
+    /// aversion), and its worth learned like a bite of its own.
+    fn learn_fed(&mut self, obs: &Observation) {
+        let Some(f) = obs.fed.filter(|f| f.species != NO_SPECIES) else { return };
+        self.note_bite(f.species, obs.tick);
+        if self.last_hunger < TASTE_MIN_HUNGER {
+            return;
         }
-        if obs.carried_by.is_some() {
-            // Carried: what is within reach, otherwise rest.
-            if obs.asleep {
-                return None;
-            }
-            let bad_here = obs.thirst < THIRST_DESPERATE && self.bad_water_at((obs.x, obs.y), 0, obs.tick);
-            if obs.thirst >= THIRST_SIP && view.water_near() && !bad_here {
-                self.note_drink(obs);
-                return Some(Action::Drink);
-            }
-            if obs.hunger >= HUNGER_NIBBLE
-                && let Some(c) = view.at(0, 0).filter(|c| c.food > 0 && !self.avoids(c.species))
-            {
-                self.note_bite(c.species, obs.tick);
-                return Some(Action::Eat);
-            }
-            return Some(if night || obs.energy < ENERGY_RESTED { Action::Sleep } else { Action::Rest });
+        let gain = self.last_hunger.saturating_sub(obs.hunger);
+        if let Some(t) = self.tastes.iter_mut().find(|t| t.species == f.species) {
+            let n = t.bites.min(TASTE_WINDOW - 1);
+            t.value = ((u64::from(t.value) * u64::from(n) + u64::from(gain)) / u64::from(n + 1)) as u32;
+            t.bites += 1;
         }
-        if let Some(child) = obs.carrying {
-            let crying = obs.others.iter().any(|o| o.id == child && o.distress);
-            let due = obs.tick % NURSE_EVERY < NURSE_TICKS;
-            if obs.lactating && (crying || (due && !obs.asleep)) {
-                return Some(Action::Nurse(child));
-            }
-            if crying && !obs.asleep && view.at(0, 0).is_some_and(|c| c.food > 0 && !self.avoids(c.species)) {
-                return Some(Action::Feed(child));
-            }
-        }
-        if obs.asleep {
-            return None;
-        }
-        if obs.carrying.is_none()
-            && let Some(o) = obs.others.iter().find(|o| {
-                o.life_stage == LifeStage::Infant
-                    && !o.carried
-                    && reach(o.dx, o.dy) <= 1
-                    && (obs.lactating || o.distress)
-            })
-        {
-            return Some(Action::Carry(o.id));
-        }
-        let adult = matches!(obs.life_stage, LifeStage::Adult | LifeStage::Elder);
-        let comfortable = (FEEL_COLD..=FEEL_HOT).contains(&obs.felt_temp)
-            && obs.core_temp >= CORE_CHILLED
-            && obs.core_temp <= CORE_HOT;
-        let calm = obs.hunger < HUNGER_GOAL
-            && obs.thirst < THIRST_GOAL
-            && obs.energy >= ENERGY_NAP
-            && !unwell(obs)
-            && comfortable;
-        let rested = self.courted.is_none_or(|t| obs.tick >= t + MATE_PAUSE);
-        if adult && calm && rested && !obs.pregnant {
-            let partner = obs.others.iter().find(|o| {
-                o.sex != obs.sex
-                    && !o.asleep
-                    && !o.carried
-                    && matches!(o.life_stage, LifeStage::Adult | LifeStage::Elder)
-                    && reach(o.dx, o.dy) <= 1
-            });
-            if let Some(o) = partner {
-                self.courted = Some(obs.tick);
-                return Some(Action::Mate(o.id));
-            }
-        }
-        None
     }
 
     /// What an awake agent does. `air`: the felt temperature at rest,
@@ -1437,8 +1421,10 @@ impl Mind {
         if room < 1 || heating(obs) {
             return self.keep_cool(obs, view, rng);
         }
-        // Someone in sight: lie down next to them.
-        let near = obs.others.iter().min_by_key(|o| (reach(o.dx, o.dy), !o.asleep, o.id));
+        // Someone in sight: lie down next to them (a small child next to
+        // the one it is attached to).
+        let near =
+            self.carer_in_sight(obs).or_else(|| obs.others.iter().min_by_key(|o| (reach(o.dx, o.dy), !o.asleep, o.id)));
         if let Some(o) = near {
             let other = (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy));
             if reach(o.dx, o.dy) <= 1 {
@@ -1618,10 +1604,20 @@ impl Mind {
         if unwell(obs) {
             return self.lie_low(obs, view, rng, cold);
         }
-        if obs.energy < ENERGY_NAP && !cold {
+        let nap = if obs.size < kin::CHILD_SIZE { kin::ENERGY_NAP_CHILD } else { ENERGY_NAP };
+        if obs.energy < nap && !cold {
             return self.fall_asleep(obs);
         }
+        if let Some(a) = self.answer_crying(obs, view, rng) {
+            return a;
+        }
         if !cold && let Some(a) = self.shy(obs, view, rng) {
+            return a;
+        }
+        if let Some(a) = self.stay_near_carer(obs, view) {
+            return a;
+        }
+        if !cold && let Some(a) = self.court(obs, view) {
             return a;
         }
         // Company: those who look well first (the ill are not sought out).
@@ -1641,10 +1637,10 @@ impl Mind {
                     self.wander(view, rng, 1000, false)
                 };
             }
-            if d > 2 && reachable {
+            if d > self.company_range() && reachable {
                 return self.step_towards(obs, view, other, rng, true, Why::Company);
             }
-            return self.wander(view, rng, 150, true);
+            return self.wander(view, rng, self.idle_wander(), true);
         }
         let last = self
             .company
@@ -1659,7 +1655,7 @@ impl Mind {
             if chebyshev(t.0, t.1, obs.x, obs.y) > 2 {
                 return self.step_towards(obs, view, t, rng, !cold, Why::Roost);
             }
-            return self.wander(view, rng, if cold { 1000 } else { 150 }, !cold);
+            return self.wander(view, rng, if cold { 1000 } else { self.idle_wander() }, !cold);
         }
         if let Some(h) = self.home
             && chebyshev(h.0, h.1, obs.x, obs.y) > HOME_RANGE
@@ -1701,11 +1697,23 @@ impl Mind {
         Action::Rest
     }
 
+    /// How far from the others an idle agent lets itself be before it
+    /// walks back to them: 1 cell for the most sociable, 3 for the least.
+    fn company_range(&self) -> i32 {
+        1 + (1000 - i32::from(self.temperament.sociability.min(1000))) / 400
+    }
+
+    /// Chance per tick, ‰, that an idle agent near the others takes a
+    /// step about: more for a curious one.
+    fn idle_wander(&self) -> u32 {
+        150 * (500 + u32::from(self.temperament.curiosity)) / 1000
+    }
+
     /// Disgust: idle by day and well, the agent now and then steps away
     /// from someone beside it who looks ill.
     fn shy(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream) -> Option<Action> {
         let first = obs.others.iter().filter(|o| o.visibly_ill && reach(o.dx, o.dy) <= 1).min_by_key(|o| o.id)?;
-        if !chance(rng, SHY_STEP) {
+        if !chance(rng, SHY_STEP * (500 + u32::from(self.temperament.fearfulness)) / 1000) {
             return None;
         }
         let clear = |d: &Dir| {
@@ -1808,6 +1816,10 @@ impl Brain for BrainV0 {
             aversions,
             bad_water,
             avoiding,
+            partners: mind.partner_summary(),
+            kin: mind.kin_summary(),
+            care: mind.care,
+            attached_to: mind.carer(),
         })
     }
 
@@ -1827,7 +1839,7 @@ impl Brain for BrainV0 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use genesis_core::{AgentObs, EventKind, Sex, Temperament, TickInputs, World};
+    use genesis_core::{AgentObs, EventKind, TickInputs, World};
 
     fn run(seed: u64, ticks: u64) -> (World, BrainV0, Vec<genesis_core::Event>) {
         let (mut world, mut events) = World::genesis(genesis_pack::mvp(seed)).unwrap();
@@ -1966,6 +1978,7 @@ mod tests {
             carried_by: None,
             nursed_by: None,
             fed: None,
+            mated: false,
             temperament: Temperament::default(),
             cells,
             others: Vec::new(),
@@ -2542,6 +2555,225 @@ mod tests {
         assert!((10..=60).contains(&from_ill), "stepped away {from_ill} times of 200");
         assert!(from_well < from_ill / 2, "stepped away from a healthy one {from_well} times");
         assert_eq!(mind.shied.map(|(id, _)| id), Some(EntityId(2)));
+    }
+
+    fn agent(id: u64, dx: i8, dy: i8, sex: Sex, stage: LifeStage) -> AgentObs {
+        AgentObs {
+            id: EntityId(id),
+            dx,
+            dy,
+            asleep: false,
+            visibly_ill: false,
+            life_stage: stage,
+            sex,
+            carried: false,
+            distress: false,
+            pregnant_visible: false,
+        }
+    }
+
+    fn at(obs: &Observation, tick: Tick, others: Vec<AgentObs>) -> Observation {
+        Observation { tick, others, ..obs.clone() }
+    }
+
+    #[test]
+    fn a_mother_never_courts_the_son_she_nursed() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
+        let mut mind = Mind::default();
+        let base = view_obs();
+        // She holds her newborn son (A5) and nurses him.
+        let held = Observation {
+            carrying: Some(EntityId(5)),
+            lactating: true,
+            others: vec![AgentObs { carried: true, ..agent(5, 0, 0, Sex::Male, LifeStage::Infant) }],
+            ..base.clone()
+        };
+        for k in 0..120 {
+            mind.decide(&Observation { tick: base.tick + k, ..held.clone() }, &mut rng);
+        }
+        let kin = mind.kin_summary();
+        assert!(kin.iter().any(|k| k.agent == EntityId(5) && k.cues.contains(&crate::KinCue::Carried)), "{kin:?}");
+        // Grown up, he stands beside her, and so does a stranger (A9).
+        let t = base.tick + 20 * genesis_core::TICKS_PER_YEAR;
+        mind.urge = 1000;
+        let both = vec![agent(5, 1, 0, Sex::Male, LifeStage::Adult), agent(9, -1, 0, Sex::Male, LifeStage::Adult)];
+        assert_eq!(mind.decide(&at(&base, t, both), &mut rng), Action::Mate(EntityId(9)));
+        // With only her son beside her she courts no one.
+        mind.courting = None;
+        for k in 1..100 {
+            let a = mind.decide(&at(&base, t + k, vec![agent(5, 1, 0, Sex::Male, LifeStage::Adult)]), &mut rng);
+            assert_ne!(a, Action::Mate(EntityId(5)));
+        }
+    }
+
+    #[test]
+    fn a_father_takes_the_infant_of_his_partner_for_his_own() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 2, 0);
+        let mut mind = Mind::default();
+        let base = Observation { sex: Sex::Male, ..view_obs() };
+        // He mates with A3.
+        mind.courting = Some((EntityId(3), base.tick));
+        let partner = vec![agent(3, 1, 0, Sex::Female, LifeStage::Adult)];
+        mind.decide(&Observation { mated: true, ..at(&base, base.tick, partner) }, &mut rng);
+        // Nine months later he first sees A7, an infant in her arms.
+        let t = base.tick + 280 * TICKS_PER_DAY;
+        let mother_and_child = vec![
+            agent(3, 1, 0, Sex::Female, LifeStage::Adult),
+            AgentObs { carried: true, ..agent(7, 1, 0, Sex::Female, LifeStage::Infant) },
+        ];
+        mind.decide(&at(&base, t, mother_and_child), &mut rng);
+        let kin = mind.kin_summary();
+        assert!(kin.iter().any(|k| k.agent == EntityId(7) && k.cues == [crate::KinCue::MateInfant]), "{kin:?}");
+        // Grown up, she is never courted; a stranger (A8) is.
+        let t = t + 17 * genesis_core::TICKS_PER_YEAR;
+        mind.urge = 1000;
+        let both = vec![agent(7, 1, 0, Sex::Female, LifeStage::Adult), agent(8, 0, 1, Sex::Female, LifeStage::Adult)];
+        assert_eq!(mind.decide(&at(&base, t, both), &mut rng), Action::Mate(EntityId(8)));
+        mind.courting = None;
+        for k in 1..100 {
+            let a = mind.decide(&at(&base, t + k, vec![agent(7, 1, 0, Sex::Female, LifeStage::Adult)]), &mut rng);
+            assert_ne!(a, Action::Mate(EntityId(7)));
+        }
+    }
+
+    #[test]
+    fn a_sibling_is_courted_only_after_a_year_without_anyone_else() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 3, 0);
+        let mut mind = Mind::default();
+        let small = Observation { sex: Sex::Male, life_stage: LifeStage::Infant, size: 250, ..view_obs() };
+        // An infant, he is carried and nursed by A2.
+        for k in 0..100 {
+            let o = Observation {
+                tick: small.tick + k,
+                carried_by: Some(EntityId(2)),
+                nursed_by: Some(EntityId(2)),
+                others: vec![agent(2, 0, 0, Sex::Female, LifeStage::Adult)],
+                ..small.clone()
+            };
+            mind.decide(&o, &mut rng);
+        }
+        assert_eq!(mind.carer(), Some(EntityId(2)));
+        // At three he first sees A6, a newborn in her arms.
+        let t = small.tick + 3 * genesis_core::TICKS_PER_YEAR;
+        let child = Observation { life_stage: LifeStage::Child, size: 400, ..small.clone() };
+        let newborn = vec![
+            agent(2, 1, 0, Sex::Female, LifeStage::Adult),
+            AgentObs { carried: true, ..agent(6, 1, 0, Sex::Female, LifeStage::Infant) },
+        ];
+        mind.decide(&at(&child, t, newborn), &mut rng);
+        // Grown up: with a stranger (A8) about, his sister is not courted.
+        let grown = Observation { life_stage: LifeStage::Adult, size: 1000, ..small.clone() };
+        let t = t + 18 * genesis_core::TICKS_PER_YEAR;
+        mind.urge = 1000;
+        let both = vec![agent(6, 1, 0, Sex::Female, LifeStage::Adult), agent(8, -1, 0, Sex::Female, LifeStage::Adult)];
+        assert_eq!(mind.decide(&at(&grown, t, both), &mut rng), Action::Mate(EntityId(8)));
+        mind.courting = None;
+        let sister = vec![agent(6, 1, 0, Sex::Female, LifeStage::Adult)];
+        for k in 1..100 {
+            assert_ne!(mind.decide(&at(&grown, t + k, sister.clone()), &mut rng), Action::Mate(EntityId(6)));
+        }
+        // A year and more with no one else: the aversion fades.
+        let later = t + genesis_core::TICKS_PER_YEAR + 200;
+        mind.urge = 1000;
+        assert_eq!(mind.decide(&at(&grown, later, sister), &mut rng), Action::Mate(EntityId(6)));
+    }
+
+    #[test]
+    fn a_toddler_follows_the_one_who_nursed_it() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 4, 0);
+        let mut mind = Mind::default();
+        let small = Observation { life_stage: LifeStage::Infant, size: 250, ..view_obs() };
+        for k in 0..100 {
+            let o = Observation {
+                tick: small.tick + k,
+                nursed_by: Some(EntityId(2)),
+                others: vec![agent(2, 1, 0, Sex::Female, LifeStage::Adult)],
+                ..small.clone()
+            };
+            mind.decide(&o, &mut rng);
+        }
+        // Walking now (two years), it goes after her when she is three cells away.
+        let toddler = Observation { size: 360, tick: small.tick + 200, ..small.clone() };
+        let away = vec![agent(2, 3, 0, Sex::Female, LifeStage::Adult)];
+        assert_eq!(mind.decide(&at(&toddler, toddler.tick, away), &mut rng), Action::Move(Dir::E));
+        assert_eq!(mind.memory_care(), Some(crate::CareKind::Following));
+        // Thirsty, it goes to the water it sees instead of staying by her.
+        let mut thirsty = Observation {
+            thirst: 500_000,
+            ..at(&toddler, toddler.tick + 1, vec![agent(2, 1, 0, Sex::Female, LifeStage::Adult)])
+        };
+        for c in thirsty.cells.iter_mut().filter(|c| c.dx == -3 && c.dy == 0) {
+            (c.water, c.water_depth_dm) = (true, 2);
+        }
+        assert_eq!(mind.decide(&thirsty, &mut rng), Action::Move(Dir::W));
+    }
+
+    #[test]
+    fn a_mother_with_milk_nurses_a_crying_orphan_and_takes_it_in() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 7, 0);
+        let mut mind = Mind::default();
+        let base = Observation { lactating: true, ..view_obs() };
+        let orphan = |dx| AgentObs { distress: true, ..agent(9, dx, 0, Sex::Male, LifeStage::Infant) };
+        // She hears it two cells off and goes to it.
+        assert_eq!(mind.decide(&at(&base, base.tick, vec![orphan(2)]), &mut rng), Action::Move(Dir::E));
+        // Beside it, she nurses it; after an hour of nursing it is hers.
+        let mut nursed = 0;
+        for k in 1..400 {
+            if mind.decide(&at(&base, base.tick + k, vec![orphan(1)]), &mut rng) == Action::Nurse(EntityId(9)) {
+                nursed += 1;
+            }
+        }
+        assert!(nursed >= 60, "nursed {nursed}");
+        let kin = mind.kin_summary();
+        assert!(kin.iter().any(|k| k.agent == EntityId(9) && k.cues.contains(&crate::KinCue::Nursed)), "{kin:?}");
+    }
+
+    #[test]
+    fn a_mother_picks_up_her_infant_before_walking_off() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 5, 0);
+        let mut mind = Mind::default();
+        let base = view_obs();
+        let held = Observation {
+            carrying: Some(EntityId(5)),
+            others: vec![AgentObs { carried: true, ..agent(5, 0, 0, Sex::Male, LifeStage::Infant) }],
+            ..base.clone()
+        };
+        for k in 0..120 {
+            mind.decide(&Observation { tick: base.tick + k, ..held.clone() }, &mut rng);
+        }
+        // Put down beside her: before a step away she picks him up.
+        let down = at(&base, base.tick + 200, vec![agent(5, 1, 0, Sex::Male, LifeStage::Infant)]);
+        mind.social(&down);
+        assert_eq!(
+            mind.keep_young(&down, &View::new(&down), &mut rng, Action::Move(Dir::W)),
+            Action::Carry(EntityId(5))
+        );
+        // Three cells off, she goes to him first.
+        let far = at(&base, base.tick + 201, vec![agent(5, 3, 0, Sex::Male, LifeStage::Infant)]);
+        mind.social(&far);
+        assert_eq!(mind.keep_young(&far, &View::new(&far), &mut rng, Action::Move(Dir::W)), Action::Move(Dir::E));
+    }
+
+    #[test]
+    fn a_pair_mates_by_mutual_choice() {
+        let config = genesis_pack::mvp(3).with_preset(genesis_core::Preset::Pair);
+        let (mut world, _) = World::genesis(config).unwrap();
+        let mut brain = BrainV0::new(3, 0);
+        // The two wander apart on the first night and meet again later.
+        let mut mated = 0;
+        while mated < 4 && world.tick() < 30 * TICKS_PER_DAY {
+            let t = world.tick();
+            let decisions = brain.decide_batch(t, &world.observations());
+            let events = world.step(&TickInputs { tick: t, decisions, commands: vec![] }).unwrap();
+            mated += events.iter().filter(|e| matches!(e.kind, EventKind::Mated { .. })).count();
+        }
+        // Two events (one for each partner) make one mating; both learn of it
+        // in the next tick.
+        assert!(mated >= 4, "matings (both partners count) {mated}");
+        brain.decide_batch(world.tick(), &world.observations());
+        let m = brain.memory_summary(EntityId(1)).unwrap();
+        assert_eq!(m.partners.first().map(|p| p.agent), Some(EntityId(2)), "{:?}", m.partners);
+        assert!(m.partners[0].mated > 0);
     }
 
     #[test]

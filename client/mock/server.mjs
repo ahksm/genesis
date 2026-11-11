@@ -739,7 +739,7 @@ const PROFILE = {
 };
 // Учебный сервер считает хеши через SHA-256, а не BLAKE3 канонического JSON, как genesis.
 const fakeHash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const BRAIN = { name: 'genesis.brain.v0.associative', version: 9 };
+const BRAIN = { name: 'genesis.brain.v0.associative', version: 11 };
 const MANIFEST = {
   format: 'genesis.manifest.v1',
   world: 'first',
@@ -2907,6 +2907,26 @@ function summaryOf(c) {
   return `Рост растений: ${c.percent}\u00a0% от обычного, сейчас ${regrowth}\u00a0%${drought}`;
 }
 
+// Кого агент предпочёл бы в пару: в макете — до трёх ближайших живых
+// взрослых другого пола, все «мало знакомы».
+function partnersOut(a) {
+  if (!a.alive || ageAt(a, tick) < 16 * TPY) return [];
+  return agents
+    .filter((o) => o.alive && o.id !== a.id && sexOf(o) !== sexOf(a) && ageAt(o, tick) >= 16 * TPY)
+    .map((o) => [Math.max(Math.abs(o.x - a.x), Math.abs(o.y - a.y)), o])
+    .sort((p, q) => p[0] - q[0] || p[1].id - q[1].id)
+    .slice(0, 3)
+    .map(([, o]) => ({
+      agent: o.id,
+      appeal: 100,
+      familiar_hours: 0,
+      mated: 0,
+      looked_ill: false,
+      reared_together: false,
+      text: `A${o.id} — мало знакомы`,
+    }));
+}
+
 function agentOut(a) {
   const body = a.alive;
   const age = ageAt(a, a.death ? a.death.tick : tick);
@@ -2967,6 +2987,10 @@ function agentOut(a) {
             .filter((w) => w.until > tick)
             .map((w) => ({ x: w.x, y: w.y, since_tick: w.since, until_tick: w.until, text: `не пьёт воду у (${w.x}, ${w.y}) — ${afterSick(w.illness, w.since)}` })),
           avoiding: [...a.avoiding.entries()].filter(([, t]) => tick - t <= TPH).map(([id]) => id).sort((p, q) => p - q),
+          partners: partnersOut(a),
+          kin: [],
+          care: null,
+          attached_to: null,
         },
     recent_events: a.recent.slice(-10).map(publicEvent),
     death: a.death,

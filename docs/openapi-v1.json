@@ -2211,6 +2211,155 @@
                       "minimum": 1
                     },
                     "description": "Агенты, которые выглядят больными и от которых он отходил за последний час."
+                  },
+                  "partners": {
+                    "type": "array",
+                    "maxItems": 3,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "agent": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "appeal": {
+                          "type": "integer",
+                          "description": "Насколько предпочитает: незнакомый — 100, ниже 50 пару не выбирает."
+                        },
+                        "familiar_hours": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Часов рядом, оба взрослые."
+                        },
+                        "mated": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Сколько раз образовывали пару."
+                        },
+                        "looked_ill": {
+                          "type": "boolean",
+                          "description": "Недавно выглядел больным."
+                        },
+                        "reared_together": {
+                          "type": "boolean",
+                          "description": "Росли рядом маленькими."
+                        },
+                        "text": {
+                          "type": "string",
+                          "description": "«A6 — рядом 121 час, образовывали пару 12 раз»."
+                        }
+                      },
+                      "required": [
+                        "agent",
+                        "appeal",
+                        "familiar_hours",
+                        "mated",
+                        "looked_ill",
+                        "reared_together",
+                        "text"
+                      ]
+                    },
+                    "description": "Кого агент сейчас предпочёл бы в пару (выучено): не больше трёх, самые предпочитаемые первыми."
+                  },
+                  "kin": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "agent": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "cues": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "nursed_me",
+                              "carried_me",
+                              "nursed",
+                              "carried",
+                              "carer_infant",
+                              "mate_infant",
+                              "reared_together"
+                            ]
+                          },
+                          "description": "По чему агент выучил, что это родной."
+                        },
+                        "since_tick": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Когда впервые увидел."
+                        },
+                        "with": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "minimum": 1,
+                          "description": "У кого впервые увидел младенцем (carer_infant, mate_infant)."
+                        },
+                        "text": {
+                          "type": "string",
+                          "description": "«впервые видел A14 младенцем у A6, с которой образовывал пару»."
+                        }
+                      },
+                      "required": [
+                        "agent",
+                        "cues",
+                        "since_tick",
+                        "with",
+                        "text"
+                      ]
+                    },
+                    "description": "Кого агент выучил считать родными."
+                  },
+                  "care": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "carrying",
+                              "nursing",
+                              "feeding",
+                              "going_to",
+                              "waiting",
+                              "picking_up",
+                              "putting_down",
+                              "following"
+                            ]
+                          },
+                          "agent": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "text": {
+                            "type": "string",
+                            "description": "«несёт на руках A14»."
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "agent",
+                          "text"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Что агент сейчас делает для ребёнка; у маленького ребёнка — following."
+                  },
+                  "attached_to": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "description": "У ребёнка: к кому привязан (кто больше всех кормил грудью и носил на руках)."
                   }
                 },
                 "required": [
@@ -2221,7 +2370,11 @@
                   "foods",
                   "aversions",
                   "bad_water",
-                  "avoiding"
+                  "avoiding",
+                  "partners",
+                  "kin",
+                  "care",
+                  "attached_to"
                 ]
               },
               {

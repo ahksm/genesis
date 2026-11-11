@@ -629,89 +629,169 @@ impl World {
 
     /// What one agent perceives now.
     pub fn observe(&self, id: EntityId) -> Option<Observation> {
+        let seen = self.seen_agents();
+        self.observe_with(id, &seen, &CellCache::default())
+    }
+
+    /// Sight radius of an agent now: its daylight sight, the light, and
+    /// what illness takes from it (never below one cell).
+    fn sight_now(&self, id: EntityId, life: &Life) -> i32 {
+        let loss = self.state.health.get(id).map_or(0, |h| h.sight_loss(&self.config.catalog));
+        let full = self.full_sight(life);
+        let lit = match self.now.light {
+            0..100 => full.min(1),
+            100..300 => full.min(2),
+            _ => full,
+        };
+        (lit - i32::from(loss)).max(1)
+    }
+
+    /// How every agent looks to others this tick, in id order (worked out
+    /// once for all observers).
+    fn seen_agents(&self) -> Vec<(Pos, AgentObs)> {
+        let lh = &self.config.catalog.life;
+        let tick = self.state.tick;
+        let visible_from = u64::from(lh.pregnancy_visible_days);
+        self.state
+            .pos
+            .iter()
+            .map(|(other, p)| {
+                let ol = self.state.life.get(other);
+                let or = self.state.reproduction.get(other);
+                let seen = AgentObs {
+                    id: other,
+                    dx: 0,
+                    dy: 0,
+                    asleep: matches!(self.state.activity.get(other), Some(Activity::Asleep { .. })),
+                    visibly_ill: self.state.health.get(other).is_some_and(Health::visibly_ill),
+                    life_stage: ol.map_or(LifeStage::Adult, |l| l.stage(tick, &lh.stages)),
+                    sex: ol.map_or(Sex::Female, |l| l.sex),
+                    carried: or.is_some_and(|r| r.carried_by.is_some()),
+                    distress: self.in_distress(other),
+                    pregnant_visible: or
+                        .and_then(|r| r.pregnancy.as_ref())
+                        .is_some_and(|p| p.day(tick) >= visible_from),
+                };
+                (*p, seen)
+            })
+            .collect()
+    }
+
+    /// What one cell shows now (offsets left at zero).
+    fn cell_now(&self, idx: usize, record: Option<&PlantRecord>) -> CellObs {
+        let env = self.env();
+        let now = &self.now;
+        let depth = env.water_depth(now, idx);
+        CellObs {
+            dx: 0,
+            dy: 0,
+            elevation: self.terrain.elevation_at(idx),
+            water: depth > 0,
+            water_depth_dm: depth,
+            frozen: frozen_at(now, depth),
+            stagnant: stagnant_at(now, depth),
+            snow: snow_at(now, depth),
+            shade: env.shade(idx) > 0,
+            species: self.terrain.species_at(idx),
+            food: env.food_with(record, self.state.regrowth_percent, now, idx),
+        }
+    }
+
+    /// The cells every awake agent sees this tick, worked out once: agents
+    /// keep together, so most cells are seen by several. Empty when they
+    /// are spread too far for a shared box to pay.
+    fn cell_cache(&self) -> CellCache {
+        let t = &self.terrain;
+        let mut seen = 0i64;
+        let mut bbox: Option<(i32, i32, i32, i32)> = None;
+        for (id, pos) in self.state.pos.iter() {
+            if matches!(self.state.activity.get(id), Some(Activity::Asleep { .. })) {
+                continue;
+            }
+            let Some(life) = self.state.life.get(id) else { continue };
+            let r = self.sight_now(id, life);
+            let (x0, x1) = ((pos.x - r).max(0), (pos.x + r).min(t.width() as i32 - 1));
+            let (y0, y1) = ((pos.y - r).max(0), (pos.y + r).min(t.height() as i32 - 1));
+            seen += i64::from(x1 - x0 + 1) * i64::from(y1 - y0 + 1);
+            bbox = Some(bbox.map_or((x0, x1, y0, y1), |(a, b, c, d)| (a.min(x0), b.max(x1), c.min(y0), d.max(y1))));
+        }
+        let Some((x0, x1, y0, y1)) = bbox else { return CellCache::default() };
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        if i64::from(w) * i64::from(h) > seen {
+            return CellCache::default();
+        }
+        let mut cells = Vec::with_capacity((w * h) as usize);
+        for y in y0..=y1 {
+            // The plant records of a row are read in one pass.
+            let (lo, hi) = (t.idx(x0, y) as u32, t.idx(x1, y) as u32);
+            let mut records = self.state.plants.range(lo..=hi).peekable();
+            for x in x0..=x1 {
+                let idx = t.idx(x, y);
+                let record = records.next_if(|(i, _)| **i as usize == idx).map(|(_, r)| r);
+                cells.push(self.cell_now(idx, record));
+            }
+        }
+        CellCache { x0, y0, w, h, cells }
+    }
+
+    /// What one agent perceives now, from what all agents look like and
+    /// the cells seen this tick.
+    fn observe_with(&self, id: EntityId, seen: &[(Pos, AgentObs)], cache: &CellCache) -> Option<Observation> {
         let pos = *self.state.pos.get(id)?;
         let body = self.state.body.get(id)?;
         let life = self.state.life.get(id)?;
         let repro = self.state.reproduction.get(id).cloned().unwrap_or_default();
         let asleep = matches!(self.state.activity.get(id), Some(Activity::Asleep { .. }));
-        let env = self.env();
         let now = &self.now;
         let catalog = &self.config.catalog;
         let lh = &catalog.life;
         let tick = self.state.tick;
         let health = self.state.health.get(id);
         let feeling = health.map(|h| h.feeling(catalog, tick)).unwrap_or_default();
-        // Illness can blur sight, never below one cell.
-        let loss = health.map_or(0, |h| h.sight_loss(catalog));
-        let full = self.full_sight(life);
-        let lit = match now.light {
-            0..100 => full.min(1),
-            100..300 => full.min(2),
-            _ => full,
-        };
-        let r = (lit - i32::from(loss)).max(1);
+        let r = self.sight_now(id, life);
         let cry = i32::from(lh.cry_radius);
         let mut cells = Vec::new();
         let mut others = Vec::new();
         if !asleep {
             let t = &self.terrain;
             let (x0, x1) = ((pos.x - r).max(0), (pos.x + r).min(t.width() as i32 - 1));
+            cells.reserve(((x1 - x0 + 1) * (2 * r + 1)) as usize);
             for dy in -r..=r {
                 let y = pos.y + dy;
                 if y < 0 || y >= t.height() as i32 {
+                    continue;
+                }
+                if let Some(row) = cache.row(x0, x1, y) {
+                    cells.extend(row.iter().zip(x0..=x1).map(|(c, x)| CellObs {
+                        dx: (x - pos.x) as i8,
+                        dy: dy as i8,
+                        ..*c
+                    }));
                     continue;
                 }
                 // The plant records of a row are read in one pass.
                 let (lo, hi) = (t.idx(x0, y) as u32, t.idx(x1, y) as u32);
                 let mut records = self.state.plants.range(lo..=hi).peekable();
                 for x in x0..=x1 {
-                    let (idx, dx) = (t.idx(x, y), x - pos.x);
+                    let idx = t.idx(x, y);
                     let record = records.next_if(|(i, _)| **i as usize == idx).map(|(_, r)| r);
-                    let depth = env.water_depth(now, idx);
-                    cells.push(CellObs {
-                        dx: dx as i8,
-                        dy: dy as i8,
-                        elevation: self.terrain.elevation_at(idx),
-                        water: depth > 0,
-                        water_depth_dm: depth,
-                        frozen: frozen_at(now, depth),
-                        stagnant: stagnant_at(now, depth),
-                        snow: snow_at(now, depth),
-                        shade: env.shade(idx) > 0,
-                        species: self.terrain.species_at(idx),
-                        food: env.food_with(record, self.state.regrowth_percent, now, idx),
-                    });
+                    cells.push(CellObs { dx: (x - pos.x) as i8, dy: dy as i8, ..self.cell_now(idx, record) });
                 }
             }
         }
         // O(n²) is fine for tens of agents; a spatial grid comes with crowds.
         // Awake, the agent sees those in sight and hears young children
         // crying within the cry radius; asleep, it only hears the crying.
-        for (other, p) in self.state.pos.iter() {
+        for (p, o) in seen {
             let (dx, dy) = (p.x - pos.x, p.y - pos.y);
             let d = dx.abs().max(dy.abs());
-            if other == id || (d > r || asleep) && d > cry {
+            if o.id == id || (d > r || asleep) && d > cry {
                 continue;
             }
-            let distress = self.in_distress(other);
-            if (d > r || asleep) && !distress {
+            if (d > r || asleep) && !o.distress {
                 continue;
             }
-            let ol = self.state.life.get(other);
-            let or = self.state.reproduction.get(other);
-            let visible_from = u64::from(lh.pregnancy_visible_days);
-            others.push(AgentObs {
-                id: other,
-                dx: dx as i8,
-                dy: dy as i8,
-                asleep: matches!(self.state.activity.get(other), Some(Activity::Asleep { .. })),
-                visibly_ill: self.state.health.get(other).is_some_and(Health::visibly_ill),
-                life_stage: ol.map_or(LifeStage::Adult, |l| l.stage(tick, &lh.stages)),
-                sex: ol.map_or(Sex::Female, |l| l.sex),
-                carried: or.is_some_and(|r| r.carried_by.is_some()),
-                distress,
-                pregnant_visible: or.and_then(|r| r.pregnancy.as_ref()).is_some_and(|p| p.day(tick) >= visible_from),
-            });
+            others.push(AgentObs { dx: dx as i8, dy: dy as i8, ..*o });
         }
         let last = |at: Tick| at + 1 == tick;
         Some(Observation {
@@ -742,6 +822,7 @@ impl World {
             carried_by: repro.carried_by,
             nursed_by: repro.nursed.filter(|(at, _)| last(*at)).map(|(_, by)| by),
             fed: repro.fed.filter(|(at, _, _)| last(*at)).map(|(_, by, species)| FedObs { by, species }),
+            mated: repro.last_mated.is_some_and(last),
             temperament: Temperament {
                 curiosity: life.genome.trait_of(lh, GeneEffect::Curiosity),
                 sociability: life.genome.trait_of(lh, GeneEffect::Sociability),
@@ -754,7 +835,9 @@ impl World {
 
     /// Observations of all living agents, in ascending id order.
     pub fn observations(&self) -> Vec<Observation> {
-        self.state.body.ids().filter_map(|id| self.observe(id)).collect()
+        let seen = self.seen_agents();
+        let cache = self.cell_cache();
+        self.state.body.ids().filter_map(|id| self.observe_with(id, &seen, &cache)).collect()
     }
 
     /// Statistics of the calendar day of the last tick run, with body and
@@ -866,5 +949,28 @@ impl World {
             birth_intervals: counts.birth_intervals,
             birth_interval_days: counts.birth_interval_days,
         }
+    }
+}
+
+/// Cells seen this tick, in a box over all awake agents' sight (empty: not
+/// worked out).
+#[derive(Default)]
+struct CellCache {
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+    cells: Vec<CellObs>,
+}
+
+impl CellCache {
+    /// Cells `x0..=x1` of row `y`, if the box holds them.
+    fn row(&self, x0: i32, x1: i32, y: i32) -> Option<&[CellObs]> {
+        let (rx, ry) = (x0 - self.x0, y - self.y0);
+        if self.cells.is_empty() || rx < 0 || ry < 0 || ry >= self.h || x1 - self.x0 >= self.w {
+            return None;
+        }
+        let start = (ry * self.w + rx) as usize;
+        self.cells.get(start..start + (x1 - x0 + 1) as usize)
     }
 }

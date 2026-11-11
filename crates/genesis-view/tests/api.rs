@@ -1734,9 +1734,13 @@ fn aversions_name_what_made_the_agent_sick() {
         ],
         bad_water: vec![BadWater { x: 12, y: 40, since: t + 1, until: t + 180 * TICKS_PER_DAY }],
         avoiding: vec![EntityId(7)],
+        partners: vec![],
+        kin: vec![],
+        care: None,
+        attached_to: None,
     };
     let plants = live::plants_out(&catalog);
-    let m = live::memory_out(&plants, &catalog, &cal, &history, 3, summary);
+    let m = live::memory_out(&plants, &catalog, &cal, &history, 3, summary, &|_| None);
     assert_eq!(m.aversions[0].text, "не ест: ядовитые ягоды — после отравления 3 апреля, 1-й год");
     assert_eq!(m.aversions[0].illness.as_deref(), Some("poisoning"));
     assert_eq!((m.aversions[0].meals, m.aversions[0].sick), (4, 2));
@@ -1744,4 +1748,60 @@ fn aversions_name_what_made_the_agent_sick() {
     assert_eq!(m.aversions[1].illness, None);
     assert_eq!(m.bad_water[0].text, "не пьёт воду у (12, 40) — после отравления 3 апреля, 1-й год");
     assert_eq!(m.avoiding, [7]);
+}
+
+#[test]
+fn partners_kin_and_care_are_told_in_words() {
+    use genesis_brain::{CareKind, CareNow, KinCue, KinMemory, MemorySummary, PartnerPreference};
+    use genesis_core::{Calendar, CalendarStart, Sex};
+    let catalog = genesis_pack::base();
+    let cal = Calendar::new(CalendarStart { day_of_year: 90, hour: 6 });
+    let history = genesis_view::history::History::new(catalog.clone(), cal, 1000);
+    let summary = MemorySummary {
+        water_places: 0,
+        food_places: 0,
+        home: None,
+        water_dried: 0,
+        foods: vec![],
+        aversions: vec![],
+        bad_water: vec![],
+        avoiding: vec![],
+        partners: vec![
+            PartnerPreference {
+                agent: EntityId(7),
+                appeal: 260,
+                familiar_hours: 121,
+                mated: 12,
+                looked_ill: false,
+                reared_together: false,
+            },
+            PartnerPreference {
+                agent: EntityId(9),
+                appeal: 60,
+                familiar_hours: 0,
+                mated: 0,
+                looked_ill: true,
+                reared_together: true,
+            },
+        ],
+        kin: vec![
+            KinMemory { agent: EntityId(14), cues: vec![KinCue::Nursed, KinCue::Carried], since: 10, with: None },
+            KinMemory { agent: EntityId(15), cues: vec![KinCue::MateInfant], since: 20, with: Some(EntityId(7)) },
+            KinMemory { agent: EntityId(2), cues: vec![KinCue::NursedMe, KinCue::CarriedMe], since: 0, with: None },
+        ],
+        care: Some(CareNow { kind: CareKind::Waiting, agent: EntityId(14) }),
+        attached_to: Some(EntityId(2)),
+    };
+    let sex_of = |id: u64| Some(if [3, 2, 9].contains(&id) { Sex::Female } else { Sex::Male });
+    let plants = live::plants_out(&catalog);
+    let m = live::memory_out(&plants, &catalog, &cal, &history, 3, summary, &sex_of);
+    assert_eq!(m.partners[0].text, "A7 — рядом 121 час, образовывали пару 12 раз");
+    assert_eq!(m.partners[1].text, "A9 — недавно выглядела больной, росли рядом");
+    assert_eq!(m.kin[0].cues, ["nursed", "carried"]);
+    assert_eq!(m.kin[0].text, "кормила грудью A14; носила на руках A14");
+    assert_eq!(m.kin[1].text, "впервые видела A15 младенцем у A7, с которым образовывала пару");
+    assert_eq!(m.kin[2].text, "A2 кормила её грудью; A2 носила её на руках");
+    let care = m.care.unwrap();
+    assert_eq!((care.kind, care.agent, care.text.as_str()), ("waiting", 14, "ждёт, пока A14 догонит"));
+    assert_eq!(m.attached_to, Some(2));
 }

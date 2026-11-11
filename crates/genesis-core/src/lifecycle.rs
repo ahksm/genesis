@@ -220,6 +220,7 @@ mod tests {
             newborn_thirst: 0,
             lactation_needs: 0,
             lactation_stop_days: 1,
+            milk_fails: (900_000, 1_000_000),
             nurse_hunger: 0,
             nurse_thirst: 0,
             milk: vec![(0, 1000)],
@@ -253,5 +254,16 @@ mod tests {
             }
         }
         assert!(matches!(median, Some(70..=75)), "{median:?}");
+    }
+
+    #[test]
+    fn a_starving_mother_has_less_milk() {
+        let mut lh = test_life();
+        lh.milk_fails = (600_000, 900_000);
+        assert_eq!(lh.milk_yield(0), 1000);
+        assert_eq!(lh.milk_yield(600_000), 1000);
+        assert_eq!(lh.milk_yield(750_000), 500);
+        assert_eq!(lh.milk_yield(900_000), 0);
+        assert_eq!(lh.milk_yield(1_000_000), 0);
     }
 }

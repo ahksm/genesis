@@ -236,6 +236,11 @@ pub struct LifeHistory {
     pub lactation_needs: u16,
     /// Lactation stops when no child has been nursed for this many days.
     pub lactation_stop_days: u16,
+    /// A starving or parched mother's milk fails: full while the need is
+    /// below the first value, none from the second (need scale, linear
+    /// between). Her hunger takes the food from it (and the extra needs
+    /// of lactation fall with it), her thirst the water.
+    pub milk_fails: (u32, u32),
     /// Hunger and thirst one tick of nursing relieves for a child whose
     /// milk share is 1000 ‰.
     pub nurse_hunger: u32,
@@ -299,6 +304,19 @@ impl LifeHistory {
     /// Chance that a step succeeds at this age, ‰.
     pub fn step_success(&self, age: u64) -> u16 {
         if self.step.is_empty() { 1000 } else { by_year(&self.step, age) }
+    }
+
+    /// How much of a mother's milk is left at this need, ‰: her hunger
+    /// for the food in it, her thirst for the water.
+    pub fn milk_yield(&self, need: u32) -> u32 {
+        let (from, to) = self.milk_fails;
+        if need <= from {
+            1000
+        } else if need >= to {
+            0
+        } else {
+            (u64::from(to - need) * 1000 / u64::from((to - from).max(1))) as u32
+        }
     }
 
     /// Share of a full feed that milk gives a child of this age, ‰.
@@ -369,6 +387,11 @@ impl LifeHistory {
         }
         if self.pregnancy_needs.iter().any(|v| *v > 5000) || self.lactation_needs > 5000 {
             return Err(at("дополнительные нужды — не больше 5000 промилле"));
+        }
+        if self.milk_fails.0 >= self.milk_fails.1 || self.milk_fails.1 > crate::NEED_MAX {
+            return Err(at(
+                "молоко пропадает от голода и жажды: сначала меньший порог, потом больший, не выше шкалы 1 000 000",
+            ));
         }
         let need = [
             self.conception_hunger,

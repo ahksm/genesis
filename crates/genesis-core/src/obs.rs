@@ -55,6 +55,8 @@ pub struct Observation {
     pub nursed_by: Option<EntityId>,
     /// Who gave it a bite in the last tick, and of what.
     pub fed: Option<FedObs>,
+    /// It mated in the last tick (with the one it chose `Mate` toward).
+    pub mated: bool,
     /// Temperament from its genes (0..=1000, 500 average), for the brain.
     pub temperament: Temperament,
     /// Cells in sight, row by row. Empty while asleep.

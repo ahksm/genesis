@@ -14,8 +14,8 @@ use genesis_brain::Brain;
 use genesis_core::env::{FREEZE_DEPTH_DM, STAGNANT_DEPTH_DM, STAGNANT_TEMP, WADE_DEPTH_DM};
 use genesis_core::{
     Activity, Calendar, Catalog, DayStats, DeathCause, DiseaseKind, EntityId, Event, EventKind, Health, LifeStage,
-    NEED_MAX, NO_SPECIES, Need, Now, Season, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Terrain,
-    Tick, Transmission, World, WorldCommand,
+    NEED_MAX, NO_SPECIES, Need, Now, Season, Sex, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
+    Terrain, Tick, Transmission, World, WorldCommand,
 };
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Pace, Pacer, RunStats, Runtime};
@@ -1150,6 +1150,10 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         .collect();
     // Agent details: living ones fresh, the dead marked once.
     let phys = &world.config().physiology;
+    let sex_of = |id: u64| {
+        let id = EntityId(id);
+        state.life.get(id).map(|l| l.sex).or_else(|| state.dead.iter().rev().find(|d| d.id == id).map(|d| d.sex))
+    };
     for a in &frame.agents {
         let id = EntityId(a.id);
         let life = state.life.get(id);
@@ -1189,7 +1193,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             memory: rt
                 .brain()
                 .memory_summary(id)
-                .map(|m| memory_out(&shared.info.plants, catalog, &cal, &live.history, a.id, m)),
+                .map(|m| memory_out(&shared.info.plants, catalog, &cal, &live.history, a.id, m, &sex_of)),
             recent_events: Vec::new(),
             death: None,
         };
@@ -1442,6 +1446,7 @@ pub fn memory_out(
     history: &History,
     agent: u64,
     m: genesis_brain::MemorySummary,
+    sex_of: &dyn Fn(u64) -> Option<Sex>,
 ) -> MemoryOut {
     let sick_with = |tick: Tick| {
         history
@@ -1498,6 +1503,7 @@ pub fn memory_out(
             }
         })
         .collect();
+    let own = sex_of(agent);
     MemoryOut {
         water_places: m.water_places,
         food_places: m.food_places,
@@ -1507,6 +1513,36 @@ pub fn memory_out(
         aversions,
         bad_water,
         avoiding: m.avoiding.iter().map(|a| a.0).collect(),
+        partners: m
+            .partners
+            .iter()
+            .map(|p| PartnerOut {
+                agent: p.agent.0,
+                appeal: p.appeal,
+                familiar_hours: p.familiar_hours,
+                mated: p.mated,
+                looked_ill: p.looked_ill,
+                reared_together: p.reared_together,
+                text: text::partner(p, sex_of(p.agent.0)),
+            })
+            .collect(),
+        kin: m
+            .kin
+            .iter()
+            .map(|k| KinOut {
+                agent: k.agent.0,
+                cues: k.cues.iter().map(|c| text::kin_cue_id(*c)).collect(),
+                since_tick: k.since,
+                with: k.with.map(|w| w.0),
+                text: text::kin(k, own, sex_of),
+            })
+            .collect(),
+        care: m.care.map(|c| CareOut {
+            kind: text::care_id(c.kind),
+            agent: c.agent.0,
+            text: text::care(c.kind, c.agent),
+        }),
+        attached_to: m.attached_to.map(|a| a.0),
     }
 }
 

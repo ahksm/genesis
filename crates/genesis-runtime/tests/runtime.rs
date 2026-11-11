@@ -606,4 +606,12 @@ fn golden_hash_is_stable_across_machines() {
 // component in the state, and brain v0 version 10 (placeholder mating
 // and care reflexes). The value with rules v3 was
 // e45033e7ffdd7e95123c26391efd69bc0e30cdfb1ed54cfdaf0d661559aec3c1.
-const GOLDEN_DAY_ONE: &str = "4ec105767f2b00e1183342ac7f51640e55905eb975e034e1508cc8fa2152f9bf";
+//
+// Changed on purpose for brain v0 version 11 (part 3, engineer B): the
+// learned mating, kin and care drives replace the placeholder reflexes;
+// in the pack and rules (still v4) the extra needs of pregnancy (0/5/10 %)
+// and milk (10 %) are lower and fall as the mother starves, milk fails
+// with her hunger and thirst (`nursing.milk_fails`), and the carry step
+// is 95 %. The value with brain version 10 was
+// 4ec105767f2b00e1183342ac7f51640e55905eb975e034e1508cc8fa2152f9bf.
+const GOLDEN_DAY_ONE: &str = "7193a826766c878438d422bf09347709580e4b55b47e713db4e2209eac20ba74";

@@ -323,6 +323,55 @@ pub struct MemoryOut {
     pub bad_water: Vec<BadWaterOut>,
     /// Agents who look ill that it kept away from in the last hour.
     pub avoiding: Vec<u64>,
+    /// Partners it prefers now (learned), the most preferred first, at
+    /// most three.
+    pub partners: Vec<PartnerOut>,
+    /// Others it learned to treat as kin, and how (learned, never told).
+    pub kin: Vec<KinOut>,
+    /// What it is doing for a child now; as a child, whom it keeps near.
+    pub care: Option<CareOut>,
+    /// As a child: the one who nursed and carried it most.
+    pub attached_to: Option<u64>,
+}
+
+/// A possible partner and what the preference was learned from.
+#[derive(Clone, Debug, Serialize)]
+pub struct PartnerOut {
+    pub agent: u64,
+    /// How much it is preferred (higher is better; 100 for a stranger).
+    pub appeal: i32,
+    pub familiar_hours: u32,
+    pub mated: u32,
+    pub looked_ill: bool,
+    pub reared_together: bool,
+    /// «A7 — рядом 120 часов, образовывали пару 12 раз».
+    pub text: String,
+}
+
+/// Another agent remembered as kin.
+#[derive(Clone, Debug, Serialize)]
+pub struct KinOut {
+    pub agent: u64,
+    /// `nursed_me`, `carried_me`, `nursed`, `carried`, `carer_infant`,
+    /// `mate_infant`, `reared_together`.
+    pub cues: Vec<&'static str>,
+    /// When it first saw the other.
+    pub since_tick: u64,
+    /// With whom it first saw the other as an infant.
+    pub with: Option<u64>,
+    /// «A3 кормила её грудью; A3 носила её на руках».
+    pub text: String,
+}
+
+/// What an agent does for a child now.
+#[derive(Clone, Debug, Serialize)]
+pub struct CareOut {
+    /// `carrying`, `nursing`, `feeding`, `going_to`, `waiting`,
+    /// `picking_up`, `putting_down`, `following`.
+    pub kind: &'static str,
+    pub agent: u64,
+    /// «несёт на руках A14».
+    pub text: String,
 }
 
 /// A food the agent avoids after it felt sick.

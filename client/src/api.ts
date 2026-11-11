@@ -457,6 +457,46 @@ export interface AgentMemory {
   bad_water: BadWater[];
   /** Больные на вид агенты, от которых он отходил за последний час. */
   avoiding: number[];
+  /** Кого он предпочёл бы в пару (выучено): до трёх, самые предпочитаемые первыми. */
+  partners: PartnerPreference[];
+  /** Кого он выучил считать родными. */
+  kin: KinMemory[];
+  /** Что он сейчас делает для ребёнка. */
+  care: CareNow | null;
+  /** У ребёнка: к кому привязан. */
+  attached_to: number | null;
+}
+
+/** Возможный партнёр и почему. */
+export interface PartnerPreference {
+  agent: number;
+  /** Незнакомый — 100; ниже 50 пару не выбирает. */
+  appeal: number;
+  familiar_hours: number;
+  mated: number;
+  looked_ill: boolean;
+  reared_together: boolean;
+  text: string;
+}
+
+export type KinCue = 'nursed_me' | 'carried_me' | 'nursed' | 'carried' | 'carer_infant' | 'mate_infant' | 'reared_together';
+
+/** Агент, которого он считает родным, и по чему. */
+export interface KinMemory {
+  agent: number;
+  cues: KinCue[];
+  since_tick: number;
+  with: number | null;
+  text: string;
+}
+
+export type CareKind = 'carrying' | 'nursing' | 'feeding' | 'going_to' | 'waiting' | 'picking_up' | 'putting_down' | 'following';
+
+/** Что агент сейчас делает для ребёнка. */
+export interface CareNow {
+  kind: CareKind;
+  agent: number;
+  text: string;
 }
 
 /** Среднее, наименьшее и наибольшее по дням. */

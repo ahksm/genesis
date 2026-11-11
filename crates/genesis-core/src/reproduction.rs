@@ -251,10 +251,14 @@ pub(crate) fn nurse(w: &mut WorldMut<'_>, id: EntityId, child: EntityId) -> bool
     if !held && dist(*p, *pc) > 1 {
         return false;
     }
+    // A starving mother's milk feeds little, a parched one's quenches little.
+    let (hunger, thirst) = s.body.get(id).map_or((0, 0), |b| (b.hunger, b.thirst));
     let share = u64::from(life.milk_share(age));
+    let food = share * u64::from(life.milk_yield(hunger)) / 1000;
+    let water = share * u64::from(life.milk_yield(thirst)) / 1000;
     if let Some(b) = w.state.body.get_mut(child) {
-        b.hunger = b.hunger.saturating_sub((u64::from(life.nurse_hunger) * share / 1000) as u32);
-        b.thirst = b.thirst.saturating_sub((u64::from(life.nurse_thirst) * share / 1000) as u32);
+        b.hunger = b.hunger.saturating_sub((u64::from(life.nurse_hunger) * food / 1000) as u32);
+        b.thirst = b.thirst.saturating_sub((u64::from(life.nurse_thirst) * water / 1000) as u32);
     }
     if let Some(rc) = w.state.reproduction.get_mut(child) {
         rc.nursed = Some((t, id));

@@ -522,6 +522,119 @@ pub fn death_cause(cause: DeathCause) -> (&'static str, &'static str) {
     }
 }
 
+/// A form by sex: `by_sex(Some(Sex::Female), "носил", "носила")`; male when
+/// unknown.
+fn by_sex<'a>(sex: Option<Sex>, male: &'a str, female: &'a str) -> &'a str {
+    if sex == Some(Sex::Female) { female } else { male }
+}
+
+/// A partner the agent prefers, and why: «A7 — рядом 120 часов,
+/// образовывали пару 12 раз».
+pub fn partner(p: &genesis_brain::PartnerPreference, sex: Option<Sex>) -> String {
+    let mut why = Vec::new();
+    let h = u64::from(p.familiar_hours);
+    if h > 0 {
+        why.push(format!("рядом {} {}", int(h), plural(h, "час", "часа", "часов")));
+    }
+    let n = u64::from(p.mated);
+    if n > 0 {
+        why.push(format!("образовывали пару {} {}", int(n), plural(n, "раз", "раза", "раз")));
+    }
+    if p.looked_ill {
+        why.push(by_sex(sex, "недавно выглядел больным", "недавно выглядела больной").to_string());
+    }
+    if p.reared_together {
+        why.push("росли рядом".to_string());
+    }
+    if why.is_empty() {
+        why.push("мало знакомы".to_string());
+    }
+    format!("{} — {}", genesis_core::EntityId(p.agent.0), why.join(", "))
+}
+
+/// Machine name of a kin cue, as in the API.
+pub fn kin_cue_id(c: genesis_brain::KinCue) -> &'static str {
+    use genesis_brain::KinCue as K;
+    match c {
+        K::NursedMe => "nursed_me",
+        K::CarriedMe => "carried_me",
+        K::Nursed => "nursed",
+        K::Carried => "carried",
+        K::CarerInfant => "carer_infant",
+        K::MateInfant => "mate_infant",
+        K::RearedTogether => "reared_together",
+    }
+}
+
+/// How the agent learned another is kin, in words: «A3 кормила её
+/// грудью; A3 носила её на руках», «кормила грудью A14», «впервые видела
+/// A14 младенцем у A3». `own` — the agent's sex.
+pub fn kin(k: &genesis_brain::KinMemory, own: Option<Sex>, sex_of: &dyn Fn(u64) -> Option<Sex>) -> String {
+    use genesis_brain::KinCue as K;
+    let other = k.agent;
+    let them = sex_of(other.0);
+    let me = by_sex(own, "его", "её");
+    let parts: Vec<String> = k
+        .cues
+        .iter()
+        .map(|c| match c {
+            K::NursedMe => format!("{other} кормила {me} грудью"),
+            K::CarriedMe => format!("{other} {} {me} на руках", by_sex(them, "носил", "носила")),
+            K::Nursed => format!("кормила грудью {other}"),
+            K::Carried => format!("{} на руках {other}", by_sex(own, "носил", "носила")),
+            K::CarerInfant | K::MateInfant => {
+                let seen = by_sex(own, "впервые видел", "впервые видела");
+                match k.with {
+                    Some(w) if *c == K::MateInfant => {
+                        let whom = by_sex(sex_of(w.0), "с которым", "с которой");
+                        format!(
+                            "{seen} {other} младенцем у {w}, {whom} {} пару",
+                            by_sex(own, "образовывал", "образовывала")
+                        )
+                    }
+                    Some(w) => {
+                        let raised = by_sex(sex_of(w.0), "который растил", "которая растила");
+                        format!("{seen} {other} младенцем у {w}, {} {me}", raised)
+                    }
+                    None => format!("{seen} {other} младенцем"),
+                }
+            }
+            K::RearedTogether => format!("{} рядом с {other}", by_sex(own, "рос", "росла")),
+        })
+        .collect();
+    parts.join("; ")
+}
+
+/// Machine name of a kind of care, as in the API.
+pub fn care_id(c: genesis_brain::CareKind) -> &'static str {
+    use genesis_brain::CareKind as C;
+    match c {
+        C::Carrying => "carrying",
+        C::Nursing => "nursing",
+        C::Feeding => "feeding",
+        C::GoingTo => "going_to",
+        C::Waiting => "waiting",
+        C::PickingUp => "picking_up",
+        C::PuttingDown => "putting_down",
+        C::Following => "following",
+    }
+}
+
+/// What the agent is doing for a child now: «несёт на руках A14».
+pub fn care(c: genesis_brain::CareKind, child: genesis_core::EntityId) -> String {
+    use genesis_brain::CareKind as C;
+    match c {
+        C::Carrying => format!("несёт на руках {child}"),
+        C::Nursing => format!("кормит грудью {child}"),
+        C::Feeding => format!("даёт еду {child}"),
+        C::GoingTo => format!("идёт к {child}"),
+        C::Waiting => format!("ждёт, пока {child} догонит"),
+        C::PickingUp => format!("берёт на руки {child}"),
+        C::PuttingDown => format!("опускает на землю {child}, чтобы поесть или попить"),
+        C::Following => format!("держится рядом с {child}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
