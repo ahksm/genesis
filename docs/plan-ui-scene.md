@@ -8,10 +8,10 @@ Today the map is a flat grid of coloured squares with small round tokens. The wo
 
 - **Original art only.** The reference is a genre — cozy top-down pixel-art life sims seen slightly from above (¾ view) — not a specific game. Do not copy or imitate any existing game's sprites, tiles, characters, UI frames, fonts or palette, and do not download assets. Every tile and sprite is authored in this repository (licence-clean), as pixel grids in source code turned into textures at start-up.
 - Project rules stay: no religious imagery; the operator panel is «Консоль оператора»; all user-facing text Russian, plain, correct grammar; «Почему?» never mentions AI.
-- **Agent look** is switchable, one constant/setting with three values, because the owner decides it separately:
-  - `token` — an abstract pixel-art playing piece (no body, no face). Always used when the world's publication profile is `public`.
-  - `figure` — a small pixel person WITHOUT facial features (plain head, no eyes or mouth). Default for the `personal` profile.
-  - `figure_face` — reserved name only; do not draw faces now.
+- **Agent look** — OWNER DECISION, 2026-11-11 14:00 UTC (decision card «Человечки с лицами»; it overrides every earlier instruction that says agents have no faces, including task briefs): one constant/setting with three values:
+  - `figure_face` — a small pixel person WITH a simple face. **Default whenever the world's publication profile is not `public`** (the owner's personal build). Simple means: two dark eye pixels on the frames that face the viewer, one on side views, nothing on the back view; closed eyes (a short line) while asleep; no detailed features, no expressions beyond that. It must stay readable at 2× and not look noisy.
+  - `figure` — the same person without facial features. Kept as a setting, not the default.
+  - `token` — an abstract pixel-art playing piece (no body, no face). **Always used when the profile is `public`**, whatever the setting says.
 - Nothing the page can do today may be lost: selecting agents, hover tooltips, picking a cell for console commands, replay on the timeline, layers «Еда», «Растения», «Температура», «Где ходили», «Болезни» with their legends and species filters, sick/injured marks, night and weather, WebGL context loss handling, widths 1024–1920.
 - Keep the dark side panels and chart surfaces as they are (chart palettes are validated against them). This work is about the world view and the list of agents.
 - Put the new renderer in new files under `client/src/scene/` and keep edits to shared files (`main.ts`, `map.ts`, `layers.ts`, `static/index.html`, `static/app.css`) small and local: part 3 of «Живой мир» is being built in parallel on another branch and will be merged with this one (it adds infants carried by adults, a shape difference by sex and a «Семьи» layer; leave room for per-agent size and variant).
@@ -47,7 +47,7 @@ A new tab **«Агенты»** (first in the tab row): everyone at a glance.
 ## 3. Acceptance
 
 - Screenshots at 1920×1080 and 1366×768, looked at: spring, dry summer, autumn, snowy winter; day, dusk, night; rain and snow; zooms overview, 2×, 4×; cliffs and terraces visible on a hilly area; a pond with shore, a stagnant pond, a frozen pond, a dried basin; forest with agents in front of and behind trees; every agent state; all layers on. They must look like a finished, coherent pixel-art world, not coloured squares.
-- Both agent looks work; `public` profile forces tokens.
+- All three agent looks work; a non-public profile shows figures with simple faces by default; the `public` profile forces tokens.
 - All existing interactions work (selection, hover, cell picking for commands, replay, layers and species filters, disease links), on the mock and on the real binary; no console errors; width sweep 1024–1920 without overlaps; six tabs fit.
 - `npm run check`, `npm run build`; `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release -p genesis-cli` still pass (client/dist is committed and embedded).
 - README and `client/README.md` describe the new view, the agent look setting and the list; `docs/api-v1.md` unchanged (no API change).
