@@ -253,7 +253,7 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 /* A narrow legend: long items («другие: …») wrap instead of being cut. */
 .layer-items .legend-item { white-space: normal; text-align: left; }
 .layer-items .legend-days { flex-wrap: wrap; white-space: nowrap; }
-@container (min-width: 640px) {
+@container (min-width: 840px) {
   .layer-legends:not(.one-column):has(> .layer-legend + .layer-legend) { grid-template-columns: max-content minmax(0, 330px) max-content minmax(0, 330px); }
   .layer-legends:not(.one-column):has(> .layer-legend + .layer-legend) > .layer-legend:nth-child(even) > .legend-name { grid-column: 3; padding-left: 8px; }
   .layer-legends:not(.one-column):has(> .layer-legend + .layer-legend) > .layer-legend:nth-child(even) > .legend-body { grid-column: 4; }
@@ -313,8 +313,9 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .legend-rows { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-width: 0; }
 .legend-toggle, .legend-brief { display: none; }
 .legend-brief { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.map-area { container: maparea / inline-size; }
-@container maparea (max-width: 1180px) {
+/* The area is a container in both directions: a low map (a small window) folds the strip too. */
+.map-area { container: maparea / size; }
+@container maparea (max-width: 1300px) or (max-height: 600px) {
   .legend-toggle { display: inline-block; flex: none; }
   .legend-toggle[aria-expanded="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
   .legend-brief { display: block; }
@@ -993,5 +994,6 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 }
 .mm-canvas[hidden] { display: none; }
 /* The cell line under the mouse stops before the minimap. */
-.cell-info { max-width: calc(100% - 20px - 236px); }
-.layer-legends { max-width: calc(100% - 226px); }
+/* --mm-w is the measured width of the minimap box (minimap.ts): its bar is as wide as its words. */
+.cell-info { max-width: calc(100% - 30px - var(--mm-w, 246px)); }
+.layer-legends { max-width: calc(100% - 10px - var(--mm-w, 246px)); }

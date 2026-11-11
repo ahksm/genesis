@@ -67,7 +67,9 @@ export class Minimap {
       this.queue();
     });
     this.bindPointer();
-    new ResizeObserver(() => this.resize()).observe(root.parentElement ?? root);
+    const watch = new ResizeObserver(() => this.resize());
+    watch.observe(root.parentElement ?? root);
+    watch.observe(root);
     window.setInterval(() => this.queue(), REDRAW_MS);
     this.resize();
     this.sync();
@@ -107,6 +109,9 @@ export class Minimap {
     const host = this.root.parentElement;
     if (!host) return;
     const r = host.getBoundingClientRect();
+    // Ширина мини-карты — для легенд слоёв и строки клетки: они кончаются до неё (app.css).
+    const own = this.root.offsetWidth;
+    if (own > 0) host.style.setProperty('--mm-w', `${own}px`);
     const side = Math.round(Math.max(96, Math.min(200, r.height * 0.3, r.width * 0.24)));
     if (side === this.side && this.canvas.width > 0 && this.canvas.style.width !== '') return;
     this.side = side;
