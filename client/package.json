@@ -7,7 +7,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit -p tsconfig.json",
-    "mock": "node mock/server.mjs"
+    "mock": "node mock/server.mjs",
+    "atlas": "node scripts/atlas-sheet.mjs"
   },
   "dependencies": {
     "pixi.js": "8.22.0"

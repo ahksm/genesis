@@ -22,10 +22,8 @@ import {
 import { WorldCalendar } from './calendar';
 import { button, byId, clear, el, setText } from './dom';
 import { agentName, formatInt, formatTemp, shortPercent } from './format';
-import { PlantGlyphs } from './glyphs';
-import { Ground } from './ground';
 import { Layers } from './layers';
-import { MapView, type MapAgent } from './map';
+import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
 import { ChroniclePanel } from './panels/chronicle';
 import { ConsolePanel, type PickControl } from './panels/console';
@@ -133,6 +131,7 @@ function frameAgents(f: Frame): MapAgent[] {
     need: a.need,
     lowHealth: a.health < 300000,
     marks: a.marks ?? 0,
+    action: a.action,
   }));
 }
 
@@ -214,7 +213,7 @@ async function main(): Promise<void> {
     cellInfo.hidden = false;
   };
   let replayAgents = new Map<number, ReplayAgent>();
-  const map = new MapView(byId('map-host'), byId('tooltip'), {
+  const map = new SceneView(byId('map-host'), byId('tooltip'), {
     select: (id) => {
       store.select(id);
       store.setTab('agent');
@@ -246,7 +245,7 @@ async function main(): Promise<void> {
     console.warn('WebGL не запустился', e);
     showMapMessage('Не удалось включить WebGL: карта не может быть нарисована. Обновите браузер или включите аппаратное ускорение в его настройках.', true);
   }
-  map.setWorldSize(world.width, world.height);
+  map.setWorld(world, calendar.daysPerYear);
   byId('btn-fit').addEventListener('click', () => map.fit());
 
   const layers = new Layers(map, world, data, byId('layer-toggles'), byId('layer-legends'), byId('map-legend'));
@@ -266,54 +265,23 @@ async function main(): Promise<void> {
     legendLayout(true, true),
   ]);
 
-  // ---- земля: время года, вода этого дня, снег; значки растений ----
-  let ground: Ground | null = null;
-  let glyphs: PlantGlyphs | null = null;
-  let groundDay = -1;
-  let groundTimer: number | null = null;
-  let groundAt = 0;
+  // ---- мир сцены: рельеф, растения, вода этого дня, еда ----
   const dayOfYear = (): number => (store.frame?.date?.day_of_year ?? calendar.date(world.calendar.start.calendar_day).doy + 1) - 1;
-  const paintGround = (): void => {
-    groundTimer = null;
-    if (!ground) return;
-    groundAt = performance.now();
-    groundDay = dayOfYear();
-    ground.paint({ doy: groundDay, water: data.water });
-    map.setGround(ground.rgba, ground.width, ground.height);
-  };
-  /** Не чаще 4 раз в секунду: на «Макс» дни мира летят быстро. */
-  const schedulePaint = (): void => {
-    if (groundTimer !== null) return;
-    groundTimer = window.setTimeout(paintGround, Math.max(0, groundAt + 250 - performance.now()));
-  };
   data.on('terrain', (t) => {
-    ground = new Ground(t, world.sea_level, world.max_elevation, calendar.daysPerYear);
-    map.setWater(t.water);
-    paintGround();
+    map.setDay(dayOfYear());
+    map.setTerrain(t);
   });
-  data.on('plants', (p) => {
-    const t = data.terrain;
-    if (!ground || !t) return;
-    ground.setPlants(p, world.plants);
-    glyphs = new PlantGlyphs(world.width, world.height, p, world.plants, t.foodCap, calendar.daysPerYear);
-    glyphs.setDay(dayOfYear());
-    glyphs.setSnow(data.water?.flags ?? null);
-    if (data.food) glyphs.setFood(data.food);
-    map.setGlyphs(glyphs);
-    paintGround();
-  });
+  data.on('plants', (p) => map.setPlants(p, world.plants));
   data.on('water', (w) => {
-    map.setWater(w.depth);
-    glyphs?.setSnow(w.flags);
-    schedulePaint();
+    map.setWaterDay(w);
     renderCellInfo();
   });
   data.on('food', (f) => {
-    glyphs?.setFood(f);
+    map.setFood(f);
     renderCellInfo();
   });
-  // Еда для значков нужна, только когда их видно (карта приближена).
-  window.setInterval(() => data.needFood('glyphs', map.glyphsVisible), 1000);
+  // Еда нужна сцене, пока видно растения: по ней она рисует урожай на ветках.
+  window.setInterval(() => data.needFood('scene', map.showsPlants), 1000);
   void data.load().catch((e: unknown) => {
     const why = e instanceof Error ? e.message : String(e);
     showMapMessage(`Карта рельефа пришла с ошибкой: ${why}.`, true);
@@ -377,6 +345,7 @@ async function main(): Promise<void> {
           lowHealth: false,
           marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0),
           hidden: a.hidden,
+          action: null,
         })),
         true,
       );
@@ -394,9 +363,7 @@ async function main(): Promise<void> {
     if (f.weather) {
       map.setSky(f.weather.light, { kind: f.weather.kind, raining: f.weather.raining, snowing: f.weather.snowing, storm: f.weather.storm });
     }
-    const doy = (f.date?.day_of_year ?? 1) - 1;
-    if (doy !== groundDay) schedulePaint();
-    glyphs?.setDay(doy);
+    map.setDay((f.date?.day_of_year ?? 1) - 1);
     // Шаг на паузе: еда поменялась сразу.
     if (f.paused) data.refreshFood();
     if (hovered) renderCellInfo();

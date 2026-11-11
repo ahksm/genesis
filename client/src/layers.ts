@@ -7,8 +7,8 @@
 import { api, MARK_INCUBATING, MARK_INFECTIOUS, MARK_SICK, type DiseaseLayer, type Frame, type Plant, type WorldInfo } from './api';
 import { button, clear, el } from './dom';
 import { count, formatInt, formatTemp, plural } from './format';
-import { LEGEND_COLOURS, seasonSwatch, WATER_DEEP, WATER_SHALLOW } from './ground';
-import { SICK_COLOUR, type DiseaseDraw, type MapView, type OverlayKind } from './map';
+import { agentColour } from './scene/look';
+import type { DiseaseDraw, OverlayKind, SceneView } from './scene/view';
 import { diseaseHex, foodSpecies, hexToRgb, OPERATOR_FOOD_HEX, OTHER_HEX, rgbCss, speciesHex, type RGB } from './palette';
 import { store } from './state';
 import { colourFood, colourPlants, colourTemp, colourTrail, TEMP_LEGEND_CSS, TRAIL_LEGEND_CSS, type TempRules } from './terrain';
@@ -45,7 +45,7 @@ const DISEASE_DAYS: ReadonlyArray<{ days: number; label: string }> = [
 ];
 
 export class Layers {
-  private readonly map: MapView;
+  private readonly map: SceneView;
   private readonly world: WorldInfo;
   private readonly data: WorldData;
   private readonly legendEl: HTMLElement;
@@ -77,7 +77,7 @@ export class Layers {
   private readonly pick: Record<PickLayer, number | null> = { food: null, plants: null };
   private readonly greyIndex = new Set<number>();
 
-  constructor(map: MapView, world: WorldInfo, data: WorldData, togglesEl: HTMLElement, layerLegendEl: HTMLElement, legendEl: HTMLElement) {
+  constructor(map: SceneView, world: WorldInfo, data: WorldData, togglesEl: HTMLElement, layerLegendEl: HTMLElement, legendEl: HTMLElement) {
     this.map = map;
     this.world = world;
     this.data = data;
@@ -437,32 +437,100 @@ export class Layers {
     }
   }
 
-  /** Полоса под картой: вода, земля в это время года, агенты. От слоёв не зависит. */
+  /**
+   * Полоса под картой: из чего сделана картинка мира — земля этого времени
+   * года, вода, обрыв, растения и агенты. От включённых слоёв не зависит.
+   */
   private renderLegend(): void {
     const box = this.legendEl;
     clear(box);
     const f = this.frame;
-    const dpy = this.world.calendar?.days_per_year ?? 365;
-    const doy = (f?.date?.day_of_year ?? 1) - 1;
     const season = f?.date?.season_text ?? '';
-    const water = el(
-      'div',
-      { class: 'legend-row' },
-      el('span', { class: 'legend-name', text: 'Вода' }),
-      gradient(`linear-gradient(90deg, ${rgbCss(WATER_SHALLOW)}, ${rgbCss(WATER_DEEP)})`),
-      el('span', { class: 'legend-hint', text: 'мелко → глубоко' }),
-      swatch(LEGEND_COLOURS.dry, 'пересохло'),
-    );
-    if (this.world.climate?.freezes) water.append(swatch(LEGEND_COLOURS.ice, 'лёд'));
+    const c = this.map.legendColours();
     const land = el(
       'div',
       { class: 'legend-row' },
       el('span', { class: 'legend-name', text: season ? `Земля, ${season}` : 'Земля' }),
-      swatch(seasonSwatch('meadow', doy, dpy), 'луг'),
-      swatch(seasonSwatch('forest', doy, dpy), 'лес'),
+      el(
+        'span',
+        { class: 'legend-items' },
+        swatch(c['meadow'] ?? [0, 0, 0], 'луг'),
+        swatch(c['forest'] ?? [0, 0, 0], 'лес'),
+        swatch(c['soil'] ?? [0, 0, 0], 'голая земля'),
+        swatch(c['sand'] ?? [0, 0, 0], 'песок у воды'),
+        swatch(c['rock'] ?? [0, 0, 0], 'камень на высоте'),
+        ...(this.world.climate?.freezes || f?.water?.snow_cover ? [swatch(c['snow'] ?? [0, 0, 0], 'снег')] : []),
+        this.icon(this.map.reliefIcon(2), 'обрыв: с такой высоты падают и разбиваются'),
+      ),
     );
-    if (this.world.climate?.freezes || f?.water?.snow_cover) land.append(swatch(LEGEND_COLOURS.snow, 'снег'));
-    box.append(water, land, agentLegend());
+    const water = el(
+      'div',
+      { class: 'legend-row' },
+      el('span', { class: 'legend-name', text: 'Вода' }),
+      el(
+        'span',
+        { class: 'legend-items' },
+        el('span', { class: 'legend-item' }, gradient(`linear-gradient(90deg, ${rgbCss(c['shallow'] ?? [0, 0, 0])}, ${rgbCss(c['deep'] ?? [0, 0, 0])})`), 'мелко → глубоко'),
+        swatch(c['murk'] ?? [0, 0, 0], 'стоячая: от неё болеют'),
+        ...(this.world.climate?.freezes ? [swatch(c['ice'] ?? [0, 0, 0], 'лёд')] : []),
+        swatch(c['mud'] ?? [0, 0, 0], 'пересохло'),
+      ),
+    );
+    const plants = el(
+      'div',
+      { class: 'legend-row' },
+      el('span', { class: 'legend-name', text: 'Растения' }),
+      el(
+        'span',
+        { class: 'legend-items' },
+        this.icon(this.map.iconCanvas('p_tree_a', 1), 'деревья'),
+        this.icon(this.map.iconCanvas('p_bush_a_crop', 2), 'куст с ягодами'),
+        this.icon(this.map.iconCanvas('p_bush_a_toxic_crop', 2), 'тёмные ягоды — ядовитые'),
+        this.icon(this.map.iconCanvas('p_mushroom', 2), 'грибы'),
+        this.icon(this.map.iconCanvas('p_toadstool', 2), 'ядовитые грибы'),
+        this.icon(this.map.iconCanvas('p_pile', 2), 'еда оператора'),
+      ),
+    );
+    box.append(land, water, plants, this.agentLegend());
+  }
+
+  /** Полоса «Агенты»: что означают пузырьки, отметки и кольца. */
+  private agentLegend(): HTMLElement {
+    const look = this.map.agentLook === 'token' ? 'tok_stand' : 'fig_s_stand';
+    return el(
+      'div',
+      { class: 'legend-row legend-agents' },
+      el('span', { class: 'legend-name', text: 'Агенты' }),
+      el(
+        'span',
+        { class: 'legend-items' },
+        this.icon(
+          this.map.iconCanvas(`b_${look}`, 2, { frame: `t_${look}`, tint: agentColour(3) }),
+          look === 'tok_stand' ? 'агент; у каждого свой цвет' : 'агент; у каждого свой цвет одежды',
+        ),
+        this.icon(this.map.iconCanvas('u_thirst', 2), 'хочет пить'),
+        this.icon(this.map.iconCanvas('u_hunger', 2), 'голоден'),
+        this.icon(this.map.iconCanvas('u_energy', 2), 'устал или спит'),
+        this.icon(this.map.iconCanvas('u_cold', 2), 'мёрзнет'),
+        this.icon(this.map.iconCanvas('u_heat', 2), 'перегрелся'),
+        this.icon(this.map.iconCanvas('m_mark_sick', 2), 'болен'),
+        this.icon(this.map.iconCanvas('m_mark_hurt', 2), 'ранен'),
+        ring('ring-chosen', 'выбран'),
+        ring('ring-danger', 'здоровье < 30 %'),
+        ring('ring-ghost', 'за кроной — виден контуром'),
+      ),
+    );
+  }
+
+  /** Картинка из сцены в легенде (увеличенные пиксели, без сглаживания). */
+  private icon(canvas: HTMLCanvasElement | null, label: string): HTMLElement {
+    const item = el('span', { class: 'legend-item' });
+    if (canvas) {
+      canvas.className = 'legend-pix';
+      item.append(canvas);
+    }
+    item.append(label);
+    return item;
   }
 
   /** Легенды включённых слоёв — на карте, своей панелью под переключателями. */
@@ -571,53 +639,4 @@ function layerLegend(name: string, note: string, items: HTMLElement[]): HTMLElem
 
 function ring(cls: string, label: string): HTMLElement {
   return el('span', { class: 'legend-item' }, el('span', { class: `legend-ring ${cls}` }), label);
-}
-
-/** Жетон с отметкой «болен» (капсула) или «ранен» (повязка), как на карте. */
-function markIcon(kind: 'pill' | 'bandage'): HTMLElement {
-  const NS = 'http://www.w3.org/2000/svg';
-  const s = document.createElementNS(NS, 'svg');
-  s.setAttribute('width', '18');
-  s.setAttribute('height', '16');
-  s.setAttribute('viewBox', '-11 -10 22 20');
-  s.setAttribute('class', 'legend-mark');
-  const add = (tag: string, attrs: Record<string, string>): void => {
-    const e = document.createElementNS(NS, tag);
-    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
-    s.append(e);
-  };
-  add('circle', { cx: '0', cy: '1', r: '6.5', fill: '#f4f1e8', stroke: '#3a4250', 'stroke-width': '2.5' });
-  if (kind === 'pill') {
-    add('rect', { x: '-11', y: '-8.5', width: '11', height: '5.6', rx: '2.8', transform: 'rotate(45 -5.5 -5.7)', fill: '#0b0f14' });
-    add('rect', { x: '-10.2', y: '-7.7', width: '9.4', height: '4', rx: '2', transform: 'rotate(45 -5.5 -5.7)', fill: '#f4f1e8' });
-    add('rect', { x: '-5.5', y: '-7.7', width: '4.7', height: '4', rx: '2', transform: 'rotate(45 -5.5 -5.7)', fill: SICK_HEX });
-  } else {
-    add('rect', { x: '-1', y: '3', width: '12', height: '5.4', transform: 'rotate(-45 5 5.7)', fill: '#0b0f14' });
-    add('rect', { x: '0', y: '3.8', width: '10', height: '3.8', transform: 'rotate(-45 5 5.7)', fill: '#f4f1e8' });
-  }
-  return s as unknown as HTMLElement;
-}
-
-const SICK_HEX = `#${SICK_COLOUR.toString(16).padStart(6, '0')}`;
-
-function agentLegend(): HTMLElement {
-  return el(
-    'div',
-    { class: 'legend-row legend-agents' },
-    el('span', { class: 'legend-name', text: 'Агенты' }),
-    el(
-      'span',
-      { class: 'legend-items' },
-      ring('ring-thirst', 'жажда'),
-      ring('ring-hunger', 'голод'),
-      ring('ring-energy', 'усталость'),
-      ring('ring-cold', 'холод'),
-      ring('ring-heat', 'жара'),
-      ring('ring-none', 'в норме'),
-      ring('ring-danger', 'здоровье < 30 %'),
-      ring('ring-asleep', 'спит (z)'),
-      el('span', { class: 'legend-item' }, markIcon('pill'), 'болен'),
-      el('span', { class: 'legend-item' }, markIcon('bandage'), 'ранен'),
-    ),
-  );
 }
