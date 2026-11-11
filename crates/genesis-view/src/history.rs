@@ -386,7 +386,8 @@ impl Chronicle {
             }
             Some(f) if share < FAMINE_END => {
                 self.famine = None;
-                let lasted = d.day - f.first + 1;
+                // This day is the first without famine: it does not count.
+                let lasted = d.day - f.first;
                 let deaths = match f.deaths {
                     0 => "никто не умер от голода".to_string(),
                     n => format!("от голода {} {}", text::plural(n, "умер", "умерли", "умерли"), text::agents(n)),
@@ -447,7 +448,7 @@ impl Chronicle {
                     let text = format!(
                         "Засуха кончилась: воды снова {}\u{a0}%. Она длилась {}; меньше всего воды было {}\u{a0}%.",
                         share / 10,
-                        text::days(d.day - first + 1),
+                        text::days(d.day - first),
                         lowest / 10
                     );
                     self.add(t, "drought_end", text, None, None, None);
@@ -703,12 +704,12 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(t[0].1, "Голод: за день критически голодали 3 агента из 10.");
-        assert_eq!(t[2].1, "Голод кончился. Он длился 3 дня, от голода умер 1 агент.");
+        assert_eq!(t[2].1, "Голод кончился. Он длился 2 дня, от голода умер 1 агент.");
         assert_eq!(t[3].1, "Жара: с 1 по 4 июля, 1-й год, 4 дня подряд, до +35,3\u{a0}°C.");
         assert_eq!(t[4].1, "Засуха: воды на карте осталось меньше половины — 45\u{a0}% (450 из 1000 клеток).");
         assert_eq!(
             t[5].1,
-            "Засуха кончилась: воды снова 62\u{a0}%. Она длилась 3 дня; меньше всего воды было 45\u{a0}%."
+            "Засуха кончилась: воды снова 62\u{a0}%. Она длилась 2 дня; меньше всего воды было 45\u{a0}%."
         );
         assert_eq!(t[6].1, "Морозы: с 1 по 3 января, 2-й год, 3 дня подряд ниже нуля, до −2,2\u{a0}°C.");
         // A heat wave is dated by the day it ended.
@@ -721,5 +722,19 @@ mod tests {
         let n = h.chronicle.entries().len();
         h.chronicle.day(&days[0]);
         assert_eq!(h.chronicle.entries().len(), n);
+    }
+
+    #[test]
+    fn a_famine_of_one_day_lasted_one_day() {
+        let mut h = history();
+        let days: Vec<DayStats> = (182..=183).map(|d| day(d, WeatherKind::Clear, 200, 300, 900)).collect();
+        let at = |d: u64| (d * TICKS_PER_DAY).saturating_sub(90 * TICKS_PER_DAY + 360);
+        let hungry = |a: u64| ev(a, at(182) + 100, a, EventKind::NeedCritical { need: Need::Hunger }, None);
+        let fed = |a: u64| ev(a + 3, at(182) + 200, a, EventKind::NeedRelieved { need: Need::Hunger }, None);
+        let events: Vec<Event> = (1..=3).map(hungry).chain((1..=3).map(fed)).collect();
+        h.feed(&events, &days);
+        let t = texts(&h);
+        assert_eq!(t.len(), 2, "{t:?}");
+        assert_eq!(t[1].1, "Голод кончился. Он длился 1 день, никто не умер от голода.");
     }
 }

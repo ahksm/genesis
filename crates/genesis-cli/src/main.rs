@@ -562,12 +562,13 @@ fn info(dir: &Path) -> Result<()> {
 }
 
 fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
+    // The header first: a missing or old world gets the same error as `info`.
+    let config = read_run_header(dir)?.config;
     let list = read_events(dir, if all { 0 } else { 1 })?;
     if list.is_empty() {
         println!("Событий пока нет. События записываются по завершении каждого часа мира.");
         return Ok(());
     }
-    let config = read_run_header(dir)?.config;
     let cal = genesis_core::Calendar::new(config.start);
     for e in &list[list.len().saturating_sub(last)..] {
         println!("{}", text::event(&cal, &config.catalog, e));

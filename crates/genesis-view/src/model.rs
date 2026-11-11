@@ -484,10 +484,12 @@ pub struct InjuryOut {
     /// infection push it away), and whole days until then.
     pub heals_tick: u64,
     pub days_left: u64,
+    /// A wound infection got in (hidden or already showing).
     pub infected: bool,
     /// The `injured` event.
     pub event: u64,
-    /// «рана, заживёт примерно через 5 дней», «рана воспалилась, …».
+    /// «рана, заживёт примерно через 5 дней», «в рану попала зараза, …»,
+    /// «рана воспалилась, …».
     pub text: String,
 }
 

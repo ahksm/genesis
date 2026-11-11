@@ -554,6 +554,7 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .key-area { width: 12px; height: 10px; border-radius: 2px; background: var(--key); opacity: 0.85; }
 .key-line { width: 14px; height: 2px; border-radius: 1px; background: var(--key); }
 .key-band { width: 14px; height: 9px; border-radius: 2px; background: var(--key); opacity: 0.35; }
+.key-area.key-hatch { opacity: 1; background: repeating-linear-gradient(135deg, var(--key) 0 2px, color-mix(in srgb, var(--key) 40%, transparent) 2px 4px); }
 .key-line.key-dash, .tip-key-line.key-dash { border-radius: 0; background: repeating-linear-gradient(90deg, var(--key) 0 4px, transparent 4px 7px); }
 .key-mark { width: 12px; height: 12px; }
 .chart-plot { position: relative; margin-top: 6px; outline: none; border-radius: 4px; touch-action: pan-y; }
@@ -658,6 +659,7 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .chron-entry.clickable { cursor: pointer; }
 .chron-entry.clickable:hover { background: #1b232b; }
 .chron-entry.fresh { animation: card-flash 1.6s ease-out; }
+.chron-why .why { margin: 8px 0; }
 .chron-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .chron-date { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .chron-tag { font-size: 11px; line-height: 16px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }

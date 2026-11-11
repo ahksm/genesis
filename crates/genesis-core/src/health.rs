@@ -29,6 +29,8 @@ pub const VISIBLE_SEVERITY: u16 = 250;
 pub const FEVER_FELT: i32 = 500;
 /// Hunger from which a wound heals more slowly and the body counts as frail.
 pub const HUNGRY: u32 = 600_000;
+/// Injury severity, ‰, above which a wound bleeds and health does not recover.
+pub const BLEEDS_ABOVE: u16 = 500;
 /// Minute of the day at which first cases from the surroundings are drawn.
 pub const INTRODUCTION_MINUTE: u16 = 12 * 60;
 
@@ -136,6 +138,11 @@ impl Health {
     /// Ill with symptoms of at least one disease.
     pub fn is_sick(&self) -> bool {
         self.illnesses.iter().any(|i| matches!(i.stage, Stage::Sick { .. }))
+    }
+
+    /// A fresh injury above half severity: it bleeds, and health does not recover.
+    pub fn is_bleeding(&self, t: Tick) -> bool {
+        self.injury.is_some_and(|i| i.severity_at(t) > BLEEDS_ABOVE)
     }
 
     /// Infected (incubating) or ill with at least one disease, or injured.
@@ -758,7 +765,8 @@ pub(crate) fn harm(health: &Health, catalog: &Catalog, phys: &Physiology, t: Tic
     }
     if let Some(inj) = health.injury {
         let now = u64::from(inj.severity_at(t));
-        add(u64::from(phys.injury_bleed) * now.saturating_sub(500) / 500, DeathCause::Injury, Some(inj.event));
+        let over = now.saturating_sub(u64::from(BLEEDS_ABOVE));
+        add(u64::from(phys.injury_bleed) * over / u64::from(1000 - BLEEDS_ABOVE), DeathCause::Injury, Some(inj.event));
     }
     (loss, worst)
 }

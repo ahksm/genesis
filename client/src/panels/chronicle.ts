@@ -41,6 +41,8 @@ export class ChroniclePanel {
   private readonly more: HTMLElement;
   private readonly error: HTMLElement;
   private readonly why = new WhyBox();
+  /** «Почему?» открывается прямо под своей записью: место в длинном списке не теряется. */
+  private readonly whySlot = el('li', { class: 'chron-why' }, this.why.root);
   private readonly blocks: SeasonBlock[] = [];
   private readonly seen = new Set<number>();
   /** before для следующей, более старой, страницы; null — старше нет. */
@@ -63,7 +65,6 @@ export class ChroniclePanel {
     root.append(
       el('p', { class: 'lead', text: 'Заметные события истории мира: болезни и эпидемии, смерти, старость, голод, жара, морозы и засухи. Новые сверху.' }),
       this.status,
-      this.why.root,
       this.error,
       this.empty,
       this.box,
@@ -192,6 +193,7 @@ export class ChroniclePanel {
   }
 
   private reset(): void {
+    this.why.close();
     clear(this.box);
     this.blocks.length = 0;
     this.seen.clear();
@@ -240,6 +242,7 @@ export class ChroniclePanel {
           'Почему?',
           (ev) => {
             ev.stopPropagation();
+            row.after(this.whySlot);
             void this.why.open(id);
           },
           'btn btn-small btn-why',

@@ -498,6 +498,39 @@ fn injuries_trip_steps_bleed_heal_and_go_bad_when_walked_on() {
 }
 
 #[test]
+fn a_wound_above_half_takes_health_and_a_milder_one_lets_it_recover() {
+    let mut config = calm(5);
+    config.physiology.injury_stumble = 0;
+    let a = EntityId(1);
+    let day_with_wound = |severity: u16| {
+        let (w, _) = World::genesis(config.clone()).unwrap();
+        let mut state = w.state().clone();
+        let t = state.tick;
+        state.body.get_mut(a).unwrap().health = NEED_MAX / 2;
+        let injury = Injury {
+            severity,
+            since: t,
+            heals_at: t + 28 * TICKS_PER_DAY,
+            infected: false,
+            walked: 0,
+            event: EventId(1),
+        };
+        state.health.get_mut(a).unwrap().injury = Some(injury);
+        let mut w = World::from_state(config.clone(), state).unwrap();
+        for _ in 0..TICKS_PER_DAY {
+            w.step(&decide(&w, a, Action::Rest)).unwrap();
+        }
+        w.state().body.get(a).unwrap().health
+    };
+    // A fresh severe wound bleeds even in a well-fed, healthy body.
+    let bled = day_with_wound(1000);
+    assert!(bled < NEED_MAX / 2, "health after a day with a fresh severe wound: {bled}");
+    // A wound at half or below does not bleed and does not stop healing.
+    let healed = day_with_wound(500);
+    assert!(healed > NEED_MAX / 2, "health after a day with a mild wound: {healed}");
+}
+
+#[test]
 fn a_steep_step_in_the_dark_or_exhausted_can_injure() {
     let mut config = calm(5);
     let p = &mut config.physiology;

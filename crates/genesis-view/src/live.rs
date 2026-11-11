@@ -1329,7 +1329,18 @@ pub fn condition_out(h: &Health, catalog: &Catalog, cal: &Calendar, tick: Tick) 
     let injury = h.injury.map(|i| {
         let left = i.heals_at.saturating_sub(tick);
         let days_left = (left + TICKS_PER_DAY / 2) / TICKS_PER_DAY;
-        let what = if i.infected { "рана воспалилась" } else { "рана" };
+        // Inflamed only once the wound infection shows; before that it incubates.
+        let festers = h.illnesses.iter().any(|ill| {
+            matches!(ill.stage, Stage::Sick { .. })
+                && catalog.disease(ill.disease).is_some_and(|d| d.kind == DiseaseKind::WoundInfection)
+        });
+        let what = if festers {
+            "рана воспалилась"
+        } else if i.infected {
+            "в рану попала зараза"
+        } else {
+            "рана"
+        };
         let when = match days_left {
             0 => "скоро заживёт".to_string(),
             n => format!("заживёт примерно через {}", text::days(n)),

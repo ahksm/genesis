@@ -1288,7 +1288,7 @@ async fn an_infected_agent_shows_its_illness_everywhere() {
     assert!(ill["severity"].is_null() && ill["fell_ill_event"].is_null() && ill["infectious"] == false, "{ill}");
     assert_eq!(a["condition"]["text"], "заражён: отравление, признаков ещё нет");
     assert_eq!(frame_agent(&w.get("/v1/state").await.1, agent)["marks"], 16);
-    assert_eq!(w.refused(&infect("poisoning")).await.1, "агент уже болен этой болезнью");
+    assert_eq!(w.refused(&infect("poisoning")).await.1, "агент уже заражён этой болезнью или болен ею");
     // The disease layer: the agent and how it caught it.
     let (code, layer) = w.get("/v1/layers/disease").await;
     assert_eq!(code, StatusCode::OK);
@@ -1597,7 +1597,9 @@ async fn an_injury_shows_on_the_card_and_can_be_healed() {
     let (_, d) = w.get(&format!("/v1/agents/{agent}")).await;
     assert_eq!(d["condition"]["illnesses"][0]["id"], "wound_infection", "{d}");
     assert_eq!(d["condition"]["injury"]["infected"], true);
-    assert!(d["condition"]["injury"]["text"].as_str().unwrap().starts_with("рана воспалилась, "), "{d}");
+    // Still hidden: the wound is not inflamed yet.
+    assert_eq!(d["condition"]["illnesses"][0]["stage"], "incubating", "{d}");
+    assert!(d["condition"]["injury"]["text"].as_str().unwrap().starts_with("в рану попала зараза, "), "{d}");
     let (p, _) = w.command(&format!(r#"{{"type":"heal_agent","agent":{agent}}}"#)).await;
     assert_eq!(p["summary"], format!("Вылечить агента A{agent}: воспаление раны, рана"));
     let (_, d) = w.get(&format!("/v1/agents/{agent}")).await;
@@ -1658,6 +1660,12 @@ fn the_card_tells_each_stage_in_words() {
     let injury = c.injury.as_ref().unwrap();
     assert_eq!(injury.text, "рана воспалилась, заживёт примерно через 5 дней");
     assert_eq!(injury.days_left, 5);
+    // While the wound infection is hidden, the wound is not inflamed yet.
+    let mut hidden = h.clone();
+    let wound = hidden.illnesses.iter_mut().find(|i| i.disease == d("wound_infection")).unwrap();
+    wound.stage = Stage::Incubating { infectious_at: Tick::MAX, onset_at: t + 60, dose: 1 };
+    let text = live::condition_out(&hidden, &catalog, &cal, t).injury.unwrap().text;
+    assert_eq!(text, "в рану попала зараза, заживёт примерно через 5 дней");
     assert_eq!(c.text, "болен: лихорадка, воспаление раны; заражён: простуда, признаков ещё нет; ранен");
     assert!(c.sick && c.looks_ill && c.infectious && c.fever && c.pain > 0);
     let marks = live::marks(&h, &catalog, t);

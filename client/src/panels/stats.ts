@@ -10,6 +10,7 @@ import {
   bandPath,
   drawMarks,
   drawStack,
+  hatchFill,
   HoverBus,
   linePath,
   niceMax,
@@ -25,7 +26,7 @@ import {
 } from '../charts';
 import { button, clear, el, setText } from '../dom';
 import { count, formatCompact, formatDecimal, formatInt, formatTemp, plural } from '../format';
-import { DEATH_CAUSES, diseaseHex, foodSpecies, hasOwnColour, markAttrs, markPath, OPERATOR_FOOD_HEX, OTHER_HEX, speciesHex, VIZ } from '../palette';
+import { DEATH_CAUSES, diseaseHatched, diseaseHex, foodSpecies, hasOwnColour, markAttrs, markPath, OPERATOR_FOOD_HEX, OTHER_HEX, speciesHex, VIZ } from '../palette';
 import { store } from '../state';
 
 /** С какого возраста агент пожилой (life_stages в /v1/world). */
@@ -528,7 +529,7 @@ export class StatsPanel {
 
     // ---- болезни и раны ----
     const dz = this.diseases;
-    const sickSeries = dz.map((d) => ({ colour: diseaseHex(d.id), value: (i: number) => c.sick[d.index]?.[i] ?? 0 }));
+    const sickSeries = dz.map((d) => ({ colour: diseaseHex(d.id), hatch: diseaseHatched(d.id), value: (i: number) => c.sick[d.index]?.[i] ?? 0 }));
     const sickTotal = (i: number): number => dz.reduce((a, d) => a + (c.sick[d.index]?.[i] ?? 0), 0);
     const caughtOn = (i: number): number => dz.reduce((a, d) => a + (c.infections[d.index]?.[i] ?? 0), 0);
     const health: ChartSpec = {
@@ -538,7 +539,7 @@ export class StatsPanel {
       strip: 26,
       stripLabel: 'новые',
       legend: [
-        ...[...dz].reverse().map((d) => ({ name: d.name, colour: diseaseHex(d.id), kind: 'area' as const })),
+        ...[...dz].reverse().map((d) => ({ name: d.name, colour: diseaseHex(d.id), kind: 'area' as const, hatch: diseaseHatched(d.id) })),
         { name: 'с открытой раной', colour: VIZ.ink, kind: 'line', dash: true },
       ],
       domain: (i0, i1) => {
@@ -561,6 +562,7 @@ export class StatsPanel {
         const n = ctx.i1 - ctx.i0 + 1;
         const w = Math.max(1, Math.min(6, (ctx.width / Math.max(1, n)) * 0.7));
         const room = ctx.stripHeight - 4;
+        let gaps: string | null = null;
         for (let i = ctx.i0; i <= ctx.i1; i++) {
           const total = caughtOn(i);
           if (total <= 0) continue;
@@ -571,7 +573,9 @@ export class StatsPanel {
             if (k <= 0) continue;
             const h = (k / total) * full;
             y -= h;
-            strip.append(svg('rect', { x: ctx.x(i) - w / 2, y, width: w, height: h, fill: diseaseHex(d.id) }));
+            const bar = { x: ctx.x(i) - w / 2, y, width: w, height: h };
+            strip.append(svg('rect', { ...bar, fill: diseaseHex(d.id) }));
+            if (diseaseHatched(d.id)) strip.append(svg('rect', { ...bar, fill: (gaps ??= hatchFill(ctx, '', true)) }));
           }
         }
       },
@@ -621,7 +625,7 @@ export class StatsPanel {
       subtitle: `возраст живых в конце дня: полоса — от младшего до старшего, линия — средний; пунктир — ${ELDER_YEARS} лет, с них агент пожилой; внизу — сколько пожилых`,
       height: 100,
       strip: 22,
-      stripLabel: `от ${ELDER_YEARS}`,
+      stripLabel: 'пожил.',
       legend: [
         { name: 'от младшего до старшего', colour: VIZ.ink2, kind: 'band' },
         { name: 'средний', colour: VIZ.ink, kind: 'line' },

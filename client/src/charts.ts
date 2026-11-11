@@ -22,6 +22,8 @@ export interface LegendItem {
   shape?: MarkShape;
   /** Линия на графике пунктирная: ключ тоже пунктир. */
   dash?: boolean;
+  /** Полоса на графике заштрихована: ключ тоже. */
+  hatch?: boolean;
 }
 
 export interface TipRow {
@@ -449,7 +451,7 @@ export class TimeChart {
 }
 
 function legendKey(item: LegendItem): HTMLElement {
-  const key = el('span', { class: `key key-${item.kind}${item.dash ? ' key-dash' : ''}` });
+  const key = el('span', { class: `key key-${item.kind}${item.dash ? ' key-dash' : ''}${item.hatch ? ' key-hatch' : ''}` });
   if (item.kind === 'mark' && item.shape) {
     const s = svg('svg', { width: 12, height: 12, viewBox: '0 0 12 12' });
     s.append(svg('path', { d: markPath(item.shape, 6, 6, 4), ...markAttrs(item.shape, item.colour) }));
@@ -572,10 +574,10 @@ export function stepBandPath(ctx: DrawCtx, lo: (i: number) => number, hi: (i: nu
  * Стопка: серии снизу вверх. Каждая — полоса цвета серии с линией по верхнему
  * краю; между полосами — промежуток цвета фона. step — ступеньками (для целых счётов).
  */
-export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (i: number) => number }>, step = false): void {
+export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (i: number) => number; hatch?: boolean }>, step = false): void {
   const n = ctx.i1 - ctx.i0 + 1;
   const acc = new Float64Array(n);
-  const paths: Array<{ colour: string; area: string; edge: string; any: boolean }> = [];
+  const paths: Array<{ colour: string; area: string; edge: string; any: boolean; hatch: boolean }> = [];
   for (const s of series) {
     const lower = acc.slice();
     let any = false;
@@ -595,11 +597,13 @@ export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (
       area: step ? stepBandPath(sub, lo, hi) : bandPath(sub, lo, hi),
       edge: step ? stepEdge(sub, hi, own) : linePath(sub, (i) => (own(i) > 0 || own(i - 1) > 0 || own(i + 1) > 0 ? hi(i) : null)),
       any,
+      hatch: s.hatch === true,
     });
   }
   for (const p of paths) {
     if (!p.any) continue;
     ctx.plot.append(svg('path', { d: p.area, fill: p.colour, 'fill-opacity': 0.34, stroke: 'none' }));
+    if (p.hatch) ctx.plot.append(svg('path', { d: p.area, fill: hatchFill(ctx, p.colour), stroke: 'none' }));
   }
   // Края полос: сначала промежуток цвета фона, сверху — линия цвета серии.
   for (const p of paths) {
@@ -607,6 +611,21 @@ export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (
     ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: VIZ.surface, 'stroke-width': 3, 'stroke-linejoin': 'round' }));
     ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: p.colour, 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
   }
+}
+
+let hatchSeq = 0;
+
+/**
+ * Узор косой штриховки для fill: линии цвета colour поверх бледной заливки;
+ * с gap — линии цвета фона поверх сплошной заливки (для узких столбиков).
+ */
+export function hatchFill(ctx: DrawCtx, colour: string, gap = false): string {
+  const id = `chart-hatch-${++hatchSeq}`;
+  const step = gap ? 3.5 : 5;
+  const p = svg('pattern', { id, width: step, height: step, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' });
+  p.append(svg('rect', { x: 0, y: 0, width: gap ? 1.2 : 1.8, height: step, fill: gap ? VIZ.surface : colour, 'fill-opacity': gap ? 1 : 0.85 }));
+  ctx.plot.append(p);
+  return `url(#${id})`;
 }
 
 /** Значки по дням в полосе под графиком, стопкой вверх (по одному на событие). */

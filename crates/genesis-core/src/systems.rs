@@ -168,7 +168,8 @@ impl RuleSystem for Commands {
         "genesis.commands"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: infect_agent and heal_agent.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         for cmd in &w.inputs.commands {
@@ -357,7 +358,8 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: stumbles, drinking from the deepest water.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -519,7 +521,8 @@ impl RuleSystem for Thermo {
         "genesis.thermo"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: the fever set point.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
         let phys = &w.env.config.physiology;
@@ -615,7 +618,8 @@ impl RuleSystem for Metabolism {
         "genesis.metabolism"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: no healing while ill or bleeding.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let ids: Vec<EntityId> = w.state.body.ids().collect();
@@ -630,8 +634,8 @@ fn metabolize(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
     let phys = &w.env.config.physiology;
     let asleep = is_asleep(w.state, id);
     let rested = w.scratch.act(id).rested;
-    // A sick body does not heal by itself.
-    let sick = w.state.health.get(id).is_some_and(Health::is_sick);
+    // A sick body, or one with a bleeding wound, does not heal by itself.
+    let sick = w.state.health.get(id).is_some_and(|h| h.is_sick() || h.is_bleeding(t));
     let Some(body) = w.state.body.get_mut(id) else { return };
 
     body.hunger = (body.hunger + phys.hunger_per_tick).min(NEED_MAX);

@@ -529,21 +529,20 @@ fn day_stats_hold_the_food_of_their_own_day() {
 
 #[test]
 fn the_rule_systems_are_listed_in_order() {
-    let ids: Vec<&str> = system_list().iter().map(|(id, _)| *id).collect();
+    // A version goes up whenever a system's outcome changes.
     assert_eq!(
-        ids,
+        system_list(),
         [
-            "genesis.commands",
-            "genesis.climate",
-            "genesis.actions",
-            "genesis.thermo",
-            "genesis.metabolism",
-            "genesis.health",
-            "genesis.lifecycle",
-            "genesis.flora"
+            ("genesis.commands", 2),
+            ("genesis.climate", 1),
+            ("genesis.actions", 2),
+            ("genesis.thermo", 2),
+            ("genesis.metabolism", 2),
+            ("genesis.health", 1),
+            ("genesis.lifecycle", 1),
+            ("genesis.flora", 1)
         ]
     );
-    assert!(system_list().iter().all(|(_, v)| *v >= 1));
 }
 
 #[test]

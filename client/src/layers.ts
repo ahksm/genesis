@@ -114,8 +114,15 @@ export class Layers {
       if (this.state.trail.enabled) void this.fetchTrail();
       if (this.diseaseOn) void this.fetchDisease();
     });
-    // В повторе агенты стоят в прошлом, а слой болезней — про сейчас: прячем.
-    store.on('replay', () => this.applyDisease());
+    // В повторе агенты стоят в прошлом, а слой болезней — про сейчас: прячем,
+    // и легенда говорит об этом (перерисовываем её, только когда повтор начался или кончился).
+    let wasReplay = store.replay.active;
+    store.on('replay', () => {
+      this.applyDisease();
+      if (store.replay.active === wasReplay) return;
+      wasReplay = store.replay.active;
+      this.renderLayerLegends();
+    });
     data.on('food', () => this.paintFood());
     data.on('plants', () => {
       this.paintPlants();
@@ -488,7 +495,9 @@ export class Layers {
       const scale = el('span', { class: 'layer-scale' }, el('span', { text: 'редко' }), gradient(TRAIL_LEGEND_CSS), el('span', { text: 'часто' }));
       box.append(layerLegend('Где ходили', 'за последние сутки мира', [scale]));
     }
-    if (this.diseaseOn) {
+    if (this.diseaseOn && store.replay.active) {
+      box.append(layerLegend('Болезни', 'В повторе слой не показан: он о том, что сейчас.', []));
+    } else if (this.diseaseOn) {
       const items: HTMLElement[] = [
         el('span', { class: 'legend-item' }, el('span', { class: 'legend-zone' }), 'заразен: может заразить соседей'),
         el('span', { class: 'legend-item' }, el('span', { class: 'legend-dashed' }), 'заражён, признаков ещё нет'),
@@ -556,7 +565,7 @@ function layerLegend(name: string, note: string, items: HTMLElement[]): HTMLElem
     'div',
     { class: 'layer-legend' },
     el('span', { class: 'legend-name', text: name }),
-    el('div', { class: 'legend-body' }, el('span', { class: 'layer-items' }, ...items), el('span', { class: 'legend-hint', text: note })),
+    el('div', { class: 'legend-body' }, items.length > 0 && el('span', { class: 'layer-items' }, ...items), el('span', { class: 'legend-hint', text: note })),
   );
 }
 

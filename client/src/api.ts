@@ -375,7 +375,7 @@ export interface Injury {
   /** Когда заживёт, если заживать так же, и полных дней до этого. */
   heals_tick: number;
   days_left: number;
-  /** Рана воспалилась. */
+  /** В рану попала зараза (воспаление раны в скрытом периоде или уже идёт). */
   infected: boolean;
   /** Событие injured. */
   event: number;

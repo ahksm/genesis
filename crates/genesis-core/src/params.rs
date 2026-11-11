@@ -106,7 +106,8 @@ pub struct Physiology {
     pub health_loss_parched: u32,
     /// Health lost per tick while exhausted (energy at zero).
     pub health_loss_exhausted: u32,
-    /// Health restored per tick when no need is critical.
+    /// Health restored per tick when no need is critical, the agent is not
+    /// ill and no wound bleeds.
     pub health_regen: u32,
     /// Hunger removed by one unit of operator food.
     pub hunger_relief_per_unit: u32,

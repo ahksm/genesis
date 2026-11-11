@@ -5,7 +5,7 @@
 
 import { api, ApiError, type AgentDetail, type Command, type Condition, type Disease, type FrameAgent, type Need } from '../api';
 import { button, clear, el, setText } from '../dom';
-import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, toPercent } from '../format';
+import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, NO_BREAK, toPercent } from '../format';
 import { diseaseHex, speciesHex } from '../palette';
 import { store } from '../state';
 
@@ -77,8 +77,8 @@ const ACTIONS: Record<string, string> = {
 /** Шкала ощущаемой температуры на карточке, десятые °C. */
 const FELT_MIN = -100;
 const FELT_MAX = 400;
-/** Свет ниже этого — ночь. */
-const NIGHT_LIGHT = 150;
+/** Свет ниже этого — ночь: как у мозга агентов (NIGHT в genesis-brain); луна даёт до 200, день — от 400. */
+const NIGHT_LIGHT = 300;
 
 interface View {
   id: number;
@@ -565,7 +565,7 @@ export class AgentPanel {
         const value = c[f.key] ?? 0;
         bar.row.hidden = !f.always && value <= 0;
         bar.fill.style.width = `${Math.max(0, Math.min(100, value / 10))}%`;
-        setText(bar.value, `${formatInt(Math.round(value / 10))} %`);
+        setText(bar.value, `${formatInt(Math.round(value / 10))}${NO_BREAK}%`);
       }
       h.fever.hidden = !c.fever;
     }
@@ -585,7 +585,7 @@ export class AgentPanel {
       const dot = el('span', { class: 'ill-dot' });
       dot.style.background = diseaseHex(ill.id);
       const meta: string[] = [];
-      if (ill.stage === 'sick' && ill.severity !== null) meta.push(`тяжесть ${formatInt(Math.round(ill.severity / 10))} %`);
+      if (ill.stage === 'sick' && ill.severity !== null) meta.push(`тяжесть ${formatInt(Math.round(ill.severity / 10))}${NO_BREAK}%`);
       if (ill.infectious) meta.push('заразен');
       const row = el(
         'li',
@@ -605,15 +605,18 @@ export class AgentPanel {
     const inj = c.injury;
     if (inj) {
       const fill = el('span', { class: 'ill-fill' });
+      // Текст сервера уже начинается с раны («рана, …», «в рану попала зараза, …»): до первой запятой — имя, дальше — срок.
+      const cut = inj.text.indexOf(', ');
+      const [name, stage] = cut < 0 ? [inj.text, ''] : [inj.text.slice(0, cut), inj.text.slice(cut + 2)];
       fill.style.width = `${Math.max(3, Math.min(100, inj.severity_now / 10))}%`;
       list.append(
         el(
           'li',
           { class: `ill ill-injury${inj.infected ? ' infected' : ''}` },
           el('span', { class: 'ill-dot ill-dot-injury' }),
-          el('span', { class: 'ill-line' }, el('span', { class: 'ill-name', text: 'рана' }), el('span', { class: 'ill-stage', text: inj.text })),
+          el('span', { class: 'ill-line' }, el('span', { class: 'ill-name', text: name }), el('span', { class: 'ill-stage', text: stage })),
           el('span', { class: 'ill-track' }, fill),
-          el('span', { class: 'ill-meta', text: `тяжесть сейчас ${formatInt(Math.round(inj.severity_now / 10))} %, была ${formatInt(Math.round(inj.severity / 10))} %` }),
+          el('span', { class: 'ill-meta', text: `тяжесть сейчас ${formatInt(Math.round(inj.severity_now / 10))}${NO_BREAK}%, была ${formatInt(Math.round(inj.severity / 10))}${NO_BREAK}%` }),
         ),
       );
     }
@@ -715,7 +718,7 @@ export class AgentPanel {
     const on = store.controlsEnabled && !this.careBusy;
     h.disease.disabled = !on || off !== null || !canInfect;
     h.infectBtn.disabled = !on || off !== null || !canInfect;
-    h.infectBtn.title = off ?? (canInfect ? 'Заразить агента выбранной болезнью. Сначала появится предложение в консоли оператора.' : 'Заразить нечем: ко всем болезням иммунитет или он уже болен ими.');
+    h.infectBtn.title = off ?? (canInfect ? 'Заразить агента выбранной болезнью. Сначала появится предложение в консоли оператора.' : 'Заразить нечем: ко всем болезням иммунитет или он уже заражён ими или болен.');
     const nothing = c !== null && c.illnesses.length === 0 && c.injury === null;
     h.healBtn.disabled = !on || nothing || offHeal !== null;
     h.healBtn.title =

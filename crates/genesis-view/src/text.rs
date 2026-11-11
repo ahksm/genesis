@@ -388,7 +388,7 @@ pub fn reject_reason(reason: RejectReason) -> String {
         RejectReason::TooMany => format!("агентов уже слишком много (не больше {MAX_AGENTS})"),
         RejectReason::NoSuchAgent => "такого живого агента нет".into(),
         RejectReason::Immune => "у агента иммунитет к этой болезни".into(),
-        RejectReason::AlreadyIll => "агент уже болен этой болезнью".into(),
+        RejectReason::AlreadyIll => "агент уже заражён этой болезнью или болен ею".into(),
         RejectReason::NoSuchDisease => "такой болезни нет".into(),
         RejectReason::NotIll => "агент здоров: лечить нечего".into(),
         RejectReason::NoInjury => "у агента нет раны, воспалиться нечему".into(),

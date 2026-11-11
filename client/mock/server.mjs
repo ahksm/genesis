@@ -749,7 +749,7 @@ const MANIFEST = {
   lineage_class: 'research',
   mode: 'C',
   core: { version: '0.1.0', rules_version: 3, format_version: 4, det_profile: 'det-v1', target: 'mock' },
-  systems: [{ id: 'genesis.commands', version: 1 }],
+  systems: [{ id: 'genesis.commands', version: 2 }],
   scenario: { preset: null, config: { seed: '42', rng_salt: '0', width: W, height: H, agent_count: 12, climate: CLIMATE_ID } },
   innate_package: [],
   seed: '42',
@@ -1328,7 +1328,7 @@ function infectCheck(a, id) {
   if (d < 0) return 'такой болезни нет';
   const x = illOf(a, d);
   if (x && x.stage === 'immune') return 'у агента иммунитет к этой болезни';
-  if (x) return 'агент уже болен этой болезнью';
+  if (x) return 'агент уже заражён этой болезнью или болен ею';
   if (DISEASES[d].kind === 'wound_infection' && !a.injury) return 'у агента нет раны, воспалиться нечему';
   return null;
 }
@@ -1362,7 +1362,10 @@ function conditionOut(a) {
     const i = a.injury;
     const daysLeft = Math.floor((Math.max(0, i.healsAt - tick) + TPD / 2) / TPD);
     const when = daysLeft === 0 ? 'скоро заживёт' : `заживёт примерно через ${daysWord(daysLeft)}`;
-    injury = { severity: i.severity, severity_now: injuryNow(i), since_tick: i.since, heals_tick: i.healsAt, days_left: daysLeft, infected: i.infected, event: i.event, text: `${i.infected ? 'рана воспалилась' : 'рана'}, ${when}` };
+    // Воспалилась — когда воспаление раны уже идёт; до того в рану только попала зараза.
+    const festers = a.ills.some((x) => x.d === WOUND && x.stage === 'sick');
+    const what = festers ? 'рана воспалилась' : i.infected ? 'в рану попала зараза' : 'рана';
+    injury = { severity: i.severity, severity_now: injuryNow(i), since_tick: i.since, heals_tick: i.healsAt, days_left: daysLeft, infected: i.infected, event: i.event, text: `${what}, ${when}` };
   }
   const parts = [];
   const names = (stage) => illnesses.filter((x) => x.stage === stage).map((x) => x.name);
@@ -1573,7 +1576,7 @@ function chronDay(rec) {
     const f = chron.famine;
     chron.famine = null;
     const deaths = f.deaths ? `от голода ${plural(f.deaths, 'умер', 'умерли', 'умерли')} ${agentsWord(f.deaths)}` : 'никто не умер от голода';
-    chronAdd(t, 'famine_end', `Голод кончился. Он длился ${daysWord(rec.day - f.first + 1)}, ${deaths}.`);
+    chronAdd(t, 'famine_end', `Голод кончился. Он длился ${daysWord(rec.day - f.first)}, ${deaths}.`);
   }
   chron.hungryToday = new Set(chron.hungry);
   // Жара и морозы — в день, когда серия кончилась.
@@ -1593,7 +1596,7 @@ function chronDay(rec) {
     } else if (chron.drought && water >= DROUGHT_END) {
       const dr = chron.drought;
       chron.drought = null;
-      chronAdd(t, 'drought_end', `Засуха кончилась: воды снова ${Math.floor(water / 10)}\u00a0%. Она длилась ${daysWord(rec.day - dr.first + 1)}; меньше всего воды было ${Math.floor(dr.lowest / 10)}\u00a0%.`);
+      chronAdd(t, 'drought_end', `Засуха кончилась: воды снова ${Math.floor(water / 10)}\u00a0%. Она длилась ${daysWord(rec.day - dr.first)}; меньше всего воды было ${Math.floor(dr.lowest / 10)}\u00a0%.`);
     } else if (chron.drought) chron.drought.lowest = Math.min(chron.drought.lowest, water);
   }
 }
@@ -2308,8 +2311,8 @@ function stepAgent(a) {
 
   const lethal = a.thirst >= NEED_MAX || a.hunger >= NEED_MAX || coldOf(a) >= NEED_MAX || heatOf(a) >= NEED_MAX;
   if (lethal) a.health = Math.max(0, a.health - a.healthLoss);
-  // Пока болен, здоровье само не восстанавливается; с 45 лет его предел ниже.
-  else if (a.hunger < 500000 && a.thirst < 500000 && !isSick(a)) a.health = Math.min(maxHealth(ageAt(a, tick)), a.health + 300);
+  // Пока болен или кровоточит рана, здоровье само не восстанавливается; с 45 лет его предел ниже.
+  else if (a.hunger < 500000 && a.thirst < 500000 && !isSick(a) && !(a.injury && injuryNow(a.injury) > 500)) a.health = Math.min(maxHealth(ageAt(a, tick)), a.health + 300);
   if (a.health <= 0) {
     const cause =
       a.thirst >= NEED_MAX ? 'dehydration'
