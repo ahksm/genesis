@@ -473,7 +473,12 @@ export class SceneView {
     const next = on && this.selected !== null;
     if (next === this.following) return;
     this.following = next;
-    if (next) this.autoFit = false;
+    if (next) {
+      this.autoFit = false;
+      // С обзора слежение начинается с приближения к агенту: издали следить не за чем.
+      const p = this.selected !== null ? this.beings.cellOf(this.selected) : null;
+      if (p && this.camera.overview) this.camera.centreOn(p.x, p.y, this.camera.detail(3));
+    }
     for (const fn of this.followHandlers) fn(next);
     this.dirty = true;
   }
@@ -493,7 +498,7 @@ export class SceneView {
     const p = this.beings.pointOf(this.selected);
     if (!p) return;
     const cam = this.camera;
-    if (cam.overview) return;
+    if (cam.seesAll) return;
     cam.place(cam.s, this.viewW / 2 - p.x * cam.s, this.viewH / 2 - p.y * cam.s);
   }
 
@@ -757,6 +762,8 @@ export class SceneView {
     // Ступень приближения видна в разметке: по ней подстраиваются подписи и
     // мини-карта, да и проверять картинку так проще.
     this.host.dataset['zoom'] = String(cam.nominal);
+    // И клетка в середине окна — тоже для проверок (мини-карта, «Следить»).
+    this.host.dataset['centre'] = `${((this.viewW / 2 - cam.x) / cam.s).toFixed(2)},${((this.viewH / 2 - cam.y) / cam.s).toFixed(2)}`;
     for (const w of [this.world, this.worldTop]) {
       w.scale.set(k);
       w.position.set(cam.x, cam.y);
@@ -793,6 +800,7 @@ export class SceneView {
     this.chunks.cull(rect.x - 1, rect.y - 1, rect.x + rect.w + 1, rect.y + rect.h + 1);
     this.talls.update(rect);
     this.tallsDirty = false;
+    this.host.dataset['talls'] = String(this.talls.shown);
     this.waterFx.setRect(rect);
   }
 
@@ -1223,6 +1231,7 @@ export class SceneView {
     if (this.tallsDirty && !this.camera.overview) {
       this.tallsDirty = false;
       this.talls.update(this.camera.rect());
+      this.host.dataset['talls'] = String(this.talls.shown);
       this.dirty = true;
     }
 
