@@ -51,3 +51,31 @@ A new tab **«Агенты»** (first in the tab row): everyone at a glance.
 - All existing interactions work (selection, hover, cell picking for commands, replay, layers and species filters, disease links), on the mock and on the real binary; no console errors; width sweep 1024–1920 without overlaps; six tabs fit.
 - `npm run check`, `npm run build`; `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release -p genesis-cli` still pass (client/dist is committed and embedded).
 - README and `client/README.md` describe the new view, the agent look setting and the list; `docs/api-v1.md` unchanged (no API change).
+
+## 4. Персонажи: лица, эмоции, свой облик (owner, 2026-11-11 14:02 UTC)
+
+Owner's words (translated): "Let the faces express some emotions. Everything must be meaningful, not random. Every agent must have its own unique design. They should be able to invent things, for example clothing, and copy things from each other." Inventing and copying are rule work for part 5 of «Живой мир»; this section makes the picture ready for it and delivers faces, emotions and unique looks now. Client-only, like the rest of this spec.
+
+### 4.1 Nothing random
+Every visible feature of an agent comes from a named source through one function each, so later parts can swap the source without touching the drawing code:
+- `lookOf(agent)` → `CharacterLook { skin, hairStyle, hairColour, build, garment, garmentColour, ageStage }`. Today the only stable fact the page has is the agent's number, so the look is derived from it deterministically (documented as interim in the code and README). Part 3 will feed inherited genes (skin, hair, build), sex, age (children smaller, elders grey); part 5 will feed what the agent actually wears and carries (garment kind = the item worn, so an invented piece of clothing becomes visible and its spread from agent to agent can be watched).
+- `moodOf(agent)` → `{ mood, reason }` from the agent's real state in the frame only (hunger, thirst, energy, health, pressing need incl. cold and heat, sick/injured marks, asleep, action). Fixed priority, thresholds equal to the ones the page and server already use (critical need, health below 30 %), hysteresis so the face does not flicker. No timers, no random numbers. `reason` is a Russian phrase with the number: «устал: силы 14 %», «болит рана», «мёрзнет».
+- Moods (about ten): спит, страдает (critical need or very low health), больно, болен, мёрзнет, жарко, тревожится (hungry or thirsty, not yet critical), устал, доволен (just ate or drank, or all needs low), спокоен. Leave named slots for fear (part 4) and care (part 3) without drawing them.
+
+### 4.2 Layered character art
+- The figure is composed from layers and cached per combination: body and build (3), skin tone (6), hair (5 styles × 6 colours; plus grey reserved for elders), garment (default: a simple wrap or tunic in undyed fibre tones with a band in the agent's own accent colour, so agents stay distinguishable; garment kinds are a table that part 5 extends), face (eyes, brows, mouth by mood), state overlays (bandage, pale or greenish skin when sick, shiver when cold, sweat drop when hot, slump when tired).
+- Faces at sprite scale: eyes are 1–2 dark pixels each (open, half-closed, closed line, wide), brows a one-pixel slant for pain or distress, mouth 1–3 pixels (flat, up, down, open). Front view shows the whole face, side views one eye and the mouth, back view nothing. Readable at 3× and 4×; at 2× only the eyes need to read. The body always stays clothed.
+- Any two of the first 50 agents differ in at least two visible features (check it in code and on a contact sheet).
+- Look values: `figure_face` (default for non-public profiles) draws faces; `figure` omits them; `token` is unchanged and is forced for the `public` profile (no face, mood shown only as a text and icon).
+
+### 4.3 Portraits
+A bust portrait (drawn on a 32×32 grid from the same look and mood, shown crisp at 3×–4×) in the «Агент» card header with a line «Выражение: … — причина», a small portrait in each «Агенты» list row, and in the map hover tooltip. This is where emotions are clearly visible.
+
+### 4.4 Words
+A short table «Что выражают лица» in the legend area or card help and in README: each mood and the state that causes it.
+
+### 4.5 Acceptance
+- Contact sheets looked at: every mood × front/side/back at ×6; 50 agents side by side; portraits of 12 agents in every mood.
+- On the mock, one screenshot per mood showing the sprite, the portrait and the card values that explain it.
+- No flicker: over two minutes at 365× a calm agent's mood changes only when its state crosses a threshold.
+- Texture count bounded (cache by combination), frame time unchanged within noise.
