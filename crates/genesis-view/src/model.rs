@@ -255,6 +255,18 @@ pub struct AgentFrame {
     /// Health marks for the map, bits: [`MARK_SICK`], [`MARK_LOOKS_ILL`],
     /// [`MARK_INJURED`], [`MARK_INFECTIOUS`], [`MARK_INCUBATING`].
     pub marks: u8,
+    /// `female` or `male`.
+    pub sex: &'static str,
+    /// Life stage (`infant` … `elder`) and body size, ‰ of an adult.
+    pub stage: &'static str,
+    pub size: u16,
+    /// Who carries it now; whom it carries.
+    pub carried_by: Option<u64>,
+    pub carrying: Option<u64>,
+    /// Pregnant (the observer knows it from conception).
+    pub pregnant: bool,
+    /// A child under 12: its mother (for the «Семьи» layer), alive or not.
+    pub mother: Option<u64>,
 }
 
 /// Ill with symptoms of at least one disease.
@@ -298,6 +310,9 @@ pub struct EventOut {
     pub cause: Option<u64>,
     /// For `command_applied` and `command_rejected`: the command's number.
     pub command_id: Option<u64>,
+    /// Other agents the event names: the partner of `mated`, the father of
+    /// `conceived`, the mother and the father of `born`.
+    pub related: Vec<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -457,10 +472,15 @@ pub struct AgentDetail {
     /// `infant`, `child`, `adolescent`, `adult`, `elder`.
     pub life_stage: &'static str,
     pub life_stage_text: &'static str,
-    /// «взрослый, 27 лет».
+    /// By sex and age: «женщина, 27 лет», «девочка, 4 года», «младенец, 3 месяца».
     pub life_text: String,
-    /// `None` for an agent that died before this launch.
+    /// `female` or `male`.
+    pub sex: &'static str,
     pub generation: Option<u32>,
+    /// Kin, from the world's records (filled in by the server on request).
+    pub family: Option<FamilyOut>,
+    /// Pregnancy, milk, carrying; `None` for the dead.
+    pub reproduction: Option<ReproductionOut>,
     /// Illnesses, immunity, injury and how it feels; `None` for the dead.
     pub condition: Option<ConditionOut>,
     pub memory: Option<MemoryOut>,
@@ -888,4 +908,198 @@ pub struct ChronicleEntry {
     pub event: Option<u64>,
     /// The disease, for disease entries.
     pub disease: Option<u16>,
+}
+
+/// A relative of an agent in «Семья».
+#[derive(Clone, Debug, Serialize)]
+pub struct RelativeOut {
+    pub agent: u64,
+    pub sex: &'static str,
+    pub alive: bool,
+    /// `mother`, `father`, `partner`, `child`, `sibling`, `twin`,
+    /// `half_sibling_maternal`, `half_sibling_paternal`.
+    pub kind: &'static str,
+    /// «мать», «сын», «единокровная сестра», «брат-близнец», «партнёрша».
+    pub relation: String,
+    /// Now, or at death: «женщина, 45 лет».
+    pub life_text: String,
+    pub died_tick: Option<u64>,
+    pub death_cause: Option<&'static str>,
+    /// «умерла в возрасте 52 лет (от болезни)».
+    pub death_text: Option<String>,
+    /// «мать — A3, женщина, 45 лет».
+    pub text: String,
+}
+
+/// A partner: someone the agent formed a pair with or had a child with.
+#[derive(Clone, Debug, Serialize)]
+pub struct PartnerRelOut {
+    #[serde(flatten)]
+    pub relative: RelativeOut,
+    /// Matings seen, the first and the last; children together.
+    pub mated: u32,
+    pub first_tick: u64,
+    pub last_tick: u64,
+    pub children: u32,
+}
+
+/// «Семья» of an agent: who is whose kin, from the world's records.
+#[derive(Clone, Debug, Serialize)]
+pub struct FamilyOut {
+    pub generation: u32,
+    /// One of the agents the world began with.
+    pub founder: bool,
+    /// Born in the world (has parents).
+    pub born_here: bool,
+    /// «поколение 2», «поколение 0, из первых агентов мира».
+    pub generation_text: String,
+    pub mother: Option<RelativeOut>,
+    pub father: Option<RelativeOut>,
+    /// Partners, the earliest first.
+    pub partners: Vec<PartnerRelOut>,
+    /// Children, the oldest first.
+    pub children: Vec<RelativeOut>,
+    /// Brothers and sisters (full first, then half), the oldest first.
+    pub siblings: Vec<RelativeOut>,
+    /// Descendants of all generations, and how many of them are alive.
+    pub descendants: u32,
+    pub living_descendants: u32,
+}
+
+/// Pregnancy, milk and carrying of a living agent, as the observer sees them.
+#[derive(Clone, Debug, Serialize)]
+pub struct ReproductionOut {
+    pub pregnancy: Option<PregnancyOut>,
+    pub lactating: bool,
+    /// Children she nurses now, ascending.
+    pub nursing: Vec<u64>,
+    pub carrying: Option<u64>,
+    pub carried_by: Option<u64>,
+    /// As a child: who nursed it last and when.
+    pub nursed_by: Option<u64>,
+    pub nursed_tick: Option<u64>,
+    pub weaned: bool,
+    /// Deliveries so far and the last one.
+    pub births: u32,
+    pub last_birth_tick: Option<u64>,
+    /// «беременна, срок примерно 5 месяцев», «кормит грудью A14», «на руках у A3».
+    pub texts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PregnancyOut {
+    pub conceived_tick: u64,
+    /// Whole days since conception.
+    pub day: u64,
+    pub due_tick: u64,
+    pub father: u64,
+    pub twins: bool,
+    /// She feels it herself; others can see it.
+    pub felt: bool,
+    pub visible: bool,
+    /// The `conceived` event.
+    pub event: u64,
+    /// «беременна, срок примерно 5 месяцев».
+    pub text: String,
+}
+
+/// `GET /v1/agents/{id}/story`: the key events of a life, oldest first.
+#[derive(Clone, Debug, Serialize)]
+pub struct StoryOut {
+    pub agent: u64,
+    pub alive: bool,
+    pub entries: Vec<StoryEntryOut>,
+    /// Older entries no longer kept (the first one, birth or arrival, always is).
+    pub omitted: u32,
+    pub max_entries: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StoryEntryOut {
+    pub tick: u64,
+    /// «3 мая, 2-й год».
+    pub date_text: String,
+    /// Age then: «4 года», «3 месяца».
+    pub age_text: String,
+    /// See docs/api-v1.md: `born`, `appeared`, `paired`, `child_born`, …
+    pub kind: &'static str,
+    pub text: String,
+    /// The event behind it, for «Почему?».
+    pub event: Option<u64>,
+    /// Another agent the entry names (a partner, a child, a parent).
+    pub agent: Option<u64>,
+}
+
+/// One person of a family tree.
+#[derive(Clone, Debug, Serialize)]
+pub struct TreePersonOut {
+    pub id: u64,
+    pub sex: &'static str,
+    pub alive: bool,
+    pub generation: u32,
+    pub mother: Option<u64>,
+    pub father: Option<u64>,
+    pub founder: bool,
+    pub born_here: bool,
+    /// When it appeared in the world (born or arrived), and died.
+    pub born_tick: u64,
+    pub died_tick: Option<u64>,
+    pub death_cause: Option<&'static str>,
+    /// Calendar years of appearing and of death.
+    pub from_year: u64,
+    pub to_year: Option<u64>,
+    /// «с 3-го года», «годы 3–34», «3-й год».
+    pub years_text: String,
+    /// Now, or at death: «девочка, 4 года».
+    pub life_text: String,
+    /// All its children (not only those shown).
+    pub children: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TreeNodeOut {
+    #[serde(flatten)]
+    pub person: TreePersonOut,
+    /// Generations from the agent: −2 grandparents … 3 great-grandchildren;
+    /// partners are 0 like the agent.
+    pub depth: i32,
+    /// «мать», «бабушка», «внук», «партнёр»; `None` for the agent itself.
+    pub relation: Option<String>,
+}
+
+/// `GET /v1/agents/{id}/tree`.
+#[derive(Clone, Debug, Serialize)]
+pub struct TreeOut {
+    pub agent: u64,
+    pub people: Vec<TreeNodeOut>,
+    /// Some descendants were left out to keep the answer small.
+    pub truncated: bool,
+    pub max_people: usize,
+}
+
+/// A founder (an agent without parents) and its descendants.
+#[derive(Clone, Debug, Serialize)]
+pub struct LineageOut {
+    pub agent: u64,
+    pub sex: &'static str,
+    pub alive: bool,
+    /// One of the agents the world began with (else added by the operator).
+    pub founder: bool,
+    pub descendants: u32,
+    pub living_descendants: u32,
+    /// The highest generation among the descendants (0 without any).
+    pub generations: u32,
+    /// «A1: 23 потомка, из них живы 8, до 3-го поколения».
+    pub text: String,
+}
+
+/// `GET /v1/lineages`.
+#[derive(Clone, Debug, Serialize)]
+pub struct LineagesOut {
+    pub founders: Vec<LineageOut>,
+    /// Everyone who ever lived, by id, when they are at most `max_people`.
+    pub people: Vec<TreePersonOut>,
+    pub complete: bool,
+    pub total: usize,
+    pub max_people: usize,
 }

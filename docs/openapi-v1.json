@@ -560,7 +560,7 @@
     "/v1/agents/{id}": {
       "get": {
         "summary": "Агент",
-        "description": "Тело, возраст, память, последние события; у умершего — причина смерти.",
+        "description": "Тело, возраст, семья, беременность и молоко, память, последние события; у умершего — причина смерти.",
         "tags": [
           "мир"
         ],
@@ -597,6 +597,115 @@
             }
           }
         ]
+      }
+    },
+    "/v1/agents/{id}/story": {
+      "get": {
+        "summary": "История жизни агента",
+        "description": "Главные события жизни из журнала событий: рождение, отлучение от груди, взросление, пары, дети, болезни, раны, смерти родных, смерть. Не больше 150 записей на агента.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Story"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/tree": {
+      "get": {
+        "summary": "Семейное древо агента",
+        "description": "Дедушки и бабушки, родители, партнёры с общими детьми, дети, внуки, правнуки; не больше 200 человек.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tree"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/lineages": {
+      "get": {
+        "summary": "Роды первых агентов",
+        "description": "Агенты без родителей и число их потомков; в мире до 300 человек — все, кто жил.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Успех",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Lineages"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
       }
     },
     "/v1/track": {
@@ -1602,6 +1711,59 @@
             "minimum": 0,
             "maximum": 31,
             "description": "Отметки здоровья, биты: 0 (1) — болен, 1 (2) — выглядит больным (тяжесть от 25 % или рана), 2 (4) — ранен, 3 (8) — заразен сейчас, 4 (16) — заражён, признаков ещё нет. 0 — здоров."
+          },
+          "sex": {
+            "type": "string",
+            "enum": [
+              "female",
+              "male"
+            ],
+            "description": "Пол."
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "infant",
+              "child",
+              "adolescent",
+              "adult",
+              "elder"
+            ],
+            "description": "Возраст жизни."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Размер тела, ‰ от взрослого (новорождённый — 200, в 10 лет — 680): маленьких рисуют меньше."
+          },
+          "carried_by": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Кто несёт его на руках."
+          },
+          "carrying": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Кого он несёт на руках."
+          },
+          "pregnant": {
+            "type": "boolean",
+            "description": "Беременна (наблюдатель знает с зачатия; другие агенты видят с 120-го дня)."
+          },
+          "mother": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "У ребёнка до 12 лет — мать (живая или нет), для слоя «Семьи»; иначе null."
           }
         },
         "required": [
@@ -1615,7 +1777,14 @@
           "energy",
           "health",
           "need",
-          "marks"
+          "marks",
+          "sex",
+          "stage",
+          "size",
+          "carried_by",
+          "carrying",
+          "pregnant",
+          "mother"
         ]
       },
       "Link": {
@@ -1787,6 +1956,14 @@
             ],
             "minimum": 1,
             "description": "Номер команды у command_applied и command_rejected."
+          },
+          "related": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Другие агенты, о которых событие: пара у mated, отец у conceived, мать и отец у born; иначе пусто."
           }
         },
         "required": [
@@ -1798,7 +1975,8 @@
           "importance",
           "text",
           "cause",
-          "command_id"
+          "command_id",
+          "related"
         ],
         "description": "Событие мира."
       },
@@ -2004,7 +2182,7 @@
           },
           "life_text": {
             "type": "string",
-            "description": "«взрослый, 27 лет»."
+            "description": "По полу и возрасту: «женщина, 27 лет», «девочка, 4 года», «младенец, 3 месяца»."
           },
           "generation": {
             "type": [
@@ -2012,7 +2190,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "null у агента, умершего до этого запуска программы."
+            "description": "Поколение: первые агенты мира — 0."
           },
           "condition": {
             "oneOf": [
@@ -2425,6 +2603,34 @@
                 "type": "null"
               }
             ]
+          },
+          "sex": {
+            "type": "string",
+            "enum": [
+              "female",
+              "male"
+            ]
+          },
+          "family": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Family"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reproduction": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Reproduction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "У умершего null."
           }
         },
         "required": [
@@ -2455,7 +2661,10 @@
           "condition",
           "memory",
           "recent_events",
-          "death"
+          "death",
+          "sex",
+          "family",
+          "reproduction"
         ],
         "description": "Агент."
       },
@@ -2489,7 +2698,7 @@
                 "items": {
                   "type": "integer"
                 },
-                "description": "x, y, флаги: бит 0 — спит, бит 1 — уже умер или ещё не родился, бит 2 — болен, бит 3 — ранен."
+                "description": "x, y, флаги: бит 0 — спит, бит 1 — уже умер или ещё не родился, бит 2 — болен, бит 3 — ранен, бит 4 — его несут на руках."
               }
             }
           }
@@ -4760,7 +4969,16 @@
               "heat_wave",
               "frost",
               "drought_start",
-              "drought_end"
+              "drought_end",
+              "maternal_death",
+              "last_founder_died",
+              "first_birth",
+              "first_twins",
+              "first_grandchild",
+              "world_born_parents",
+              "population_record",
+              "population_halved",
+              "extinct"
             ],
             "description": "Что за запись; пороги — в docs/api-v1.md."
           },
@@ -4873,6 +5091,711 @@
           "total"
         ],
         "description": "Летопись мира."
+      },
+      "Relative": {
+        "type": "object",
+        "description": "Родственник в «Семье».",
+        "properties": {
+          "agent": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sex": {
+            "type": "string",
+            "enum": [
+              "female",
+              "male"
+            ]
+          },
+          "alive": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "mother",
+              "father",
+              "partner",
+              "child",
+              "sibling",
+              "twin",
+              "half_sibling_maternal",
+              "half_sibling_paternal"
+            ]
+          },
+          "relation": {
+            "type": "string",
+            "description": "«мать», «сын», «единоутробная сестра», «брат-близнец», «партнёрша»."
+          },
+          "life_text": {
+            "type": "string",
+            "description": "Сейчас или в день смерти: «женщина, 45 лет»."
+          },
+          "died_tick": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "death_cause": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "starvation",
+              "dehydration",
+              "exhaustion",
+              "hypothermia",
+              "heatstroke",
+              "illness",
+              "old_age",
+              "injury",
+              "childbirth",
+              null
+            ]
+          },
+          "death_text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "«умерла при родах в возрасте 24 лет»."
+          },
+          "text": {
+            "type": "string",
+            "description": "«мать — A3, женщина, 45 лет»."
+          }
+        },
+        "required": [
+          "agent",
+          "sex",
+          "alive",
+          "kind",
+          "relation",
+          "life_text",
+          "died_tick",
+          "death_cause",
+          "death_text",
+          "text"
+        ]
+      },
+      "Partner": {
+        "description": "С кем агент образовывал пару или у кого с ним общие дети.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Relative"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "mated": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Сколько раз образовывали пару."
+              },
+              "first_tick": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "last_tick": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "children": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Общих детей."
+              }
+            },
+            "required": [
+              "mated",
+              "first_tick",
+              "last_tick",
+              "children"
+            ]
+          }
+        ]
+      },
+      "Family": {
+        "type": "object",
+        "description": "«Семья»: родство по записям мира (а не то, что выучил мозг).",
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "founder": {
+            "type": "boolean",
+            "description": "Из первых агентов мира."
+          },
+          "born_here": {
+            "type": "boolean",
+            "description": "Родился в мире (есть родители)."
+          },
+          "generation_text": {
+            "type": "string",
+            "description": "«поколение 2», «поколение 0, из первых агентов мира»."
+          },
+          "mother": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Relative"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "father": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Relative"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "partners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Partner"
+            },
+            "maxItems": 20
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Relative"
+            }
+          },
+          "siblings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Relative"
+            }
+          },
+          "descendants": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "living_descendants": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "generation",
+          "founder",
+          "born_here",
+          "generation_text",
+          "mother",
+          "father",
+          "partners",
+          "children",
+          "siblings",
+          "descendants",
+          "living_descendants"
+        ]
+      },
+      "Pregnancy": {
+        "type": "object",
+        "properties": {
+          "conceived_tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "day": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Полных дней с зачатия."
+          },
+          "due_tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "father": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "twins": {
+            "type": "boolean"
+          },
+          "felt": {
+            "type": "boolean",
+            "description": "Она сама уже чувствует."
+          },
+          "visible": {
+            "type": "boolean",
+            "description": "Другие уже видят."
+          },
+          "event": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Событие conceived."
+          },
+          "text": {
+            "type": "string",
+            "description": "«беременна, срок примерно 5 месяцев»."
+          }
+        },
+        "required": [
+          "conceived_tick",
+          "day",
+          "due_tick",
+          "father",
+          "twins",
+          "felt",
+          "visible",
+          "event",
+          "text"
+        ]
+      },
+      "Reproduction": {
+        "type": "object",
+        "description": "Беременность, молоко, ребёнок на руках.",
+        "properties": {
+          "pregnancy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Pregnancy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lactating": {
+            "type": "boolean"
+          },
+          "nursing": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "carrying": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "carried_by": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "nursed_by": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "nursed_tick": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "weaned": {
+            "type": "boolean"
+          },
+          "births": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_birth_tick": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "texts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "«беременна, срок 12 дней; другим пока не видно», «кормит грудью A14», «несёт на руках A14», «на руках у A3», «кормится грудью у A3»."
+          }
+        },
+        "required": [
+          "pregnancy",
+          "lactating",
+          "nursing",
+          "carrying",
+          "carried_by",
+          "nursed_by",
+          "nursed_tick",
+          "weaned",
+          "births",
+          "last_birth_tick",
+          "texts"
+        ]
+      },
+      "StoryEntry": {
+        "type": "object",
+        "properties": {
+          "tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "date_text": {
+            "type": "string",
+            "description": "«3 мая, 2-й год»."
+          },
+          "age_text": {
+            "type": "string",
+            "description": "Возраст тогда: «4 года», «3 месяца»."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "appeared",
+              "born",
+              "weaned",
+              "became_adult",
+              "became_elder",
+              "paired",
+              "child_born",
+              "miscarried",
+              "fell_ill",
+              "injured",
+              "relative_died",
+              "died"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "event": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Событие для «Почему?»."
+          },
+          "agent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Другой агент из записи."
+          }
+        },
+        "required": [
+          "tick",
+          "date_text",
+          "age_text",
+          "kind",
+          "text",
+          "event",
+          "agent"
+        ]
+      },
+      "Story": {
+        "type": "object",
+        "description": "История жизни: главные события, старые первыми.",
+        "properties": {
+          "agent": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "alive": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoryEntry"
+            },
+            "maxItems": 151
+          },
+          "omitted": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Сколько старых записей уже не хранится."
+          },
+          "max_entries": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "agent",
+          "alive",
+          "entries",
+          "omitted",
+          "max_entries"
+        ]
+      },
+      "TreePerson": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sex": {
+            "type": "string",
+            "enum": [
+              "female",
+              "male"
+            ]
+          },
+          "alive": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "mother": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "father": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "founder": {
+            "type": "boolean"
+          },
+          "born_here": {
+            "type": "boolean"
+          },
+          "born_tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "died_tick": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "death_cause": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "starvation",
+              "dehydration",
+              "exhaustion",
+              "hypothermia",
+              "heatstroke",
+              "illness",
+              "old_age",
+              "injury",
+              "childbirth",
+              null
+            ]
+          },
+          "from_year": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "to_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1
+          },
+          "years_text": {
+            "type": "string",
+            "description": "«с 3-го года», «годы 3–34», «3-й год»."
+          },
+          "life_text": {
+            "type": "string",
+            "description": "«девочка, 4 года»."
+          },
+          "children": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Всех его детей."
+          }
+        },
+        "required": [
+          "id",
+          "sex",
+          "alive",
+          "generation",
+          "mother",
+          "father",
+          "founder",
+          "born_here",
+          "born_tick",
+          "died_tick",
+          "death_cause",
+          "from_year",
+          "to_year",
+          "years_text",
+          "life_text",
+          "children"
+        ]
+      },
+      "TreeNode": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TreePerson"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "depth": {
+                "type": "integer",
+                "minimum": -2,
+                "maximum": 3,
+                "description": "−2 дедушки и бабушки, −1 родители, 0 сам агент и его партнёры, 1 дети, 2 внуки, 3 правнуки."
+              },
+              "relation": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "«мать», «бабушка», «внук», «партнёр»; null у самого агента."
+              }
+            },
+            "required": [
+              "depth",
+              "relation"
+            ]
+          }
+        ]
+      },
+      "Tree": {
+        "type": "object",
+        "description": "Семейное древо агента.",
+        "properties": {
+          "agent": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreeNode"
+            },
+            "maxItems": 200
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "max_people": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "agent",
+          "people",
+          "truncated",
+          "max_people"
+        ]
+      },
+      "Lineage": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sex": {
+            "type": "string",
+            "enum": [
+              "female",
+              "male"
+            ]
+          },
+          "alive": {
+            "type": "boolean"
+          },
+          "founder": {
+            "type": "boolean"
+          },
+          "descendants": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "living_descendants": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generations": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "«A1: 23 потомка, из них живы 8, до 3-го поколения»."
+          }
+        },
+        "required": [
+          "agent",
+          "sex",
+          "alive",
+          "founder",
+          "descendants",
+          "living_descendants",
+          "generations",
+          "text"
+        ]
+      },
+      "Lineages": {
+        "type": "object",
+        "description": "Роды первых агентов.",
+        "properties": {
+          "founders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Lineage"
+            }
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreePerson"
+            },
+            "maxItems": 300
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_people": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "founders",
+          "people",
+          "complete",
+          "total",
+          "max_people"
+        ]
       }
     },
     "responses": {

@@ -206,13 +206,14 @@ pub fn percent(v: u32) -> String {
     format!("{}%", v / 10_000)
 }
 
-fn need(n: Need) -> (&'static str, &'static str) {
+/// A critical need, and what an agent did when it passed (by its sex).
+fn need(n: Need, sex: Option<Sex>) -> (&'static str, &'static str) {
     match n {
-        Need::Hunger => ("критический голод", "утолил голод"),
-        Need::Thirst => ("критическая жажда", "утолил жажду"),
-        Need::Energy => ("критическая усталость", "отдохнул"),
-        Need::Cold => ("переохлаждение", "согрелся"),
-        Need::Heat => ("перегрев", "остыл"),
+        Need::Hunger => ("критический голод", by_sex(sex, "утолил голод", "утолила голод")),
+        Need::Thirst => ("критическая жажда", by_sex(sex, "утолил жажду", "утолила жажду")),
+        Need::Energy => ("критическая усталость", by_sex(sex, "отдохнул", "отдохнула")),
+        Need::Cold => ("переохлаждение", by_sex(sex, "согрелся", "согрелась")),
+        Need::Heat => ("перегрев", by_sex(sex, "остыл", "остыла")),
     }
 }
 
@@ -273,13 +274,16 @@ pub fn sex_id(s: Sex) -> &'static str {
 }
 
 /// Who an agent is by sex and age: «женщина, 27 лет», «девочка, 4 года»,
-/// «младенец, 3 месяца».
+/// «младенец, 3 месяца», «пожилая женщина, 52 года».
 pub fn person(sex: Sex, age: u64, stages: &LifeStages) -> String {
     let years = age / TICKS_PER_YEAR;
     if years == 0 {
         let months = age / TICKS_PER_DAY * 12 / 365;
         if months == 0 {
             let d = age / TICKS_PER_DAY;
+            if d == 0 {
+                return by_sex(Some(sex), "новорождённый мальчик", "новорождённая девочка").to_string();
+            }
             return format!("младенец, {d} {}", plural(d, "день", "дня", "дней"));
         }
         return format!("младенец, {months} {}", plural(months, "месяц", "месяца", "месяцев"));
@@ -289,8 +293,10 @@ pub fn person(sex: Sex, age: u64, stages: &LifeStages) -> String {
         (Sex::Male, y) if y < u64::from(stages.adolescent) => "мальчик",
         (Sex::Female, y) if y < u64::from(stages.adult) => "девушка",
         (Sex::Male, y) if y < u64::from(stages.adult) => "юноша",
-        (Sex::Female, _) => "женщина",
-        (Sex::Male, _) => "мужчина",
+        (Sex::Female, y) if y < u64::from(stages.elder) => "женщина",
+        (Sex::Male, y) if y < u64::from(stages.elder) => "мужчина",
+        (Sex::Female, _) => "пожилая женщина",
+        (Sex::Male, _) => "пожилой мужчина",
     };
     format!("{word}, {}", age_text(age))
 }
@@ -299,6 +305,17 @@ pub fn person(sex: Sex, age: u64, stages: &LifeStages) -> String {
 fn age_text(age: u64) -> String {
     let years = age / TICKS_PER_YEAR;
     format!("{years} {}", plural(years, "год", "года", "лет"))
+}
+
+/// An age with months for the first year: «4 года», «3 месяца», «5 дней».
+pub fn age_long(ticks: u64) -> String {
+    let years = ticks / TICKS_PER_YEAR;
+    let months = ticks / TICKS_PER_DAY * 12 / 365;
+    match (years, months) {
+        (0, 0) => days(ticks / TICKS_PER_DAY),
+        (0, m) => format!("{m} {}", plural(m, "месяц", "месяца", "месяцев")),
+        (y, _) => format!("{y} {}", plural(y, "год", "года", "лет")),
+    }
 }
 
 /// «5 дней», «1 день», «22 дня».
@@ -378,54 +395,67 @@ pub fn disease_name(catalog: &Catalog, disease: u16) -> &str {
 }
 
 /// How a disease was caught: machine name and Russian words.
-pub fn transmission(catalog: &Catalog, via: Transmission) -> (&'static str, String) {
+pub fn transmission(catalog: &Catalog, via: Transmission, sex: Option<Sex>) -> (&'static str, String) {
     match via {
         Transmission::Contact => ("contact", "от другого агента".into()),
         Transmission::Water => ("water", "от стоячей воды".into()),
         Transmission::Food { species } => {
             let name = catalog.plant(species).map_or("растение", |p| p.name.as_str());
-            ("food", format!("съел: {name}"))
+            ("food", format!("{}: {name}", by_sex(sex, "съел", "съела")))
         }
         Transmission::Wound => ("wound", "через рану".into()),
-        Transmission::Environment => ("environment", "не от другого агента — подхватил сам".into()),
+        Transmission::Environment => {
+            ("environment", format!("не от другого агента — {}", by_sex(sex, "подхватил сам", "подхватила сама")))
+        }
         Transmission::Operator => ("operator", "по команде оператора".into()),
     }
 }
 
 /// What happened, without the time. Disease and plant names come from
-/// the world's catalog.
-pub fn event_text(e: &Event, catalog: &Catalog) -> String {
+/// the world's catalog; verbs agree with the sex of the event's agent
+/// (`sex`; masculine when unknown): «агент A3 уснула».
+pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>) -> String {
     let who = e.agent.map(|a| format!("агент {a}")).unwrap_or_default();
     let whose = e.agent.map(|a| format!("агента {a}")).unwrap_or_default();
+    let v = |male: &'static str, female: &'static str| by_sex(sex, male, female);
     match &e.kind {
-        EventKind::Spawned { x, y } => format!("{who} появился в клетке ({x}, {y})"),
-        EventKind::FellAsleep => format!("{who} уснул"),
-        EventKind::WokeUp { slept_ticks } => format!("{who} проснулся, спал {}", span(*slept_ticks)),
-        EventKind::Collapsed => format!("{who} обессилел и уснул на месте"),
-        EventKind::Ate { .. } => format!("{who} поел"),
-        EventKind::Drank => format!("{who} попил"),
-        EventKind::NeedCritical { need: n } => format!("{who}: {}", need(*n).0),
-        EventKind::NeedRelieved { need: n } => format!("{who} {}", need(*n).1),
+        EventKind::Spawned { x, y } => format!("{who} {} в клетке ({x}, {y})", v("появился", "появилась")),
+        EventKind::FellAsleep => format!("{who} {}", v("уснул", "уснула")),
+        EventKind::WokeUp { slept_ticks } => {
+            format!("{who} {}, {} {}", v("проснулся", "проснулась"), v("спал", "спала"), span(*slept_ticks))
+        }
+        EventKind::Collapsed => format!("{who} {}", v("обессилел и уснул на месте", "обессилела и уснула на месте")),
+        EventKind::Ate { .. } => format!("{who} {}", v("поел", "поела")),
+        EventKind::Drank => format!("{who} {}", v("попил", "попила")),
+        EventKind::NeedCritical { need: n } => format!("{who}: {}", need(*n, sex).0),
+        EventKind::NeedRelieved { need: n } => format!("{who} {}", need(*n, sex).1),
         EventKind::Died { cause, age_ticks } => {
-            format!("{who} умер {} в возрасте {}", died_of(*cause), age_of(*age_ticks))
+            format!("{who} {} {} в возрасте {}", v("умер", "умерла"), died_of(*cause), age_of(*age_ticks))
         }
         EventKind::Infected { disease, via } => {
             let name = disease_name(catalog, *disease);
-            let how = transmission(catalog, *via).1;
+            let how = transmission(catalog, *via, sex).1;
             match catalog.disease(*disease).map(|d| d.kind) {
-                Some(DiseaseKind::Poisoning) => format!("{who} отравился ({how})"),
+                Some(DiseaseKind::Poisoning) => format!("{who} {} ({how})", v("отравился", "отравилась")),
                 Some(DiseaseKind::WoundInfection) if matches!(via, Transmission::Wound) => {
                     format!("в рану {whose} попала зараза")
                 }
                 Some(DiseaseKind::WoundInfection) => format!("в рану {whose} попала зараза ({how})"),
-                _ => format!("{who} заразился: {name} ({how})"),
+                _ => format!("{who} {}: {name} ({how})", v("заразился", "заразилась")),
             }
         }
-        EventKind::FellIll { disease, severity } => {
-            format!("{who} заболел: {}, тяжесть {}", disease_name(catalog, *disease), permille(*severity))
+        EventKind::FellIll { disease, severity } => format!(
+            "{who} {}: {}, тяжесть {}",
+            v("заболел", "заболела"),
+            disease_name(catalog, *disease),
+            permille(*severity)
+        ),
+        EventKind::Recovered { disease } => {
+            format!("{who} {}: {}", v("выздоровел", "выздоровела"), disease_name(catalog, *disease))
         }
-        EventKind::Recovered { disease } => format!("{who} выздоровел: {}", disease_name(catalog, *disease)),
-        EventKind::Injured { severity } => format!("{who} поранился, тяжесть {}", permille(*severity)),
+        EventKind::Injured { severity } => {
+            format!("{who} {}, тяжесть {}", v("поранился", "поранилась"), permille(*severity))
+        }
         EventKind::WoundHealed => format!("у {whose} зажила рана"),
         EventKind::BecameElder => format!("{who}: исполнилось 45 лет, начинается старость"),
         EventKind::Mated { partner } => format!("{who} и агент {partner} образовали пару"),
@@ -442,7 +472,7 @@ pub fn event_text(e: &Event, catalog: &Catalog) -> String {
         }
         EventKind::Miscarried => format!("у {whose} прервалась беременность"),
         EventKind::Weaned => format!("{who} больше не кормится грудью"),
-        EventKind::BecameAdult => format!("{who}: исполнилось 16 лет, теперь взрослый"),
+        EventKind::BecameAdult => format!("{who}: исполнилось 16 лет, теперь {}", v("взрослый", "взрослая")),
         EventKind::CommandApplied { command_id, cells } => {
             if *cells > 0 {
                 format!("команда №{command_id} выполнена, клеток: {cells}")
@@ -472,10 +502,11 @@ pub fn reject_reason(reason: RejectReason) -> String {
     }
 }
 
-/// A log line: time, text and the cause reference.
-pub fn event(cal: &Calendar, catalog: &Catalog, e: &Event) -> String {
+/// A log line: time, text and the cause reference; `sex` — of the
+/// event's agent.
+pub fn event(cal: &Calendar, catalog: &Catalog, e: &Event, sex: Option<Sex>) -> String {
     let cause = e.cause.map(|c| format!(" (причина: событие {c})")).unwrap_or_default();
-    format!("[{}] {}{}", when(cal, e.tick), event_text(e, catalog), cause)
+    format!("[{}] {}{}", when(cal, e.tick), event_text(e, catalog, sex), cause)
 }
 
 /// Stable machine name of an event kind, as in the API.
@@ -524,7 +555,7 @@ pub fn death_cause(cause: DeathCause) -> (&'static str, &'static str) {
 
 /// A form by sex: `by_sex(Some(Sex::Female), "носил", "носила")`; male when
 /// unknown.
-fn by_sex<'a>(sex: Option<Sex>, male: &'a str, female: &'a str) -> &'a str {
+pub fn by_sex<'a>(sex: Option<Sex>, male: &'a str, female: &'a str) -> &'a str {
     if sex == Some(Sex::Female) { female } else { male }
 }
 
@@ -689,13 +720,19 @@ mod tests {
             cause: None,
         };
         let c = genesis_pack::base();
-        assert_eq!(event_text(&e(RejectReason::NotLand), &c), "команда №3 отклонена: на этом месте вода");
+        assert_eq!(event_text(&e(RejectReason::NotLand), &c, None), "команда №3 отклонена: на этом месте вода");
         assert_eq!(
-            event_text(&e(RejectReason::TooMany), &c),
+            event_text(&e(RejectReason::TooMany), &c, None),
             "команда №3 отклонена: агентов уже слишком много (не больше 1000)"
         );
-        assert_eq!(event_text(&e(RejectReason::NoSuchAgent), &c), "команда №3 отклонена: такого живого агента нет");
-        assert_eq!(event_text(&e(RejectReason::Immune), &c), "команда №3 отклонена: у агента иммунитет к этой болезни");
+        assert_eq!(
+            event_text(&e(RejectReason::NoSuchAgent), &c, None),
+            "команда №3 отклонена: такого живого агента нет"
+        );
+        assert_eq!(
+            event_text(&e(RejectReason::Immune), &c, None),
+            "команда №3 отклонена: у агента иммунитет к этой болезни"
+        );
     }
 
     #[test]
@@ -711,21 +748,27 @@ mod tests {
         let d = |id: &str| c.disease_index(id).unwrap();
         let berries = c.plant_index("toxic_berries").unwrap();
         let cold = EventKind::Infected { disease: d("cold"), via: Transmission::Contact };
-        assert_eq!(event_text(&e(cold), &c), "агент A3 заразился: простуда (от другого агента)");
+        assert_eq!(event_text(&e(cold), &c, None), "агент A3 заразился: простуда (от другого агента)");
         let food = EventKind::Infected { disease: d("poisoning"), via: Transmission::Food { species: berries } };
-        assert_eq!(event_text(&e(food), &c), "агент A3 отравился (съел: ядовитые ягоды)");
+        assert_eq!(event_text(&e(food), &c, None), "агент A3 отравился (съел: ядовитые ягоды)");
         let wound = EventKind::Infected { disease: d("wound_infection"), via: Transmission::Wound };
-        assert_eq!(event_text(&e(wound), &c), "в рану агента A3 попала зараза");
+        assert_eq!(event_text(&e(wound), &c, None), "в рану агента A3 попала зараза");
         let ordered = EventKind::Infected { disease: d("wound_infection"), via: Transmission::Operator };
-        assert_eq!(event_text(&e(ordered), &c), "в рану агента A3 попала зараза (по команде оператора)");
+        assert_eq!(event_text(&e(ordered), &c, None), "в рану агента A3 попала зараза (по команде оператора)");
         let first = EventKind::Infected { disease: d("cold"), via: Transmission::Environment };
-        assert_eq!(event_text(&e(first), &c), "агент A3 заразился: простуда (не от другого агента — подхватил сам)");
+        assert_eq!(
+            event_text(&e(first), &c, None),
+            "агент A3 заразился: простуда (не от другого агента — подхватил сам)"
+        );
         let ill = EventKind::FellIll { disease: d("fever"), severity: 456 };
-        assert_eq!(event_text(&e(ill), &c), "агент A3 заболел: лихорадка, тяжесть 46\u{a0}%");
-        assert_eq!(event_text(&e(EventKind::Recovered { disease: d("cold") }), &c), "агент A3 выздоровел: простуда");
-        assert_eq!(event_text(&e(EventKind::WoundHealed), &c), "у агента A3 зажила рана");
+        assert_eq!(event_text(&e(ill), &c, None), "агент A3 заболел: лихорадка, тяжесть 46\u{a0}%");
+        assert_eq!(
+            event_text(&e(EventKind::Recovered { disease: d("cold") }), &c, None),
+            "агент A3 выздоровел: простуда"
+        );
+        assert_eq!(event_text(&e(EventKind::WoundHealed), &c, None), "у агента A3 зажила рана");
         let died = EventKind::Died { cause: DeathCause::OldAge, age_ticks: 72 * TICKS_PER_YEAR + 5 };
-        assert_eq!(event_text(&e(died), &c), "агент A3 умер от старости в возрасте 72 лет");
+        assert_eq!(event_text(&e(died), &c, None), "агент A3 умер от старости в возрасте 72 лет");
         assert_eq!(age(21 * TICKS_PER_YEAR), "21 год");
         assert_eq!(age(23 * TICKS_PER_YEAR), "23 года");
         assert_eq!(age(TICKS_PER_DAY * 5), "5 дней");
@@ -749,14 +792,33 @@ mod tests {
             cause: None,
         };
         let (a3, a7) = (genesis_core::EntityId(3), genesis_core::EntityId(7));
-        assert_eq!(event_text(&e(3, EventKind::Mated { partner: a7 }), &c), "агент A3 и агент A7 образовали пару");
+        assert_eq!(
+            event_text(&e(3, EventKind::Mated { partner: a7 }), &c, None),
+            "агент A3 и агент A7 образовали пару"
+        );
         let born = EventKind::Born { mother: a3, father: a7, twin: false, sex: Sex::Female };
-        assert_eq!(event_text(&e(14, born), &c), "у агента A3 родилась дочь — агент A14; отец — агент A7");
+        assert_eq!(event_text(&e(14, born), &c, None), "у агента A3 родилась дочь — агент A14; отец — агент A7");
         let twin = EventKind::Born { mother: a3, father: a7, twin: true, sex: Sex::Male };
-        assert_eq!(event_text(&e(15, twin), &c), "у агента A3 родился сын — агент A15 (он из двойни); отец — агент A7");
-        assert_eq!(event_text(&e(3, EventKind::PregnancyNoticed), &c), "у агента A3 заметна беременность");
+        assert_eq!(
+            event_text(&e(15, twin), &c, None),
+            "у агента A3 родился сын — агент A15 (он из двойни); отец — агент A7"
+        );
+        assert_eq!(event_text(&e(3, EventKind::PregnancyNoticed), &c, None), "у агента A3 заметна беременность");
         let died = EventKind::Died { cause: DeathCause::Childbirth, age_ticks: 24 * TICKS_PER_YEAR };
-        assert_eq!(event_text(&e(3, died), &c), "агент A3 умер при родах в возрасте 24 лет");
+        assert_eq!(event_text(&e(3, died), &c, Some(Sex::Female)), "агент A3 умерла при родах в возрасте 24 лет");
+        let f = Some(Sex::Female);
+        assert_eq!(event_text(&e(3, EventKind::FellAsleep), &c, f), "агент A3 уснула");
+        assert_eq!(
+            event_text(&e(3, EventKind::WokeUp { slept_ticks: 61 }), &c, f),
+            "агент A3 проснулась, спала 1 ч 1 мин"
+        );
+        let relieved = EventKind::NeedRelieved { need: Need::Cold };
+        assert_eq!(event_text(&e(3, relieved), &c, f), "агент A3 согрелась");
+        assert_eq!(event_text(&e(3, EventKind::BecameAdult), &c, f), "агент A3: исполнилось 16 лет, теперь взрослая");
+        assert_eq!(
+            event_text(&e(3, EventKind::BecameAdult), &c, None),
+            "агент A3: исполнилось 16 лет, теперь взрослый"
+        );
         let st = LifeStages::default();
         assert_eq!(person(Sex::Female, 27 * TICKS_PER_YEAR + 9, &st), "женщина, 27 лет");
         assert_eq!(person(Sex::Female, 4 * TICKS_PER_YEAR, &st), "девочка, 4 года");
@@ -764,5 +826,8 @@ mod tests {
         assert_eq!(person(Sex::Male, 14 * TICKS_PER_YEAR, &st), "юноша, 14 лет");
         assert_eq!(person(Sex::Male, 92 * TICKS_PER_DAY, &st), "младенец, 3 месяца");
         assert_eq!(person(Sex::Female, 5 * TICKS_PER_DAY, &st), "младенец, 5 дней");
+        assert_eq!(person(Sex::Female, 600, &st), "новорождённая девочка");
+        assert_eq!(person(Sex::Female, 52 * TICKS_PER_YEAR, &st), "пожилая женщина, 52 года");
+        assert_eq!(person(Sex::Male, 45 * TICKS_PER_YEAR, &st), "пожилой мужчина, 45 лет");
     }
 }

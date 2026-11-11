@@ -426,7 +426,8 @@ fn run(
             matches!(e.kind, EventKind::CommandApplied { .. } | EventKind::CommandRejected { .. })
         };
         for e in events.iter().filter(|e| e.kind.importance() >= 2 && (!quiet || command(e))) {
-            println!("{}", text::event(&cal, &rt.world().config().catalog, e));
+            let sex = e.agent.and_then(|a| genesis_view::live::sex_in(rt.world(), a));
+            println!("{}", text::event(&cal, &rt.world().config().catalog, e, sex));
         }
         let tick = rt.world().tick();
         if tick.is_multiple_of(report_every) {
@@ -585,7 +586,8 @@ fn info(dir: &Path) -> Result<()> {
     }
     for d in &w.state().dead {
         let cause = text::death_cause(d.cause).1;
-        println!("  {} умер {}, причина: {cause}", d.id, text::when(&cal, d.died));
+        let died = text::by_sex(Some(d.sex), "умер", "умерла");
+        println!("  {} {died} {}, причина: {cause}", d.id, text::when(&cal, d.died));
     }
     Ok(())
 }
@@ -599,8 +601,11 @@ fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
         return Ok(());
     }
     let cal = genesis_core::Calendar::new(config.start);
+    // Verbs agree with the sex of the agent: the world knows it.
+    let world = inspect(dir).ok().map(|i| i.world);
     for e in &list[list.len().saturating_sub(last)..] {
-        println!("{}", text::event(&cal, &config.catalog, e));
+        let sex = world.as_ref().and_then(|w| e.agent.and_then(|a| genesis_view::live::sex_in(w, a)));
+        println!("{}", text::event(&cal, &config.catalog, e, sex));
     }
     Ok(())
 }

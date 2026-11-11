@@ -64,6 +64,9 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/events", Method::GET, get(events)),
         ("/v1/events/{id}/why", Method::GET, get(why)),
         ("/v1/agents/{id}", Method::GET, get(agent)),
+        ("/v1/agents/{id}/story", Method::GET, get(story)),
+        ("/v1/agents/{id}/tree", Method::GET, get(tree)),
+        ("/v1/lineages", Method::GET, get(lineages)),
         ("/v1/track", Method::GET, get(track)),
         ("/v1/stats", Method::GET, get(stats)),
         ("/v1/chronicle", Method::GET, get(chronicle)),
@@ -371,7 +374,36 @@ async fn agent(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, Pat
         return Err(Fail::new(StatusCode::NOT_FOUND, "такого агента не было"));
     };
     detail.recent_events = live.by_agent.get(&id).map(|l| l.iter().cloned().collect()).unwrap_or_default();
+    detail.family = live.history.families.family(id, live.frame.tick, &s.catalog.life.stages);
     Ok(Json(detail).into_response())
+}
+
+async fn story(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathRejection>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let id = path_id(id)?;
+    let out = s.live().history.story_out(id);
+    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "такого агента не было"))
+}
+
+async fn tree(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathRejection>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let id = path_id(id)?;
+    let out = {
+        let live = s.live();
+        let cal = live.history.calendar();
+        live.history.families.tree(id, live.frame.tick, &cal, &s.catalog.life.stages)
+    };
+    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "такого агента не было"))
+}
+
+async fn lineages(State(s): State<AppState>, who: Caller) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let out = {
+        let live = s.live();
+        let cal = live.history.calendar();
+        live.history.families.lineages(live.frame.tick, &cal, &s.catalog.life.stages)
+    };
+    Ok(Json(out).into_response())
 }
 
 async fn track(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
