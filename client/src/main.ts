@@ -25,6 +25,7 @@ import { agentName, formatInt, formatTemp, shortPercent } from './format';
 import { Layers } from './layers';
 import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
+import { AgentsPanel } from './panels/agents';
 import { ChroniclePanel } from './panels/chronicle';
 import { ConsolePanel, type PickControl } from './panels/console';
 import { EventsPanel } from './panels/events';
@@ -216,7 +217,8 @@ async function main(): Promise<void> {
   const map = new SceneView(byId('map-host'), byId('tooltip'), {
     select: (id) => {
       store.select(id);
-      store.setTab('agent');
+      // На вкладке «Агенты» выбор с карты подсвечивает строку: список не прячем.
+      if (store.tab !== 'agents') store.setTab('agent');
     },
     pick: (x, y) => pickHandlers?.onPick(x, y),
     cancelPick: () => pickHandlers?.onCancel(),
@@ -320,6 +322,7 @@ async function main(): Promise<void> {
       .then((d) => map.centerOn(d.x, d.y))
       .catch(() => undefined);
   };
+  new AgentsPanel(byId('tab-agents'));
   new EventsPanel(byId('tab-events'), (id) => store.select(id, true));
   new StatsPanel(byId('tab-stats'), world, calendar);
   new ChroniclePanel(byId('tab-chronicle'));
