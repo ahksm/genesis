@@ -42,7 +42,7 @@ export type Propose = (command: Command) => Promise<string | null>;
 
 /** Самочувствие на карточке: 0–1000 с сервера. */
 const FEEL: Array<{ key: 'malaise' | 'pain' | 'nausea'; label: string; hint: string; cls: string; always: boolean }> = [
-  { key: 'malaise', label: 'Недомогание', hint: 'насколько ему плохо', cls: 'bar-malaise', always: true },
+  { key: 'malaise', label: 'Недомогание', hint: 'насколько плохо себя чувствует', cls: 'bar-malaise', always: true },
   { key: 'pain', label: 'Боль', hint: 'от раны', cls: 'bar-pain', always: true },
   { key: 'nausea', label: 'Тошнота', hint: 'после еды или воды', cls: 'bar-nausea', always: false },
 ];

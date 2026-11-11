@@ -280,7 +280,7 @@ export class PyramidFigure extends Figure {
         { value: formatInt(at(d.pyrF, row.b, day)), label: plural(at(d.pyrF, row.b, day), ['женщина', 'женщины', 'женщин']) },
         { value: formatInt(at(d.pyrM, row.b, day)), label: plural(at(d.pyrM, row.b, day), ['мужчина', 'мужчины', 'мужчин']) },
       ];
-      if (day !== base) tipRows.push({ value: `${formatInt(at(d.pyrF, row.b, base))} и ${formatInt(at(d.pyrM, row.b, base))}`, label: `${first}` });
+      if (day !== base) tipRows.push({ value: `${formatInt(at(d.pyrF, row.b, base))} и ${formatInt(at(d.pyrM, row.b, base))}`, label: `женщин и мужчин на ${first}` });
       this.showTip(`${bandYears(bands[row.b] ?? '')}, ${date}`, tipRows, e.clientX - r.left, y);
     });
     this.replaceSvg(s);

@@ -362,6 +362,16 @@ export class TimeChart {
         text.setAttribute('text-anchor', 'start');
       }
     };
+    /** Где подпись окажется (с учётом прижатия к краю): левый и правый край. */
+    const extent = (xx: number, chars: number): [number, number] => {
+      // Буква здесь — около 5,6 px (у fit запас больше: там важно не обрезать).
+      const w = chars * 5.6;
+      if (xx + (chars * 6.5) / 2 > width - 1) return [width - 1 - w, width - 1];
+      if (xx - (chars * 6.5) / 2 < 1) return [1, 1 + w];
+      return [xx - w / 2, xx + w / 2];
+    };
+    // Прижатая к краю подпись не должна налезть на соседнюю: тогда её нет (засечка остаётся).
+    let lastRight = -Infinity;
     ticks.forEach((t, k) => {
       const xx = Math.round(toX(t.day)) + 0.5;
       const show = labelled(t, k);
@@ -369,6 +379,9 @@ export class TimeChart {
       if (show || gap >= 4) g.append(svg('line', { x1: xx, x2: xx, y1: y0, y2: y0 + 5, stroke: VIZ.axis, 'stroke-width': 1 }));
       if (t.year && show) g.append(svg('line', { x1: xx, x2: xx, y1: MARGIN.top, y2: y0, stroke: VIZ.grid, 'stroke-width': 1 }));
       if (!show) return;
+      const [l, r] = extent(xx, Math.max(t.label.length, t.year?.length ?? 0));
+      if (l < lastRight + 2) return;
+      lastRight = r;
       const label = svg('text', { x: xx, y: y0 + 17, 'text-anchor': 'middle', class: 'tick' });
       label.textContent = t.label;
       fit(label, xx, t.label.length);
