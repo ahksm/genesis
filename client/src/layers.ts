@@ -663,7 +663,7 @@ function agentLegend(): HTMLElement {
       el('span', { class: 'legend-item' }, sexMark('female', 12), 'женщина'),
       el('span', { class: 'legend-item' }, sexMark('male', 12), 'мужчина'),
       el('span', { class: 'legend-item' }, markIcon('carried'), 'ребёнок на руках'),
-      el('span', { class: 'legend-item' }, markIcon('pregnant'), 'беременна'),
+      el('span', { class: 'legend-item', title: 'Отметку видит только наблюдатель: сами агенты замечают беременность позже.' }, markIcon('pregnant'), 'беременна'),
     ),
   );
 }
