@@ -5,12 +5,16 @@
 import { WATER_FROZEN, WATER_STAGNANT } from '../api';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { OVERVIEW_PX } from './camera';
-import { DROP_S, Kind, type Cells, type KindId } from './cells';
-import { ICE_RAMP, MURK_RAMP, PAL, WATER_RAMP, type GroundKind, type RGB } from './palette';
+import { DROP_S, Kind, STEEP_E, STEEP_FACE, STEEP_W, type Cells, type KindId } from './cells';
+import { CLIFF_RAMP, ICE_RAMP, MURK_RAMP, PAL, WATER_RAMP, type GroundKind, type RGB } from './palette';
 import { emptyRaster, type Raster } from './pixels';
 import { step } from './tiles';
 
-const KIND_NAME: Record<KindId, GroundKind> = { 0: 'meadow', 1: 'forest', 2: 'soil', 3: 'sand', 4: 'rock', 5: 'snow', 6: 'mud' };
+const KIND_NAME: Record<KindId, GroundKind> = { 0: 'meadow', 1: 'forest', 2: 'soil', 3: 'sand', 4: 'rock', 5: 'snow', 6: 'mud', 7: 'scree', 8: 'screeDark' };
+
+function mix(a: RGB, b: RGB, k: number): RGB {
+  return [Math.round(a[0] + (b[0] - a[0]) * k), Math.round(a[1] + (b[1] - a[1]) * k), Math.round(a[2] + (b[2] - a[2]) * k)];
+}
 
 export class Overview {
   readonly root = new Container();
@@ -27,8 +31,17 @@ export class Overview {
     this.root.addChild(this.markerLayer);
   }
 
+  private tint = 0xffffff;
+
+  /** Свет дня и ночи; запоминается: картинку могут пересобрать позже. */
   setTint(tint: number): void {
+    this.tint = tint;
     if (this.sprite) this.sprite.tint = tint;
+  }
+
+  /** Картинка мира (по два пикселя на клетку): её же показывает мини-карта. */
+  get picture(): Raster | null {
+    return this.raster;
   }
 
   /** Пересобирает картинку мира (время года, вода, снег). */
@@ -52,6 +65,7 @@ export class Overview {
         antialias: false,
       });
       this.sprite = new Sprite(new Texture({ source: this.source }));
+      this.sprite.tint = this.tint;
       this.root.addChildAt(this.sprite, 0);
     }
     const dst = this.raster;
@@ -71,10 +85,23 @@ export class Overview {
         } else {
           const kind = cells.kindAt(i);
           const ramp = skin.ground[KIND_NAME[kind]];
-          const shade = cells.shadeAt(i);
+          const shade = kind === Kind.Scree || kind === Kind.ScreeDark ? 0 : cells.shadeAt(i);
           c = step(ramp, 1, shade);
+          // Камень чем выше, тем светлее: вершину видно и издали.
+          if (kind === Kind.Rock) c = mix(c, PAL['rock4'] as RGB, cells.liftAt(i) * 0.13);
           // Лес заметен крапинкой: один пиксель из четырёх темнее.
           dark = kind === Kind.Forest ? step(ramp, 0, shade) : c;
+          const steep = cells.steepAt(i);
+          if (steep === STEEP_FACE) {
+            c = CLIFF_RAMP[1];
+            dark = CLIFF_RAMP[0];
+          } else if (steep === STEEP_E) {
+            c = CLIFF_RAMP[1];
+            dark = CLIFF_RAMP[1];
+          } else if (steep === STEEP_W) {
+            c = CLIFF_RAMP[3];
+            dark = CLIFF_RAMP[2];
+          }
           if ((cells.edgesAt(i) & DROP_S) !== 0) dark = PAL['ink2'] as RGB;
         }
         for (let py = 0; py < OVERVIEW_PX; py++) {

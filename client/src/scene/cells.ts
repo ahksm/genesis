@@ -17,27 +17,34 @@ export const CELL = 16;
 export const FALL_DROP_DM = 30;
 /**
  * Высота одной ступени склона, дм. Ступени должны быть редкими: иначе поле
- * расчерчено линиями, а не похоже на склон.
+ * расчерчено линиями, а не похоже на склон. Ступени рисуются по сглаженной
+ * высоте (см. `chunks.ts`), поэтому идут плавными дугами, а не по краям клеток.
  */
 export const LEVEL_DM = 70;
 
-export const Kind = { Meadow: 0, Forest: 1, Soil: 2, Sand: 3, Rock: 4, Snow: 5, Mud: 6 } as const;
+/**
+ * Виды земли. Scree — осыпь на крутом склоне к северу; ScreeDark — её теневой
+ * вариант (сейчас сцена им не пользуется, краски оставлены).
+ */
+export const Kind = { Meadow: 0, Forest: 1, Soil: 2, Sand: 3, Rock: 4, Snow: 5, Mud: 6, Scree: 7, ScreeDark: 8 } as const;
 export type KindId = (typeof Kind)[keyof typeof Kind];
+export const KIND_COUNT = 9;
 
 /**
- * Кто кого перекрывает на стыке: подстилка леса заходит на луг, камень — на
- * них обоих, песок — на всё, кроме снега; снег ложится поверх всего.
+ * Крутизна клетки: 0 — нет; иначе клетка лежит посреди спуска и целиком
+ * каменная. FACE — отвесная стена к югу, E и W — бок склона к востоку и к
+ * западу, N — склон к северу.
  */
-export const KIND_RANK: Record<KindId, number> = { 0: 1, 1: 2, 2: 3, 3: 5, 4: 4, 5: 6, 6: 5 };
+export const STEEP_FACE = 1;
+export const STEEP_E = 2;
+export const STEEP_W = 3;
+export const STEEP_N = 4;
 
-/** Биты обрывов и ступеней вокруг клетки. */
+/** Биты обрывов вокруг клетки: с какой стороны сосед ниже на высоту падения. */
 export const DROP_S = 1;
 export const DROP_E = 2;
 export const DROP_W = 4;
 export const DROP_N = 8;
-export const STEP_S = 16;
-export const STEP_E = 32;
-export const STEP_W = 64;
 
 /** Классы растений по их id в каталоге. */
 type PlantClass = 'tree' | 'fruit' | 'nut' | 'bush' | 'toxic' | 'roots' | 'greens' | 'grass' | 'mushroom' | 'toadstool' | 'none';
@@ -73,6 +80,53 @@ export interface TallKind {
   tall: boolean;
   /** Можно отражать по горизонтали. */
   mirror: boolean;
+  /** Мелочь (зелень, корни, грибы): рядом с главным рисунком — ещё один-два маленьких. */
+  extra?: string;
+}
+
+/** Где на клетке стоит вещь: сдвиг от середины клетки, пикселей рисунка. */
+export interface Spot {
+  dx: number;
+  dy: number;
+  mirror: boolean;
+}
+
+/**
+ * Сдвиг вещи на клетке. Один и тот же для рисунка и для его тени на земле,
+ * поэтому считается в одном месте. n — номер вещи на клетке (0 — главная).
+ */
+export function spotOf(x: number, y: number, kind: TallKind, n = 0): Spot {
+  const h = hash2(x, y, 13 + n * 7);
+  if (kind.tall) {
+    return { dx: (h % 11) - 5, dy: ((h >>> 4) % 7) - 3, mirror: kind.mirror && ((h >>> 8) & 1) === 1 };
+  }
+  // Мелкое гуляет по всей клетке: иначе кусты и грибы стоят рядами, как на грядке.
+  return { dx: (h % 13) - 6, dy: ((h >>> 4) % 11) - 5, mirror: kind.mirror && ((h >>> 8) & 1) === 1 };
+}
+
+/** Сколько маленьких спутников у вещи на этой клетке (0–2). */
+export function extrasOf(x: number, y: number, kind: TallKind): number {
+  if (!kind.extra) return 0;
+  return hash2(x, y, 29) % 3;
+}
+
+/**
+ * Плавный шум 0…1 с пятнами в несколько клеток: по нему растения собираются в
+ * куртины, а не стоят через одну.
+ */
+export function clump(x: number, y: number, salt: number, period = 4): number {
+  const fx = x / period;
+  const fy = y / period;
+  const ix = Math.floor(fx);
+  const iy = Math.floor(fy);
+  const tx = fx - ix;
+  const ty = fy - iy;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const g = (i: number, j: number): number => (hash2(i, j, salt) % 1024) / 1023;
+  const a = g(ix, iy) + (g(ix + 1, iy) - g(ix, iy)) * sx;
+  const b = g(ix, iy + 1) + (g(ix + 1, iy + 1) - g(ix, iy + 1)) * sx;
+  return a + (b - a) * sy;
 }
 
 export class Cells {
@@ -94,9 +148,15 @@ export class Cells {
   private shadeShift = new Int8Array(0);
   /** Та же отмывка, но без ступеней: по ней земля затеняется плавно. */
   private shadeSoft = new Float32Array(0);
-  /** Биты обрывов и ступеней (DROP и STEP) вокруг клетки. */
+  /** Биты обрывов (DROP) вокруг клетки. */
   private edges = new Uint8Array(0);
   private dropS = new Uint8Array(0);
+  /** Крутизна клетки (STEEP_*). */
+  private steep = new Uint8Array(0);
+  /** Насколько высоко лежит камень: 0–3, чем выше, тем светлее. */
+  private lift = new Uint8Array(0);
+  /** Котловина или вода: 1. По этому полю рисуется берег. */
+  basin = new Uint8Array(0);
   /** Номер высокого рисунка + 1 (0 — ничего). */
   tall = new Uint16Array(0);
   /** Справочник высоких рисунков (индекс = tall − 1). */
@@ -153,33 +213,46 @@ export class Cells {
       }
     }
     // Обрывы и ступени: перепад с соседом.
-    const at = (x: number, y: number): number => (t.elevation[Math.min(this.height - 1, Math.max(0, y)) * this.width + Math.min(this.width - 1, Math.max(0, x))] ?? 0);
-    for (let y = 0; y < this.height; y++) {
-      for (let x = 0; x < this.width; x++) {
-        const i = y * this.width + x;
+    this.steep = new Uint8Array(n);
+    this.lift = new Uint8Array(n);
+    this.basin = new Uint8Array(n);
+    const W = this.width;
+    const H = this.height;
+    const at = (x: number, y: number): number => (t.elevation[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))] ?? 0);
+    const rockLine = this.seaLevel + span * 0.74;
+    const rockSpan = Math.max(1, this.maxElevation - rockLine);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
         const e = at(x, y);
         let bits = 0;
         const south = e - at(x, y + 1);
         const east = e - at(x + 1, y);
         const west = e - at(x - 1, y);
         const north = e - at(x, y - 1);
-        if (south >= FALL_DROP_DM && y + 1 < this.height) {
+        if (south >= FALL_DROP_DM && y + 1 < H) {
           bits |= DROP_S;
           this.dropS[i] = Math.min(255, south);
-        } else if (this.levelOf(e) > this.levelOf(at(x, y + 1))) bits |= STEP_S;
-        if (east >= FALL_DROP_DM && x + 1 < this.width) bits |= DROP_E;
-        else if (this.levelOf(e) > this.levelOf(at(x + 1, y))) bits |= STEP_E;
+        }
+        if (east >= FALL_DROP_DM && x + 1 < W) bits |= DROP_E;
         if (west >= FALL_DROP_DM && x > 0) bits |= DROP_W;
-        else if (this.levelOf(e) > this.levelOf(at(x - 1, y))) bits |= STEP_W;
         if (north >= FALL_DROP_DM && y > 0) bits |= DROP_N;
         this.edges[i] = bits;
+        // Крутизна — клетка посреди спуска: сосед с одной стороны выше на
+        // обрыв, а с другой — ниже на обрыв. Такая клетка целиком скала: к
+        // югу — отвесная стена, вбок — каменный бок склона. Одиночный обрыв
+        // клетку не занимает: он рисуется стеной или гранью на её краю.
+        let steep = 0;
+        if ((bits & DROP_S) !== 0 && y > 0 && -north >= FALL_DROP_DM) steep = STEEP_FACE;
+        else if ((bits & DROP_E) !== 0 && x > 0 && -west >= FALL_DROP_DM) steep = STEEP_E;
+        else if ((bits & DROP_W) !== 0 && x + 1 < W && -east >= FALL_DROP_DM) steep = STEEP_W;
+        else if ((bits & DROP_N) !== 0 && y + 1 < H && -south >= FALL_DROP_DM) steep = STEEP_N;
+        this.steep[i] = steep;
+        this.lift[i] = e <= rockLine ? 0 : Math.min(3, 1 + Math.floor(((e - rockLine) / rockSpan) * 3));
+        this.basin[i] = t.water[i] ? 1 : 0;
       }
     }
     this.applyPlantsToBase();
-  }
-
-  private levelOf(e: number): number {
-    return Math.floor(e / LEVEL_DM);
   }
 
   setPlants(plants: PlantsMap, catalog: Plant[]): void {
@@ -293,7 +366,27 @@ export class Cells {
   kindAt(i: number): KindId {
     if ((this.flagsAt(i) & WATER_SNOW) !== 0) return Kind.Snow;
     if (this.terrain?.water[i]) return Kind.Mud;
+    // Склон к северу стены не показывает (она смотрит от зрителя): там осыпь.
+    // Склоны вбок и к югу рисуются скалой поверх земли (`chunks.ts`).
+    if ((this.steep[i] ?? 0) === STEEP_N) return Kind.Scree;
     return (this.base[i] ?? Kind.Meadow) as KindId;
+  }
+
+  steepAt(i: number): number {
+    return this.steep[i] ?? 0;
+  }
+
+  /** Высота камня ступенями 0–3 (для остальной земли — 0). */
+  liftAt(i: number): number {
+    return this.lift[i] ?? 0;
+  }
+
+  /** Котловина (с водой или сухая) — 1, остальная земля — 0; за краем мира — как на краю. */
+  basinAt(x: number, y: number): number {
+    const cx = x < 0 ? 0 : x >= this.width ? this.width - 1 : x;
+    const cy = y < 0 ? 0 : y >= this.height ? this.height - 1 : y;
+    const i = cy * this.width + cx;
+    return this.basin[i] || this.depthAt(i) > 0 ? 1 : 0;
   }
 
   shadeAt(i: number): number {
@@ -379,48 +472,58 @@ export class Cells {
     const cls = this.classOf[s] ?? 0;
     const h = hash2(x, y, 11);
     const crop = food > 0;
+    // На скале посреди спуска ничего не стоит.
+    const steep = this.steep[i] ?? 0;
+    if (steep === STEEP_FACE || steep === STEEP_E || steep === STEEP_W) return 0;
     switch (cls) {
       case 1: {
-        // Дерево стоит не на каждой лесной клетке: между ними должны быть
-        // просветы, иначе лес выглядит стеной.
-        if (h % 5 === 0) return 0;
+        // Дерево стоит не на каждой лесной клетке: лес идёт куртинами с
+        // просветами и полянами, иначе он выглядит стеной.
+        if (clump(x, y, 41, 5) < 0.3 || h % 9 === 0) return 0;
         if (skin.bare) return this.tallId(plant(bareShape(h), 11, true, true));
-        const shape = ['tree_a', 'tree_b', 'tree_c'][h % 3] ?? 'tree_a';
-        return this.tallId(plant(shape, 12, true, true));
+        // Молодые деревца — по краям куртин и изредка внутри.
+        const young = clump(x, y, 41, 5) < 0.4 || h % 6 === 1;
+        const shape = young ? 'tree_s' : (['tree_a', 'tree_b', 'tree_c'][h % 3] ?? 'tree_a');
+        return this.tallId(plant(shape, young ? 8 : 12, true, true));
       }
       case 2: {
+        if (!crop && (clump(x, y, 43) < 0.36 || h % 7 === 0)) return 0;
         if (skin.bare) return this.tallId(plant(bareShape(h), 11, true, true));
-        const name = crop ? 'fruit_crop' : skin.blossom ? 'fruit_bloom' : 'fruit_plain';
-        return this.tallId(plant(name, 11, true, true));
+        const shape = h % 3 === 0 ? 'fruit_b' : 'fruit';
+        const state = crop ? 'crop' : skin.blossom ? 'bloom' : 'plain';
+        return this.tallId(plant(`${shape}_${state}`, 11, true, true));
       }
       case 3: {
-        if (skin.bare) return this.tallId(plant(bareShape(h), 11, true, true));
-        return this.tallId(plant(crop ? 'nut_crop' : 'nut_plain', 11, true, true));
+        if (!crop && (clump(x, y, 47) < 0.36 || h % 7 === 0)) return 0;
+        if (skin.bare) return this.tallId(plant(bareShape(h + 1), 11, true, true));
+        const shape = h % 3 === 0 ? 'nut_b' : 'nut';
+        return this.tallId(plant(`${shape}_${crop ? 'crop' : 'plain'}`, 11, true, true));
       }
       case 4:
       case 5: {
-        // Куст не на каждой клетке: сплошная решётка кустов выглядит садом.
-        if (h % 4 === 0) return 0;
+        // Кусты куртинами; куст с ягодами виден всегда — это еда.
+        if (!crop && clump(x, y, 53) < 0.42) return 0;
         const toxic = cls === 5 ? '_toxic' : '';
-        const shape = h & 1 ? 'bush_a' : 'bush_b';
-        if (skin.bare) return this.tallId(plant('bush_bare', 8, false, true));
-        return this.tallId(plant(`${shape}${toxic}${crop ? '_crop' : ''}`, 8, false, true));
+        const shape = ['bush_a', 'bush_b', 'bush_s'][h % 3] ?? 'bush_a';
+        if (skin.bare) return this.tallId(plant(h % 3 === 2 ? 'bush_s_bare' : 'bush_bare', h % 3 === 2 ? 5 : 8, false, true));
+        return this.tallId(plant(`${shape}${toxic}${crop ? '_crop' : ''}`, h % 3 === 2 ? 5 : 8, false, true));
       }
       case 6:
-        // Корни заметны не везде: иначе поле рябит одинаковыми кустиками.
-        return snow || h % 3 === 0 ? 0 : this.tallId(plant('roots', 0, false, true));
+        // Ботва корней заметна не везде: иначе поле рябит одинаковыми кустиками.
+        if (snow || (!crop && clump(x, y, 59) < 0.5)) return 0;
+        return this.tallId(plant('roots', 0, false, true, 'roots_s'));
       case 7:
-        return crop && !snow ? this.tallId(plant('greens', 6, false, true)) : 0;
+        return crop && !snow ? this.tallId(plant('greens', 0, false, true, 'greens_s')) : 0;
       case 8: {
-        // Злаки: редкими куртинами, двух видов.
+        // Злаки: куртинами, двух видов.
         if (snow) return 0;
-        if (h % 4 !== 0 && !(crop && h % 3 === 0)) return 0;
+        if (clump(x, y, 61) < (crop ? 0.4 : 0.56)) return 0;
         return this.tallId(plant(h % 8 < 4 ? 'cereal' : 'cereal_b', 0, false, true));
       }
       case 9:
-        return crop && !snow ? this.tallId(plant('mushroom', 0, false, true)) : 0;
+        return crop && !snow ? this.tallId(plant('mushroom', 0, false, true, 'mushroom_s')) : 0;
       case 10:
-        return crop && !snow ? this.tallId(plant('toadstool', 0, false, true)) : 0;
+        return crop && !snow ? this.tallId(plant('toadstool', 0, false, true, 'toadstool_s')) : 0;
       default:
         return 0;
     }
@@ -458,8 +561,10 @@ function bareShape(h: number): string {
   return ['bare_a', 'bare_b', 'bare_c'][h % 3] ?? 'bare_a';
 }
 
-function plant(frame: string, shadow: number, tall: boolean, mirror: boolean): TallKind {
-  return { frame: `p_${frame}`, snowFrame: `p_${frame}_snow`, shadow, tall, mirror };
+function plant(frame: string, shadow: number, tall: boolean, mirror: boolean, extra?: string): TallKind {
+  const k: TallKind = { frame: `p_${frame}`, snowFrame: `p_${frame}_snow`, shadow, tall, mirror };
+  if (extra) k.extra = `p_${extra}`;
+  return k;
 }
 
 function reed(frame: string): TallKind {

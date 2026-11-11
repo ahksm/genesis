@@ -1,20 +1,21 @@
 // Сцена мира: земля кусками, высокие рисунки и агенты с сортировкой по
 // глубине, вода, погода, слои поверх и обзорная картинка издали. Снаружи у
 // сцены тот же договор, что был у прежней карты (выбор агента, подсказки,
-// выбор клетки для команд, повтор, слои, потеря контекста), плюс камера с
-// ступенями приближения — её возьмёт мини-карта.
+// выбор клетки для команд, повтор, слои, потеря контекста), плюс камера со
+// ступенями приближения, слежение за агентом и картинка для мини-карты.
 
 import type { Plant, WorldInfo } from '../api';
-import { BufferImageSource, Container, Graphics, Rectangle, Sprite, Texture, WebGLRenderer } from 'pixi.js';
+import { BufferImageSource, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite, WebGLRenderer } from 'pixi.js';
 import type { PlantsMap, WaterDay } from '../worlddata';
 import type { Terrain } from '../terrain';
 import { buildAtlas, type Atlas } from './atlas';
 import { Beings, type MapAgent } from './beings';
-import { Camera, DETAIL_STEPS, OVERVIEW_PX, type ViewRect } from './camera';
+import { Camera, OVERVIEW_PX, type ViewRect } from './camera';
 import { Cells, CELL } from './cells';
 import { CHUNK, Chunks } from './chunks';
-import { resolveLook } from './look';
-import { drynessOf, legendColours, lightTint, skinOf, type RGB, type Skin } from './palette';
+import { resolveLook, type AgentLook } from './look';
+import { CLIFF_RAMP, drynessOf, legendColours, lightTint, PAL, skinOf, type RGB, type Skin } from './palette';
+import { bayer, emptyRaster, type Raster } from './pixels';
 import { Overview } from './overview';
 import { Sky, type WeatherLook } from './sky';
 import { Talls } from './talls';
@@ -63,6 +64,10 @@ const USABLE_SHARE = 0.4;
 const OVERVIEW_GAP_MS = 500;
 /** Сколько миллисекунд за кадр отдаём выпечке кусков земли. */
 const BAKE_MS = 6;
+/** Ширина дымки по краю мира, пикселей рисунка. */
+const MIST_PX = 28;
+/** Цвет фона карты (за краем мира). */
+const BACKDROP = 0x0d1114;
 /** На обзоре земля печётся впрок: не чаще, чем раз в столько миллисекунд. */
 const AHEAD_GAP_MS = 250;
 
@@ -104,10 +109,17 @@ export class SceneView {
   private readonly tooltipEl: HTMLElement;
 
   private readonly stage = new Container();
+  /** Земля, вещи, агенты и слои-накладки. */
   private readonly world = new Container();
+  /** Отметки над головами, подписи и рамка выбора клетки: поверх ночи, тумана и теней облаков. */
+  private readonly worldTop = new Container();
   private readonly overlayRoot = new Container();
   private readonly actors = new Container();
+  /** Сюда агенты переезжают, пока включён хоть один слой: накладка их не закрашивает. */
+  private readonly actorsTop = new Container();
   private readonly ghosts = new Container();
+  private readonly marks = new Container();
+  private readonly mist = new Container();
   private readonly labels = new Container();
   private readonly preview = new Graphics();
   private readonly diseaseG = new Graphics();
@@ -140,6 +152,13 @@ export class SceneView {
   private legendLayouts: LegendLayout[] = [];
 
   private dirty = true;
+  /** Что растёт на клетках, пересчитано: картинки надо расставить заново. */
+  private tallsDirty = true;
+  private selected: number | null = null;
+  private following = false;
+  private followHandlers = new Set<(on: boolean) => void>();
+  private skinHandlers = new Set<() => void>();
+  private pictureHandlers = new Set<() => void>();
   private raf = 0;
   private lost = false;
   private lastLoopAt = 0;
@@ -149,7 +168,7 @@ export class SceneView {
   private focused = false;
   private tint = 0xffffff;
   private agentTint = 0xffffff;
-  private look: 'token' | 'figure' = 'figure';
+  private look: AgentLook = 'figure_face';
 
   private drag: { id: number; x: number; y: number; camX: number; camY: number; moved: boolean } | null = null;
   private mouse: { x: number; y: number } | null = null;
@@ -166,7 +185,7 @@ export class SceneView {
     this.cells = new Cells(1, 1);
     this.chunks = new Chunks(this.cells);
     this.talls = new Talls(this.cells, this.actors);
-    this.beings = new Beings(this.actors, this.ghosts, this.labels);
+    this.beings = new Beings(this.actors, this.ghosts, this.marks, this.labels);
     this.beings.hidesAt = (x, y) => this.talls.hides(x, y);
     this.waterFx = new WaterFx(this.cells);
     this.overview = new Overview(this.cells);
@@ -174,16 +193,18 @@ export class SceneView {
 
   async init(): Promise<void> {
     const renderer = new WebGLRenderer();
-    const rect = this.host.getBoundingClientRect();
-    this.viewW = Math.max(1, Math.floor(rect.width));
-    this.viewH = Math.max(1, Math.floor(rect.height));
+    const dpr = window.devicePixelRatio || 1;
+    this.camera.setDpr(dpr);
+    const size = this.hostSize(dpr);
+    this.viewW = size.w;
+    this.viewH = size.h;
     await renderer.init({
       width: this.viewW,
       height: this.viewH,
-      resolution: window.devicePixelRatio || 1,
+      resolution: dpr,
       autoDensity: true,
       antialias: false,
-      background: 0x0d1114,
+      background: BACKDROP,
       powerPreference: 'high-performance',
       skipExtensionImports: true,
     });
@@ -194,8 +215,10 @@ export class SceneView {
     this.host.appendChild(canvas);
 
     this.actors.sortableChildren = true;
-    this.world.addChild(this.chunks.root, this.overview.root, this.waterFx.root, this.actors, this.overlayRoot, this.ghosts, this.labels, this.preview);
-    this.stage.addChild(this.world, this.diseaseG, this.sky.root);
+    this.actorsTop.sortableChildren = true;
+    this.world.addChild(this.chunks.root, this.overview.root, this.waterFx.root, this.actors, this.ghosts, this.overlayRoot, this.actorsTop, this.mist);
+    this.worldTop.addChild(this.marks, this.labels, this.preview);
+    this.stage.addChild(this.world, this.sky.low, this.worldTop, this.diseaseG, this.sky.high);
     this.preview.visible = false;
     this.camera.setViewport(this.viewW, this.viewH);
     this.camera.onChange(() => this.applyCamera());
@@ -224,6 +247,7 @@ export class SceneView {
     this.W = Math.max(1, width);
     this.H = Math.max(1, height);
     this.camera.setWorld(this.W, this.H);
+    this.buildMist();
     if (this.autoFit) this.fit();
   }
 
@@ -246,6 +270,7 @@ export class SceneView {
     this.chunks.rebuild();
     this.chunks.markAll();
     this.cells.recomputeTalls();
+    this.tallsDirty = true;
     this.overviewDirty = true;
     this.dirty = true;
   }
@@ -253,6 +278,7 @@ export class SceneView {
   setPlants(plants: PlantsMap, catalog: Plant[]): void {
     this.cells.setPlants(plants, catalog);
     this.cells.recomputeTalls();
+    this.tallsDirty = true;
     this.chunks.markAll();
     this.overviewDirty = true;
     this.dirty = true;
@@ -285,6 +311,7 @@ export class SceneView {
     }
     this.prevWater = { depth: Uint8Array.from(w.depth), flags: Uint8Array.from(w.flags) };
     for (const i of this.cells.recomputeTalls()) this.chunks.markCell(i);
+    this.tallsDirty = true;
     this.overviewDirty = true;
     this.dirty = true;
   }
@@ -292,6 +319,7 @@ export class SceneView {
   setFood(food: Uint8Array): void {
     this.cells.setFood(food);
     for (const i of this.cells.recomputeTalls()) this.chunks.markCell(i);
+    this.tallsDirty = true;
     this.dirty = true;
   }
 
@@ -310,8 +338,16 @@ export class SceneView {
     this.buildAtlasTextures();
     this.chunks.markAll();
     this.cells.recomputeTalls();
+    this.tallsDirty = true;
     this.overviewDirty = true;
     this.dirty = true;
+    for (const fn of this.skinHandlers) fn();
+  }
+
+  /** Краски времени года сменились: легенде под картой пора перерисоваться. */
+  onSkinChange(fn: () => void): () => void {
+    this.skinHandlers.add(fn);
+    return () => this.skinHandlers.delete(fn);
   }
 
   /** Атлас: при смене сезона меняются только цвета, раскладка та же. */
@@ -340,8 +376,8 @@ export class SceneView {
 
   /** Свет кадра (0..1000) и погода. */
   setSky(light: number, look: WeatherLook): void {
-    const tint = lightTint(light, look.kind);
-    const agentTint = lightTint(light, look.kind, true);
+    const tint = lightTint(light, look);
+    const agentTint = lightTint(light, look, true);
     if (tint !== this.tint) {
       this.tint = tint;
       this.chunks.root.tint = tint;
@@ -379,6 +415,7 @@ export class SceneView {
       }
       this.overlayRoot.addChildAt(sprite, at);
       this.applyOverlayScale();
+      this.raiseAgents();
     } else {
       layer.source.resource = rgba;
       layer.source.update();
@@ -389,7 +426,15 @@ export class SceneView {
   setOverlayVisible(kind: OverlayKind, visible: boolean): void {
     const layer = this.layers.get(kind);
     if (layer) layer.sprite.visible = visible;
+    this.raiseAgents();
     this.dirty = true;
+  }
+
+  /** Пока включён хоть один слой, агенты рисуются поверх него: слой их не закрашивает. */
+  private raiseAgents(): void {
+    let any = false;
+    for (const l of this.layers.values()) if (l.sprite.visible) any = true;
+    this.beings.setRaised(any ? this.actorsTop : null);
   }
 
   private applyOverlayScale(): void {
@@ -415,8 +460,41 @@ export class SceneView {
   }
 
   setSelected(id: number | null): void {
+    this.selected = id;
     this.beings.setSelected(id);
+    if (id === null) this.setFollow(false);
     this.dirty = true;
+  }
+
+  // ---- «Следить» ----
+
+  /** Камера держится на выбранном агенте, пока карту не потянут рукой. */
+  setFollow(on: boolean): void {
+    const next = on && this.selected !== null;
+    if (next === this.following) return;
+    this.following = next;
+    if (next) this.autoFit = false;
+    for (const fn of this.followHandlers) fn(next);
+    this.dirty = true;
+  }
+
+  get follow(): boolean {
+    return this.following;
+  }
+
+  onFollowChange(fn: (on: boolean) => void): () => void {
+    this.followHandlers.add(fn);
+    return () => this.followHandlers.delete(fn);
+  }
+
+  /** Шаг слежения: камера едет за агентом (на обзоре весь мир и так на виду). */
+  private followStep(): void {
+    if (!this.following || this.selected === null || this.drag) return;
+    const p = this.beings.pointOf(this.selected);
+    if (!p) return;
+    const cam = this.camera;
+    if (cam.overview) return;
+    cam.place(cam.s, this.viewW / 2 - p.x * cam.s, this.viewH / 2 - p.y * cam.s);
   }
 
   /** Клетка, где агент показан сейчас. */
@@ -429,35 +507,60 @@ export class SceneView {
     this.beings.each(fn);
   }
 
-  /** Страница открывается приближенной к живым агентам, а не ко всему миру. */
+  /**
+   * Страница открывается приближенной к живым агентам, а не ко всему миру:
+   * втрое, если так видно большинство, иначе вдвое — на самую тесную группу.
+   */
   private focusAgents(agents: MapAgent[]): void {
     const live = agents.filter((a) => !a.hidden);
     if (live.length === 0) return;
-    let x0 = Infinity;
-    let y0 = Infinity;
-    let x1 = -Infinity;
-    let y1 = -Infinity;
-    for (const a of live) {
-      x0 = Math.min(x0, a.x);
-      y0 = Math.min(y0, a.y);
-      x1 = Math.max(x1, a.x);
-      y1 = Math.max(y1, a.y);
+    const cam = this.camera;
+    let pick: { s: number; x: number; y: number } | null = null;
+    for (const times of [3, 2]) {
+      const s = cam.detail(times);
+      const halfW = Math.max(1, this.viewW / s / 2 - 2);
+      const halfH = Math.max(1, this.viewH / s / 2 - 2);
+      let best = 0;
+      let bx = 0;
+      let by = 0;
+      for (const c of live) {
+        let n = 0;
+        let sx = 0;
+        let sy = 0;
+        for (const a of live) {
+          if (Math.abs(a.x - c.x) > halfW || Math.abs(a.y - c.y) > halfH) continue;
+          n++;
+          sx += a.x;
+          sy += a.y;
+        }
+        if (n > best) {
+          best = n;
+          bx = sx / n;
+          by = sy / n;
+        }
+      }
+      pick = { s, x: bx, y: by };
+      if (best >= live.length * 0.6) break;
     }
-    const w = x1 - x0 + 3;
-    const h = y1 - y0 + 3;
-    const want = Math.min(DETAIL_STEPS[2] ?? 48, this.camera.stepFor(w, h, FIT_PAD));
-    const s = Math.max(DETAIL_STEPS[0] ?? 16, want);
+    if (!pick) return;
     this.autoFit = false;
-    this.camera.centreOn((x0 + x1) / 2, (y0 + y1) / 2, s);
+    cam.centreOn(pick.x, pick.y, pick.s);
   }
 
   // ---- камера ----
 
-  /** Ставит клетку в середину окна (издали заодно приближает). */
+  /** Ставит клетку в середину окна на том же приближении (с обзора — втрое). */
   centerOn(x: number, y: number): void {
     this.autoFit = false;
-    const s = this.camera.overview ? (DETAIL_STEPS[1] ?? 32) : this.camera.s;
+    const s = this.camera.overview ? this.camera.detail(3) : this.camera.s;
     this.camera.centreOn(x, y, s);
+  }
+
+  /** То же, но рукой пользователя (мини-карта): слежение за агентом снимается. */
+  panTo(x: number, y: number): void {
+    this.setFollow(false);
+    this.autoFit = false;
+    this.camera.centreOn(x, y);
   }
 
   zoomIn(): void {
@@ -470,8 +573,37 @@ export class SceneView {
     this.camera.zoomBy(-1);
   }
 
+  get canZoomIn(): boolean {
+    return this.camera.canZoomIn;
+  }
+
+  get canZoomOut(): boolean {
+    return this.camera.canZoomOut;
+  }
+
+  /** Весь мир на виду: мини-карта ничего не добавила бы. */
+  get seesAll(): boolean {
+    return this.camera.seesAll;
+  }
+
+  /** Картинка мира по два пикселя на клетку (её рисует мини-карта); null — ещё не готова. */
+  worldPicture(): Raster | null {
+    return this.overview.picture;
+  }
+
+  /** Картинка мира пересобрана (время года, вода, снег). */
+  onPictureChange(fn: () => void): () => void {
+    this.pictureHandlers.add(fn);
+    return () => this.pictureHandlers.delete(fn);
+  }
+
+  /** Свет дня и ночи цветом: мини-карта темнеет вместе с миром. */
+  get lightTint(): number {
+    return this.tint;
+  }
+
   /** Какой вид агентов показан сейчас: легенде нужен тот же рисунок. */
-  get agentLook(): 'token' | 'figure' {
+  get agentLook(): AgentLook {
     return this.look;
   }
 
@@ -506,6 +638,9 @@ export class SceneView {
     this.overlaysEl = [row, button, legends];
     this.legendLayouts = layouts;
     const ro = new ResizeObserver(() => {
+      // Под переключателями слоёв мир можно увести вниз: иначе верхние клетки не достать.
+      const top = this.rectOf(row);
+      this.camera.marginTop = top ? Math.round(top.bottom + 6) : 0;
       if (this.autoFit) this.fit();
       else this.markLegends();
     });
@@ -535,7 +670,8 @@ export class SceneView {
     if (legendEl) legendEl.scrollTop = keepTop;
     this.markLegends();
     // Ступень приближения — целая: пиксели не должны «плыть».
-    const s = Camera.snap(Math.max(0.5, p.s));
+    this.setFollow(false);
+    const s = this.camera.snap(Math.max(0.5, p.s));
     const x = p.x + (W * p.s - W * s) / 2;
     const y = p.y + (H * p.s - H * s) / 2;
     this.autoFit = true;
@@ -620,18 +756,24 @@ export class SceneView {
     const k = cam.pixelScale;
     // Ступень приближения видна в разметке: по ней подстраиваются подписи и
     // мини-карта, да и проверять картинку так проще.
-    this.host.dataset['zoom'] = String(cam.s);
-    this.world.scale.set(k);
-    this.world.position.set(cam.x, cam.y);
+    this.host.dataset['zoom'] = String(cam.nominal);
+    for (const w of [this.world, this.worldTop]) {
+      w.scale.set(k);
+      w.position.set(cam.x, cam.y);
+    }
     const over = cam.overview;
     this.chunks.root.visible = !over;
     this.waterFx.root.visible = !over;
     this.actors.visible = !over;
+    this.actorsTop.visible = !over;
     this.ghosts.visible = !over;
+    this.marks.visible = !over;
     this.labels.visible = !over;
+    this.mist.visible = !over;
     this.overview.root.visible = over;
+    this.beings.setFar(cam.farDetail);
     this.applyOverlayScale();
-    this.sky.setPixelScale(k);
+    this.sky.setView(k, cam.x, cam.y);
     this.updateSkyBounds();
     this.layoutWorld();
     this.updatePreview();
@@ -650,7 +792,49 @@ export class SceneView {
     this.overview.hideAgents();
     this.chunks.cull(rect.x - 1, rect.y - 1, rect.x + rect.w + 1, rect.y + rect.h + 1);
     this.talls.update(rect);
+    this.tallsDirty = false;
     this.waterFx.setRect(rect);
+  }
+
+  /**
+   * Дымка по краю мира: мир не обрывается в черноту ровной линией, а тонет в
+   * тёмной дымке шириной в пару клеток. Тем же пиксельным размыванием.
+   */
+  private buildMist(): void {
+    for (const c of this.mist.removeChildren()) c.destroy();
+    const back = [(BACKDROP >> 16) & 255, (BACKDROP >> 8) & 255, BACKDROP & 255] as const;
+    const strip = (vertical: boolean): Texture => {
+      const w = vertical ? MIST_PX : CELL;
+      const h = vertical ? CELL : MIST_PX;
+      const r = emptyRaster(w, h);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const d = vertical ? x : y;
+          // У самого края — сплошная, дальше редеет до нуля.
+          const t = 1 - d / MIST_PX;
+          if (bayer(x, y) >= t * t * 17) continue;
+          const o = (y * w + x) * 4;
+          r.rgba[o] = back[0];
+          r.rgba[o + 1] = back[1];
+          r.rgba[o + 2] = back[2];
+          r.rgba[o + 3] = 255;
+        }
+      }
+      return new Texture({ source: makeSource(r.rgba, w, h, false) });
+    };
+    const wPx = this.W * CELL;
+    const hPx = this.H * CELL;
+    const horizontal = strip(false);
+    const vertical = strip(true);
+    const top = new TilingSprite({ texture: horizontal, width: wPx, height: MIST_PX });
+    const bottom = new TilingSprite({ texture: horizontal, width: wPx, height: MIST_PX });
+    bottom.scale.y = -1;
+    bottom.position.set(0, hPx);
+    const left = new TilingSprite({ texture: vertical, width: MIST_PX, height: hPx });
+    const right = new TilingSprite({ texture: vertical, width: MIST_PX, height: hPx });
+    right.scale.x = -1;
+    right.position.set(wPx, 0);
+    this.mist.addChild(top, bottom, left, right);
   }
 
   private updateSkyBounds(): void {
@@ -662,21 +846,30 @@ export class SceneView {
     this.sky.setBounds(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
   }
 
-  private resize(): void {
-    if (!this.renderer) return;
+  /**
+   * Размер холста в пикселях страницы — такой, чтобы в точках экрана вышло
+   * целое число: тогда браузер не растягивает картинку и пиксели не мылятся.
+   */
+  private hostSize(dpr: number): { w: number; h: number } {
     const rect = this.host.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(rect.width));
-    const h = Math.max(1, Math.floor(rect.height));
-    if (w === this.viewW && h === this.viewH) return;
+    return { w: Math.max(1, Math.floor(rect.width * dpr)) / dpr, h: Math.max(1, Math.floor(rect.height * dpr)) / dpr };
+  }
+
+  private resize(force = false): void {
+    if (!this.renderer) return;
+    const dpr = window.devicePixelRatio || 1;
+    const { w, h } = this.hostSize(dpr);
+    if (!force && w === this.viewW && h === this.viewH) return;
     const cam = this.camera;
     const cx = (this.viewW / 2 - cam.x) / cam.s;
     const cy = (this.viewH / 2 - cam.y) / cam.s;
     this.viewW = w;
     this.viewH = h;
-    this.renderer.resize(w, h);
+    this.renderer.resize(w, h, dpr);
+    cam.setDpr(dpr);
     cam.setViewport(w, h);
     if (this.autoFit) this.fit();
-    else cam.place(cam.s, w / 2 - cx * cam.s, h / 2 - cy * cam.s);
+    else cam.place(cam.s, w / 2 - cx * cam.s, h / 2 - cy * cam.s, cam.y > 0);
     this.dirty = true;
   }
 
@@ -686,10 +879,9 @@ export class SceneView {
     mq.addEventListener(
       'change',
       () => {
-        if (this.renderer) {
-          this.renderer.resize(this.viewW, this.viewH, window.devicePixelRatio || 1);
-          this.dirty = true;
-        }
+        // Масштаб экрана сменился (другой монитор, масштаб страницы):
+        // ступени приближения считаются в точках экрана заново.
+        this.resize(true);
         this.watchDpr();
       },
       { once: true },
@@ -788,8 +980,10 @@ export class SceneView {
           this.setHoverCell(null);
         }
         if (d.moved) {
+          // Карту потянули рукой: слежение за агентом снимается.
           this.autoFit = false;
-          this.camera.place(this.camera.s, d.camX + dx, d.camY + dy);
+          this.setFollow(false);
+          this.camera.place(this.camera.s, d.camX + dx, d.camY + dy, true);
           return;
         }
       }
@@ -840,6 +1034,7 @@ export class SceneView {
       if (m) {
         e.preventDefault();
         this.autoFit = false;
+        this.setFollow(false);
         this.camera.moveBy(m[0], m[1]);
         return;
       }
@@ -951,9 +1146,12 @@ export class SceneView {
       });
       if (!b.token) g.circle(b.x, b.y, 3).fill({ color: 0x8a939e, alpha: 0.9 });
     }
-    this.beings.each((id, x, y) => {
-      const sx = cam.x + (x + 0.5) * s;
-      const sy = cam.y + (y + 0.5) * s;
+    this.beings.each((id) => {
+      // Кольцо — вокруг самой фигурки, а не вокруг ног.
+      const p = this.beings.pointOf(id);
+      if (!p) return;
+      const sx = cam.x + p.x * s;
+      const sy = cam.y + p.y * s;
       const ring = rTok + 4.5;
       if (d.infectious.has(id)) {
         const half = Math.max(1.5 * s, ring + 3);
@@ -1018,12 +1216,21 @@ export class SceneView {
       this.overviewDirty = false;
       this.overview.rebuild();
       this.dirty = true;
+      for (const fn of this.pictureHandlers) fn();
+    }
+    // Растения пересчитаны (пришли с сервера, сменился урожай или время
+    // года), а камера стоит: расставляем картинки заново.
+    if (this.tallsDirty && !this.camera.overview) {
+      this.tallsDirty = false;
+      this.talls.update(this.camera.rect());
+      this.dirty = true;
     }
 
     let animating = this.sky.update(dt);
     const detail = !this.camera.overview;
     if (detail && this.waterFx.update(now)) animating = true;
     if (this.beings.tick(now, this.camera.rect(), detail)) animating = true;
+    this.followStep();
     if (!detail) this.overview.setAgents((fn) => this.beings.each(fn));
     if (!this.dirty && !animating) return;
     this.dirty = false;
@@ -1033,10 +1240,10 @@ export class SceneView {
 
   /**
    * Картинка из атласа для легенды: рисунок сцены, увеличенный в k раз.
-   * `over` кладёт сверху второй кадр того же размера, покрашенный в цвет
-   * (так одежда агента в легенде не серая).
+   * `overs` кладёт сверху кадры того же размера, покрашенные в цвет (так
+   * одежда и волосы агента в легенде не серые).
    */
-  iconCanvas(frame: string, k = 2, over?: { frame: string; tint: number }): HTMLCanvasElement | null {
+  iconCanvas(frame: string, k = 2, overs: Array<{ frame: string; tint: number }> = []): HTMLCanvasElement | null {
     const atlas = this.atlas;
     const f = atlas?.frames[frame];
     if (!atlas || !f) return null;
@@ -1056,11 +1263,12 @@ export class SceneView {
         img.data[to + 3] = atlas.rgba[from + 3] ?? 0;
       }
     }
-    const o = over ? atlas.frames[over.frame] : undefined;
-    if (o && o.w === f.w && o.h === f.h) {
-      const tr = (over?.tint ?? 0xffffff) >> 16 & 255;
-      const tg = ((over?.tint ?? 0xffffff) >> 8) & 255;
-      const tb = (over?.tint ?? 0xffffff) & 255;
+    for (const over of overs) {
+      const o = atlas.frames[over.frame];
+      if (!o || o.w !== f.w || o.h !== f.h) continue;
+      const tr = (over.tint >> 16) & 255;
+      const tg = (over.tint >> 8) & 255;
+      const tb = over.tint & 255;
       for (let y = 0; y < o.h; y++) {
         for (let x = 0; x < o.w; x++) {
           const from = ((o.y + y) * atlas.width + o.x + x) * 4;
@@ -1084,9 +1292,10 @@ export class SceneView {
 
   /**
    * Картинка обрыва для легенды: те же краски, что на сцене (сам обрыв
-   * рисуется прямо в куске земли, в атласе его нет).
+   * рисуется прямо в куске земли, в атласе его нет). `ledge` — невысокая
+   * ступень склона вместо обрыва.
    */
-  reliefIcon(k = 2): HTMLCanvasElement | null {
+  reliefIcon(k = 2, ledge = false): HTMLCanvasElement | null {
     const skin = this.skin;
     if (!skin) return null;
     const w = 14;
@@ -1097,22 +1306,31 @@ export class SceneView {
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     const grass = skin.ground.meadow;
-    const rock = skin.ground.rock;
     const paint = (x: number, y: number, c: RGB): void => {
       ctx.fillStyle = `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
       ctx.fillRect(x * k, y * k, k, k);
     };
+    const mixed = (a: RGB, b: RGB, t: number): RGB => [Math.round(a[0] + (b[0] - a[0]) * t), Math.round(a[1] + (b[1] - a[1]) * t), Math.round(a[2] + (b[2] - a[2]) * t)];
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        if (y < 4) paint(x, y, (y === 3 ? grass[3] : grass[1]) as RGB);
+        if (ledge) {
+          // Ступень: светлая бровка и лёгкая тень под ней.
+          if (y === 6) paint(x, y, grass[3] as RGB);
+          else if (y === 7) paint(x, y, (x & 1) === 0 ? mixed(grass[0] as RGB, PAL['ink'] as RGB, 0.2) : (grass[0] as RGB));
+          else paint(x, y, grass[1] as RGB);
+        } else if (y < 3) paint(x, y, (y === 2 ? grass[3] : grass[1]) as RGB);
         else if (y < 11) {
-          const tone = (x * 7 + y * 3) % 5 === 0 ? 0 : (x * 5) % 4 === 0 ? 2 : 1;
-          paint(x, y, (y === 4 ? rock[3] : rock[tone]) as RGB);
-        } else if (y === 11) paint(x, y, rock[0] as RGB);
-        else paint(x, y, (y === 12 && (x & 1) === 0 ? grass[0] : grass[1]) as RGB);
+          const tone = (x * 7 + y * 3) % 5 === 0 ? 0 : Math.floor(y / 3) % 2 === 0 ? 2 : 1;
+          paint(x, y, y === 3 ? CLIFF_RAMP[3] : y === 10 ? mixed(CLIFF_RAMP[0], PAL['ink'] as RGB, 0.4) : CLIFF_RAMP[tone as 0 | 1 | 2]);
+        } else paint(x, y, y === 11 && (x & 1) === 0 ? mixed(grass[0] as RGB, PAL['ink'] as RGB, 0.25) : (grass[1] as RGB));
       }
     }
     return canvas;
+  }
+
+  /** Сколько высоких рисунков (деревьев, кустов) сейчас показано: для проверок. */
+  get shownTalls(): number {
+    return this.talls.shown;
   }
 
   destroy(): void {

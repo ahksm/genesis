@@ -21,8 +21,9 @@ import {
 } from './api';
 import { WorldCalendar } from './calendar';
 import { button, byId, clear, el, setText } from './dom';
-import { agentName, formatInt, formatTemp, shortPercent } from './format';
+import { agentName, formatInt, formatPercent, formatTemp } from './format';
 import { Layers } from './layers';
+import { Minimap } from './scene/minimap';
 import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
 import { AgentsPanel } from './panels/agents';
@@ -236,7 +237,7 @@ async function main(): Promise<void> {
       const a = store.agent(id);
       if (!a) return agentName(id);
       const sleep = a.asleep ? ' · спит' : '';
-      return `${agentName(id)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}${healthWords(a.marks ?? 0)}`;
+      return `${agentName(id)} · голод ${formatPercent(a.hunger)} · жажда ${formatPercent(a.thirst)} · силы ${formatPercent(a.energy)} · здоровье ${formatPercent(a.health)}${sleep}${healthWords(a.marks ?? 0)}`;
     },
     contextLost: () => showMapMessage('Видеокарта сбросила изображение карты. Обычно помогает перезагрузка страницы.', true),
     contextRestored: () => hideMapMessage(),
@@ -249,6 +250,8 @@ async function main(): Promise<void> {
   }
   map.setWorld(world, calendar.daysPerYear);
   byId('btn-fit').addEventListener('click', () => map.fit());
+  // Мини-карта в углу: весь мир, рамка видимого, «Следить» и приближение.
+  const minimap = new Minimap(byId('minimap'), map);
 
   const layers = new Layers(map, world, data, byId('layer-toggles'), byId('layer-legends'), byId('map-legend'));
   // Карта «по размеру окна» не прячется под переключателями слоёв, кнопкой и легендами.
@@ -331,6 +334,7 @@ async function main(): Promise<void> {
 
   store.on('select', ({ id, center }) => {
     map.setSelected(id);
+    minimap.setSelected(id);
     if (center && id !== null) centerOn(id);
   });
 
@@ -362,11 +366,18 @@ async function main(): Promise<void> {
 
   store.on('frame', (f) => {
     data.onFrame(f);
+    // Сначала день года: от него зависят краски, а по ним рисуется легенда.
+    map.setDay((f.date?.day_of_year ?? 1) - 1);
     layers.onFrame(f);
     if (f.weather) {
-      map.setSky(f.weather.light, { kind: f.weather.kind, raining: f.weather.raining, snowing: f.weather.snowing, storm: f.weather.storm });
+      map.setSky(f.weather.light, {
+        kind: f.weather.kind,
+        raining: f.weather.raining,
+        snowing: f.weather.snowing,
+        storm: f.weather.storm,
+        hour: f.date?.hour ?? f.time?.hour ?? 12,
+      });
     }
-    map.setDay((f.date?.day_of_year ?? 1) - 1);
     // Шаг на паузе: еда поменялась сразу.
     if (f.paused) data.refreshFood();
     if (hovered) renderCellInfo();

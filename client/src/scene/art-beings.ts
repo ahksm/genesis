@@ -1,8 +1,12 @@
 // Агенты и мелкие знаки сцены в пикселях.
 //
-// У фигурки нет черт лица: голова — ровное пятно с волосами. Рубаха нарисована
+// Лицо у фигурки простое и лежит отдельным слоем (`faceOf`): два тёмных
+// пикселя-глаза, когда она смотрит на зрителя, один — в профиль, ничего — со
+// спины, короткая черта — когда спит. Без этого слоя голова — ровное пятно с
+// волосами (вид `figure`). Рубаха нарисована
 // серым («C», «c», «k» — от света к тени): сцена красит её своим цветом каждого
-// агента, поэтому один рисунок годится всем. Свет падает с северо-запада:
+// агента, поэтому один рисунок годится всем. Так же и волосы («H», «G»): они
+// серые и красятся в один из нескольких цветов. Свет падает с северо-запада:
 // левая сторона светлее.
 //
 // Жетон — отвлечённая фигура для игры (ни тела, ни лица); его показывает мир с
@@ -14,8 +18,10 @@ const SKIN: Record<string, string> = {
   S: 'skin1',
   s: 'skin0',
   L: 'skin2',
-  H: 'hair1',
-  G: 'hair0',
+  H: 'hairL',
+  G: 'hairD',
+  F: 'fruit1',
+  w: 'water3',
   C: 'cloth2',
   c: 'cloth1',
   k: 'cloth0',
@@ -25,7 +31,7 @@ const SKIN: Record<string, string> = {
 
 // ---- фигурка 12×18: части, из которых собраны кадры ----
 
-/** Голова лицом к зрителю (юг): волосы сверху и по бокам, лицо без черт. */
+/** Голова лицом к зрителю (юг): волосы сверху и по бокам; глаза — отдельным слоем. */
 const HEAD_S = [
   '....oooo....',
   '...oHHHHo...',
@@ -45,7 +51,7 @@ const HEAD_N = [
   '..oGGGGGGo..',
   '...oSSsso...',
 ];
-/** Голова в профиль (восток): волосы слева, лицо вправо, без черт. */
+/** Голова в профиль (восток): волосы слева, лицо вправо; глаз — отдельным слоем. */
 const HEAD_E = [
   '....oooo....',
   '...oHHHHo...',
@@ -84,12 +90,21 @@ const TORSO_E = [
   '...oCckko...',
   '...oCckko...',
 ];
-/** Рука поднята к лицу: ест или пьёт. */
-const TORSO_REACH = [
-  '..oCcckko.L.',
-  '.oSCcckkoLo.',
-  '.oSCcckkSo..',
-  '..oCcckkso..',
+/** Ест: рука у рта, в руке кусок («F»). */
+const HEAD_EAT = [
+  '....oooo....',
+  '...oHHHHo...',
+  '..oHHHHHHo..',
+  '..oHSSSSGo..',
+  '..oSSSSSso..',
+  '..oSSSSSsFFo',
+  '...oSSssoLo.',
+];
+const TORSO_EAT = [
+  '..oCcckkoLo.',
+  '.oSCcckkLo..',
+  '.oSCcckko...',
+  '.oLCcckko...',
   '..oCcckko...',
   '..oCcckko...',
   '..oCcckko...',
@@ -137,6 +152,23 @@ const SITTING = [
   '..ooooooo...',
 ];
 
+/** Пьёт: присел к воде, наклонился, рука у воды («w»). 14×13, лицом на восток. */
+const DRINKING = [
+  '..............',
+  '..............',
+  '.......oooo...',
+  '......oHHHHo..',
+  '...oooHHHSSo..',
+  '..oCCcoHSSSo..',
+  '.oCCcckoSSso..',
+  '.oCcckkkooL...',
+  '.oCckkkoo.L...',
+  '..okkoSo..w...',
+  '..oSSSSo.www..',
+  '.oiiSSSo......',
+  '..oooooo......',
+];
+
 /** Жетон: отвлечённая фигура, 10×13. */
 const TOKEN = [
   '...CCcc...',
@@ -167,8 +199,58 @@ const TOKEN_LIE = [
 
 // ---- отметки, пузырьки, кольца ----
 
-const MARK_SICK = ['.oooooo.', 'oLLPPPPo', 'oLLPPPPo', '.oooooo.'];
+/** «Болен»: розовый шарик над головой, 7×7. */
+const MARK_SICK = ['..ooo..', '.oPPPo.', 'oPLPPPo', 'oPPPPPo', 'oPPPPPo', '.oPPPo.', '..ooo..'];
+/** «Ранен» для легенды: кусок повязки. На карте повязка надета на голову агента. */
 const MARK_HURT = ['.oooooo.', 'oLLiLLLo', 'oLiLLLLo', '.oooooo.'];
+/** Точка у жетона: что он делает (ест, пьёт, отдыхает). Белая, красится по делу. */
+const PIP = ['.ooo.', 'oPPPo', 'oPPPo', 'oPPPo', '.ooo.'];
+
+/**
+ * Повязка раненого: какие пиксели кадра закрывает белая ткань. У фигурки она
+ * на голове, у жетона — на перехвате.
+ */
+export function bandageOf(frame: string): ReadonlyArray<readonly [number, number]> {
+  const row = (y: number, from: number, to: number): Array<[number, number]> => {
+    const out: Array<[number, number]> = [];
+    for (let x = from; x <= to; x++) out.push([x, y]);
+    return out;
+  };
+  if (frame === 'tok_stand') return [...row(5, 4, 6), [5, 6]];
+  if (frame === 'tok_lie') return [
+    [6, 2],
+    [6, 3],
+    [6, 4],
+  ];
+  if (frame === 'fig_lie') return [
+    [4, 1],
+    [4, 2],
+    [4, 3],
+    [4, 4],
+  ];
+  if (frame === 'fig_drink') return [...row(3, 7, 10), [7, 4]];
+  if (frame.startsWith('fig_e_')) return [...row(2, 3, 7), [3, 3]];
+  return [...row(2, 3, 8), [3, 3]];
+}
+
+/**
+ * Простое лицо: какие пиксели кадра — глаза. Два, когда фигурка смотрит на
+ * зрителя, один в профиль, ни одного со спины; у спящего — короткая черта
+ * (закрытые глаза). У жетона лица нет.
+ */
+export function faceOf(frame: string): ReadonlyArray<readonly [number, number]> {
+  if (frame.startsWith('fig_s_') || frame === 'fig_eat' || frame === 'fig_sit') return [
+    [4, 4],
+    [7, 4],
+  ];
+  if (frame.startsWith('fig_e_')) return [[6, 3]];
+  if (frame === 'fig_drink') return [[9, 5]];
+  if (frame === 'fig_lie') return [
+    [4, 3],
+    [5, 3],
+  ];
+  return [];
+}
 
 const BUBBLE = [
   '..ooooooo..',
@@ -275,8 +357,8 @@ const GLINTS = [
 
 /** Круги от капель на воде: два кадра. */
 const RIPPLES = [
+  ['..www..', '.w...w.', 'w.....w', '.w...w.', '..www..'],
   ['.www.', 'w...w', '.www.'],
-  ['..w..', '.w.w.', '..w..'],
 ];
 
 /** Капля дождя (штрих) и снежинка. */
@@ -309,7 +391,8 @@ export const BEING_ART: Record<string, Art> = {
   fig_e_stand: figure(HEAD_E, TORSO_E, LEGS_STAND),
   fig_e_walk1: figure(HEAD_E, TORSO_E, LEGS_E_A),
   fig_e_walk2: figure(HEAD_E, TORSO_E, LEGS_E_B),
-  fig_reach: figure(HEAD_S, TORSO_REACH, LEGS_STAND),
+  fig_eat: figure(HEAD_EAT, TORSO_EAT, LEGS_STAND),
+  fig_drink: art(DRINKING, SKIN),
   fig_sit: art(SITTING, SKIN),
   fig_lie: art(LYING, SKIN),
   tok_stand: art(TOKEN, SKIN),
@@ -319,6 +402,7 @@ export const BEING_ART: Record<string, Art> = {
 export const MARK_ART: Record<string, Art> = {
   mark_sick: art(MARK_SICK, { o: 'ink', L: 'linen', P: 'sick' }),
   mark_hurt: art(MARK_HURT, { o: 'ink', L: 'linen', i: 'ink2' }),
+  pip: art(PIP, { o: 'ink', P: 'cloth2' }),
   ring: art(RING, { o: 'linen' }),
   shadow: art(SHADOW, { o: 'shade:70' }),
   bubble: art(BUBBLE, { o: 'ink', P: 'paper' }),

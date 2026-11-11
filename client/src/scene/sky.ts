@@ -1,6 +1,7 @@
 // Небо над сценой: дождь, снег, туман и тени облаков — всё теми же пикселями,
-// что и мир (ни размытия, ни полупрозрачных пятен с градиентом). Частицы
-// летят над видимой частью карты; при «уменьшить движение» они стоят.
+// что и мир (ни размытия, ни полупрозрачных пятен с градиентом). Туман и тени
+// облаков лежат на земле и едут вместе с ней; капли и снег летят над видимой
+// частью карты. При «уменьшить движение» всё стоит и гроза не вспыхивает.
 
 import { BufferImageSource, Container, Sprite, Texture, TilingSprite } from 'pixi.js';
 import { PAL, type RGB } from './palette';
@@ -11,6 +12,8 @@ export interface WeatherLook {
   raining: boolean;
   snowing: boolean;
   storm: boolean;
+  /** Час суток (0–23): на заре и закате свет теплеет. */
+  hour?: number;
 }
 
 const RAIN_MAX = 300;
@@ -27,38 +30,52 @@ interface Drop {
 }
 
 export class Sky {
-  readonly root = new Container();
+  /** Под отметками и подписями: лунный свет, тени облаков, туман. */
+  readonly low = new Container();
+  /** Поверх всего: дождь, снег, вспышка грозы. */
+  readonly high = new Container();
   private readonly rain: Drop[] = [];
   private readonly snow: Drop[] = [];
   private readonly moon: Sprite;
+  private readonly flash: Sprite;
   private night = 0;
   private readonly fog: TilingSprite;
   private readonly clouds: TilingSprite;
   private textures: Record<string, Texture> = {};
   private bounds = { x: 0, y: 0, w: 1, h: 1 };
+  /** Пиксель рисунка в пикселях страницы и где на странице начало мира. */
   private px = 1;
+  private origin = { x: 0, y: 0 };
   private target = { rain: 0, storm: 0, snow: 0, fog: 0, cloud: 0 };
   private level = { rain: 0, storm: 0, snow: 0, fog: 0, cloud: 0 };
   private readonly reduced: MediaQueryList;
   private time = 0;
   private dirty = true;
+  /** Гроза: когда следующая вспышка и сколько она ещё длится, секунды. */
+  private flashIn = 5;
+  private flashLeft = 0;
 
   constructor() {
     this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     this.reduced.addEventListener('change', () => (this.dirty = true));
-    // Лунный свет: ночью мир не просто темнеет, а холодеет — синее
-    // подмешивается поверх, иначе от одного затемнения всё становится серым.
+    // Лунный свет: ночью мир не просто темнеет, а холодеет — немного синего
+    // подмешивается поверх. Совсем немного: иначе цвета земли сливаются.
     this.moon = new Sprite(Texture.WHITE);
     this.moon.tint = 0x141f42;
     this.moon.visible = false;
     this.moon.blendMode = 'add';
+    this.flash = new Sprite(Texture.WHITE);
+    this.flash.tint = 0xdfe8ff;
+    this.flash.visible = false;
+    this.flash.blendMode = 'add';
     this.fog = new TilingSprite({ texture: fogTexture(), width: 1, height: 1 });
-    this.fog.tint = 0xdfe6ee;
+    this.fog.tint = 0xe8eef2;
     this.fog.visible = false;
     this.clouds = new TilingSprite({ texture: cloudTexture(), width: 1, height: 1 });
     this.clouds.tint = 0x2a3550;
     this.clouds.visible = false;
-    this.root.addChild(this.moon, this.clouds, this.fog);
+    this.low.addChild(this.moon, this.clouds, this.fog);
+    this.high.addChild(this.flash);
   }
 
   setTextures(textures: Record<string, Texture>): void {
@@ -67,11 +84,16 @@ export class Sky {
     for (const d of this.snow) d.sprite.texture = textures['f_flake'] ?? Texture.WHITE;
   }
 
-  /** Во сколько раз увеличен пиксель: капли и снежинки того же размера, что мир. */
-  setPixelScale(px: number): void {
-    const k = Math.max(1, Math.round(px));
-    if (k === this.px) return;
+  /**
+   * Камера: во сколько раз увеличен пиксель рисунка (в пикселях страницы) и
+   * где на странице левый верхний угол мира. Туман и тени облаков лежат на
+   * земле — при сдвиге карты они едут вместе с ней, пиксель в пиксель.
+   */
+  setView(px: number, originX: number, originY: number): void {
+    const k = Math.max(0.25, px);
+    if (k === this.px && originX === this.origin.x && originY === this.origin.y) return;
     this.px = k;
+    this.origin = { x: originX, y: originY };
     this.dirty = true;
   }
 
@@ -122,11 +144,23 @@ export class Sky {
     if (!this.active && !changed && !this.dirty) return false;
     if (reduced) {
       if (!changed && !this.dirty) return false;
+      this.flashLeft = 0;
       this.layout(0, true);
       this.dirty = false;
       return true;
     }
     this.time += dt;
+    // Вспышка молнии: редкая и неяркая (раз в несколько секунд, не чаще).
+    if (this.level.storm > 0.6) {
+      this.flashIn -= dt;
+      if (this.flashLeft > 0) this.flashLeft -= dt;
+      if (this.flashIn <= 0) {
+        this.flashIn = 6 + Math.random() * 9;
+        this.flashLeft = 0.16;
+      }
+    } else {
+      this.flashLeft = 0;
+    }
     this.layout(dt, false);
     this.dirty = false;
     return true;
@@ -136,10 +170,19 @@ export class Sky {
     const sprite = new Sprite(texture ?? Texture.WHITE);
     sprite.anchor.set(0, 0);
     sprite.visible = false;
-    this.root.addChild(sprite);
+    this.high.addChild(sprite);
     const d: Drop = { sprite, x: Math.random(), y: Math.random(), v: 0.6 + Math.random() * 0.4, phase: Math.random() * Math.PI * 2 };
     pool.push(d);
     return d;
+  }
+
+  /** Точка страницы на сетке пикселей рисунка (чтобы капли не дрожали между пикселями). */
+  private snapX(v: number): number {
+    return this.origin.x + Math.round((v - this.origin.x) / this.px) * this.px;
+  }
+
+  private snapY(v: number): number {
+    return this.origin.y + Math.round((v - this.origin.y) / this.px) * this.px;
   }
 
   private layout(dt: number, still: boolean): void {
@@ -164,12 +207,11 @@ export class Sky {
         d.x = Math.random();
       }
       if (d.x > 1) d.x -= 1;
-      // Штрих из целых пикселей: длина 3–5 «пикселей мира».
-      const len = (3 + ((i * 7) % 3)) * px;
-      d.sprite.scale.set(px, (len / 4) * (4 / 4));
+      // Штрих из целых пикселей: длина 3–5 «пикселей мира» (в грозу длиннее).
+      const len = (3 + ((i * 7) % 3) + Math.round(2 * storm)) * px;
       d.sprite.height = len;
       d.sprite.width = px;
-      d.sprite.position.set(Math.round(b.x + d.x * (b.w - px)), Math.round(b.y + d.y * (b.h - len)));
+      d.sprite.position.set(this.snapX(b.x + d.x * (b.w - px)), this.snapY(b.y + d.y * (b.h - len)));
       d.sprite.alpha = 0.45 + 0.35 * d.v;
     }
 
@@ -189,7 +231,7 @@ export class Sky {
       if (d.x > 1) d.x -= 1;
       const k = i % 3 === 0 ? px : px * 2;
       d.sprite.scale.set(k / 2);
-      d.sprite.position.set(Math.round(b.x + d.x * (b.w - 4)), Math.round(b.y + d.y * (b.h - 4)));
+      d.sprite.position.set(this.snapX(b.x + d.x * (b.w - 4)), this.snapY(b.y + d.y * (b.h - 4)));
       d.sprite.alpha = 0.6 + 0.4 * d.v;
     }
 
@@ -198,29 +240,38 @@ export class Sky {
       this.moon.position.set(b.x, b.y);
       this.moon.width = b.w;
       this.moon.height = b.h;
-      this.moon.alpha = this.night * 0.4;
+      this.moon.alpha = this.night * 0.15;
     }
-    this.fog.visible = fog > 0.002;
-    if (this.fog.visible) {
-      this.fog.position.set(b.x, b.y);
-      this.fog.width = b.w;
-      this.fog.height = b.h;
-      this.fog.tileScale.set(px);
-      const fogSpan = this.fog.texture.width * px;
-      this.fog.tilePosition.set(Math.round(this.time * 9) % fogSpan, Math.round(this.time * 3) % fogSpan);
-      this.fog.alpha = 0.42 * fog;
+    this.flash.visible = this.flashLeft > 0;
+    if (this.flash.visible) {
+      this.flash.position.set(b.x, b.y);
+      this.flash.width = b.w;
+      this.flash.height = b.h;
+      this.flash.alpha = this.flashLeft > 0.09 ? 0.2 : 0.1;
     }
-    // Тени облаков плывут над землёй: небо не плоское даже в ясный день.
-    this.clouds.visible = cloud > 0.002;
-    if (this.clouds.visible) {
-      this.clouds.position.set(b.x, b.y);
-      this.clouds.width = b.w;
-      this.clouds.height = b.h;
-      this.clouds.tileScale.set(px);
-      const span = this.clouds.texture.width * px;
-      this.clouds.tilePosition.set(Math.round(this.time * 7) % span, Math.round(this.time * 2) % span);
-      this.clouds.alpha = 0.16 * cloud;
-    }
+    this.placeTile(this.fog, fog > 0.002, 0.3 * fog, 5, 1.5);
+    // Тени облаков плывут над землёй: небо не плоское даже в пасмурный день.
+    this.placeTile(this.clouds, cloud > 0.002, 0.16 * cloud, 4, 1);
+  }
+
+  /**
+   * Плитка на весь видимый кусок мира, привязанная к земле: её начало лежит в
+   * начале мира и уплывает на целое число пикселей рисунка.
+   */
+  private placeTile(tile: TilingSprite, on: boolean, alpha: number, driftX: number, driftY: number): void {
+    tile.visible = on;
+    if (!on) return;
+    const b = this.bounds;
+    const px = this.px;
+    tile.position.set(b.x, b.y);
+    tile.width = b.w;
+    tile.height = b.h;
+    tile.tileScale.set(px);
+    const span = tile.texture.width;
+    const dx = Math.round(this.time * driftX) % span;
+    const dy = Math.round(this.time * driftY) % span;
+    tile.tilePosition.set(this.origin.x - b.x + dx * px, this.origin.y - b.y + dy * px);
+    tile.alpha = alpha;
   }
 }
 
@@ -251,19 +302,17 @@ function texFrom(w: number, h: number, fill: (x: number, y: number) => [RGB, num
   return new Texture({ source });
 }
 
-/** Клетчатая сетка 8×8: из неё сделан туман (полупрозрачность — пикселями). */
 /**
- * Туман: не ровная сетка точек по всему полю, а полосы, которые плывут. Края
- * полос разложены размыванием, середина сплошная.
+ * Туман: не ровная сетка точек по всему полю, а светлые пятна, которые
+ * плывут. Два уровня плотности: середина пятна сплошная, край — через пиксель.
  */
 function fogTexture(): Texture {
   const white = [255, 255, 255] as RGB;
   const period = 40;
   return blotches(period, (v, x, y) => {
-    const t = (v - 0.34) / 0.3;
-    if (t <= 0) return null;
-    if (t >= 1) return [white, 255];
-    return bayer(x, y) < t * 16 ? [white, 255] : null;
+    if (v < 0.4) return null;
+    if (v >= 0.56) return [white, 255];
+    return bayer(x, y) < 8 ? [white, 255] : null;
   });
 }
 

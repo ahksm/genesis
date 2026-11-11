@@ -26,12 +26,19 @@ export const PAL: Record<string, RGB> = {
   ink2: rgb('#3a2e42'),
   shade: rgb('#4a3d55'),
 
-  // Камень: холодный серо-фиолетовый, четыре ступени и светлая грань.
-  rock0: rgb('#514e52'),
-  rock1: rgb('#797470'),
-  rock2: rgb('#968f87'),
-  rock3: rgb('#b1a99d'),
-  rock4: rgb('#c6bfb2'),
+  // Камень на высоте: тёплый серый, четыре близкие ступени (тень не темнее
+  // двух третей основного тона — иначе склон похож на асфальт) и светлая грань.
+  rock0: rgb('#7a7268'),
+  rock1: rgb('#938a7d'),
+  rock2: rgb('#a99f90'),
+  rock3: rgb('#bfb5a3'),
+  rock4: rgb('#d5ccba'),
+  // Отвесная скала обрыва: темнее и холоднее камня под ногами, она в тени.
+  cliff0: rgb('#3f3a41'),
+  cliff1: rgb('#5a5356'),
+  cliff2: rgb('#746b69'),
+  cliff3: rgb('#91877f'),
+  cliff4: rgb('#aba194'),
 
   // Земля и песок.
   soil0: rgb('#3d3028'),
@@ -97,15 +104,14 @@ export const PAL: Record<string, RGB> = {
   reed1: rgb('#7f8f49'),
   reed2: rgb('#a98a4e'),
 
-  // Агенты: голова без черт лица, волосы, одежда (её цвет свой у каждого —
+  // Агенты: голова, волосы, одежда (её цвет свой у каждого —
   // ткань нарисована серым и красится оттенком агента).
   skin0: rgb('#a6774f'),
   skin1: rgb('#c99a73'),
   skin2: rgb('#e0b991'),
-  hair0: rgb('#2e2630'),
-  hair1: rgb('#4c3526'),
-  hair2: rgb('#7a5a33'),
-  hair3: rgb('#9a9ca6'),
+  // Волосы нарисованы серым (свет и тень) и красятся своим цветом агента.
+  hairL: rgb('#ffffff'),
+  hairD: rgb('#b4b4b4'),
   cloth0: rgb('#8f8f9c'),
   cloth1: rgb('#c9c9d2'),
   cloth2: rgb('#ffffff'),
@@ -113,6 +119,8 @@ export const PAL: Record<string, RGB> = {
   // Отметки и пузырьки нужды.
   sick: rgb('#ff5cb8'),
   linen: rgb('#f4f1e8'),
+  // Контур агента, скрытого кроной: кремовый, на зелёном его видно.
+  ghost: rgb('#f4ecd8'),
   danger: rgb('#ff3b3b'),
   paper: rgb('#f6f3e7'),
   thirst: rgb('#3b8cff'),
@@ -127,7 +135,7 @@ export const PAL: Record<string, RGB> = {
 export const SICK_COLOUR = 0xff5cb8;
 
 /** Виды земли, которые сцена различает цветом. */
-export type GroundKind = 'meadow' | 'forest' | 'soil' | 'sand' | 'rock' | 'snow' | 'mud';
+export type GroundKind = 'meadow' | 'forest' | 'soil' | 'sand' | 'rock' | 'snow' | 'mud' | 'scree' | 'screeDark';
 
 /** Лестницы земли и листвы в середине зимы, весны, лета и осени. */
 interface SeasonSet {
@@ -244,6 +252,9 @@ export function skinOf(doy: number, daysPerYear: number, dryness: number): Skin 
       rock: ramp('rock'),
       snow: ramp('snow'),
       mud: [mixRgb(PAL['soil1'] as RGB, PAL['sand0'] as RGB, 0.4), mixRgb(PAL['soil2'] as RGB, PAL['sand1'] as RGB, 0.4), mixRgb(PAL['soil3'] as RGB, PAL['sand2'] as RGB, 0.4), PAL['sand2'] as RGB],
+      // Крутой склон: освещённый — светлее камня под ногами, теневой — тоном скалы.
+      scree: [PAL['rock0'] as RGB, PAL['rock2'] as RGB, PAL['rock3'] as RGB, PAL['rock4'] as RGB],
+      screeDark: [PAL['cliff1'] as RGB, PAL['cliff2'] as RGB, PAL['cliff3'] as RGB, PAL['rock1'] as RGB],
     },
     leaf: set.leaf,
     bush: set.bush,
@@ -258,6 +269,9 @@ export const WATER_RAMP: Ramp = [PAL['water0'] as RGB, PAL['water1'] as RGB, PAL
 export const MURK_RAMP: Ramp = [PAL['murk0'] as RGB, PAL['murk1'] as RGB, PAL['murk2'] as RGB, PAL['murk3'] as RGB];
 export const ICE_RAMP: Ramp = [PAL['ice0'] as RGB, PAL['ice1'] as RGB, PAL['ice2'] as RGB, PAL['ice3'] as RGB];
 
+/** Лестница отвесной скалы (обрывы и крутые склоны). */
+export const CLIFF_RAMP: Ramp = [PAL['cliff0'] as RGB, PAL['cliff1'] as RGB, PAL['cliff2'] as RGB, PAL['cliff3'] as RGB];
+
 /** Множители освещённости для сдвига −2…+1 ступени (для цветов вне лестниц). */
 export const SHADE_MUL = [0.74, 0.87, 1, 1.1] as const;
 
@@ -269,23 +283,46 @@ export function rgbNum(c: RGB): number {
   return (c[0] << 16) | (c[1] << 8) | c[2];
 }
 
+/** Подробности неба для цвета сцены. */
+export interface TintLook {
+  kind: string;
+  storm?: boolean;
+  /** Час суток (0–23): на заре и закате свет теплеет. */
+  hour?: number;
+}
+
 /**
- * Цвет, на который умножается сцена: ночью темнее и синее, в пасмурный день
- * чуть серее, в жару чуть теплее. light — 0..1000 из кадра. Агентам достаётся
- * более светлый вариант того же цвета (agents = true): ночью их видно.
+ * Цвет, на который умножается сцена: ночью темнее и синее (но цвета земли
+ * остаются разными), на заре и закате теплее, в грозу мрачнее, в жару чуть
+ * желтее. light — 0..1000 из кадра. Агентам достаётся более светлый вариант
+ * того же цвета (agents = true): ночью их видно.
  */
-export function lightTint(light: number, kind: string, agents = false): number {
+export function lightTint(light: number, look: TintLook, agents = false): number {
   const l = Math.max(0, Math.min(1000, light));
   const t = smooth(Math.min(1, l / 520));
   const overcast = l >= 400 ? 0.9 + 0.1 * Math.min(1, (l - 400) / 600) : 0.9;
-  const warm = kind === 'heat';
-  // Ночь: холодный лунный свет, но не чернота.
-  const night: RGB = agents ? [122, 132, 164] : [74, 86, 126];
-  const day: RGB = [255 * overcast, (warm ? 248 : 255) * overcast, (warm ? 230 : 255) * overcast];
+  const hot = look.kind === 'heat';
+  // Ночь: холодный лунный свет, но не чернота и не серая пелена.
+  // Синевы в меру: светлый камень под густо-синим светом выглядел бы озером.
+  const night: RGB = agents ? [160, 172, 222] : [104, 122, 178];
+  let day: RGB = [255 * overcast, (hot ? 248 : 255) * overcast, (hot ? 230 : 255) * overcast];
+  // Заря и закат: солнце низко, свет жёлто-розовый.
+  const h = look.hour ?? 12;
+  const twilightHour = (h >= 4 && h <= 8) || (h >= 16 && h <= 22);
+  const dull = look.kind === 'rain' || look.kind === 'storm' || look.kind === 'fog' || look.kind === 'snow';
+  if (twilightHour && !dull) {
+    const warm = Math.max(0, 1 - Math.abs(l - 450) / 190);
+    day = mixRgbF(day, [255, 214, 168], warm * 0.75);
+  }
+  if (look.storm) day = mixRgbF(day, [150, 156, 178], 0.45);
   const r = night[0] + (day[0] - night[0]) * t;
   const g = night[1] + (day[1] - night[1]) * t;
   const b = night[2] + (day[2] - night[2]) * t;
   return (Math.round(r) << 16) | (Math.round(g) << 8) | Math.round(b);
+}
+
+function mixRgbF(a: RGB, b: RGB, k: number): RGB {
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 }
 
 function smooth(x: number): number {
@@ -300,7 +337,7 @@ export function legendColours(skin: Skin): Record<string, RGB> {
     forest: skin.ground.forest[1] as RGB,
     soil: skin.ground.soil[1] as RGB,
     sand: skin.ground.sand[2] as RGB,
-    rock: skin.ground.rock[2] as RGB,
+    rock: skin.ground.rock[1] as RGB,
     snow: skin.ground.snow[2] as RGB,
     shallow: PAL['water2'] as RGB,
     deep: PAL['water0'] as RGB,

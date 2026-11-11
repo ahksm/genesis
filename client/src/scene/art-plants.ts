@@ -128,6 +128,26 @@ const TREE_C_ROWS = [
   '......ommmkjjjo......',
 ];
 
+/** Молодое деревце: 11×16. Ими лес редеет к опушке. */
+const TREE_S_ROWS = [
+  '....3332...',
+  '..3444332..',
+  '.344444321.',
+  '.3444433221',
+  '34444332211',
+  '34443332211',
+  '.3433322111',
+  '.332222111.',
+  '..2222111o.',
+  '...22111o..',
+  '....mkj....',
+  '....mkj....',
+  '....mkj....',
+  '....mkj....',
+  '...mmkjj...',
+  '..ommkjjo..',
+];
+
 /** Плодовое дерево: круглая крона, места плодов — «*». 17×26. */
 const FRUIT_ROWS = [
   '.....33332.......',
@@ -171,7 +191,7 @@ const NUT_ROWS = [
   '..33333222221111.',
   '..333*2222211*1..',
   '...22222222111o..',
-  '...2222*2211110..',
+  '...2222*221111o..',
   '....22221111o....',
   '.....2211*1o.....',
   '......mkj........',
@@ -220,15 +240,39 @@ const BARE_ROWS = [
  * Деревья растут разного возраста: у молодого ствол короче. Так зимний лес не
  * выглядит частоколом одинаковых жердей.
  */
-function shorterTrunk(src: readonly string[], cut: number): string[] {
+function shorterTrunk(src: readonly string[], cut: number, row = '.......mkj.......'): string[] {
   const out = [...src];
-  const i = out.indexOf('.......mkj.......');
+  const i = out.indexOf(row);
   if (i >= 0) out.splice(i, cut);
   return out;
 }
 
 const BARE_B_ROWS = shorterTrunk(BARE_ROWS, 5);
 const BARE_C_ROWS = shorterTrunk(BARE_ROWS, 9);
+
+/** Плодовое дерево пониже: тот же рисунок, ствол короче. */
+const FRUIT_B_ROWS = shorterTrunk(FRUIT_ROWS, 4, '........mkj......');
+
+/** Орешник в два ствола: 15×17. */
+const NUT_B_ROWS = [
+  '...3333........',
+  '.344444332.....',
+  '34444*4433321..',
+  '3444444433*321.',
+  '344*44443333211',
+  '.3444443332221.',
+  '.334443*222111.',
+  '..3333222221*1.',
+  '..3*22222211111',
+  '...22222*1111o.',
+  '....22221111o..',
+  '.....2211111o..',
+  '......mkj.mk...',
+  '.....mkj..mkj..',
+  '.....mkj...mkj.',
+  '....mmkj..mmkj.',
+  '...ommkjoommkjo',
+];
 
 /** Куст: 13×14, ягоды — «*». */
 const BUSH_A_ROWS = [
@@ -262,6 +306,19 @@ const BUSH_B_ROWS = [
   '..baaaaoo..',
   '...mkj.....',
   '...okj.....',
+];
+
+/** Маленький куст: 9×9. */
+const BUSH_S_ROWS = [
+  '...dcc...',
+  '.dd*dcb..',
+  'dddccbba.',
+  'dc*cbb*aa',
+  'ccbbbaaaa',
+  '.cbbaaao.',
+  '..baaoo..',
+  '...mkj...',
+  '...okj...',
 ];
 
 /** Злаки: 11×13, колоски — «S». */
@@ -343,6 +400,12 @@ const MUSH_TOXIC_ROWS = [
   '.......oss.',
 ];
 
+/** Мелочь рядом с главным рисунком: росток зелени, ботва, одинокий гриб. */
+const GREENS_S_ROWS = ['..4.4..', '.43334.', '.33233.', '..222..', '...o...'];
+const ROOTS_S_ROWS = ['.4...4.', '.43.34.', '..333..', '...n...', '..on...'];
+const MUSH_S_ROWS = ['.ppp.', 'ppPPp', 'oPPPo', '..s..', '..s..', '.oso.'];
+const MUSH_TOXIC_S_ROWS = ['.qqq.', 'qZqQq', 'oQQQo', '..s..', '..s..', '.oso.'];
+
 /** Камыш у стоячей воды: 7×16. */
 const REED_A_ROWS = [
   '...h...',
@@ -399,18 +462,26 @@ function rows(src: readonly string[]): readonly string[] {
 }
 
 /** Все рисунки растений с их знаками. */
+const BARE_BUSH = { ...BUSH, a: 'bark1', b: 'bark1', c: 'bark2', d: 'bark3', '*': 'bark2' };
+
 export const PLANT_ART: Record<string, Art> = {
   tree_a: art(rows(TREE_A_ROWS), LEAF),
   tree_b: art(rows(TREE_B_ROWS), LEAF),
   tree_c: art(rows(TREE_C_ROWS), LEAF),
+  tree_s: art(rows(TREE_S_ROWS), LEAF),
   bare_a: art(rows(BARE_ROWS), LEAF),
   bare_b: art(rows(BARE_B_ROWS), LEAF),
   bare_c: art(rows(BARE_C_ROWS), LEAF),
   fruit_plain: art(rows(FRUIT_ROWS), { ...LEAF, '*': 'leaf1' }),
   fruit_bloom: art(rows(FRUIT_ROWS), { ...LEAF, '*': 'bloom1' }),
   fruit_crop: art(rows(FRUIT_ROWS), { ...LEAF, '*': 'fruit1' }),
+  fruit_b_plain: art(rows(FRUIT_B_ROWS), { ...LEAF, '*': 'leaf1' }),
+  fruit_b_bloom: art(rows(FRUIT_B_ROWS), { ...LEAF, '*': 'bloom1' }),
+  fruit_b_crop: art(rows(FRUIT_B_ROWS), { ...LEAF, '*': 'fruit1' }),
   nut_plain: art(rows(NUT_ROWS), { ...LEAF, '*': 'leaf1' }),
   nut_crop: art(rows(NUT_ROWS), { ...LEAF, '*': 'nut2' }),
+  nut_b_plain: art(rows(NUT_B_ROWS), { ...LEAF, '*': 'leaf1' }),
+  nut_b_crop: art(rows(NUT_B_ROWS), { ...LEAF, '*': 'nut2' }),
   bush_a: art(rows(BUSH_A_ROWS), { ...BUSH, '*': 'bush1' }),
   bush_a_crop: art(rows(BUSH_A_ROWS), { ...BUSH, '*': 'berry1' }),
   bush_a_toxic: art(rows(BUSH_A_ROWS), { ...BUSH, '*': 'bush0' }),
@@ -419,13 +490,22 @@ export const PLANT_ART: Record<string, Art> = {
   bush_b_crop: art(rows(BUSH_B_ROWS), { ...BUSH, '*': 'berry1' }),
   bush_b_toxic: art(rows(BUSH_B_ROWS), { ...BUSH, '*': 'bush0' }),
   bush_b_toxic_crop: art(rows(BUSH_B_ROWS), { ...BUSH, '*': 'toxic1' }),
-  bush_bare: art(rows(BUSH_B_ROWS), { ...BUSH, a: 'bark1', b: 'bark1', c: 'bark2', d: 'bark3', '*': 'bark2' }),
+  bush_s: art(rows(BUSH_S_ROWS), { ...BUSH, '*': 'bush1' }),
+  bush_s_crop: art(rows(BUSH_S_ROWS), { ...BUSH, '*': 'berry1' }),
+  bush_s_toxic: art(rows(BUSH_S_ROWS), { ...BUSH, '*': 'bush0' }),
+  bush_s_toxic_crop: art(rows(BUSH_S_ROWS), { ...BUSH, '*': 'toxic1' }),
+  bush_bare: art(rows(BUSH_B_ROWS), BARE_BUSH),
+  bush_s_bare: art(rows(BUSH_S_ROWS), BARE_BUSH),
   cereal: art(rows(GRASS_TUFT_ROWS), { ...LEAF, S: 'seed' }),
   cereal_b: art(rows(GRASS_TUFT_B_ROWS), { ...LEAF, S: 'seed' }),
   greens: art(rows(GREENS_ROWS), LEAF),
+  greens_s: art(rows(GREENS_S_ROWS), LEAF),
   roots: art(rows(ROOTS_ROWS), LEAF),
+  roots_s: art(rows(ROOTS_S_ROWS), LEAF),
   mushroom: art(rows(MUSH_ROWS), { p: 'cap1', P: 'cap0', s: 'stem', o: 'ink' }),
+  mushroom_s: art(rows(MUSH_S_ROWS), { p: 'cap1', P: 'cap0', s: 'stem', o: 'ink' }),
   toadstool: art(rows(MUSH_TOXIC_ROWS), { q: 'cap3', Q: 'cap2', Z: 'stem', s: 'stem', o: 'ink' }),
+  toadstool_s: art(rows(MUSH_TOXIC_S_ROWS), { q: 'cap3', Q: 'cap2', Z: 'stem', s: 'stem', o: 'ink' }),
   reed_a: art(rows(REED_A_ROWS), { g: 'reed1', G: 'reed0', h: 'reed2', o: 'ink' }),
   reed_b: art(rows(REED_B_ROWS), { g: 'reed1', G: 'reed0', h: 'reed2', o: 'ink' }),
   pile: art(rows(PILE_ROWS), { S: 'seed', Z: 'nut1', o: 'ink' }),

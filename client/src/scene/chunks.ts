@@ -1,23 +1,64 @@
 // Выпечка земли кусками: каждый кусок 16×16 клеток (256×256 пикселей рисунка)
 // — одна текстура. В неё попадает всё, что не движется: земля с переходами,
-// вода и берег, обрывы и ступени склона, тени под деревьями. Перепекается
-// только тот кусок, где что-то изменилось, и не больше одного за кадр.
+// вода и берег, обрывы и ступени склона, валуны, тени под деревьями.
+// Перепекается только тот кусок, где что-то изменилось.
+//
+// Границы между видами земли, берега и глубины не идут по краям клеток:
+// каждый пиксель смотрит на четыре ближайшие клетки и берёт то, чего вокруг
+// больше. Так лестница из квадратов превращается в скруглённую линию.
 
 import { WATER_FROZEN, WATER_SNOW, WATER_STAGNANT } from '../api';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
-import { TILE_SETS, type GroundTile, type TileSetName } from './art-ground';
-import { Cells, CELL, DROP_E, DROP_N, DROP_S, DROP_W, Kind, KIND_RANK, STEP_E, STEP_S, STEP_W, type KindId } from './cells';
-import { ICE_RAMP, MURK_RAMP, PAL, WATER_RAMP, type GroundKind, type Ramp, type RGB } from './palette';
+import { BOULDERS, OUTCROP, TILE_SETS, type GroundTile, type TileSetName } from './art-ground';
+import {
+  Cells,
+  CELL,
+  DROP_E,
+  DROP_N,
+  DROP_S,
+  DROP_W,
+  FALL_DROP_DM,
+  Kind,
+  STEEP_E,
+  STEEP_FACE,
+  STEEP_N,
+  STEEP_W,
+  LEVEL_DM,
+  clump,
+  spotOf,
+  type KindId,
+} from './cells';
+import { CLIFF_RAMP, ICE_RAMP, MURK_RAMP, PAL, WATER_RAMP, type GroundKind, type Ramp, type RGB } from './palette';
 import { bayer, emptyRaster, hash2, type Raster } from './pixels';
-import { flowerFor, paintTile, step, tileColours, tilePixel, type TileColours } from './tiles';
+import { flowerFor, tileColours, tilePixel, type TileColours } from './tiles';
 
 /** Клеток в куске по стороне. */
 export const CHUNK = 16;
 const CHUNK_PX = CHUNK * CELL;
+/** Сетка клеток куска с запасом в одну клетку вокруг. */
+const G = CHUNK + 2;
 /** Насколько широка размытая полоса между ступенями света (доля ступени). */
 const BLEND = 0.09;
 /** Глубина, с которой вода уже «глубокая» по цвету, дм. */
 const DEEP_DM = 40;
+/** Толщина слоёв породы по строкам: номер слоя и «верхняя строка слоя». */
+const STRATA_ROWS = [2, 3, 4, 3, 2, 4, 3, 3];
+const STRATA_BAND: number[] = [];
+const STRATA_TOP: boolean[] = [];
+STRATA_ROWS.forEach((rows, band) => {
+  for (let r = 0; r < rows; r++) {
+    STRATA_BAND.push(band);
+    STRATA_TOP.push(r === 0);
+  }
+});
+const STRATA_SPAN = STRATA_BAND.length;
+/** Ключ клетки-котловины в сетке видов земли. */
+const BASIN = 255;
+/** Запас вокруг куска для ступеней склона, пикселей: тень ступени заходит за край. */
+const LEDGE_M = 3;
+const LEDGE_SIDE = CHUNK_PX + 2 * LEDGE_M;
+/** «Здесь ступеней нет»: вода, дно, скала, обрыв. */
+const NO_LEVEL = -32768;
 
 const KIND_NAME: Record<KindId, GroundKind> = {
   0: 'meadow',
@@ -27,8 +68,10 @@ const KIND_NAME: Record<KindId, GroundKind> = {
   4: 'rock',
   5: 'snow',
   6: 'mud',
+  7: 'scree',
+  8: 'screeDark',
 };
-const KIND_SET: Record<KindId, TileSetName> = { 0: 'grass', 1: 'grass', 2: 'soil', 3: 'sand', 4: 'rock', 5: 'snow', 6: 'mud' };
+const KIND_SET: Record<KindId, TileSetName> = { 0: 'grass', 1: 'grass', 2: 'soil', 3: 'sand', 4: 'rock', 5: 'snow', 6: 'mud', 7: 'scree', 8: 'screeR' };
 
 interface Chunk {
   cx: number;
@@ -43,12 +86,46 @@ function mix(a: RGB, b: RGB, k: number): RGB {
   return [Math.round(a[0] + (b[0] - a[0]) * k), Math.round(a[1] + (b[1] - a[1]) * k), Math.round(a[2] + (b[2] - a[2]) * k)];
 }
 
+/** Берег и границы земли слегка гуляют: волна в долях клетки. */
+function waveX(wx: number, wy: number): number {
+  return Math.sin(wy * 0.37 + Math.sin(wx * 0.13) * 2.1) * 0.085;
+}
+
+function waveY(wx: number, wy: number): number {
+  return Math.sin(wx * 0.31 + Math.sin(wy * 0.17) * 1.7) * 0.085;
+}
+
 export class Chunks {
   readonly root = new Container();
   private readonly cells: Cells;
   private list: Chunk[] = [];
   private cols = 0;
   private rows = 0;
+
+  // Сетки одного куска (с запасом в клетку): считаются перед выпечкой.
+  private readonly key = new Uint8Array(G * G);
+  private readonly floor = new Uint8Array(G * G);
+  private readonly wet = new Uint8Array(G * G);
+  private readonly basin = new Uint8Array(G * G);
+  private readonly depth = new Float32Array(G * G);
+  private readonly stag = new Uint8Array(G * G);
+  private readonly ice = new Uint8Array(G * G);
+  private readonly snowy = new Uint8Array(G * G);
+  private readonly corner = new Float32Array((G + 1) * (G + 1));
+  /** Можно ли рисовать на клетке ступени склона (не вода, не скала, не обрыв). */
+  private readonly ledgeOk = new Uint8Array(G * G);
+  /** Номер ступени высоты в каждом пикселе куска (с запасом) и что на нём нарисовать. */
+  private readonly level = new Int16Array(LEDGE_SIDE * LEDGE_SIDE);
+  private readonly lip = new Uint8Array(LEDGE_SIDE * LEDGE_SIDE);
+  private readonly dim = new Uint8Array(LEDGE_SIDE * LEDGE_SIDE);
+  private gx0 = 0;
+  private gy0 = 0;
+  // Четыре клетки вокруг пикселя: номер левой верхней в сетке и доли.
+  private a = 0;
+  private u = 0;
+  private v = 0;
+  private colourCache = new Map<number, TileColours>();
+  private cacheSkin: unknown = null;
 
   constructor(cells: Cells) {
     this.cells = cells;
@@ -140,297 +217,831 @@ export class Chunks {
   private bake(c: Chunk): void {
     const cells = this.cells;
     if (!cells.skin || !cells.terrain) return;
+    if (this.cacheSkin !== cells.skin) {
+      this.cacheSkin = cells.skin;
+      this.colourCache.clear();
+    }
     const x0 = c.cx * CHUNK;
     const y0 = c.cy * CHUNK;
     const dst = c.raster;
-    // 1. Земля и вода.
+    this.fillGrids(x0, y0);
+    // 1. Земля, вода и берег.
     for (let y = y0; y < y0 + CHUNK; y++) {
       if (y >= cells.height) break;
       for (let x = x0; x < x0 + CHUNK; x++) {
         if (x >= cells.width) break;
-        const i = y * cells.width + x;
+        const gx = x - x0 + 1;
+        const gy = y - y0 + 1;
         const ox = (x - x0) * CELL;
         const oy = (y - y0) * CELL;
-        if (cells.depthAt(i) > 0) this.paintWater(dst, ox, oy, i, x, y);
-        else this.paintLand(dst, ox, oy, i, x, y);
+        if (this.nearBasin(gx, gy)) this.paintShoreCell(dst, ox, oy, gx, gy, x, y);
+        else this.paintLandCell(dst, ox, oy, gx, gy, x, y);
       }
     }
-    // 2. Обрывы и ступени (рисуются и на соседние клетки, поэтому с запасом).
-    for (let y = y0 - 1; y <= y0 + CHUNK; y++) {
+    // 2. Ступени склона, потом обрывы (рисуются и на соседние клетки, поэтому
+    // с запасом; стена может спускаться на две клетки к югу).
+    this.paintLedges(dst, x0, y0);
+    for (let y = y0 - 3; y <= y0 + CHUNK; y++) {
       for (let x = x0 - 1; x <= x0 + CHUNK; x++) {
         if (x < 0 || y < 0 || x >= cells.width || y >= cells.height) continue;
-        this.paintEdges(dst, (x - x0) * CELL, (y - y0) * CELL, y * cells.width + x, x, y);
+        this.paintCliffs(dst, (x - x0) * CELL, (y - y0) * CELL, y * cells.width + x, x, y);
       }
     }
-    // 3. Тени под высокими вещами.
-    for (let y = y0 - 1; y <= y0 + CHUNK; y++) {
+    // 3. Валуны и тени под высокими вещами.
+    for (let y = y0 - 2; y <= y0 + CHUNK; y++) {
       for (let x = x0 - 1; x <= x0 + CHUNK; x++) {
         if (x < 0 || y < 0 || x >= cells.width || y >= cells.height) continue;
-        this.paintShadow(dst, (x - x0) * CELL, (y - y0) * CELL, y * cells.width + x);
+        const i = y * cells.width + x;
+        this.paintBoulder(dst, (x - x0) * CELL, (y - y0) * CELL, i, x, y);
+        this.paintShadow(dst, (x - x0) * CELL, (y - y0) * CELL, i, x, y);
       }
     }
     c.source.update();
     c.dirty = false;
   }
 
+  // ---- сетки куска ----
+
+  private fillGrids(x0: number, y0: number): void {
+    const cells = this.cells;
+    this.gx0 = x0 - 1;
+    this.gy0 = y0 - 1;
+    const W = cells.width;
+    const H = cells.height;
+    for (let gy = 0; gy < G; gy++) {
+      const y = Math.min(H - 1, Math.max(0, this.gy0 + gy));
+      for (let gx = 0; gx < G; gx++) {
+        const x = Math.min(W - 1, Math.max(0, this.gx0 + gx));
+        const i = y * W + x;
+        const g = gy * G + gx;
+        const d = cells.depthAt(i);
+        const flags = cells.flagsAt(i);
+        const basin = cells.basin[i] === 1 || d > 0;
+        const kind = cells.kindAt(i);
+        this.floor[g] = kind;
+        this.basin[g] = basin ? 1 : 0;
+        this.key[g] = basin ? BASIN : kind | ((kind === Kind.Rock ? cells.liftAt(i) : 0) << 4);
+        this.wet[g] = d > 0 ? 1 : 0;
+        this.depth[g] = d;
+        this.stag[g] = d > 0 && (flags & WATER_STAGNANT) !== 0 ? 1 : 0;
+        this.ice[g] = d > 0 && (flags & WATER_FROZEN) !== 0 ? 1 : 0;
+        this.snowy[g] = (flags & WATER_SNOW) !== 0 ? 1 : 0;
+        // Ступени склона — только на обычной земле: не в воде и не на дне, не
+        // на скале и не у обрыва (там рельеф показан стеной).
+        const underCliff = y > 0 && (cells.edgesAt(i - W) & DROP_S) !== 0;
+        this.ledgeOk[g] = !basin && cells.steepAt(i) === 0 && cells.edgesAt(i) === 0 && !underCliff ? 1 : 0;
+      }
+    }
+    // Свет в углах клеток: среднее четырёх клеток, которые в углу сходятся.
+    for (let gy = 0; gy <= G; gy++) {
+      for (let gx = 0; gx <= G; gx++) {
+        const x = this.gx0 + gx;
+        const y = this.gy0 + gy;
+        this.corner[gy * (G + 1) + gx] = (cells.shadeSoftAt(x - 1, y - 1) + cells.shadeSoftAt(x, y - 1) + cells.shadeSoftAt(x - 1, y) + cells.shadeSoftAt(x, y)) / 4;
+      }
+    }
+  }
+
+  /** Клетка у котловины (или сама котловина): её берег рисуется по пикселям. */
+  private nearBasin(gx: number, gy: number): boolean {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (this.basin[(gy + dy) * G + gx + dx]) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Вокруг клетки есть другая земля: границу рисуем по пикселям. */
+  private mixed(gx: number, gy: number): boolean {
+    const own = this.key[gy * G + gx];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (this.key[(gy + dy) * G + gx + dx] !== own) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Четыре клетки вокруг точки (fx, fy — место в клетке, 0…1). */
+  private around(gx: number, gy: number, fx: number, fy: number): void {
+    let u = fx - 0.5;
+    let v = fy - 0.5;
+    let ax = gx;
+    let ay = gy;
+    if (u < 0) {
+      ax -= 1;
+      u += 1;
+    }
+    if (v < 0) {
+      ay -= 1;
+      v += 1;
+    }
+    this.a = ay * G + ax;
+    this.u = u;
+    this.v = v;
+  }
+
+  /** Значение поля в точке, найденной `around`. */
+  private field(g: Uint8Array | Float32Array): number {
+    const { a, u, v } = this;
+    return ((g[a] ?? 0) * (1 - u) + (g[a + 1] ?? 0) * u) * (1 - v) + ((g[a + G] ?? 0) * (1 - u) + (g[a + G + 1] ?? 0) * u) * v;
+  }
+
+  /** Доля котловины в точке (без запоминания `around`). */
+  private basinF(gx: number, gy: number, fx: number, fy: number): number {
+    const { a, u, v } = this;
+    this.around(gx, gy, fx, fy);
+    const f = this.field(this.basin);
+    this.a = a;
+    this.u = u;
+    this.v = v;
+    return f;
+  }
+
   // ---- земля ----
 
   private tileOf(kind: KindId, x: number, y: number): GroundTile {
     const set = TILE_SETS[KIND_SET[kind]];
+    if (kind === Kind.Mud) {
+      // Глина трескается пятнами, а не сплошь: между ними дно гладкое.
+      const cracked = clump(x, y, 67, 5) > 0.56;
+      return set[(cracked ? 0 : 1) + 2 * (hash2(x, y, 1) & 1)] ?? (set[0] as GroundTile);
+    }
     return set[hash2(x, y, 1) % set.length] ?? (set[0] as GroundTile);
   }
 
-  private coloursAt(kind: KindId, shift: number, x: number, y: number): TileColours {
+  /** Цвета плитки: вид земли, ступень света, высота камня, цветок. */
+  private colours(kind: KindId, shift: number, lift: number, flower: number): TileColours {
+    const k = shift < -2 ? 0 : shift > 1 ? 3 : shift + 2;
+    const id = kind | (k << 4) | (lift << 6) | (flower << 8);
+    const had = this.colourCache.get(id);
+    if (had) return had;
     const skin = this.cells.skin;
     if (!skin) throw new Error('нет красок времени года');
-    const ramp = skin.ground[KIND_NAME[kind]];
-    const flower = kind === Kind.Meadow ? flowerFor(hash2(x, y, 2), skin) : null;
-    return tileColours(ramp, shift, flower);
+    let ramp = skin.ground[KIND_NAME[kind]];
+    if (lift > 0) {
+      // Чем выше камень, тем он светлее: вершина заметна издали.
+      const top = PAL['rock4'] as RGB;
+      const m = lift * 0.13;
+      ramp = [mix(ramp[0], top, m), mix(ramp[1], top, m), mix(ramp[2], top, m), mix(ramp[3], top, m * 0.6)];
+    }
+    const c = tileColours(ramp, k - 2, flower < 4 ? flowerFor(flower, skin) : null);
+    this.colourCache.set(id, c);
+    return c;
   }
 
-  private coloursOf(kind: KindId, i: number, x: number, y: number): TileColours {
-    return this.coloursAt(kind, this.cells.shadeAt(i), x, y);
+  private flowerOf(kind: number, x: number, y: number): number {
+    return kind === Kind.Meadow && this.cells.skin?.flowers ? hash2(x, y, 2) & 3 : 4;
   }
 
-  /** Свет в углу клетки: среднее четырёх клеток, которые в нём сходятся. */
-  private corner(x: number, y: number): number {
-    const c = this.cells;
-    return (c.shadeSoftAt(x - 1, y - 1) + c.shadeSoftAt(x, y - 1) + c.shadeSoftAt(x - 1, y) + c.shadeSoftAt(x, y)) / 4;
+  /** Свет склона в пикселе клетки: ступень со сдвигом у самой границы ступеней. */
+  private shiftAt(gx: number, gy: number, px: number, py: number, wx: number, wy: number): number {
+    const row = G + 1;
+    const c00 = this.corner[gy * row + gx] ?? 0;
+    const c10 = this.corner[gy * row + gx + 1] ?? 0;
+    const c01 = this.corner[(gy + 1) * row + gx] ?? 0;
+    const c11 = this.corner[(gy + 1) * row + gx + 1] ?? 0;
+    const u = (px + 0.5) / CELL;
+    const v = (py + 0.5) / CELL;
+    const s = (c00 * (1 - u) + c10 * u) * (1 - v) + (c01 * (1 - u) + c11 * u) * v;
+    // Ступень света держится ровным цветом, и только у самой границы ступени
+    // перемешивается с соседней: так склон читается рельефом, а не рябью.
+    const base = Math.floor(s);
+    const frac = s - base;
+    const q = frac < 0.5 - BLEND ? 0 : frac > 0.5 + BLEND ? 1 : (frac - 0.5 + BLEND) / (2 * BLEND);
+    return base + ((bayer(wx, wy) + 0.5) / 16 < q ? 1 : 0);
   }
 
-  private paintLand(dst: Raster, ox: number, oy: number, i: number, x: number, y: number): void {
-    const cells = this.cells;
-    const kind = cells.kindAt(i);
-    const tile = this.tileOf(kind, x, y);
-    // Свет по склону: в углах клетки своё значение, внутри — переход,
-    // разложенный упорядоченным размыванием. Иначе каждая клетка была бы
-    // ровным прямоугольником своего света и склон выглядел бы клетчатым.
-    const c00 = this.corner(x, y);
-    const c10 = this.corner(x + 1, y);
-    const c01 = this.corner(x, y + 1);
-    const c11 = this.corner(x + 1, y + 1);
-    const cache: Array<TileColours | null> = [null, null, null, null];
-    const colourFor = (shift: number): TileColours => {
-      const k = shift < -2 ? 0 : shift > 1 ? 3 : shift + 2;
-      let c = cache[k];
-      if (!c) {
-        c = this.coloursAt(kind, k - 2, x, y);
-        cache[k] = c;
-      }
-      return c;
-    };
-    const lo = Math.min(c00, c10, c01, c11);
-    const hi = Math.max(c00, c10, c01, c11);
-    if (hi - lo < 0.06) {
-      paintTile(dst, ox, oy, tile, colourFor(Math.round(c00)));
-    } else {
-      for (let py = 0; py < CELL; py++) {
-        const v = (py + 0.5) / CELL;
-        for (let px = 0; px < CELL; px++) {
-          const u = (px + 0.5) / CELL;
-          const s = (c00 * (1 - u) + c10 * u) * (1 - v) + (c01 * (1 - u) + c11 * u) * v;
-          // Ступень света держится ровным цветом, и только у самой границы
-          // ступени перемешивается с соседней: так склон читается рельефом,
-          // а не рябью по всему полю.
-          const base = Math.floor(s);
-          const frac = s - base;
-          const q = frac < 0.5 - BLEND ? 0 : frac > 0.5 + BLEND ? 1 : (frac - 0.5 + BLEND) / (2 * BLEND);
-          const shift = base + ((bayer(px + ox, py + oy) + 0.5) / 16 < q ? 1 : 0);
-          put(dst, ox + px, oy + py, tilePixel(tile, x * CELL + px, y * CELL + py, colourFor(shift)));
+  /**
+   * Цвет суши в пикселе: вид земли берётся по четырём клеткам вокруг (чего
+   * больше — то и рисуем, у самой границы — вперемешку), свет — по склону.
+   * Перед вызовом должен отработать `around`. null — суши вокруг нет.
+   */
+  private landPixel(gx: number, gy: number, px: number, py: number, wx: number, wy: number): RGB | null {
+    const { a, u, v } = this;
+    let k1 = -1;
+    let w1 = 0;
+    let c1 = 0;
+    let cw1 = 0;
+    let k2 = -1;
+    let w2 = 0;
+    let c2 = 0;
+    let cw2 = 0;
+    let k3 = -1;
+    let w3 = 0;
+    let c3 = 0;
+    for (let n = 0; n < 4; n++) {
+      const g = n === 0 ? a : n === 1 ? a + 1 : n === 2 ? a + G : a + G + 1;
+      const key = this.key[g] ?? BASIN;
+      if (key === BASIN) continue;
+      const w = (n & 1 ? u : 1 - u) * (n & 2 ? v : 1 - v);
+      if (key === k1 || k1 < 0) {
+        k1 = key;
+        w1 += w;
+        if (w >= cw1) {
+          cw1 = w;
+          c1 = g;
         }
+      } else if (key === k2 || k2 < 0) {
+        k2 = key;
+        w2 += w;
+        if (w >= cw2) {
+          cw2 = w;
+          c2 = g;
+        }
+      } else {
+        k3 = key;
+        w3 += w;
+        c3 = g;
       }
     }
-    // Мягкий стык с соседней землёй: размывание на четыре пикселя.
-    const rank = KIND_RANK[kind];
-    const own = colourFor(Math.round((c00 + c11) / 2)).base;
-    const sides: Array<{ d: 0 | 1 | 2 | 3; tile: GroundTile; col: TileColours }> = [];
-    const dirs: Array<[0 | 1 | 2 | 3, number, number]> = [
-      [0, 0, -1],
-      [1, 1, 0],
-      [2, 0, 1],
-      [3, -1, 0],
-    ];
-    for (const [d, dx, dy] of dirs) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= cells.width || ny >= cells.height) continue;
-      const j = ny * cells.width + nx;
-      if (cells.depthAt(j) > 0) continue;
-      const nk = cells.kindAt(j);
-      if (nk === kind || KIND_RANK[nk] <= rank) continue;
-      const col = this.coloursOf(nk, j, nx, ny);
-      // Если земли почти одного цвета, стык не нужен: от него остаётся только
-      // пунктир по границе клеток, будто поле расчерчено.
-      const diff = Math.abs(col.base[0] - own[0]) + Math.abs(col.base[1] - own[1]) + Math.abs(col.base[2] - own[2]);
-      if (diff < 24) continue;
-      sides.push({ d, tile: this.tileOf(nk, nx, ny), col });
+    if (k1 < 0) return null;
+    // Третий вид (редкость) побеждает, только если его больше всех.
+    if (k3 >= 0 && w3 > w1 && w3 > w2) {
+      k1 = k3;
+      w1 = w3;
+      c1 = c3;
+      k2 = -1;
     }
-    if (sides.length === 0) return;
+    if (k2 >= 0) {
+      if (w2 > w1) {
+        [k1, k2] = [k2, k1];
+        [w1, w2] = [w2, w1];
+        [c1, c2] = [c2, c1];
+      }
+      // У самой границы — вперемешку, полосой в пару пикселей.
+      const margin = w1 - w2;
+      if (margin < 0.16 && bayer(wx, wy) < ((0.16 - margin) / 0.32) * 16) {
+        k1 = k2;
+        c1 = c2;
+      }
+    }
+    const kind = (k1 & 15) as KindId;
+    const sx = this.gx0 + (c1 % G);
+    const sy = this.gy0 + Math.floor(c1 / G);
+    const shift = kind === Kind.Scree || kind === Kind.ScreeDark ? 0 : this.shiftAt(gx, gy, px, py, wx, wy);
+    return tilePixel(this.tileOf(kind, sx, sy), wx, wy, this.colours(kind, shift, k1 >> 4, this.flowerOf(kind, sx, sy)));
+  }
+
+  /** Клетка суши вдали от воды. */
+  private paintLandCell(dst: Raster, ox: number, oy: number, gx: number, gy: number, x: number, y: number): void {
+    const g = gy * G + gx;
+    const mixed = this.mixed(gx, gy);
+    const key = this.key[g] ?? 0;
+    const kind = (key & 15) as KindId;
+    const tile = this.tileOf(kind, x, y);
+    const flower = this.flowerOf(kind, x, y);
+    const flat = kind === Kind.Scree || kind === Kind.ScreeDark;
     for (let py = 0; py < CELL; py++) {
       for (let px = 0; px < CELL; px++) {
-        if (px > 3 && px < 12 && py > 3 && py < 12) continue;
-        // Край гуляет на пару пикселей, иначе стык виден пунктирной линейкой.
-        const wobble = (hash2(x * CELL + px, y * CELL + py, 7) % 5) - 2;
-        let best = 0;
-        let from: { tile: GroundTile; col: TileColours } | null = null;
-        for (const s of sides) {
-          const dist = (s.d === 0 ? py : s.d === 1 ? CELL - 1 - px : s.d === 2 ? CELL - 1 - py : px) + wobble;
-          if (dist > 3) continue;
-          const w = 17 - Math.max(0, dist) * 6;
-          if (w > best) {
-            best = w;
-            from = s;
+        const wx = x * CELL + px;
+        const wy = y * CELL + py;
+        let c: RGB | null = null;
+        if (mixed) {
+          this.around(gx, gy, (px + 0.5) / CELL + waveX(wx, wy), (py + 0.5) / CELL + waveY(wx, wy));
+          c = this.landPixel(gx, gy, px, py, wx, wy);
+        }
+        if (!c) c = tilePixel(tile, wx, wy, this.colours(kind, flat ? 0 : this.shiftAt(gx, gy, px, py, wx, wy), key >> 4, flower));
+        put(dst, ox + px, oy + py, c);
+      }
+    }
+  }
+
+  // ---- вода и берег ----
+
+  /** Дно котловины в пикселе: растрескавшаяся глина или снег. */
+  private bedPixel(gx: number, gy: number, px: number, py: number, wx: number, wy: number): RGB {
+    const { a, u, v } = this;
+    // Ближайшая сухая клетка котловины.
+    let best = -1;
+    let bestW = -1;
+    for (let n = 0; n < 4; n++) {
+      const g = n === 0 ? a : n === 1 ? a + 1 : n === 2 ? a + G : a + G + 1;
+      if (!this.basin[g] || this.wet[g]) continue;
+      const w = (n & 1 ? u : 1 - u) * (n & 2 ? v : 1 - v);
+      if (w > bestW) {
+        bestW = w;
+        best = g;
+      }
+    }
+    const g = best >= 0 ? best : gy * G + gx;
+    const kind = best >= 0 && this.floor[g] === Kind.Snow ? Kind.Snow : Kind.Mud;
+    const sx = this.gx0 + (g % G);
+    const sy = this.gy0 + Math.floor(g / G);
+    return tilePixel(this.tileOf(kind, sx, sy), wx, wy, this.colours(kind, this.shiftAt(gx, gy, px, py, wx, wy), 0, 4));
+  }
+
+  /** Цвет воды в пикселе; `fw` — доля воды вокруг (0,5 — самая кромка). */
+  private waterPixel(gx: number, gy: number, fx: number, fy: number, wx: number, wy: number, fw: number): RGB {
+    const { a, u, v } = this;
+    // Что это за вода: стоячая, лёд — по мокрым клеткам вокруг.
+    let stag = 0;
+    let ice = 0;
+    let snow = 0;
+    for (let n = 0; n < 4; n++) {
+      const g = n === 0 ? a : n === 1 ? a + 1 : n === 2 ? a + G : a + G + 1;
+      if (!this.wet[g]) continue;
+      const w = (n & 1 ? u : 1 - u) * (n & 2 ? v : 1 - v);
+      stag += w * (this.stag[g] ?? 0);
+      ice += w * (this.ice[g] ?? 0);
+      snow += w * (this.snowy[g] ?? 0);
+    }
+    stag /= fw;
+    ice /= fw;
+    snow /= fw;
+    const frozen = ice > 0.5;
+    // Между проточной и стоячей водой — полоса вперемешку в несколько пикселей.
+    const murky = stag > 0.72 || (stag > 0.28 && (bayer(wx, wy) + 0.5) / 16 < (stag - 0.28) / 0.44);
+    const ramp: Ramp = frozen ? ICE_RAMP : murky ? MURK_RAMP : WATER_RAMP;
+    const d = this.field(this.depth);
+    let idx: number;
+    if (frozen) {
+      idx = 2;
+      if ((hash2(Math.floor(wx / 3), wy, 4) & 31) === 0) idx = 3;
+    } else {
+      // Глубина — тремя ровными полосами; между полосами узкая кромка вперемешку.
+      const band = (depth: number): number => 2 - 2 * Math.sqrt(Math.min(1, depth / DEEP_DM));
+      const val = band(d);
+      this.around(gx, gy, fx + 1 / CELL, fy + 1 / CELL);
+      const next = band(this.field(this.depth));
+      this.a = a;
+      this.u = u;
+      this.v = v;
+      const blend = Math.min(0.12, Math.max(0.004, Math.abs(next - val) * 1.4));
+      const base = Math.floor(val);
+      const frac = val - base;
+      const q = frac < 0.5 - blend ? 0 : frac > 0.5 + blend ? 1 : (frac - 0.5 + blend) / (2 * blend);
+      idx = base + ((bayer(wx, wy) + 0.5) / 16 < q ? 1 : 0);
+      // Рябь: редкие светлые и тёмные чёрточки, чтобы вода не была плоской.
+      const h = hash2(Math.floor(wx / 3), wy, 4) & 63;
+      if (h === 0) idx += 1;
+      else if (h === 1) idx -= 1;
+    }
+    idx = Math.max(0, Math.min(3, idx));
+    let c = ramp[idx as 0 | 1 | 2 | 3];
+    const snowRamp = this.cells.skin?.ground.snow;
+    if (frozen && snow > 0.5 && snowRamp && bayer(wx + 2, wy) < 9) c = snowRamp[2] as RGB;
+    // Кромка: у берега светлая линия, за ней — полоса посветлее вперемешку.
+    const edge = (fw - 0.5) * CELL;
+    if (edge < 1.3) {
+      c = frozen ? ICE_RAMP[3] : murky ? MURK_RAMP[3] : (PAL['foam'] as RGB);
+    } else if (edge < 2.8 && bayer(wx, wy) < 7) {
+      const foam = frozen ? ICE_RAMP[3] : murky ? MURK_RAMP[3] : (PAL['foam'] as RGB);
+      c = mix(foam, ramp[0], 0.55);
+    }
+    return c;
+  }
+
+  /** Клетка у котловины: берег, вода, дно — всё по пикселям. */
+  private paintShoreCell(dst: Raster, ox: number, oy: number, gx: number, gy: number, x: number, y: number): void {
+    const g = gy * G + gx;
+    for (let py = 0; py < CELL; py++) {
+      for (let px = 0; px < CELL; px++) {
+        const wx = x * CELL + px;
+        const wy = y * CELL + py;
+        const fx = (px + 0.5) / CELL + waveX(wx, wy);
+        const fy = (py + 0.5) / CELL + waveY(wx, wy);
+        this.around(gx, gy, fx, fy);
+        const fb = this.field(this.basin);
+        let c: RGB;
+        if (fb <= 0.5) {
+          c = this.landPixel(gx, gy, px, py, wx, wy) ?? this.bedPixel(gx, gy, px, py, wx, wy);
+          // Берег: вода и дно лежат ниже земли. С севера от воды виден откос
+          // (тёмная стенка под светлой бровкой), с юга — только тёмная кромка.
+          const dist = (0.5 - fb) * CELL;
+          if (dist < 4) {
+            const slope = this.basinF(gx, gy, fx, fy + 2 / CELL) - this.basinF(gx, gy, fx, fy - 2 / CELL);
+            const wide = slope > 0.08 ? 4 : slope < -0.08 ? 1 : 2;
+            if (dist < 1) c = mix(c, PAL['ink'] as RGB, wide === 1 ? 0.3 : 0.5);
+            else if (dist < wide - 1) c = mix(c, PAL['soil0'] as RGB, 0.58);
+            else if (dist < wide && wide > 1) c = mix(c, PAL['sand3'] as RGB, 0.4);
+          }
+        } else {
+          const fw = this.field(this.wet);
+          if (fw > 0.5) {
+            c = this.waterPixel(gx, gy, fx, fy, wx, wy, fw);
+          } else {
+            c = this.bedPixel(gx, gy, px, py, wx, wy);
+            // У кромки воды дно мокрое и тёмное.
+            const toWater = (0.5 - fw) * CELL;
+            if (fw > 0.02 && toWater < 3 && bayer(wx, wy) < (toWater < 1.5 ? 16 : 8)) c = mix(c, PAL['soil0'] as RGB, 0.35);
+            // Под откосом на дне — тень берега.
+            const inside = (fb - 0.5) * CELL;
+            if (inside < 3) {
+              const slope = this.basinF(gx, gy, fx, fy + 2 / CELL) - this.basinF(gx, gy, fx, fy - 2 / CELL);
+              const reach = slope > 0.08 ? 3 : 1.4;
+              if (inside < reach && bayer(wx, wy) < (inside < reach / 2 ? 13 : 6)) c = mix(c, PAL['shade'] as RGB, 0.32);
+            }
           }
         }
-        if (!from || bayer(px + ox, py + oy) >= best) continue;
-        const c = tilePixel(from.tile, x * CELL + px, y * CELL + py, from.col);
         put(dst, ox + px, oy + py, c);
       }
     }
-  }
-
-  // ---- вода ----
-
-  private paintWater(dst: Raster, ox: number, oy: number, i: number, x: number, y: number): void {
-    const cells = this.cells;
-    const d = cells.depthAt(i);
-    const flags = cells.flagsAt(i);
-    const frozen = (flags & WATER_FROZEN) !== 0;
-    const stagnant = (flags & WATER_STAGNANT) !== 0;
-    const ramp: Ramp = frozen ? ICE_RAMP : stagnant ? MURK_RAMP : WATER_RAMP;
-    // Глубина в ступени лестницы: мель светлее, глубина темнее, между ними — размывание.
-    const k = Math.min(1, d / DEEP_DM);
-    const v = frozen ? 2.4 : 2 - 2 * Math.sqrt(k);
-    const whole = Math.floor(v);
-    const frac = v - whole;
-    const snow = (flags & WATER_SNOW) !== 0;
-    const snowRamp = cells.skin?.ground.snow;
-    for (let py = 0; py < CELL; py++) {
-      for (let px = 0; px < CELL; px++) {
-        const b = bayer(ox + px, oy + py);
-        let idx = whole + (b < frac * 16 ? 1 : 0);
-        idx = Math.max(0, Math.min(3, idx));
-        let c = ramp[idx as 0 | 1 | 2 | 3];
-        // Рябь: редкие светлые и тёмные чёрточки, чтобы вода не была плоской.
-        const h = hash2(x * CELL + px, y * CELL + py, 4);
-        if (!frozen && (h & 127) === 0) c = ramp[Math.min(3, idx + 1) as 0 | 1 | 2 | 3];
-        else if (!frozen && (h & 127) === 1) c = ramp[Math.max(0, idx - 1) as 0 | 1 | 2 | 3];
-        if (frozen && snow && snowRamp && bayer(ox + px + 2, oy + py) < 9) c = snowRamp[2] as RGB;
-        put(dst, ox + px, oy + py, c);
-      }
-    }
-    if (frozen) {
-      // Трещины во льду.
+    // Трещины во льду — только там, где лёд со всех сторон.
+    if (this.ice[g] && this.wet[g - 1] && this.wet[g + 1] && this.wet[g - G] && this.wet[g + G]) {
       const h = hash2(x, y, 6);
-      const cx = 2 + (h % 10);
-      for (let t = 0; t < 10; t++) {
+      if (h % 3 !== 0) return;
+      const cx = 2 + ((h >>> 2) % 8);
+      for (let t = 0; t < 9; t++) {
         const px = Math.min(15, cx + t);
-        const py = Math.min(15, 3 + ((h >>> 4) % 9) + ((t * 7) % 3));
+        const py = Math.min(15, 3 + ((h >>> 6) % 9) + ((t * 7) % 3));
         put(dst, ox + px, oy + py, ICE_RAMP[0]);
       }
     }
-    // Берег: у суши светлая кромка, а дальше в воду — тень берега.
-    for (const [dx, dy, side] of [
-      [0, -1, 0],
-      [1, 0, 1],
-      [0, 1, 2],
-      [-1, 0, 3],
-    ] as const) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= cells.width || ny >= cells.height) continue;
-      if (cells.depthAt(ny * cells.width + nx) > 0) continue;
-      const foam = frozen ? ICE_RAMP[3] : stagnant ? MURK_RAMP[3] : (PAL['foam'] as RGB);
-      const dark = ramp[0];
-      for (let t = 0; t < CELL; t++) {
-        const [px0, py0] = side === 0 ? [t, 0] : side === 1 ? [CELL - 1, t] : side === 2 ? [t, CELL - 1] : [0, t];
-        const [px1, py1] = side === 0 ? [t, 1] : side === 1 ? [CELL - 2, t] : side === 2 ? [t, CELL - 2] : [1, t];
-        put(dst, ox + px0, oy + py0, foam);
-        if (bayer(ox + px1, oy + py1) < 7) put(dst, ox + px1, oy + py1, mix(foam, dark, 0.55));
+  }
+
+  // ---- ступени склона ----
+
+  /**
+   * Невысокие ступени склона. Высота берётся плавной (между серединами клеток
+   * — по соседям), поэтому ступень идёт дугой, как горизонталь на карте, а не
+   * по краям клеток. Там, где высота переходит через ступень, — светлая бровка
+   * на верхней стороне и лёгкая тень под ней, красками самой земли. В воде, на
+   * дне котловин, на скале и у обрывов ступеней нет.
+   */
+  private paintLedges(dst: Raster, x0: number, y0: number): void {
+    const cells = this.cells;
+    const W = cells.width;
+    const H = cells.height;
+    const side = LEDGE_SIDE;
+    const lv = this.level;
+    const lip = this.lip;
+    const dim = this.dim;
+    lip.fill(0);
+    dim.fill(0);
+    const wx0 = x0 * CELL - LEDGE_M;
+    const wy0 = y0 * CELL - LEDGE_M;
+    const clampX = (v: number): number => (v < 0 ? 0 : v >= W ? W - 1 : v);
+    const clampY = (v: number): number => (v < 0 ? 0 : v >= H ? H - 1 : v);
+    let any = false;
+    let first = NO_LEVEL;
+    for (let py = 0; py < side; py++) {
+      const wy = wy0 + py;
+      const cy = Math.floor(wy / CELL);
+      const fy = (wy + 0.5) / CELL - 0.5;
+      const iy = Math.floor(fy);
+      const ty = fy - iy;
+      const ra = clampY(iy) * W;
+      const rb = clampY(iy + 1) * W;
+      for (let px = 0; px < side; px++) {
+        const wx = wx0 + px;
+        const cx = Math.floor(wx / CELL);
+        let level = NO_LEVEL;
+        if (cx >= 0 && cy >= 0 && cx < W && cy < H && this.ledgeOk[(cy - this.gy0) * G + (cx - this.gx0)]) {
+          const fx = (wx + 0.5) / CELL - 0.5;
+          const ix = Math.floor(fx);
+          const tx = fx - ix;
+          const xa = clampX(ix);
+          const xb = clampX(ix + 1);
+          const top = cells.elevationAt(ra + xa) * (1 - tx) + cells.elevationAt(ra + xb) * tx;
+          const bottom = cells.elevationAt(rb + xa) * (1 - tx) + cells.elevationAt(rb + xb) * tx;
+          level = Math.floor((top * (1 - ty) + bottom * ty) / LEVEL_DM);
+          if (first === NO_LEVEL) first = level;
+          else if (level !== first) any = true;
+        }
+        lv[py * side + px] = level;
+      }
+    }
+    // Весь кусок на одной ступени: рисовать нечего.
+    if (!any) return;
+    const mark = (buf: Uint8Array, px: number, py: number, v: number): void => {
+      if (px < 0 || py < 0 || px >= side || py >= side) return;
+      const o = py * side + px;
+      if ((buf[o] ?? 0) < v) buf[o] = v;
+    };
+    for (let py = 1; py < side - 1; py++) {
+      for (let px = 1; px < side - 1; px++) {
+        const o = py * side + px;
+        const l = lv[o] ?? NO_LEVEL;
+        if (l === NO_LEVEL) continue;
+        const low = l - 1;
+        if (lv[o + side] === low) {
+          // Ступень к югу: бровка в два пикселя, под ней тень.
+          mark(lip, px, py, 2);
+          mark(lip, px, py - 1, 1);
+          mark(dim, px, py + 1, 2);
+          mark(dim, px, py + 2, 1);
+        } else if (lv[o + 1] === low) {
+          // К востоку — в тени: бровка едва светлее, тень гуще.
+          mark(lip, px, py, 1);
+          mark(dim, px + 1, py, 2);
+          mark(dim, px + 2, py, 1);
+        } else if (lv[o - 1] === low) {
+          // К западу — освещена: бровка в два пикселя, тени нет.
+          mark(lip, px, py, 2);
+          mark(lip, px + 1, py, 1);
+        } else if (lv[o - side] === low) {
+          // К северу: только тонкий светлый гребень.
+          mark(lip, px, py, 1);
+        }
+      }
+    }
+    for (let py = LEDGE_M; py < side - LEDGE_M; py++) {
+      const wy = wy0 + py;
+      const gRow = (Math.floor(wy / CELL) - this.gy0) * G - this.gx0;
+      for (let px = LEDGE_M; px < side - LEDGE_M; px++) {
+        const o = py * side + px;
+        const up = lip[o] ?? 0;
+        const down = dim[o] ?? 0;
+        if (up === 0 && down === 0) continue;
+        // Тень не ложится туда, где ступеней нет (вода, скала).
+        if (lv[o] === NO_LEVEL) continue;
+        const wx = wx0 + px;
+        const b = bayer(wx, wy);
+        // На камне ступень резче: там это уступ скалы, а не складка луга.
+        const stone = this.floor[gRow + Math.floor(wx / CELL)] === Kind.Rock;
+        const x = px - LEDGE_M;
+        const y = py - LEDGE_M;
+        if (up === 2) lighten(dst, x, y, stone ? 1.24 : 1.2);
+        else if (up === 1) {
+          if (stone || b < 9) lighten(dst, x, y, 1.12);
+        } else if (down === 2) {
+          if (stone || b < 12) darken(dst, x, y, stone ? 0.7 : 0.76);
+        } else if (stone ? b < 10 : b < 5) darken(dst, x, y, 0.8);
       }
     }
   }
 
-  // ---- обрывы, ступени, тени ----
+  // ---- обрывы ----
 
-  private paintEdges(dst: Raster, ox: number, oy: number, i: number, x: number, y: number): void {
+  /** Высота стены под клеткой, пикселей: 0 — обрыва нет, CELL — стена идёт дальше вниз. */
+  private faceHeight(x: number, y: number): number {
+    const cells = this.cells;
+    if (x < 0 || y < 0 || x >= cells.width || y + 1 >= cells.height) return 0;
+    const i = y * cells.width + x;
+    if ((cells.edgesAt(i) & DROP_S) === 0) return 0;
+    if (cells.steepAt(i + cells.width) === STEEP_FACE) return CELL;
+    return Math.max(10, Math.min(28, Math.round(10 + (cells.dropAt(i) - FALL_DROP_DM) * 0.6)));
+  }
+
+  /**
+   * Тон скалы в точке мира: слои породы длинными волнистыми полосами разной
+   * толщины, редкие трещины, светлая грань по верху слоя. Не кладка: стыки
+   * не идут в шахматном порядке.
+   */
+  private cliffTone(wx: number, wy: number): number {
+    const row = wy + Math.round(Math.sin(wx * 0.09 + Math.sin(wx * 0.023) * 2) * 1.6);
+    const r = ((row % STRATA_SPAN) + STRATA_SPAN) % STRATA_SPAN;
+    const band = Math.floor(row / STRATA_SPAN) * 8 + (STRATA_BAND[r] ?? 0);
+    const hb = hash2(band, (wx + band * 11) >> 6, 62);
+    let tone = [1, 2, 1, 1, 2, 0, 1, 2][hb % 8] ?? 1;
+    if (hash2(wx, band, 63) % 29 === 0) tone = 0;
+    else if (STRATA_TOP[r] && hash2(wx >> 2, band, 64) % 4 !== 0) tone = Math.min(3, tone + 1);
+    return tone;
+  }
+
+  /**
+   * Цвет скалы. side: 0 — стена к югу, 1 — освещённый бок (к западу),
+   * −1 — теневой бок (к востоку). Свет падает с северо-запада.
+   */
+  private cliffColour(wx: number, wy: number, shift = 0, side = 0): RGB {
+    // Бок склона виден сбоку: слои породы на нём идут сверху вниз, а не поперёк.
+    const tone = side === 0 ? this.cliffTone(wx, wy) : this.cliffTone(wy, wx);
+    const t = Math.max(0, Math.min(3, tone + shift));
+    const c = CLIFF_RAMP[t as 0 | 1 | 2 | 3];
+    if (side > 0) return mix(c, PAL['rock3'] as RGB, 0.3);
+    if (side < 0) return mix(c, PAL['ink'] as RGB, 0.14);
+    return c;
+  }
+
+  /**
+   * Обрывы вокруг клетки. К югу — стена на нижней клетке, тем выше, чем
+   * больше перепад (несколько обрывов подряд сливаются в одну стену); вбок —
+   * каменная грань на нижней клетке; к северу — гребень.
+   */
+  private paintCliffs(dst: Raster, ox: number, oy: number, i: number, x: number, y: number): void {
     const cells = this.cells;
     const skin = cells.skin;
     if (!skin) return;
     const bits = cells.edgesAt(i);
-    if (bits === 0) return;
-    const rock = skin.ground.rock;
+    const steep = cells.steepAt(i);
+    if (bits === 0 && steep === 0) return;
+    const W = cells.width;
+    const base = mix(CLIFF_RAMP[0], PAL['ink'] as RGB, 0.4);
     const own = skin.ground[KIND_NAME[cells.kindAt(i)]];
-    const lip = step(own, 3, cells.shadeAt(i));
-    const darkRim = mix(step(own, 0, cells.shadeAt(i)), PAL['ink'] as RGB, 0.35);
+    const shade = Math.max(-1, cells.shadeAt(i));
+    const lipLight = own[Math.max(0, Math.min(3, 3 + shade))] as RGB;
+    const lipMid = own[Math.max(0, Math.min(3, 2 + shade))] as RGB;
+    const wet = cells.depthAt(i) > 0;
+
+    // Клетка целиком — скала: она посреди спуска (к югу — стена, вбок — бок склона).
+    const rock = steep === STEEP_FACE || steep === STEEP_E || steep === STEEP_W;
+    if (rock) {
+      const side = steep === STEEP_W ? 1 : steep === STEEP_E ? -1 : 0;
+      // Где бок склона кончается (сверху или снизу — обычная земля), его углы
+      // скруглены, а край неровный: иначе скала выходит прямоугольником.
+      const flank = steep !== STEEP_FACE;
+      const openN = flank && !(y > 0 && (isRock(cells.steepAt(i - W)) || (cells.edgesAt(i - W) & DROP_S) !== 0));
+      const openS = flank && (bits & DROP_S) === 0 && !(y + 1 < cells.height && isRock(cells.steepAt(i + W)));
+      const freeL = !(x > 0 && isRock(cells.steepAt(i - 1)));
+      const freeR = !(x + 1 < W && isRock(cells.steepAt(i + 1)));
+      const R = 5;
+      for (let py = 0; py < CELL; py++) {
+        const dy = openN && py < R ? py : openS && py >= CELL - R ? CELL - 1 - py : -1;
+        for (let px = 0; px < CELL; px++) {
+          if (dy >= 0) {
+            const d = freeL && px < R ? px : freeR && px >= CELL - R ? CELL - 1 - px : -1;
+            if (d >= 0 && (R - d - 0.5) * (R - d - 0.5) + (R - dy - 0.5) * (R - dy - 0.5) > R * R) continue;
+            if (dy === 0 && hash2((x * CELL + px) >> 1, y, 78) % 3 === 0) continue;
+          }
+          put(dst, ox + px, oy + py, this.cliffColour(x * CELL + px, y * CELL + py, 0, side));
+        }
+      }
+      // Сверху над скалой — обычная земля: её край свисает бровкой.
+      if (y > 0 && steep !== STEEP_FACE && !isRock(cells.steepAt(i - W)) && (cells.edgesAt(i - W) & DROP_S) === 0) {
+        const up = skin.ground[KIND_NAME[cells.kindAt(i - W)]];
+        for (let px = 0; px < CELL; px++) {
+          const h = hash2(x * CELL + px, y, 9);
+          put(dst, ox + px, oy, up[2] as RGB);
+          if (h % 3 === 0) put(dst, ox + px, oy + 1, up[1] as RGB);
+        }
+      }
+    }
 
     if ((bits & DROP_S) !== 0) {
-      // Скала смотрит на юг: лицо рисуется на нижней (южной) клетке.
-      const drop = cells.dropAt(i);
-      const hh = Math.max(5, Math.min(13, 5 + Math.round((drop - 30) / 14)));
-      for (let px = 0; px < CELL; px++) {
-        const s = hash2(x * CELL + px, 0, 7);
-        for (let yy = 0; yy < hh; yy++) {
-          let c: RGB;
-          if (yy === 0) c = rock[3] as RGB;
-          else if (yy >= hh - 1) c = mix(rock[0] as RGB, PAL['ink'] as RGB, 0.45);
-          else {
-            const tone = (s >>> (yy & 7)) & 3;
-            c = rock[(tone === 0 ? 0 : tone === 3 ? 2 : 1) as 0 | 1 | 2] as RGB;
+      const h0 = this.faceHeight(x, y);
+      if (h0 < CELL || cells.steepAt(i + W) !== STEEP_FACE) {
+        // Низ стены: ровный посередине, к соседним столбцам подтягивается, а
+        // там, где стена кончается, угол скруглён.
+        const hl = this.faceHeight(x - 1, y);
+        const hr = this.faceHeight(x + 1, y);
+        for (let px = 0; px < CELL; px++) {
+          const side = px < 8 ? hl : hr;
+          const d = px < 8 ? px : CELL - 1 - px;
+          let h = h0;
+          if (side === 0) {
+            const r = Math.min(6, h0 * 0.5);
+            if (d < r) h = h0 - (r - Math.sqrt(r * r - (r - d - 0.5) * (r - d - 0.5)));
+          } else if (side < CELL || side > CELL) {
+            h = h0 + ((side - h0) / 2) * (1 - d / 8);
           }
-          put(dst, ox + px, oy + CELL + yy, c);
+          const hh = Math.round(h);
+          for (let yy = 0; yy < hh; yy++) {
+            let c: RGB;
+            if (yy >= hh - 1) c = base;
+            else if (yy === 0) c = CLIFF_RAMP[3];
+            else c = this.cliffColour(x * CELL + px, (y + 1) * CELL + yy, yy >= hh - 4 ? -1 : 0);
+            put(dst, ox + px, oy + CELL + yy, c);
+          }
+          // Тень от стены на землю под ней.
+          for (let t = 0; t < 5; t++) {
+            const px2 = ox + px;
+            const py2 = oy + CELL + hh + t;
+            if (bayer(px2, py2) < 14 - t * 3) darken(dst, px2, py2, 0.7);
+          }
         }
-        // Тень от скалы на землю под ней.
-        for (let yy = hh; yy < hh + 2; yy++) {
-          const px2 = ox + px;
-          const py2 = oy + CELL + yy;
-          if (bayer(px2, py2) < (yy === hh ? 11 : 5)) darken(dst, px2, py2, 0.72);
-        }
-        // Светлая кромка травы на верхней клетке.
-        put(dst, ox + px, oy + CELL - 1, lip);
       }
-    } else if ((bits & STEP_S) !== 0) {
-      // Невысокая ступень: светлая кромка сверху и лёгкая тень под ней.
-      for (let px = 0; px < CELL; px++) {
-        if (bayer(ox + px, oy + CELL - 1) < 12) put(dst, ox + px, oy + CELL - 1, lip);
-        if (bayer(ox + px, oy + CELL) < 6) put(dst, ox + px, oy + CELL, darkRim);
+      if (!rock && !wet) {
+        // Бровка: трава (или снег) свисает над обрывом.
+        for (let px = 0; px < CELL; px++) {
+          const h = hash2(x * CELL + px, y, 9);
+          put(dst, ox + px, oy + CELL - 1, lipLight);
+          put(dst, ox + px, oy + CELL - 2, h % 4 === 0 ? lipLight : lipMid);
+          if (h % 3 === 0) put(dst, ox + px, oy + CELL, lipMid);
+          if (h % 11 === 0) put(dst, ox + px, oy + CELL + 1, lipMid);
+        }
       }
     }
 
-    for (const [bit, stepBit, dx] of [
-      [DROP_E, STEP_E, 1],
-      [DROP_W, STEP_W, -1],
+    for (const [bit, dx] of [
+      [DROP_E, 1],
+      [DROP_W, -1],
     ] as const) {
-      if ((bits & bit) !== 0) {
-        // Каменный край на нижней клетке сбоку.
-        for (let yy = 0; yy < CELL; yy++) {
-          for (let t = 0; t < 3; t++) {
+      if ((bits & bit) === 0) continue;
+      const lx = x + dx;
+      if (lx < 0 || lx >= W) continue;
+      const lit = dx < 0;
+      // Ниже — сплошная скала (спуск идёт дальше): грань будет у его подножия.
+      if (!isRock(cells.steepAt(i + dx))) {
+        // Каменная грань на нижней клетке: тем шире, чем больше перепад.
+        const drop = cells.elevationAt(i) - cells.elevationAt(i + dx);
+        const wide0 = Math.max(6, Math.min(12, Math.round(6 + (drop - FALL_DROP_DM) * 0.3)));
+        const upSame = y > 0 && (cells.edgesAt(i - W) & bit) !== 0 && !isRock(cells.steepAt(i - W + dx));
+        const downSame = y + 1 < cells.height && (cells.edgesAt(i + W) & bit) !== 0 && !isRock(cells.steepAt(i + W + dx));
+        // Грань уходит вниз вместе со стеной под этой клеткой.
+        let down = 0;
+        const below = this.faceHeight(x, y);
+        if (below > 0 && y + 1 < cells.height && cells.elevationAt(i) - cells.elevationAt(i + W + dx) >= FALL_DROP_DM) down = Math.min(CELL, below);
+        for (let yy = 0; yy < CELL + down; yy++) {
+          const wy = y * CELL + yy;
+          // Концы грани сходят на нет, а подножие неровное.
+          let wide = wide0 + (hash2(x, wy >> 2, 77) % 3 === 0 ? 1 : 0);
+          if (!upSame && yy < 6) wide = Math.round(wide * Math.sqrt((yy + 1) / 7));
+          if (!downSame && down === 0 && yy >= CELL - 6) wide = Math.round(wide * Math.sqrt((CELL - yy) / 7));
+          if (wide < 2) continue;
+          for (let t = 0; t < wide; t++) {
             const px = dx > 0 ? CELL + t : -1 - t;
-            const s = hash2(y * CELL + yy, t, 8);
-            const c = t === 0 ? mix(rock[0] as RGB, PAL['ink'] as RGB, 0.3) : rock[((s & 3) === 0 ? 2 : 1) as 1 | 2];
-            put(dst, ox + px, oy + yy, c as RGB);
+            let c: RGB;
+            if (t === wide - 1) c = base;
+            else if (t === 0) c = lit ? (PAL['cliff4'] as RGB) : CLIFF_RAMP[1];
+            else c = this.cliffColour(lx * CELL + (dx > 0 ? t : CELL - 1 - t), wy, 0, lit ? 1 : -1);
+            if (yy === CELL + down - 1 && down > 0) c = base;
+            put(dst, ox + px, oy + yy, c);
+          }
+          // Тень от грани на землю: к востоку длинная, к западу — только у подножия.
+          for (let t = 0; t < (lit ? 2 : 5); t++) {
+            const px = dx > 0 ? ox + CELL + wide + t : ox - 1 - wide - t;
+            if (bayer(px, oy + yy) < (lit ? 9 : 14) - t * 3) darken(dst, px, oy + yy, lit ? 0.82 : 0.7);
           }
         }
-      } else if ((bits & stepBit) !== 0) {
+      }
+      if (!rock && !wet) {
+        // Бровка по краю верхней клетки.
+        const px = dx > 0 ? CELL - 1 : 0;
         for (let yy = 0; yy < CELL; yy++) {
-          const px = dx > 0 ? CELL - 1 : 0;
-          if (bayer(ox + px, oy + yy) < 12) put(dst, ox + px, oy + yy, lip);
+          const h = hash2(x, y * CELL + yy, 10);
+          put(dst, ox + px, oy + yy, lit ? lipLight : lipMid);
+          if (h % 3 === 0) put(dst, ox + px + (dx > 0 ? -1 : 1), oy + yy, lit ? lipLight : lipMid);
         }
       }
     }
 
-    if ((bits & DROP_N) !== 0) {
-      // Северный сосед ниже: у его южного края ложится тень уступа.
+    if ((bits & DROP_N) !== 0 && y > 0 && cells.steepAt(i - W) !== STEEP_N && !rock) {
+      // Северный сосед ниже: гребень ловит свет, за ним — тёмная черта.
+      const dark = mix(own[0] as RGB, PAL['ink'] as RGB, 0.4);
       for (let px = 0; px < CELL; px++) {
-        for (let t = 1; t <= 2; t++) {
-          const py = oy - t;
-          if (bayer(ox + px, py) < (t === 1 ? 12 : 6)) darken(dst, ox + px, py, 0.7);
-        }
+        if (!wet) put(dst, ox + px, oy, lipLight);
+        put(dst, ox + px, oy - 1, dark);
+        if (bayer(ox + px, oy - 2) < 7) darken(dst, ox + px, oy - 2, 0.72);
       }
     }
   }
 
-  private paintShadow(dst: Raster, ox: number, oy: number, i: number): void {
+  // ---- валуны и тени ----
+
+  /** Валун на камне и у подножия обрыва, скальный выступ на вершине. */
+  private paintBoulder(dst: Raster, ox: number, oy: number, i: number, x: number, y: number): void {
+    const cells = this.cells;
+    if (cells.basinAt(x, y) === 1 || isRock(cells.steepAt(i))) return;
+    const kind = cells.kindAt(i);
+    const h = hash2(x, y, 71);
+    let art: GroundTile | null = null;
+    let atY = 4 + ((h >>> 8) % 6);
+    if (kind === Kind.Rock || (kind === Kind.Snow && cells.liftAt(i) > 0)) {
+      if (this.isPeak(x, y)) {
+        art = OUTCROP;
+        atY = 3;
+      } else if (h % 8 === 0) art = BOULDERS[(h >>> 4) % BOULDERS.length] ?? null;
+    } else if (kind === Kind.Scree || kind === Kind.ScreeDark) {
+      if (h % 6 === 0) art = BOULDERS[(h >>> 4) % BOULDERS.length] ?? null;
+    }
+    // Осыпь у подножия стены.
+    const foot = y > 0 ? this.faceHeight(x, y - 1) : 0;
+    if (!art && foot > 0 && foot < CELL && h % 3 === 0) {
+      art = BOULDERS[1 + ((h >>> 4) % 2)] ?? null;
+      atY = Math.min(CELL - 2, foot + 1);
+    } else if (foot > 0) {
+      return;
+    }
+    if (!art) return;
+    const w = (art[0] ?? '').length;
+    const atX = 1 + ((h >>> 12) % Math.max(1, CELL - w - 1));
+    const snow = kind === Kind.Snow;
+    const tones: Record<string, RGB> = {
+      l: snow ? (PAL['snow3'] as RGB) : (PAL['cliff4'] as RGB),
+      m: CLIFF_RAMP[3],
+      d: CLIFF_RAMP[2],
+      o: CLIFF_RAMP[0],
+    };
+    for (let r = 0; r < art.length; r++) {
+      const row = art[r] ?? '';
+      for (let cx = 0; cx < row.length; cx++) {
+        const c = tones[row[cx] ?? '.'];
+        if (c) put(dst, ox + atX + cx, oy + atY + r, c);
+      }
+    }
+    // Тень под валуном, справа снизу.
+    for (let cx = 1; cx <= w; cx++) {
+      const px = ox + atX + cx;
+      const py = oy + atY + art.length;
+      if (bayer(px, py) < 10) darken(dst, px, py, 0.72);
+    }
+  }
+
+  /** Вершина: каменная клетка не ниже всех соседей и выше хотя бы одного. */
+  private isPeak(x: number, y: number): boolean {
+    const cells = this.cells;
+    const i = y * cells.width + x;
+    if (cells.liftAt(i) < 2) return false;
+    const e = cells.elevationAt(i);
+    let higher = false;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= cells.width || ny >= cells.height) continue;
+        const n = cells.elevationAt(ny * cells.width + nx);
+        // При равной высоте вершиной считается одна клетка — первая по порядку.
+        if (n > e || (n === e && (dy < 0 || (dy === 0 && dx < 0)))) return false;
+        if (n < e) higher = true;
+      }
+    }
+    return higher;
+  }
+
+  private paintShadow(dst: Raster, ox: number, oy: number, i: number, x: number, y: number): void {
     const id = this.cells.tall[i] ?? 0;
     if (id === 0) return;
     const kind = this.cells.tallKinds[id - 1];
@@ -439,8 +1050,9 @@ export class Chunks {
     const k = this.cells.kindAt(i) === Kind.Snow ? 0.88 : 0.74;
     const rx = kind.shadow / 2 + 1;
     const ry = Math.max(2, kind.shadow / 4);
-    const cx = ox + 8;
-    const cy = oy + 13;
+    const spot = spotOf(x, y, kind);
+    const cx = ox + 8 + spot.dx;
+    const cy = oy + 13 + spot.dy;
     for (let yy = -Math.ceil(ry); yy <= Math.ceil(ry); yy++) {
       for (let xx = -Math.ceil(rx); xx <= Math.ceil(rx); xx++) {
         const t = 1 - ((xx / rx) * (xx / rx) + (yy / ry) * (yy / ry));
@@ -451,6 +1063,11 @@ export class Chunks {
       }
     }
   }
+}
+
+/** Клетка-скала посреди спуска (стена или бок склона). */
+function isRock(steep: number): boolean {
+  return steep === STEEP_FACE || steep === STEEP_E || steep === STEEP_W;
 }
 
 function put(dst: Raster, x: number, y: number, c: RGB): void {
@@ -470,5 +1087,15 @@ function darken(dst: Raster, x: number, y: number, k: number): void {
   dst.rgba[o] = Math.round((dst.rgba[o] ?? 0) * k * 0.92 + shade[0] * 0.08);
   dst.rgba[o + 1] = Math.round((dst.rgba[o + 1] ?? 0) * k * 0.92 + shade[1] * 0.08);
   dst.rgba[o + 2] = Math.round((dst.rgba[o + 2] ?? 0) * k * 0.92 + shade[2] * 0.08);
+  dst.rgba[o + 3] = 255;
+}
+
+/** Высветляет пиксель (бровка ступени): тот же цвет земли, только ярче и теплее. */
+function lighten(dst: Raster, x: number, y: number, k: number): void {
+  if (x < 0 || y < 0 || x >= dst.w || y >= dst.h) return;
+  const o = (y * dst.w + x) * 4;
+  dst.rgba[o] = Math.min(255, Math.round((dst.rgba[o] ?? 0) * k + 6));
+  dst.rgba[o + 1] = Math.min(255, Math.round((dst.rgba[o + 1] ?? 0) * k + 4));
+  dst.rgba[o + 2] = Math.min(255, Math.round((dst.rgba[o + 2] ?? 0) * k));
   dst.rgba[o + 3] = 255;
 }

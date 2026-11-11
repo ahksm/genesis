@@ -397,7 +397,7 @@ export const SNOW_TILES: readonly GroundTile[] = [
  * Пересохшее дно: подсохшая глина. Трещины короткие и редкие — длинные
  * сцепляются между плитками в сетку и получается лабиринт, а не дно.
  */
-export const MUD_TILES: readonly GroundTile[] = [
+const MUD_TILES: readonly GroundTile[] = [
   [
     '................',
     '....kkk.........',
@@ -472,6 +472,102 @@ export const MUD_TILES: readonly GroundTile[] = [
   ],
 ];
 
+/**
+ * Дно пересохшего пруда: глина растрескалась многоугольниками. Две плитки с
+ * сеткой трещин, две — почти гладкие (иначе дно рябит).
+ */
+const MUD_CRACKED: readonly GroundTile[] = [
+  [
+    '......k.........',
+    '......k.....k...',
+    '.kkk..k....k....',
+    '....kkkk..k.....',
+    '.......kkkk.....',
+    '.......k...kk...',
+    '......k......kkk',
+    'kk...k..........',
+    '..kkkk..........',
+    '.....k.....kk...',
+    '.....k....k..k..',
+    '......k..k....k.',
+    '......kkkk....k.',
+    '.....k....k...kk',
+    '....k.....k.....',
+    '....k......k....',
+  ],
+  [
+    '...k............',
+    '...k.......k....',
+    '....k......k....',
+    '....kkk...k.....',
+    '...k...kkkk.....',
+    '..k........k....',
+    'kk.........k....',
+    '............kkkk',
+    '......kk....k...',
+    '.....k..k...k...',
+    'kkkkk....k.k....',
+    '....k....kkk....',
+    '....k.......k...',
+    '...k.........k..',
+    '...k..........kk',
+    '..k.............',
+  ],
+];
+
+/**
+ * Крутой каменный склон: косые гребешки породы (светлая грань слева сверху,
+ * тень справа снизу — свет с северо-запада). Плитки собираются из коротких
+ * штрихов по номеру; зеркальный набор — для склона на другую сторону.
+ */
+function screeTile(seed: number, mirror: boolean): GroundTile {
+  const grid: string[][] = Array.from({ length: 16 }, () => Array.from({ length: 16 }, () => '.'));
+  let state = seed >>> 0;
+  const rnd = (n: number): number => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+    return (state >>> 16) % n;
+  };
+  const set = (x: number, y: number, ch: string): void => {
+    const row = grid[y];
+    if (row && x >= 0 && x < 16) row[x] = ch;
+  };
+  for (let k = 0; k < 4; k++) {
+    const len = 3 + rnd(4);
+    const x = rnd(4) + k * 4 - 1;
+    const y = 5 + rnd(10);
+    for (let t = 0; t < len; t++) {
+      set(x + t + 1, y - t, 'd');
+      set(x + t, y - t, 'l');
+    }
+  }
+  set(rnd(14) + 1, rnd(14) + 1, 'p');
+  return grid.map((row) => (mirror ? [...row].reverse() : row).join(''));
+}
+
+export const SCREE_TILES: readonly GroundTile[] = [11, 23, 37, 51].map((seed) => screeTile(seed, false));
+export const SCREE_TILES_R: readonly GroundTile[] = [13, 29, 41, 57].map((seed) => screeTile(seed, true));
+
+/**
+ * Валуны и скальный выступ: «l» — светлая грань, «m» — середина, «d» — тень,
+ * «o» — тёмный низ. Лежат на камне и у подножия обрывов.
+ */
+export const BOULDERS: readonly GroundTile[] = [
+  ['..llmm..', '.lllmmd.', 'llmmmddd', 'lmmmdddo', '.mdddoo.'],
+  ['.lm..', 'llmd.', 'lmddo', '.doo.'],
+  ['..ll...', '.llmd..', 'llmmdd.', 'lmmdddo', '.ddooo.'],
+];
+export const OUTCROP: GroundTile = [
+  '....ll.....',
+  '...lllm....',
+  '..llmmmd...',
+  '..lmmmddd..',
+  '.llmmdddd..',
+  '.lmmmddddo.',
+  'llmmdddddoo',
+  'lmmddddooo.',
+  '.ddooooo...',
+];
+
 /** Все наборы плиток по видам земли. */
 export const TILE_SETS = {
   grass: GRASS_TILES,
@@ -479,7 +575,10 @@ export const TILE_SETS = {
   sand: SAND_TILES,
   rock: ROCK_TILES,
   snow: SNOW_TILES,
-  mud: MUD_TILES,
+  // Порядок важен: чётные — с трещинами, нечётные — гладкие (выбирает `chunks.ts`).
+  mud: [MUD_CRACKED[0] as GroundTile, MUD_TILES[1] as GroundTile, MUD_CRACKED[1] as GroundTile, MUD_TILES[3] as GroundTile],
+  scree: SCREE_TILES,
+  screeR: SCREE_TILES_R,
 } as const;
 
 export type TileSetName = keyof typeof TILE_SETS;

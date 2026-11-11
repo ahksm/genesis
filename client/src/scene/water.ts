@@ -11,7 +11,7 @@ import { hash2 } from './pixels';
 /** Как часто сменяется кадр бликов, мс. */
 const FRAME_MS = 230;
 const MAX_GLINTS = 420;
-const MAX_RIPPLES = 60;
+const MAX_RIPPLES = 160;
 
 export class WaterFx {
   readonly root = new Container();
@@ -51,7 +51,7 @@ export class WaterFx {
   update(now: number): boolean {
     if (now - this.at < FRAME_MS) return false;
     this.at = now;
-    this.frame = (this.frame + 1) & 3;
+    this.frame = (this.frame + 1) & 7;
     this.layout();
     return true;
   }
@@ -63,7 +63,7 @@ export class WaterFx {
 
   private layout(): void {
     const cells = this.cells;
-    const glint = this.textures[`f_glint${this.frame}`];
+    const glint = this.textures[`f_glint${this.frame & 3}`];
     if (!glint) return;
     const x0 = Math.max(0, Math.floor(this.rect.x));
     const x1 = Math.min(cells.width - 1, Math.ceil(this.rect.x + this.rect.w));
@@ -71,22 +71,32 @@ export class WaterFx {
     const y1 = Math.min(cells.height - 1, Math.ceil(this.rect.y + this.rect.h));
     let n = 0;
     let r = 0;
-    const ripple = this.textures[`f_ripple${this.frame & 1}`];
-    for (let y = y0; y <= y1 && n < MAX_GLINTS; y++) {
-      for (let x = x0; x <= x1 && n < MAX_GLINTS; x++) {
-        const i = y * cells.width + x;
+    const W = cells.width;
+    // Круги от капель: кольцо расходится за два кадра, потом капля падает в
+    // другую клетку. Примерно одно кольцо на семь клеток воды.
+    const beat = this.frame >> 1;
+    const ripple = this.textures[`f_ripple${1 - (this.frame & 1)}`];
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const i = y * W + x;
         if (cells.depthAt(i) === 0) continue;
         if ((cells.flagsAt(i) & WATER_FROZEN) !== 0) continue;
+        // У самого берега блики не рисуем: кромка воды скруглена, и блик
+        // вылез бы на песок.
+        if (x === 0 || y === 0 || x + 1 >= W || y + 1 >= cells.height) continue;
+        if (cells.depthAt(i - 1) === 0 || cells.depthAt(i + 1) === 0 || cells.depthAt(i - W) === 0 || cells.depthAt(i + W) === 0) continue;
         // Своя задержка у клетки: блики не мигают всем полем разом.
-        if ((hash2(x, y, 17) + this.frame) % 3 !== 0) continue;
-        const s = this.take(this.glints, n++, this.root);
-        s.texture = glint;
-        s.position.set(x * CELL, y * CELL);
-        s.visible = true;
-        if (this.raining && ripple && r < MAX_RIPPLES && (hash2(x, y, 19) + this.frame) % 7 === 0) {
+        if (n < MAX_GLINTS && (hash2(x, y, 17) + this.frame) % 3 === 0) {
+          const s = this.take(this.glints, n++, this.root);
+          s.texture = glint;
+          s.position.set(x * CELL, y * CELL);
+          s.visible = true;
+        }
+        if (this.raining && ripple && r < MAX_RIPPLES && (hash2(x, y, 19) + beat * 3) % 7 === 0) {
           const rip = this.take(this.ripples, r++, this.root);
           rip.texture = ripple;
-          rip.position.set(x * CELL + (hash2(x, y, 21) % 10), y * CELL + (hash2(x, y, 23) % 10));
+          const h = hash2(x, y, 21 + beat);
+          rip.position.set(x * CELL + 8 - (ripple.width >> 1) + (h % 7) - 3, y * CELL + 8 - (ripple.height >> 1) + ((h >>> 4) % 7) - 3);
           rip.visible = true;
         }
       }

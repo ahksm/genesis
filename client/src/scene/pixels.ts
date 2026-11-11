@@ -91,13 +91,14 @@ export function snowOn(r: Raster, snowLight: RGB, snowShade: RGB): Raster {
       }
     }
     if (top < 0) continue;
-    const thick = (x * 7 + top * 3) % 5 === 0 ? 1 : 2;
+    // Шапка снега: два-три пикселя, у широких вещей (кроны) толще.
+    const thick = (x * 7 + top * 3) % 5 === 0 ? 2 : r.w >= 14 ? 3 : 2;
     for (let k = 0; k < thick; k++) {
       const y = top + k;
       if (y >= r.h) break;
       const o = (y * r.w + x) * 4;
       if ((r.rgba[o + 3] ?? 0) === 0) continue;
-      const c = k === 0 ? snowLight : snowShade;
+      const c = k < thick - 1 ? snowLight : snowShade;
       out.rgba[o] = c[0];
       out.rgba[o + 1] = c[1];
       out.rgba[o + 2] = c[2];
@@ -108,24 +109,42 @@ export function snowOn(r: Raster, snowLight: RGB, snowShade: RGB): Raster {
 }
 
 /**
- * Контур силуэта: пиксели по краю рисунка одним цветом. Им агента видно
- * сквозь крону или скалу.
+ * Силуэт, которым агента видно сквозь крону или скалу: светлый контур по краю
+ * рисунка, тёмная обводка снаружи (на светлой листве светлый контур иначе
+ * пропадает) и отдельно — заливка белым, её красят цветом агента. Оба растра
+ * на пиксель шире рисунка с каждой стороны.
  */
-export function outlineOf(r: Raster, colour: RGB): Raster {
-  const out = emptyRaster(r.w, r.h);
+export function ghostOf(r: Raster, light: RGB, dark: RGB): { line: Raster; fill: Raster } {
+  const w = r.w + 2;
+  const h = r.h + 2;
+  const line = emptyRaster(w, h);
+  const fill = emptyRaster(w, h);
   const solid = (x: number, y: number): boolean => x >= 0 && y >= 0 && x < r.w && y < r.h && (r.rgba[(y * r.w + x) * 4 + 3] ?? 0) > 128;
-  for (let y = 0; y < r.h; y++) {
-    for (let x = 0; x < r.w; x++) {
-      if (!solid(x, y)) continue;
-      if (solid(x - 1, y) && solid(x + 1, y) && solid(x, y - 1) && solid(x, y + 1)) continue;
-      const o = (y * r.w + x) * 4;
-      out.rgba[o] = colour[0];
-      out.rgba[o + 1] = colour[1];
-      out.rgba[o + 2] = colour[2];
-      out.rgba[o + 3] = 255;
+  for (let y = -1; y <= r.h; y++) {
+    for (let x = -1; x <= r.w; x++) {
+      const o = ((y + 1) * w + x + 1) * 4;
+      if (solid(x, y)) {
+        const edge = !(solid(x - 1, y) && solid(x + 1, y) && solid(x, y - 1) && solid(x, y + 1));
+        if (edge) {
+          line.rgba[o] = light[0];
+          line.rgba[o + 1] = light[1];
+          line.rgba[o + 2] = light[2];
+          line.rgba[o + 3] = 255;
+        } else {
+          fill.rgba[o] = 255;
+          fill.rgba[o + 1] = 255;
+          fill.rgba[o + 2] = 255;
+          fill.rgba[o + 3] = 255;
+        }
+      } else if (solid(x - 1, y) || solid(x + 1, y) || solid(x, y - 1) || solid(x, y + 1)) {
+        line.rgba[o] = dark[0];
+        line.rgba[o + 1] = dark[1];
+        line.rgba[o + 2] = dark[2];
+        line.rgba[o + 3] = 255;
+      }
     }
   }
-  return out;
+  return { line, fill };
 }
 
 /** Растр в растр, с обрезкой по краям приёмника; пустые пиксели не копируются. */

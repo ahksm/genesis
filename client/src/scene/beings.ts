@@ -1,14 +1,16 @@
-// Агенты на сцене: человечек без черт лица или жетон, в своём цвете. По виду
+// Агенты на сцене: человечек (с простым лицом или без него) или жетон, в
+// своём цвете. По виду
 // понятно, что агент делает: идёт (два кадра шага и четыре стороны), стоит,
-// ест или пьёт, отдыхает, спит (лёжа, с «z»), болен, ранен, здоровье на
-// исходе; над головой — пузырёк с тем, чего ему не хватает. Кого заслонила
-// крона, того видно контуром.
+// ест (рука у рта), пьёт (присел к воде), отдыхает сидя, спит (лёжа, с «z»),
+// болен (розовый шарик над головой), ранен (повязка), здоровье на исходе;
+// над головой — пузырёк с тем, чего ему не хватает. Кого заслонила крона,
+// того видно светлым контуром с заливкой его цвета.
 
 import { MARK_INJURED, MARK_SICK, type AgentAction, type Need } from '../api';
 import { Container, Sprite, Texture } from 'pixi.js';
 import type { ViewRect } from './camera';
 import { CELL } from './cells';
-import { agentColour } from './look';
+import { agentColour, hairColour } from './look';
 import { GROUND_Y } from './talls';
 
 export interface MapAgent {
@@ -34,17 +36,26 @@ type Facing = 's' | 'n' | 'e' | 'w';
 interface Being {
   id: number;
   data: MapAgent;
+  /** Тело: тень, кольцо, фигурка, волосы, рубаха, повязка. Сортируется по глубине вместе с деревьями. */
   box: Container;
   shadow: Sprite;
   ring: Sprite;
   base: Sprite;
+  hair: Sprite;
   cloth: Sprite;
+  /** Глаза (вид `figure_face`); у кадра со спины и у жетона их нет. */
+  face: Sprite | null;
+  bandage: Sprite | null;
+  pip: Sprite | null;
+  /** Отметки над головой: «болен» и пузырёк нужды. Лежат поверх погоды и ночи. */
+  top: Container;
   sick: Sprite | null;
-  hurt: Sprite | null;
   bubble: Sprite | null;
-  ghost: Sprite;
+  ghostFill: Sprite;
+  ghostLine: Sprite;
   label: Container | null;
   colour: number;
+  hairColour: number;
   facing: Facing;
   fromX: number;
   fromY: number;
@@ -57,23 +68,34 @@ interface Being {
   seen: number;
 }
 
+/** Цвет точки у жетона по тому, что он делает. */
+const PIP_TINT: Record<string, number> = { eat: 0xff8a1f, drink: 0x3b8cff, rest: 0xa66bff };
+
 export class Beings {
   private readonly layer: Container;
   private readonly ghostLayer: Container;
+  private readonly markLayer: Container;
   private readonly labelLayer: Container;
+  /** Куда сейчас кладутся тела: обычный слой или слой поверх накладок. */
+  private home: Container;
   private textures: Record<string, Texture> = {};
   private readonly map = new Map<number, Being>();
   private look: 'token' | 'figure' = 'figure';
+  /** Рисовать ли фигуркам простое лицо. */
+  private faces = false;
   private selected: number | null = null;
   private tint = 0xffffff;
   private gen = 0;
   private lastFrameAt = 0;
+  private far = false;
   /** Проверка, заслонена ли клетка кроной (ставит сцена). */
   hidesAt: (x: number, y: number) => boolean = () => false;
 
-  constructor(layer: Container, ghostLayer: Container, labelLayer: Container) {
+  constructor(layer: Container, ghostLayer: Container, markLayer: Container, labelLayer: Container) {
     this.layer = layer;
+    this.home = layer;
     this.ghostLayer = ghostLayer;
+    this.markLayer = markLayer;
     this.labelLayer = labelLayer;
   }
 
@@ -82,17 +104,33 @@ export class Beings {
     for (const b of this.map.values()) this.applyLook(b, performance.now());
   }
 
-  setLook(look: 'token' | 'figure'): void {
-    this.look = look;
+  setLook(look: 'token' | 'figure' | 'figure_face'): void {
+    this.look = look === 'token' ? 'token' : 'figure';
+    this.faces = look === 'figure_face';
   }
 
   setTint(tint: number): void {
     this.tint = tint;
-    for (const b of this.map.values()) b.base.tint = tint;
   }
 
   setSelected(id: number | null): void {
     this.selected = id;
+  }
+
+  /**
+   * Поднять агентов поверх слоёв-накладок (когда включён хоть один слой):
+   * иначе цветные клетки слоя закрашивают фигурки. Деревья остаются внизу.
+   */
+  setRaised(layer: Container | null): void {
+    const home = layer ?? this.layer;
+    if (home === this.home) return;
+    this.home = home;
+    for (const b of this.map.values()) home.addChild(b.box);
+  }
+
+  /** Самое мелкое приближение: фигурки малы, под каждой — цветное кольцо. */
+  setFar(far: boolean): void {
+    this.far = far;
   }
 
   get count(): number {
@@ -129,11 +167,17 @@ export class Beings {
     }
     for (const [id, b] of this.map) {
       if (b.seen === gen) continue;
-      b.box.destroy({ children: true });
-      b.ghost.destroy();
-      b.label?.destroy({ children: true });
+      this.drop(b);
       this.map.delete(id);
     }
+  }
+
+  private drop(b: Being): void {
+    b.box.destroy({ children: true });
+    b.top.destroy({ children: true });
+    b.ghostFill.destroy();
+    b.ghostLine.destroy();
+    b.label?.destroy({ children: true });
   }
 
   private create(a: MapAgent): Being {
@@ -141,15 +185,24 @@ export class Beings {
     const shadow = new Sprite();
     const ring = new Sprite();
     const base = new Sprite();
+    const hair = new Sprite();
     const cloth = new Sprite();
-    for (const s of [shadow, ring, base, cloth]) s.anchor.set(0, 0);
-    box.addChild(shadow, ring, base, cloth);
-    this.layer.addChild(box);
-    const ghost = new Sprite();
-    ghost.anchor.set(0, 0);
-    ghost.alpha = 0.6;
-    ghost.visible = false;
-    this.ghostLayer.addChild(ghost);
+    for (const s of [shadow, ring, base, hair, cloth]) s.anchor.set(0, 0);
+    box.addChild(shadow, ring, base, hair, cloth);
+    this.home.addChild(box);
+    const top = new Container();
+    this.markLayer.addChild(top);
+    const ghostFill = new Sprite();
+    const ghostLine = new Sprite();
+    for (const g of [ghostFill, ghostLine]) {
+      g.anchor.set(0, 0);
+      g.visible = false;
+      this.ghostLayer.addChild(g);
+    }
+    ghostFill.alpha = 0.35;
+    ghostLine.alpha = 0.9;
+    // Здесь же найдётся место размеру и варианту рисунка (ребёнок, пол):
+    // кадр выбирает `frameOf`, а всё остальное от кадра не зависит.
     const b: Being = {
       id: a.id,
       data: a,
@@ -157,13 +210,19 @@ export class Beings {
       shadow,
       ring,
       base,
+      hair,
       cloth,
+      face: null,
+      bandage: null,
+      pip: null,
+      top,
       sick: null,
-      hurt: null,
       bubble: null,
-      ghost,
+      ghostFill,
+      ghostLine,
       label: null,
       colour: agentColour(a.id),
+      hairColour: hairColour(a.id),
       facing: 's',
       fromX: a.x,
       fromY: a.y,
@@ -175,7 +234,6 @@ export class Beings {
       dur: 0,
       seen: 0,
     };
-    cloth.tint = b.colour;
     this.map.set(a.id, b);
     return b;
   }
@@ -188,7 +246,8 @@ export class Beings {
     const moving = b.dur > 0;
     if (!moving) {
       if (a.action === 'rest') return 'fig_sit';
-      if (a.action === 'eat' || a.action === 'drink') return 'fig_reach';
+      if (a.action === 'eat') return 'fig_eat';
+      if (a.action === 'drink') return 'fig_drink';
     }
     const side = b.facing === 'w' ? 'e' : b.facing;
     if (!moving) return `fig_${side}_stand`;
@@ -196,14 +255,20 @@ export class Beings {
     return `fig_${side}_walk${phase}`;
   }
 
-  private applyLook(b: Being, now: number): void {
+  private applyLook(b: Being, now: number): string {
     const name = this.frameOf(b, now);
     const base = this.textures[`b_${name}`];
     const cloth = this.textures[`t_${name}`];
+    const hair = this.textures[`h_${name}`];
     if (base) b.base.texture = base;
     if (cloth) b.cloth.texture = cloth;
-    const ghost = this.textures[`s_${name}`] ?? this.textures[`s_${this.look === 'token' ? 'tok_stand' : 'fig_s_stand'}`];
-    if (ghost) b.ghost.texture = ghost;
+    if (hair) b.hair.texture = hair;
+    const fallback = this.look === 'token' ? 'tok_stand' : 'fig_s_stand';
+    const line = this.textures[`s_${name}`] ?? this.textures[`s_${fallback}`];
+    const fill = this.textures[`sf_${name}`] ?? this.textures[`sf_${fallback}`];
+    if (line) b.ghostLine.texture = line;
+    if (fill) b.ghostFill.texture = fill;
+    return name;
   }
 
   /**
@@ -213,6 +278,7 @@ export class Beings {
   tick(now: number, rect: ViewRect, detail = true): boolean {
     let animating = false;
     const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now / 180));
+    const raised = this.home !== this.layer;
     for (const b of this.map.values()) {
       if (b.dur > 0) {
         const k = Math.min(1, (now - b.start) / b.dur);
@@ -228,17 +294,19 @@ export class Beings {
       const inView =
         detail && !b.data.hidden && b.curX >= rect.x - 2 && b.curY >= rect.y - 3 && b.curX <= rect.x + rect.w + 2 && b.curY <= rect.y + rect.h + 2;
       b.box.visible = inView;
-      b.ghost.visible = false;
+      b.top.visible = inView;
+      b.ghostFill.visible = false;
+      b.ghostLine.visible = false;
       if (b.label) b.label.visible = false;
       if (!inView) continue;
-      this.applyLook(b, now);
-      this.place(b, now, pulse);
+      const frame = this.applyLook(b, now);
+      this.place(b, now, pulse, frame, raised);
       if (b.dur > 0 || b.data.lowHealth) animating = true;
     }
     return animating;
   }
 
-  private place(b: Being, now: number, pulse: number): void {
+  private place(b: Being, now: number, pulse: number, frame: string, raised: boolean): void {
     const px = Math.round(b.curX * CELL + CELL / 2);
     const py = Math.round(b.curY * CELL + GROUND_Y);
     const tex = b.base.texture;
@@ -249,12 +317,13 @@ export class Beings {
     const top = py - h;
     b.box.position.set(0, 0);
     b.box.zIndex = py + 1;
-    for (const s of [b.base, b.cloth]) {
+    for (const s of [b.base, b.cloth, b.hair]) {
       s.scale.x = mirror ? -1 : 1;
       s.position.set(mirror ? left + w : left, top);
     }
     b.base.tint = this.tint;
     b.cloth.tint = mulTint(b.colour, this.tint);
+    b.hair.tint = mulTint(b.hairColour, this.tint);
 
     // Тень под ногами: агент стоит на земле, а не висит над ней.
     const shadowTex = this.textures['m_shadow'];
@@ -266,23 +335,86 @@ export class Beings {
       b.shadow.visible = false;
     }
 
-    // Кольцо под ногами: выбранный — светлое, у кого здоровье на исходе — красное.
+    // Кольцо под ногами: выбранный — светлое, у кого здоровье на исходе —
+    // красное. На самом мелком приближении кольцо своего цвета есть у всех:
+    // фигурка в дюжину пикселей иначе теряется среди кустов.
     const ringTex = this.textures['m_ring'];
     const chosen = this.selected === b.id;
-    if (ringTex && (chosen || b.data.lowHealth)) {
+    if (ringTex && (chosen || b.data.lowHealth || this.far)) {
       b.ring.texture = ringTex;
       b.ring.visible = true;
       b.ring.position.set(px - (ringTex.width >> 1), py - 3);
-      b.ring.tint = chosen ? 0xffffff : 0xff3b3b;
-      b.ring.alpha = chosen ? 1 : pulse;
+      b.ring.tint = chosen ? 0xffffff : b.data.lowHealth ? 0xff3b3b : brighten(b.colour);
+      b.ring.alpha = chosen || !b.data.lowHealth ? 1 : pulse;
     } else {
       b.ring.visible = false;
     }
 
-    // Отметки «болен» и «ранен».
+    // Простое лицо: глаза поверх головы (под повязкой).
+    const faceTex = this.faces ? this.textures[`e_${frame}`] : undefined;
+    if (faceTex) {
+      if (!b.face) {
+        b.face = new Sprite();
+        b.face.anchor.set(0, 0);
+        b.box.addChild(b.face);
+      }
+      b.face.texture = faceTex;
+      b.face.visible = true;
+      b.face.scale.x = mirror ? -1 : 1;
+      b.face.position.set(mirror ? left + w : left, top);
+      b.face.tint = this.tint;
+    } else if (b.face) {
+      b.face.visible = false;
+    }
+
+    // Повязка раненого — на самой фигурке.
     const marks = b.data.marks ?? 0;
-    this.mark(b, 'sick', (marks & MARK_SICK) !== 0, 'm_mark_sick', left - 9, top + 1);
-    this.mark(b, 'hurt', (marks & MARK_INJURED) !== 0, 'm_mark_hurt', left + w + 1, top + 1);
+    const bandTex = (marks & MARK_INJURED) !== 0 ? this.textures[`x_${frame}`] : undefined;
+    if (bandTex) {
+      if (!b.bandage) {
+        b.bandage = new Sprite();
+        b.bandage.anchor.set(0, 0);
+        b.box.addChild(b.bandage);
+      }
+      b.bandage.texture = bandTex;
+      b.bandage.visible = true;
+      b.bandage.scale.x = mirror ? -1 : 1;
+      b.bandage.position.set(mirror ? left + w : left, top);
+    } else if (b.bandage) {
+      b.bandage.visible = false;
+    }
+
+    // Жетон не меняет позы: чем он занят, говорит цветная точка сбоку.
+    const pipTint = this.look === 'token' && !b.data.asleep && b.dur <= 0 ? PIP_TINT[String(b.data.action ?? '')] : undefined;
+    const pipTex = pipTint !== undefined ? this.textures['m_pip'] : undefined;
+    if (pipTex && pipTint !== undefined) {
+      if (!b.pip) {
+        b.pip = new Sprite();
+        b.pip.anchor.set(0, 0);
+        b.box.addChild(b.pip);
+      }
+      b.pip.texture = pipTex;
+      b.pip.tint = pipTint;
+      b.pip.visible = true;
+      b.pip.position.set(left + w - 1, py - pipTex.height);
+    } else if (b.pip) {
+      b.pip.visible = false;
+    }
+
+    // «Болен» — розовый шарик над головой, слева от пузырька.
+    const sickTex = (marks & MARK_SICK) !== 0 ? this.textures['m_mark_sick'] : undefined;
+    if (sickTex) {
+      if (!b.sick) {
+        b.sick = new Sprite();
+        b.sick.anchor.set(0, 0);
+        b.top.addChild(b.sick);
+      }
+      b.sick.texture = sickTex;
+      b.sick.visible = true;
+      b.sick.position.set(px - sickTex.width - 1, top - sickTex.height + 1);
+    } else if (b.sick) {
+      b.sick.visible = false;
+    }
 
     // Пузырёк с нуждой; спящему — «z».
     const need = b.data.asleep ? 'energy' : b.data.need;
@@ -291,22 +423,24 @@ export class Beings {
       if (!b.bubble) {
         b.bubble = new Sprite();
         b.bubble.anchor.set(0, 0);
-        b.box.addChild(b.bubble);
+        b.top.addChild(b.bubble);
       }
       b.bubble.texture = bubbleTex;
       b.bubble.visible = true;
       const bob = Math.sin(now / 420 + b.id) > 0 ? 0 : 1;
-      b.bubble.position.set(px + 3, top - bubbleTex.height + 2 - bob);
+      b.bubble.position.set(px + 1, top - bubbleTex.height + 2 - bob);
     } else if (b.bubble) {
       b.bubble.visible = false;
     }
 
-    // Контур сквозь крону: агента не теряем.
-    if (this.hidesAt(Math.round(b.curX), Math.round(b.curY))) {
-      b.ghost.visible = true;
-      b.ghost.scale.x = mirror ? -1 : 1;
-      b.ghost.position.set(mirror ? left + w : left, top);
-      b.ghost.tint = b.colour;
+    // Контур сквозь крону: агента не теряем. Поверх накладок он и так на виду.
+    if (!raised && this.hidesAt(Math.round(b.curX), Math.round(b.curY))) {
+      for (const g of [b.ghostFill, b.ghostLine]) {
+        g.visible = true;
+        g.scale.x = mirror ? -1 : 1;
+        g.position.set(mirror ? left + w + 1 : left - 1, top - 1);
+      }
+      b.ghostFill.tint = b.colour;
     }
 
     // Подпись у выбранного.
@@ -317,24 +451,6 @@ export class Beings {
     } else if (b.label) {
       b.label.visible = false;
     }
-  }
-
-  private mark(b: Being, slot: 'sick' | 'hurt', on: boolean, frame: string, x: number, y: number): void {
-    let s = b[slot];
-    const tex = this.textures[frame];
-    if (!on || !tex) {
-      if (s) s.visible = false;
-      return;
-    }
-    if (!s) {
-      s = new Sprite();
-      s.anchor.set(0, 0);
-      b.box.addChild(s);
-      b[slot] = s;
-    }
-    s.texture = tex;
-    s.visible = true;
-    s.position.set(x, y);
   }
 
   /** Подпись «A12» из пиксельных цифр на тёмной подложке. */
@@ -366,11 +482,12 @@ export class Beings {
     return b ? { x: b.toX, y: b.toY } : null;
   }
 
-  /** Точка агента в пикселях рисунка (для линий слоя «Болезни»). */
+  /** Середина фигурки агента в клетках (для колец и линий слоя «Болезни»). */
   pointOf(id: number): { x: number; y: number } | null {
     const b = this.map.get(id);
     if (!b || b.data.hidden) return null;
-    return { x: b.curX + 0.5, y: b.curY + 0.5 };
+    const tall = this.look === 'token' ? 13 : b.data.asleep ? 8 : 18;
+    return { x: b.curX + 0.5, y: b.curY + (GROUND_Y - tall / 2) / CELL };
   }
 
   /** Клетки всех живых агентов: для первого приближения и обзорной картинки. */
@@ -397,13 +514,18 @@ export class Beings {
   }
 
   clear(): void {
-    for (const b of this.map.values()) {
-      b.box.destroy({ children: true });
-      b.ghost.destroy();
-      b.label?.destroy({ children: true });
-    }
+    for (const b of this.map.values()) this.drop(b);
     this.map.clear();
   }
+}
+
+/** Цвет кольца на мелком приближении: цвет агента, но ярче — его должно быть видно на любой земле. */
+function brighten(colour: number): number {
+  const r = (colour >> 16) & 255;
+  const g = (colour >> 8) & 255;
+  const b = colour & 255;
+  const up = (v: number): number => Math.round(v + (255 - v) * 0.45);
+  return (up(r) << 16) | (up(g) << 8) | up(b);
 }
 
 /** Цвет агента под цветом освещения (ночью бледнее, но различим). */

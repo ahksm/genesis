@@ -7,7 +7,7 @@ import { WATER_SNOW } from '../api';
 import type { Container, Sprite, Texture } from 'pixi.js';
 import { Sprite as PixiSprite } from 'pixi.js';
 import type { ViewRect } from './camera';
-import { CELL, type Cells } from './cells';
+import { CELL, extrasOf, spotOf, type Cells } from './cells';
 import { hash2 } from './pixels';
 
 /** Где у клетки «земля»: по этой линии вещи стоят и сортируются по глубине. */
@@ -18,6 +18,8 @@ export const GROUND_Y = CELL - 2;
  * ровным пятном. Это множители цвета, а не новые краски.
  */
 const SHADES = [0xffffff, 0xf2f6ee, 0xeaf0e4, 0xf6efdf, 0xe4ece2, 0xfbf4e8];
+/** Зимой стволы двух тонов — тёплого и серого: голый лес не одной краской. */
+const BARE_SHADES = [0xffffff, 0xd6d2d8, 0xf4e6d4, 0xc4c6d2, 0xe8dccc, 0xb8b4c0];
 
 function mulTint(a: number, b: number): number {
   const r = (((a >> 16) & 255) * ((b >> 16) & 255)) / 255;
@@ -56,6 +58,7 @@ export class Talls {
     const cells = this.cells;
     this.rect = rect;
     let n = 0;
+    const bare = cells.skin?.bare === true;
     // Запас: крона дерева высотой до двух клеток заходит сверху, а снизу
     // вещь южнее экрана может выглядывать верхушкой.
     const x0 = Math.max(0, Math.floor(rect.x) - 2);
@@ -72,24 +75,27 @@ export class Talls {
         const snow = (cells.flagsAt(i) & WATER_SNOW) !== 0;
         const tex = this.textures[snow ? kind.snowFrame : kind.frame] ?? this.textures[kind.frame];
         if (!tex) continue;
-        const sprite = this.take(n++);
-        sprite.texture = tex;
-        const w = tex.width;
-        const h = tex.height;
         const jitter = hash2(x, y, 13);
-        // Сдвиг: лес не должен стоять по линейке. Высокие вещи гуляют сильнее,
-        // мелкие (грибы, злаки) — чуть, иначе уедут с своей клетки.
-        const wide = kind.tall;
-        const jx = (jitter % (wide ? 9 : 5)) - (wide ? 4 : 2);
-        const jy = ((jitter >>> 3) % (wide ? 5 : 3)) - (wide ? 2 : 1);
-        const left = x * CELL + 8 - (w >> 1) + jx;
-        const top = y * CELL + GROUND_Y - h + jy;
-        const mirror = kind.mirror && ((jitter >>> 6) & 1) === 1;
-        sprite.scale.x = mirror ? -1 : 1;
-        sprite.position.set(mirror ? left + w : left, top);
-        sprite.zIndex = y * CELL + GROUND_Y;
-        sprite.tint = mulTint(this.tint, SHADES[(jitter >>> 9) % SHADES.length] ?? 0xffffff);
-        sprite.visible = true;
+        const shades = bare && kind.tall ? BARE_SHADES : SHADES;
+        const tint = mulTint(this.tint, shades[(jitter >>> 9) % shades.length] ?? 0xffffff);
+        const count = 1 + extrasOf(x, y, kind);
+        for (let k = 0; k < count; k++) {
+          // Главный рисунок и один-два маленьких спутника рядом.
+          const t = k === 0 ? tex : this.textures[kind.extra ?? ''];
+          if (!t) continue;
+          const spot = spotOf(x, y, kind, k);
+          const sprite = this.take(n++);
+          sprite.texture = t;
+          const w = t.width;
+          const h = t.height;
+          const left = x * CELL + 8 - (w >> 1) + spot.dx;
+          const top = y * CELL + GROUND_Y - h + spot.dy;
+          sprite.scale.x = spot.mirror ? -1 : 1;
+          sprite.position.set(spot.mirror ? left + w : left, top);
+          sprite.zIndex = y * CELL + GROUND_Y + spot.dy;
+          sprite.tint = tint;
+          sprite.visible = true;
+        }
       }
     }
     for (let i = n; i < this.used; i++) {
@@ -97,6 +103,11 @@ export class Talls {
       if (s) s.visible = false;
     }
     this.used = n;
+  }
+
+  /** Сколько картинок сейчас показано (для проверок). */
+  get shown(): number {
+    return this.used;
   }
 
   private take(i: number): Sprite {

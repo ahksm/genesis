@@ -36,11 +36,6 @@ export function formatPercent(value: number): string {
   return `${toPercent(value)}${NBSP}%`;
 }
 
-/** Короткий процент без пробела для подсказки над агентом: «23%». */
-export function shortPercent(value: number): string {
-  return `${toPercent(value)}%`;
-}
-
 export function agentName(id: number): string {
   return `A${id}`;
 }
