@@ -163,7 +163,7 @@ fn eating_a_plant_takes_from_it_and_it_comes_back() {
         .filter(|(x, y)| w.plant_at(*x, *y).0 == sp)
         .max_by_key(|(x, y)| (w.terrain().richness_at(w.terrain().idx(*x, *y)), *y, *x))
         .expect("greens in April");
-    w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y })).unwrap();
+    w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y, sex: None, age_years: None })).unwrap();
     let id = EntityId(w.state().next_entity - 1);
     let full = w.plant_at(x, y).1;
     for _ in 0..full {
@@ -184,7 +184,7 @@ fn eating_a_plant_takes_from_it_and_it_comes_back() {
 fn roots_are_dug_slowly_by_hand() {
     let (mut w, _) = World::genesis(mvp(5)).unwrap();
     let (x, y) = cell_with(&w, "roots").expect("roots");
-    w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y })).unwrap();
+    w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y, sex: None, age_years: None })).unwrap();
     let id = EntityId(w.state().next_entity - 1);
     let mut bites = 0;
     for _ in 0..40 {
@@ -236,7 +236,7 @@ fn spawn_agent_adds_a_founder_like_body() {
     let ((x, y), water) = land_and_water(&w);
     let id = EntityId(w.state().next_entity);
     let tick = w.tick();
-    let events = w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y })).unwrap();
+    let events = w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y, sex: None, age_years: None })).unwrap();
     let spawned = events.iter().find(|e| e.kind == EventKind::Spawned { x, y }).unwrap();
     assert_eq!((spawned.agent, spawned.cause), (Some(id), None));
     assert_eq!(applied_cells(&events, 1), Some(0));
@@ -259,9 +259,12 @@ fn spawn_agent_adds_a_founder_like_body() {
     assert!((36_900..=37_100).contains(&body.core));
     assert!(w.observe(id).is_some());
 
-    let events = w.step(&with_command(&w, 2, WorldCommand::SpawnAgent { x: water.0, y: water.1 })).unwrap();
+    let events = w
+        .step(&with_command(&w, 2, WorldCommand::SpawnAgent { x: water.0, y: water.1, sex: None, age_years: None }))
+        .unwrap();
     assert_eq!(rejected(&events, 2), Some(RejectReason::NotLand));
-    let events = w.step(&with_command(&w, 3, WorldCommand::SpawnAgent { x: -1, y: 5 })).unwrap();
+    let events =
+        w.step(&with_command(&w, 3, WorldCommand::SpawnAgent { x: -1, y: 5, sex: None, age_years: None })).unwrap();
     assert_eq!(rejected(&events, 3), Some(RejectReason::OutOfBounds));
     assert_eq!(w.alive(), 11);
     assert_eq!(w.state().next_entity, id.0 + 1);
@@ -273,7 +276,7 @@ fn spawn_agent_stops_at_the_limit() {
     config.agent_count = MAX_AGENTS as u32;
     let (mut w, _) = World::genesis(config).unwrap();
     let ((x, y), _) = land_and_water(&w);
-    let events = w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y })).unwrap();
+    let events = w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y, sex: None, age_years: None })).unwrap();
     assert_eq!(rejected(&events, 1), Some(RejectReason::TooMany));
     assert_eq!(w.alive(), MAX_AGENTS);
 }
@@ -300,8 +303,8 @@ fn tend_agent_relieves_a_need() {
     assert_eq!(applied_cells(&events, 1), Some(0));
     let phys = w.config().physiology.clone();
     let body = w.state().body.get(id).unwrap();
-    // Metabolism of the tick, perhaps with a little sweat.
-    assert!(body.thirst >= phys.thirst_per_tick && body.thirst < 10 * phys.thirst_per_tick);
+    // Metabolism of the tick (by its metabolism gene), perhaps with a little sweat.
+    assert!(body.thirst > 0 && body.thirst < 10 * phys.thirst_per_tick);
     assert_eq!(body.critical[Need::Thirst.index()], None);
 
     // A need that is not critical is relieved quietly.
@@ -451,7 +454,8 @@ fn cold_nights_chill_and_huddling_warms() {
     spots.push(far);
     let first = w.state().next_entity;
     for (i, (sx, sy)) in spots.into_iter().enumerate() {
-        w.step(&with_command(&w, i as u64 + 1, WorldCommand::SpawnAgent { x: sx, y: sy })).unwrap();
+        w.step(&with_command(&w, i as u64 + 1, WorldCommand::SpawnAgent { x: sx, y: sy, sex: None, age_years: None }))
+            .unwrap();
     }
     w.step(&idle(&w)).unwrap();
     let body = |w: &World, id: u64| w.state().body.get(EntityId(id)).unwrap().clone();
@@ -533,13 +537,13 @@ fn the_rule_systems_are_listed_in_order() {
     assert_eq!(
         system_list(),
         [
-            ("genesis.commands", 2),
+            ("genesis.commands", 3),
             ("genesis.climate", 1),
-            ("genesis.actions", 2),
-            ("genesis.thermo", 2),
-            ("genesis.metabolism", 2),
-            ("genesis.health", 1),
-            ("genesis.lifecycle", 1),
+            ("genesis.actions", 3),
+            ("genesis.thermo", 3),
+            ("genesis.metabolism", 3),
+            ("genesis.health", 2),
+            ("genesis.lifecycle", 2),
             ("genesis.flora", 1)
         ]
     );
@@ -576,6 +580,8 @@ fn cold_just_beyond_what_shivering_covers_cools_the_core() {
     let world = |mean: i16| {
         let mut config = mvp(11);
         config.agent_count = 1;
+        // No genes: the comfort band is the physiology's own.
+        config.catalog.life.genes.clear();
         let p = config.catalog.climates.iter_mut().find(|c| c.id == config.climate).unwrap();
         p.monthly_mean = [mean; 12];
         (p.diurnal_swing, p.anomaly, p.wet_spell) = (0, 0, 0);

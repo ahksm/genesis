@@ -10,11 +10,13 @@ use crate::flora::{FloraTable, PlantRecord};
 use crate::health::{DayCounts, Health, Stage};
 use crate::ids::{EntityId, EventId};
 use crate::input::TickInputs;
-use crate::lifecycle::{ELDER_YEARS, LifeStage, draw_adult_age};
-use crate::obs::{AgentObs, CellObs, Observation};
-use crate::params::{CORE_NORMAL, NEED_MAX, WorldConfig};
+use crate::life::{GeneEffect, Genome, Sex};
+use crate::lifecycle::{LifeStage, draw_adult_age};
+use crate::obs::{AgentObs, CellObs, FedObs, Observation, Temperament};
+use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
+use crate::reproduction::{Reproduction, founder_draw, max_health};
 use crate::rng::{Subsystem, below, stream};
-use crate::stats::{DayStats, Spread};
+use crate::stats::{DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
 use crate::systems::{Events, SYSTEMS, Scratch, WorldMut};
 use crate::terrain::Terrain;
 use crate::time::{Calendar, SimTime, TICKS_PER_DAY, TICKS_PER_YEAR, Tick};
@@ -100,10 +102,17 @@ impl Body {
 pub struct Life {
     /// The tick the agent appeared in the world (0 for founders).
     pub born: Tick,
+    /// Founders and agents the operator adds: 0; a child: one more than
+    /// the larger of its parents'.
     pub generation: u32,
-    /// Age when it appeared, ticks: founders and agents the operator adds
-    /// are adults (part 3 adds births at age 0).
+    /// Age when it appeared, ticks: 0 for a birth; founders and agents the
+    /// operator adds are drawn or given.
     pub age_at_spawn: u64,
+    pub sex: Sex,
+    /// Parents of a child born in the world (none for founders).
+    pub mother: Option<EntityId>,
+    pub father: Option<EntityId>,
+    pub genome: Genome,
 }
 
 impl Life {
@@ -112,8 +121,8 @@ impl Life {
         self.age_at_spawn + tick.saturating_sub(self.born)
     }
 
-    pub fn stage(&self, tick: Tick) -> LifeStage {
-        LifeStage::of_age(self.age(tick))
+    pub fn stage(&self, tick: Tick, stages: &crate::life::LifeStages) -> LifeStage {
+        stages.of_age(self.age(tick))
     }
 }
 
@@ -132,6 +141,10 @@ pub struct DeadAgent {
     pub pos: Pos,
     /// Age at death, ticks.
     pub age: u64,
+    pub sex: Sex,
+    pub generation: u32,
+    pub mother: Option<EntityId>,
+    pub father: Option<EntityId>,
 }
 
 /// Everything that changes during a run. Terrain, weather and plant growth
@@ -148,6 +161,8 @@ pub struct WorldState {
     pub activity: Store<Activity>,
     /// Illnesses and injuries of every living agent.
     pub health: Store<Health>,
+    /// Pregnancy, milk, carrying and care of every living agent.
+    pub reproduction: Store<Reproduction>,
     /// Cells whose food differs from what their plant gives untouched, by cell index.
     pub plants: BTreeMap<u32, PlantRecord>,
     /// Plant growth in per cent of normal.
@@ -155,7 +170,7 @@ pub struct WorldState {
     /// Units eaten since the world began, by species index; the last entry
     /// is operator food.
     pub eaten: Vec<u64>,
-    /// Infections, recoveries and injuries of the current calendar day.
+    /// Infections, recoveries, injuries and births of the current calendar day.
     pub day_counts: DayCounts,
     pub dead: Vec<DeadAgent>,
 }
@@ -220,6 +235,7 @@ struct HashedState<'a> {
     life: &'a Store<Life>,
     activity: &'a Store<Activity>,
     health: &'a Store<Health>,
+    reproduction: &'a Store<Reproduction>,
     plants: &'a [u8; 32],
     regrowth_percent: u16,
     eaten: &'a [u64],
@@ -264,6 +280,7 @@ impl World {
             life: Store::default(),
             activity: Store::default(),
             health: Store::default(),
+            reproduction: Store::default(),
             plants: BTreeMap::new(),
             regrowth_percent: 100,
             eaten: vec![0; config.catalog.plants.len() + 1],
@@ -278,7 +295,12 @@ impl World {
     /// Rebuilds a world from a saved state.
     pub fn from_state(config: WorldConfig, state: WorldState) -> Result<World, WorldError> {
         let n = state.body.len();
-        if state.pos.len() != n || state.life.len() != n || state.activity.len() != n || state.health.len() != n {
+        if state.pos.len() != n
+            || state.life.len() != n
+            || state.activity.len() != n
+            || state.health.len() != n
+            || state.reproduction.len() != n
+        {
             return Err(WorldError::BadState("компоненты агентов не совпадают"));
         }
         if state.eaten.len() != config.catalog.plants.len() + 1 {
@@ -301,7 +323,17 @@ impl World {
         if state.pos.iter().any(|(_, p)| !t.in_bounds(p.x, p.y)) {
             return Err(WorldError::BadState("агент за пределами карты"));
         }
-        let complete = |id| state.pos.contains(id) && state.health.contains(id) && state.life.contains(id);
+        let complete = |id| {
+            state.pos.contains(id)
+                && state.health.contains(id)
+                && state.life.contains(id)
+                && state.reproduction.contains(id)
+        };
+        let genes = world.config.catalog.life.genes.len();
+        let fits = |g: &Genome| g.alleles.len() == genes && g.noise.len() == genes;
+        if state.life.iter().any(|(_, l)| !fits(&l.genome)) {
+            return Err(WorldError::BadState("гены агентов не совпадают с каталогом"));
+        }
         if state.body.ids().any(|id| !complete(id) || id.0 >= state.next_entity) {
             return Err(WorldError::BadState("компоненты агентов не совпадают"));
         }
@@ -380,6 +412,7 @@ impl World {
             life: &s.life,
             activity: &s.activity,
             health: &s.health,
+            reproduction: &s.reproduction,
             plants: &self.plants_digest,
             regrowth_percent: s.regrowth_percent,
             eaten: &s.eaten,
@@ -419,15 +452,28 @@ impl World {
         let center = candidates[below(&mut rng, candidates.len() as u32) as usize];
         let (cx, cy) = ((center as i32) % w, (center as i32) / w);
 
+        let pair = self.config.preset == Preset::Pair;
         let mut placed = Vec::new();
-        for _ in 0..self.config.agent_count {
+        for i in 0..self.config.agent_count {
             let mut pos = Pos { x: cx, y: cy };
-            for _ in 0..64 {
-                let x = cx + below(&mut rng, 13) as i32 - 6;
-                let y = cy + below(&mut rng, 13) as i32 - 6;
-                if t.in_bounds(x, y) && env.water_depth(&now, t.idx(x, y)) == 0 {
-                    pos = Pos { x, y };
-                    break;
+            if pair {
+                // The pair starts side by side: the woman on the chosen cell.
+                if i > 0
+                    && let Some(p) = crate::input::Dir::ALL.iter().map(|d| d.delta()).find_map(|(dx, dy)| {
+                        let (x, y) = (cx + dx, cy + dy);
+                        (t.in_bounds(x, y) && env.water_depth(&now, t.idx(x, y)) == 0).then_some(Pos { x, y })
+                    })
+                {
+                    pos = p;
+                }
+            } else {
+                for _ in 0..64 {
+                    let x = cx + below(&mut rng, 13) as i32 - 6;
+                    let y = cy + below(&mut rng, 13) as i32 - 6;
+                    if t.in_bounds(x, y) && env.water_depth(&now, t.idx(x, y)) == 0 {
+                        pos = Pos { x, y };
+                        break;
+                    }
                 }
             }
             let hunger = 200_000 + below(&mut rng, 100_000);
@@ -438,16 +484,24 @@ impl World {
         }
         let mut events = Events::new(&mut self.state.next_event, 0);
         let (seed, salt) = (self.config.seed, self.config.rng_salt);
-        for (pos, body) in placed {
+        let ages = if pair { self.config.catalog.life.pair_age } else { self.config.physiology.founder_age };
+        for (i, (pos, mut body)) in placed.into_iter().enumerate() {
             let id = EntityId(self.state.next_entity);
             self.state.next_entity += 1;
-            // Ages come from their own stream: positions and bodies stay as they were.
-            let age_at_spawn = draw_adult_age(&self.config.physiology, seed, salt, id, 0);
+            // Ages, sexes and genes come from their own streams: positions
+            // and bodies stay as they were.
+            let age_at_spawn = draw_adult_age(ages, seed, salt, id, 0);
+            // Women and men in turn: 5 and 5 of 10.
+            let sex = if i % 2 == 0 { Sex::Female } else { Sex::Male };
+            let (sex, genome) = founder_draw(&self.config, id, 0, Some(sex));
+            let life = Life { born: 0, generation: 0, age_at_spawn, sex, mother: None, father: None, genome };
+            body.health = max_health(&self.config, &life, 0);
             self.state.pos.insert(id, pos);
             self.state.body.insert(id, body);
-            self.state.life.insert(id, Life { born: 0, generation: 0, age_at_spawn });
+            self.state.life.insert(id, life);
             self.state.activity.insert(id, Activity::Awake);
             self.state.health.insert(id, Health::default());
+            self.state.reproduction.insert(id, Reproduction::default());
             events.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
         }
         Ok(events.into_events())
@@ -557,20 +611,46 @@ impl World {
         }
     }
 
+    /// Full daylight sight of an agent: the world's plus its sight gene.
+    fn full_sight(&self, life: &Life) -> i32 {
+        let lh = &self.config.catalog.life;
+        let gene = life.genome.effect_rounded(lh, GeneEffect::Sight);
+        (i32::from(self.config.sight_radius) + gene).clamp(1, 16)
+    }
+
+    /// A young child in distress cries: hunger, thirst or cold above the
+    /// catalog's level while younger than the carrying age.
+    pub fn in_distress(&self, id: EntityId) -> bool {
+        let lh = &self.config.catalog.life;
+        let (Some(l), Some(b)) = (self.state.life.get(id), self.state.body.get(id)) else { return false };
+        let young = l.age(self.state.tick) < u64::from(lh.carry_below_years) * TICKS_PER_YEAR;
+        young && (b.hunger > lh.distress || b.thirst > lh.distress || b.level(Need::Cold) > lh.distress)
+    }
+
     /// What one agent perceives now.
     pub fn observe(&self, id: EntityId) -> Option<Observation> {
         let pos = *self.state.pos.get(id)?;
         let body = self.state.body.get(id)?;
+        let life = self.state.life.get(id)?;
+        let repro = self.state.reproduction.get(id).cloned().unwrap_or_default();
         let asleep = matches!(self.state.activity.get(id), Some(Activity::Asleep { .. }));
         let env = self.env();
         let now = &self.now;
         let catalog = &self.config.catalog;
+        let lh = &catalog.life;
         let tick = self.state.tick;
         let health = self.state.health.get(id);
         let feeling = health.map(|h| h.feeling(catalog, tick)).unwrap_or_default();
         // Illness can blur sight, never below one cell.
         let loss = health.map_or(0, |h| h.sight_loss(catalog));
-        let r = i32::from(self.sight_radius().saturating_sub(loss).max(1));
+        let full = self.full_sight(life);
+        let lit = match now.light {
+            0..100 => full.min(1),
+            100..300 => full.min(2),
+            _ => full,
+        };
+        let r = (lit - i32::from(loss)).max(1);
+        let cry = i32::from(lh.cry_radius);
         let mut cells = Vec::new();
         let mut others = Vec::new();
         if !asleep {
@@ -603,24 +683,37 @@ impl World {
                     });
                 }
             }
-            // O(n²) is fine for tens of agents; a spatial grid comes with crowds.
-            for (other, p) in self.state.pos.iter() {
-                let (dx, dy) = (p.x - pos.x, p.y - pos.y);
-                if other != id && dx.abs() <= r && dy.abs() <= r {
-                    let other_asleep = matches!(self.state.activity.get(other), Some(Activity::Asleep { .. }));
-                    let visibly_ill = self.state.health.get(other).is_some_and(Health::visibly_ill);
-                    let life_stage = self.state.life.get(other).map_or(LifeStage::Adult, |l| l.stage(tick));
-                    others.push(AgentObs {
-                        id: other,
-                        dx: dx as i8,
-                        dy: dy as i8,
-                        asleep: other_asleep,
-                        visibly_ill,
-                        life_stage,
-                    });
-                }
-            }
         }
+        // O(n²) is fine for tens of agents; a spatial grid comes with crowds.
+        // Awake, the agent sees those in sight and hears young children
+        // crying within the cry radius; asleep, it only hears the crying.
+        for (other, p) in self.state.pos.iter() {
+            let (dx, dy) = (p.x - pos.x, p.y - pos.y);
+            let d = dx.abs().max(dy.abs());
+            if other == id || (d > r || asleep) && d > cry {
+                continue;
+            }
+            let distress = self.in_distress(other);
+            if (d > r || asleep) && !distress {
+                continue;
+            }
+            let ol = self.state.life.get(other);
+            let or = self.state.reproduction.get(other);
+            let visible_from = u64::from(lh.pregnancy_visible_days);
+            others.push(AgentObs {
+                id: other,
+                dx: dx as i8,
+                dy: dy as i8,
+                asleep: matches!(self.state.activity.get(other), Some(Activity::Asleep { .. })),
+                visibly_ill: self.state.health.get(other).is_some_and(Health::visibly_ill),
+                life_stage: ol.map_or(LifeStage::Adult, |l| l.stage(tick, &lh.stages)),
+                sex: ol.map_or(Sex::Female, |l| l.sex),
+                carried: or.is_some_and(|r| r.carried_by.is_some()),
+                distress,
+                pregnant_visible: or.and_then(|r| r.pregnancy.as_ref()).is_some_and(|p| p.day(tick) >= visible_from),
+            });
+        }
+        let last = |at: Tick| at + 1 == tick;
         Some(Observation {
             agent: id,
             tick: self.state.tick,
@@ -640,6 +733,20 @@ impl World {
             pain: feeling.pain,
             fever: feeling.fever,
             nausea: feeling.nausea,
+            sex: life.sex,
+            life_stage: life.stage(tick, &lh.stages),
+            size: lh.size(life.age(tick)).min(1000) as u16,
+            pregnant: repro.pregnancy.as_ref().is_some_and(|p| p.day(tick) >= u64::from(lh.pregnancy_felt_days)),
+            lactating: repro.is_lactating(),
+            carrying: repro.carrying,
+            carried_by: repro.carried_by,
+            nursed_by: repro.nursed.filter(|(at, _)| last(*at)).map(|(_, by)| by),
+            fed: repro.fed.filter(|(at, _, _)| last(*at)).map(|(_, by, species)| FedObs { by, species }),
+            temperament: Temperament {
+                curiosity: life.genome.trait_of(lh, GeneEffect::Curiosity),
+                sociability: life.genome.trait_of(lh, GeneEffect::Sociability),
+                fearfulness: life.genome.trait_of(lh, GeneEffect::Fearfulness),
+            },
             cells,
             others,
         })
@@ -657,6 +764,7 @@ impl World {
         let last = self.state.tick.saturating_sub(1);
         let day = self.calendar.day(last);
         let mut deaths: BTreeMap<DeathCause, u32> = BTreeMap::new();
+        let mut death_ages: BTreeMap<(DeathCause, u8), u32> = BTreeMap::new();
         for d in self.state.dead.iter().rev() {
             let died_on = self.calendar.day(d.died);
             if died_on < day {
@@ -664,8 +772,19 @@ impl World {
             }
             if died_on == day {
                 *deaths.entry(d.cause).or_default() += 1;
+                *death_ages.entry((d.cause, death_band(d.age / TICKS_PER_YEAR))).or_default() += 1;
             }
         }
+        let lh = &self.config.catalog.life;
+        let (mut stages, mut pyramid) = (vec![[0u32; 2]; LifeStage::ALL.len()], vec![[0u32; 2]; PYRAMID_BANDS]);
+        let mut max_generation = 0;
+        for (_, l) in self.state.life.iter() {
+            let age = l.age(last);
+            stages[l.stage(last, &lh.stages).index()][l.sex.index()] += 1;
+            pyramid[pyramid_band(age / TICKS_PER_YEAR)][l.sex.index()] += 1;
+            max_generation = max_generation.max(l.generation);
+        }
+        let repro = || self.state.reproduction.iter().map(|(_, r)| r);
         let bodies = || self.state.body.iter().map(|(_, b)| b);
         // Food as on the day's last tick: the clock already shows the next day.
         let (food, food_extra) = self.food_by_species_at(&self.climate.now(&self.calendar, last));
@@ -704,7 +823,7 @@ impl World {
             date: SimTime::from_calendar_day(day),
             alive: self.alive() as u32,
             deaths: deaths.into_iter().collect(),
-            births: 0,
+            births: counts.births_female + counts.births_male,
             hunger: Spread::of(bodies().map(|b| i64::from(b.hunger))),
             thirst: Spread::of(bodies().map(|b| i64::from(b.thirst))),
             energy: Spread::of(bodies().map(|b| i64::from(b.energy))),
@@ -731,7 +850,21 @@ impl World {
             injured,
             injuries: counts.injuries,
             age_days: Spread::of(ages().map(|a| (a / TICKS_PER_DAY) as i64)),
-            elders: ages().filter(|a| *a >= ELDER_YEARS * TICKS_PER_YEAR).count() as u32,
+            elders: ages().filter(|a| *a >= lh.stages.elder_ticks()).count() as u32,
+            births_by_sex: [counts.births_female, counts.births_male],
+            twin_births: counts.twin_births,
+            miscarriages: counts.miscarriages,
+            maternal_deaths: counts.maternal_deaths,
+            pregnant: repro().filter(|r| r.pregnancy.is_some()).count() as u32,
+            nursing_mothers: repro().filter(|r| r.is_lactating()).count() as u32,
+            stages,
+            pyramid,
+            max_generation,
+            death_ages: death_ages.into_iter().map(|((c, b), n)| (c, b, n)).collect(),
+            first_births: counts.first_births,
+            first_birth_age_days: counts.first_birth_age_days,
+            birth_intervals: counts.birth_intervals,
+            birth_interval_days: counts.birth_interval_days,
         }
     }
 }

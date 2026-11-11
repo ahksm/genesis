@@ -2,6 +2,7 @@
 //! given to the brain; the brain never reads the state directly.
 
 use crate::ids::EntityId;
+use crate::life::Sex;
 use crate::lifecycle::LifeStage;
 use crate::time::Tick;
 use serde::{Deserialize, Serialize};
@@ -39,10 +40,50 @@ pub struct Observation {
     /// A sick stomach, 0 ..= 1000 (poisoning, a gut infection). Which food
     /// or water caused it the agent is not told.
     pub nausea: u16,
+    /// Own sex and life stage, and body size, ‰ of an adult.
+    pub sex: Sex,
+    pub life_stage: LifeStage,
+    pub size: u16,
+    /// Feels pregnant (from about day 60).
+    pub pregnant: bool,
+    /// Has milk (from a birth until no child has nursed for some days).
+    pub lactating: bool,
+    /// The child it carries, and who carries it.
+    pub carrying: Option<EntityId>,
+    pub carried_by: Option<EntityId>,
+    /// Who nursed it in the last tick.
+    pub nursed_by: Option<EntityId>,
+    /// Who gave it a bite in the last tick, and of what.
+    pub fed: Option<FedObs>,
+    /// Temperament from its genes (0..=1000, 500 average), for the brain.
+    pub temperament: Temperament,
     /// Cells in sight, row by row. Empty while asleep.
     pub cells: Vec<CellObs>,
-    /// Other agents in sight. Empty while asleep.
+    /// Other agents in sight. While asleep only young children crying
+    /// within the cry radius (they wake a sleeper who hears them).
     pub others: Vec<AgentObs>,
+}
+
+/// A bite given by another agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FedObs {
+    pub by: EntityId,
+    /// Plant species index, `u16::MAX` for food the operator left.
+    pub species: u16,
+}
+
+/// Phenotypes of the temperament genes, 0..=1000 (500 average).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Temperament {
+    pub curiosity: u16,
+    pub sociability: u16,
+    pub fearfulness: u16,
+}
+
+impl Default for Temperament {
+    fn default() -> Self {
+        Self { curiosity: 500, sociability: 500, fearfulness: 500 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,4 +133,12 @@ pub struct AgentObs {
     pub visibly_ill: bool,
     /// Infant, child, adolescent, adult or elder, as one can see.
     pub life_stage: LifeStage,
+    pub sex: Sex,
+    /// Carried by someone.
+    pub carried: bool,
+    /// A child under 3 whose hunger, thirst or cold is above the catalog's
+    /// distress level: it cries, heard within the cry radius even out of sight.
+    pub distress: bool,
+    /// Visibly pregnant (from about day 120).
+    pub pregnant_visible: bool,
 }

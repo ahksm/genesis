@@ -2,9 +2,9 @@
 //! command line and the browser view.
 
 use genesis_core::{
-    CORE_NORMAL, Calendar, Catalog, DeathCause, DiseaseKind, Event, EventKind, Growth, LifeStage, MAX_AGENTS, Need,
-    Physiology, RejectReason, Season, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, Transmission,
-    WeatherKind,
+    CORE_NORMAL, Calendar, Catalog, DeathCause, DiseaseKind, Event, EventKind, Growth, LifeStage, LifeStages,
+    MAX_AGENTS, Need, Physiology, RejectReason, Season, Sex, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
+    Tick, Transmission, WeatherKind,
 };
 
 /// Month names in the genitive case, as in a date: «12 апреля».
@@ -138,6 +138,11 @@ pub fn action_text(action: &str) -> &'static str {
         "drink" => "пьёт",
         "sleep" => "спит",
         "rest" => "отдыхает",
+        "mate" => "образует пару",
+        "nurse" => "кормит грудью",
+        "feed" => "кормит ребёнка",
+        "carry" => "берёт ребёнка на руки",
+        "put_down" => "опускает ребёнка",
         _ => "стоит на месте",
     }
 }
@@ -255,7 +260,45 @@ pub fn died_of(cause: DeathCause) -> &'static str {
         DeathCause::Illness => "от болезни",
         DeathCause::OldAge => "от старости",
         DeathCause::Injury => "от раны",
+        DeathCause::Childbirth => "при родах",
     }
+}
+
+/// Stable machine name of a sex, as in the API.
+pub fn sex_id(s: Sex) -> &'static str {
+    match s {
+        Sex::Female => "female",
+        Sex::Male => "male",
+    }
+}
+
+/// Who an agent is by sex and age: «женщина, 27 лет», «девочка, 4 года»,
+/// «младенец, 3 месяца».
+pub fn person(sex: Sex, age: u64, stages: &LifeStages) -> String {
+    let years = age / TICKS_PER_YEAR;
+    if years == 0 {
+        let months = age / TICKS_PER_DAY * 12 / 365;
+        if months == 0 {
+            let d = age / TICKS_PER_DAY;
+            return format!("младенец, {d} {}", plural(d, "день", "дня", "дней"));
+        }
+        return format!("младенец, {months} {}", plural(months, "месяц", "месяца", "месяцев"));
+    }
+    let word = match (sex, years) {
+        (Sex::Female, y) if y < u64::from(stages.adolescent) => "девочка",
+        (Sex::Male, y) if y < u64::from(stages.adolescent) => "мальчик",
+        (Sex::Female, y) if y < u64::from(stages.adult) => "девушка",
+        (Sex::Male, y) if y < u64::from(stages.adult) => "юноша",
+        (Sex::Female, _) => "женщина",
+        (Sex::Male, _) => "мужчина",
+    };
+    format!("{word}, {}", age_text(age))
+}
+
+/// «27 лет», «1 год» (only whole years).
+fn age_text(age: u64) -> String {
+    let years = age / TICKS_PER_YEAR;
+    format!("{years} {}", plural(years, "год", "года", "лет"))
 }
 
 /// «5 дней», «1 день», «22 дня».
@@ -300,6 +343,25 @@ pub fn permille(v: u16) -> String {
 }
 
 /// Life stage: machine name and Russian word.
+/// Label of a 5-year band of the population pyramid: «0–4» … «100+».
+pub fn pyramid_band(band: usize) -> String {
+    if band + 1 >= genesis_core::PYRAMID_BANDS {
+        format!("{}+", band * 5)
+    } else {
+        format!("{}–{}", band * 5, band * 5 + 4)
+    }
+}
+
+/// Label of an age band of deaths: «до 1», «1–4», «5–9» … «100+».
+pub fn death_band(band: usize) -> String {
+    match band {
+        0 => "до 1".to_string(),
+        1 => "1–4".to_string(),
+        b if b + 1 >= genesis_core::DEATH_BANDS => format!("{}+", (b - 1) * 5),
+        b => format!("{}–{}", (b - 1) * 5, (b - 1) * 5 + 4),
+    }
+}
+
 pub fn life_stage(s: LifeStage) -> (&'static str, &'static str) {
     match s {
         LifeStage::Infant => ("infant", "младенец"),
@@ -366,6 +428,21 @@ pub fn event_text(e: &Event, catalog: &Catalog) -> String {
         EventKind::Injured { severity } => format!("{who} поранился, тяжесть {}", permille(*severity)),
         EventKind::WoundHealed => format!("у {whose} зажила рана"),
         EventKind::BecameElder => format!("{who}: исполнилось 45 лет, начинается старость"),
+        EventKind::Mated { partner } => format!("{who} и агент {partner} образовали пару"),
+        EventKind::Conceived { father } => format!("у {whose} началась беременность (отец — агент {father})"),
+        EventKind::PregnancyNoticed => format!("у {whose} заметна беременность"),
+        EventKind::Born { mother, father, twin, sex } => {
+            let child = e.agent.map(|a| a.to_string()).unwrap_or_default();
+            let (born, who) = match sex {
+                Sex::Female => ("родилась дочь", "она"),
+                Sex::Male => ("родился сын", "он"),
+            };
+            let twin = if *twin { format!(" ({who} из двойни)") } else { String::new() };
+            format!("у агента {mother} {born} — агент {child}{twin}; отец — агент {father}")
+        }
+        EventKind::Miscarried => format!("у {whose} прервалась беременность"),
+        EventKind::Weaned => format!("{who} больше не кормится грудью"),
+        EventKind::BecameAdult => format!("{who}: исполнилось 16 лет, теперь взрослый"),
         EventKind::CommandApplied { command_id, cells } => {
             if *cells > 0 {
                 format!("команда №{command_id} выполнена, клеток: {cells}")
@@ -421,6 +498,13 @@ pub fn event_kind(kind: &EventKind) -> &'static str {
         EventKind::Injured { .. } => "injured",
         EventKind::WoundHealed => "wound_healed",
         EventKind::BecameElder => "became_elder",
+        EventKind::Mated { .. } => "mated",
+        EventKind::Conceived { .. } => "conceived",
+        EventKind::PregnancyNoticed => "pregnancy_noticed",
+        EventKind::Born { .. } => "born",
+        EventKind::Miscarried => "miscarried",
+        EventKind::Weaned => "weaned",
+        EventKind::BecameAdult => "became_adult",
     }
 }
 
@@ -434,6 +518,7 @@ pub fn death_cause(cause: DeathCause) -> (&'static str, &'static str) {
         DeathCause::Illness => ("illness", "болезнь"),
         DeathCause::OldAge => ("old_age", "старость"),
         DeathCause::Injury => ("injury", "рана"),
+        DeathCause::Childbirth => ("childbirth", "роды"),
     }
 }
 
@@ -535,5 +620,36 @@ mod tests {
         assert_eq!(age_of(11 * TICKS_PER_YEAR), "11 лет");
         assert_eq!(age_of(TICKS_PER_DAY), "1 дня");
         assert_eq!(life_stage(LifeStage::Elder).1, "пожилой");
+    }
+
+    #[test]
+    fn life_cycle_events_read_well() {
+        assert_eq!((pyramid_band(0), pyramid_band(1), pyramid_band(20)), ("0–4".into(), "5–9".into(), "100+".into()));
+        assert_eq!((death_band(0), death_band(1), death_band(2)), ("до 1".into(), "1–4".into(), "5–9".into()));
+        assert_eq!(death_band(genesis_core::DEATH_BANDS - 1), "100+");
+        let c = genesis_pack::base();
+        let e = |agent: u64, kind| Event {
+            id: genesis_core::EventId(7),
+            tick: 0,
+            agent: Some(genesis_core::EntityId(agent)),
+            kind,
+            cause: None,
+        };
+        let (a3, a7) = (genesis_core::EntityId(3), genesis_core::EntityId(7));
+        assert_eq!(event_text(&e(3, EventKind::Mated { partner: a7 }), &c), "агент A3 и агент A7 образовали пару");
+        let born = EventKind::Born { mother: a3, father: a7, twin: false, sex: Sex::Female };
+        assert_eq!(event_text(&e(14, born), &c), "у агента A3 родилась дочь — агент A14; отец — агент A7");
+        let twin = EventKind::Born { mother: a3, father: a7, twin: true, sex: Sex::Male };
+        assert_eq!(event_text(&e(15, twin), &c), "у агента A3 родился сын — агент A15 (он из двойни); отец — агент A7");
+        assert_eq!(event_text(&e(3, EventKind::PregnancyNoticed), &c), "у агента A3 заметна беременность");
+        let died = EventKind::Died { cause: DeathCause::Childbirth, age_ticks: 24 * TICKS_PER_YEAR };
+        assert_eq!(event_text(&e(3, died), &c), "агент A3 умер при родах в возрасте 24 лет");
+        let st = LifeStages::default();
+        assert_eq!(person(Sex::Female, 27 * TICKS_PER_YEAR + 9, &st), "женщина, 27 лет");
+        assert_eq!(person(Sex::Female, 4 * TICKS_PER_YEAR, &st), "девочка, 4 года");
+        assert_eq!(person(Sex::Male, 21 * TICKS_PER_YEAR, &st), "мужчина, 21 год");
+        assert_eq!(person(Sex::Male, 14 * TICKS_PER_YEAR, &st), "юноша, 14 лет");
+        assert_eq!(person(Sex::Male, 92 * TICKS_PER_DAY, &st), "младенец, 3 месяца");
+        assert_eq!(person(Sex::Female, 5 * TICKS_PER_DAY, &st), "младенец, 5 дней");
     }
 }

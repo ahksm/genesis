@@ -735,6 +735,18 @@ async fn the_new_commands_go_through_the_input_log() {
         ),
         (format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":0}}"#), format!("Убрать еду с клетки ({x}, {y})")),
         (format!(r#"{{"type":"spawn_agent","x":{x},"y":{y}}}"#), format!("Новый агент в клетке ({x}, {y})")),
+        (
+            format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"female","age_years":27}}"#),
+            format!("Новый агент в клетке ({x}, {y}): женщина, 27 лет"),
+        ),
+        (
+            format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"male","age_years":4}}"#),
+            format!("Новый агент в клетке ({x}, {y}): мальчик, 4 года"),
+        ),
+        (
+            format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"female","age_years":0}}"#),
+            format!("Новый агент в клетке ({x}, {y}): новорождённая девочка"),
+        ),
         (format!(r#"{{"type":"tend_agent","agent":{agent},"need":"hunger"}}"#), format!("Накормить агента A{agent}")),
         (format!(r#"{{"type":"tend_agent","agent":{agent},"need":"thirst"}}"#), format!("Напоить агента A{agent}")),
         (
@@ -758,6 +770,7 @@ async fn the_new_commands_go_through_the_input_log() {
     for (command, error) in [
         (format!(r#"{{"type":"spawn_agent","x":{wx},"y":{wy}}}"#), "на этом месте вода"),
         (r#"{"type":"spawn_agent","x":-1,"y":3}"#.to_string(), "место (-1, 3) вне карты 128×128"),
+        (format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"age_years":101}}"#), "возраст — от 0 до 100 лет"),
         (r#"{"type":"tend_agent","agent":999,"need":"thirst"}"#.to_string(), "такого живого агента нет"),
         (r#"{"type":"tend_agent","agent":-4,"need":"thirst"}"#.to_string(), "такого живого агента нет"),
         (format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":17}}"#), "радиус должен быть от 0 до 16 клеток"),
@@ -779,7 +792,7 @@ async fn the_new_commands_go_through_the_input_log() {
     assert_eq!(texts[0], format!("команда №{} выполнена, клеток: {land}", ids[0]));
     assert_eq!(texts[2], format!("команда №{} выполнена", ids[2]));
     // The new agent is in the frame, the feed and the agent tab.
-    let f = w.wait_for("the new agent", |v| v["alive"].as_u64() == Some(alive + 1), "/v1/state").await;
+    let f = w.wait_for("the new agents", |v| v["alive"].as_u64() == Some(alive + 4), "/v1/state").await;
     let newcomer = f["agents"].as_array().unwrap().iter().map(|a| a["id"].as_u64().unwrap()).max().unwrap();
     let (_, a) = w.get(&format!("/v1/agents/{newcomer}")).await;
     assert_eq!((a["alive"].as_bool(), a["x"].as_i64(), a["y"].as_i64()), (Some(true), Some(x), Some(y)));
@@ -795,7 +808,7 @@ async fn the_new_commands_go_through_the_input_log() {
     assert!(report.ok(), "{:?}", report.problem);
     let opts = Options { durability: Durability::Hour, ..Options::default() };
     let (rt, _) = Runtime::open(&root, BrainV0::new(5, 0), opts).unwrap();
-    assert_eq!(rt.world().alive() as u64, alive + 1);
+    assert_eq!(rt.world().alive() as u64, alive + 4);
     assert!(rt.world().state().pos.get(EntityId(newcomer)).is_some());
 }
 
@@ -898,7 +911,7 @@ async fn the_world_tells_its_calendar_climate_and_plants() {
     );
     assert_eq!(world["water"]["wade_depth"], 3);
     assert_eq!(world["stats_max_days"], 730);
-    assert_eq!(world["rules_version"], 3);
+    assert_eq!(world["rules_version"], 4);
     // The richest cell, as in the terrain.
     let (_, terrain) = w.call("GET", "/v1/terrain", Some(HOST), None, "").await;
     let cap = terrain[10 + 4 * 128 * 128..].iter().max().unwrap();
@@ -1071,7 +1084,7 @@ async fn stats_give_one_entry_per_day() {
     assert!(v["food"][3][0].as_u64().unwrap() > 0 && v["food"][4][0].as_u64().unwrap() > 0);
     // The idle agents die of thirst within the first days.
     let deaths = v["deaths"].as_object().unwrap();
-    assert_eq!(deaths.len(), 8);
+    assert_eq!(deaths.len(), 9);
     let thirst: u64 = deaths["dehydration"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
     let all: u64 = deaths.values().flat_map(|l| l.as_array().unwrap()).map(|n| n.as_u64().unwrap()).sum();
     assert_eq!((thirst, all), (10, 10));
@@ -1423,11 +1436,12 @@ async fn a_death_from_illness_is_explained_and_chronicled() {
     assert_eq!(a["life_stage"], "adult");
     assert!(a["life_text"].as_str().unwrap().starts_with("взрослый, "), "{a}");
     // The chronicle names the disease and the age.
-    // Both day records are in, so the chronicle is complete: the first case,
-    // ten deaths and the famine of the second day (no one ate).
+    // Both day records are in, so the chronicle is complete: the first case
+    // and ten deaths (thirst kills the idle agents on the second day, before
+    // hunger is critical for many of them: no famine).
     w.wait_for("two days", |v| v["day"].as_array().is_some_and(|d| d.len() >= 2), "/v1/stats").await;
     let (_, v) = w.get("/v1/chronicle").await;
-    assert_eq!(v["total"], 12, "{v}");
+    assert_eq!(v["total"], 11, "{v}");
     let entries: Vec<&Value> =
         v["seasons"].as_array().unwrap().iter().flat_map(|s| s["entries"].as_array().unwrap()).collect();
     let years = a["age_years"].as_u64().unwrap();
@@ -1439,7 +1453,7 @@ async fn a_death_from_illness_is_explained_and_chronicled() {
     let ids: Vec<u64> = entries.iter().map(|e| e["id"].as_u64().unwrap()).collect();
     assert!(ids.windows(2).all(|p| p[0] > p[1]), "{ids:?}");
     assert!(entries.iter().filter(|e| e["kind"] == "death").count() == 10);
-    assert_eq!(entries[0]["kind"], "famine_start");
+    assert_eq!(entries[0]["kind"], "death");
     let (_, page) = w.get("/v1/chronicle?limit=3").await;
     let first: Vec<u64> =
         page["seasons"][0]["entries"].as_array().unwrap().iter().map(|e| e["id"].as_u64().unwrap()).collect();

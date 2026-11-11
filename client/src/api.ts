@@ -2,8 +2,8 @@
 
 /** cold — тело остыло, heat — перегрелось. */
 export type Need = 'hunger' | 'thirst' | 'energy' | 'cold' | 'heat';
-/** rest — лежит, не засыпая. */
-export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest';
+/** rest — лежит, не засыпая; mate — выбирает пару, nurse — кормит грудью, feed — даёт ребёнку еду, carry и put_down — берёт ребёнка на руки и опускает. */
+export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest' | 'mate' | 'nurse' | 'feed' | 'carry' | 'put_down';
 export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
 export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'fog' | 'heat';
 /** fruiting — урожай за сезон, vegetative — отрастает, none — еды не даёт. */
@@ -17,7 +17,8 @@ export type DeathCause =
   | 'heatstroke'
   | 'illness'
   | 'old_age'
-  | 'injury';
+  | 'injury'
+  | 'childbirth';
 /** infection — заразная болезнь, poisoning — отравление едой, wound_infection — воспаление раны. */
 export type DiseaseKind = 'infection' | 'poisoning' | 'wound_infection';
 /** Как заражаются: от больного рядом, от стоячей воды, едой, через рану, сам (не от другого агента), по команде оператора. */
@@ -271,7 +272,14 @@ export type EventKind =
   | 'recovered'
   | 'injured'
   | 'wound_healed'
-  | 'became_elder';
+  | 'became_elder'
+  | 'mated'
+  | 'conceived'
+  | 'pregnancy_noticed'
+  | 'born'
+  | 'miscarried'
+  | 'weaned'
+  | 'became_adult';
 
 export interface WorldEvent {
   id: number;
@@ -520,6 +528,34 @@ export interface Stats {
   age_days: Spread;
   /** Живых от 45 лет. */
   elders: number[];
+  /** Жизненный цикл: родилось за день девочек и мальчиков, родов двойней, выкидышей, матерей, умерших при родах. */
+  births_female: number[];
+  births_male: number[];
+  twin_births: number[];
+  miscarriages: number[];
+  maternal_deaths: number[];
+  /** Беременных и кормящих грудью в конце дня. */
+  pregnant: number[];
+  nursing_mothers: number[];
+  /** Стадии жизни по порядку; stage_female[стадия][день]. */
+  stages: Array<{ id: LifeStageId; name: string }>;
+  stage_female: number[][];
+  stage_male: number[][];
+  /** Пирамида: подписи полос по 5 лет, pyramid_female[полоса][день]. */
+  pyramid_bands: string[];
+  pyramid_female: number[][];
+  pyramid_male: number[][];
+  /** Старшее поколение среди живых (основатели — 0). */
+  max_generation: number[];
+  /** Смерти по возрасту: подписи полос, deaths_by_age[полоса][день], по дням — по причине и полосе. */
+  death_bands: string[];
+  deaths_by_age: number[][];
+  death_ages: Array<Array<{ cause: DeathCause; band: number; count: number }>>;
+  /** Первые роды за день и сумма возрастов матерей (дни); повторные роды и сумма промежутков (дни). */
+  first_births: number[];
+  first_birth_age_days: number[];
+  birth_intervals: number[];
+  birth_interval_days: number[];
 }
 
 /** /v1/layers/disease: кто болен сейчас и кто от кого заразился. */
@@ -625,7 +661,7 @@ export type Command =
   | { type: 'add_food'; x: number; y: number; radius: number; units: number }
   | { type: 'set_regrowth'; percent: number }
   | { type: 'clear_food'; x: number; y: number; radius: number }
-  | { type: 'spawn_agent'; x: number; y: number }
+  | { type: 'spawn_agent'; x: number; y: number; sex?: 'female' | 'male'; age_years?: number }
   | { type: 'tend_agent'; agent: number; need: Need }
   /** disease — id болезни из WorldInfo.diseases. В профиле public выключено. */
   | { type: 'infect_agent'; agent: number; disease: string }

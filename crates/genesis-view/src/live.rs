@@ -268,7 +268,7 @@ impl Shared {
                 .iter()
                 .map(|s| {
                     let (id, name) = text::life_stage(*s);
-                    let from_years = (0..200).find(|y| LifeStage::of_age(y * TICKS_PER_YEAR) == *s).unwrap_or(0);
+                    let from_years = u64::from(cfg.catalog.life.stages.first_year(*s));
                     LifeStageOut { id, name, from_years }
                 })
                 .collect(),
@@ -610,6 +610,11 @@ fn action_name(a: genesis_core::Action) -> &'static str {
         genesis_core::Action::Drink => "drink",
         genesis_core::Action::Sleep => "sleep",
         genesis_core::Action::Rest => "rest",
+        genesis_core::Action::Mate(_) => "mate",
+        genesis_core::Action::Nurse(_) => "nurse",
+        genesis_core::Action::Feed(_) => "feed",
+        genesis_core::Action::Carry(_) => "carry",
+        genesis_core::Action::PutDown => "put_down",
     }
 }
 
@@ -724,7 +729,32 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
             None => "В 64 клетках вокруг воды не было.".to_string(),
         }
     };
+    // A young child lives on its mother's milk and care.
+    let young = dead.age < u64::from(world.config().catalog.life.carry_below_years) * TICKS_PER_YEAR;
+    let mother_fact = || -> Option<String> {
+        let mother = dead.mother?;
+        let s = world.state();
+        if let Some(m) = s.dead.iter().rev().find(|d| d.id == mother) {
+            return Some(format!("Мать (агент {mother}) умерла {} ({}).", text::died_of(m.cause), when(m.died)));
+        }
+        let p = s.pos.get(mother)?;
+        let d = (p.x - x).abs().max((p.y - y).abs()) as u64;
+        Some(match d {
+            0 => format!("Мать (агент {mother}) была рядом."),
+            _ => format!("Мать (агент {mother}) была в {d} {}.", text::plural(d, "клетке", "клетках", "клетках")),
+        })
+    };
+    if young && matches!(cause, DeathCause::Dehydration | DeathCause::Starvation) {
+        facts.extend(mother_fact());
+    }
     match cause {
+        DeathCause::Childbirth => {
+            facts.push(
+                "Смерть при родах: роды тяжелее у очень молодых и немолодых матерей, у больных, \
+                        голодных и при двойне."
+                    .to_string(),
+            );
+        }
         DeathCause::Dehydration => {
             facts.push(to_water());
             if let Some(m) = &memory {
@@ -837,7 +867,7 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
                     facts.push(format!("Жажда перед смертью: {}.", text::need_percent(b.thirst)));
                 }
             }
-            if dead.age >= genesis_core::ELDER_YEARS * TICKS_PER_YEAR {
+            if dead.age >= world.config().catalog.life.stages.elder_ticks() {
                 facts.push("С 45 лет болезни тяжелее, а иммунитет после них короче.".to_string());
             }
             facts.push(last(&st.last_ate, "ел"));
@@ -846,7 +876,8 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
         DeathCause::OldAge => {
             facts.push("Смерть от старости: с 45 лет шанс умереть растёт с каждым годом.".to_string());
             // Daily hazard (ppm) as a yearly chance.
-            let daily = f64::from(genesis_core::lifecycle::old_age_hazard(dead.age)) / 1e6;
+            let life = &world.config().catalog.life;
+            let daily = f64::from(genesis_core::lifecycle::old_age_hazard(dead.age, life)) / 1e6;
             let yearly = (1.0 - (1.0 - daily).powi(365)) * 100.0;
             let yearly = match yearly {
                 y if y < 1.0 => "меньше 1\u{a0}%".to_string(),
@@ -854,7 +885,7 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
                 y => format!("около {}\u{a0}%", y.round()),
             };
             facts.push(format!("В {} шанс умереть от старости — {yearly} в год.", text::age(dead.age)));
-            let max = genesis_core::lifecycle::max_health(dead.age, phys);
+            let max = genesis_core::lifecycle::max_health(dead.age, phys, life);
             facts.push(format!("Наибольшее здоровье в этом возрасте: {}.", text::need_percent(max)));
             facts.extend(health_facts(world, &st.infections, st.health_notes.get(&agent.0), e.tick));
         }
@@ -1128,7 +1159,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         let fever = health.map_or(0, |h| h.fever(&world.config().catalog));
         let feels = body.map(|b| text::feels(b.core, b.felt, fever, phys));
         let age = life.map_or(0, |l| l.age(tick));
-        let (stage, stage_text) = text::life_stage(LifeStage::of_age(age));
+        let (stage, stage_text) = text::life_stage(LifeStage::of_age(age, &world.config().catalog.life.stages));
         let detail = AgentDetail {
             id: a.id,
             alive: true,
@@ -1225,7 +1256,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         entry.feels = None;
         entry.feels_text = None;
         entry.age_text = text::age(d.age);
-        let (stage, stage_text) = text::life_stage(LifeStage::of_age(d.age));
+        let (stage, stage_text) = text::life_stage(LifeStage::of_age(d.age, &world.config().catalog.life.stages));
         entry.age_days = d.age / TICKS_PER_DAY;
         entry.age_years = d.age / TICKS_PER_YEAR;
         entry.life_stage = stage;

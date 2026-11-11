@@ -69,6 +69,7 @@ class Columns {
     illness: [],
     old_age: [],
     injury: [],
+    childbirth: [],
   };
   critical: number[] = [];
   /** food[s][i] — единиц вида с номером s. */

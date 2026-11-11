@@ -1,5 +1,6 @@
 //! The catalog: the world's content as data (plant species, climate
-//! presets, diseases; later animals, items, recipes).
+//! presets, diseases, the life history and genes of people; later
+//! animals, items, recipes).
 //!
 //! The core does not read files: a data pack (`packs/base/` for the
 //! built-in one) is parsed and validated outside the core and arrives here
@@ -10,6 +11,7 @@
 //! Ids are short stable strings (`"berry_bush"`); the core refers to
 //! entries by their dense index in catalog order.
 
+use crate::life::LifeHistory;
 use serde::{Deserialize, Serialize};
 
 /// Species index meaning "no plant here".
@@ -30,6 +32,8 @@ pub struct Catalog {
     /// The first one is the default.
     pub climates: Vec<ClimatePreset>,
     pub diseases: Vec<Disease>,
+    /// Life history and genes of the agents' species (`life.json`).
+    pub life: LifeHistory,
 }
 
 /// A point of a yearly curve: on `day`, the value is `permille` (0..=1000).
@@ -345,7 +349,8 @@ impl Catalog {
     pub fn validate(&self) -> Result<(), String> {
         self.validate_plants()?;
         self.validate_climates()?;
-        self.validate_diseases()
+        self.validate_diseases()?;
+        self.life.validate()
     }
 
     /// The plant species part of [`Catalog::validate`].

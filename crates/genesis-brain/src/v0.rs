@@ -31,12 +31,20 @@
 
 use crate::{BadWater, Brain, BrainError, BrainInfo, FoodAversion, FoodValue, MemorySummary};
 use genesis_core::rng::{Stream, Subsystem, below, chance, stream};
-use genesis_core::{Action, CellObs, Decision, Dir, EntityId, NO_SPECIES, Observation, TICKS_PER_DAY, Tick};
+use genesis_core::{Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, TICKS_PER_DAY, Tick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const NAME: &str = "genesis.brain.v0.associative";
-/// 9: a fever's heat is not taken for overheating unless the air is hot,
+/// 10: life cycle reflexes, a placeholder until the full drives come:
+/// an adult whose needs are not pressing, neither cold nor hot, chooses `Mate` toward an
+/// adjacent awake adult of the other sex at most every 12 hours; a
+/// lactating mother nurses the child she carries when it cries and for a
+/// few minutes every three hours, picks up an infant beside her, and
+/// gives a bite to a crying child she carries; a carried child eats and
+/// drinks what is within reach and otherwise rests or sleeps, and a bite
+/// eaten that way or given by another counts as its meal for taste
+/// aversion (the checkpoint layout changed). 9: a fever's heat is not taken for overheating unless the air is hot,
 /// so a feverish agent rests and sleeps beside the others instead of
 /// seeking a cool place. 8: sickness behaviour (rest, sleep, water nearby, less exploring), a
 /// wound spared, taste aversion learned from nausea for foods and water
@@ -63,7 +71,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -225,6 +233,14 @@ const SHUN_LIMIT: usize = 8;
 /// A remembered place this much farther than the nearest one is still
 /// kept as the target, cells.
 const SWITCH_CELLS: i32 = 6;
+
+// Life cycle reflexes (placeholder).
+/// Pause after choosing `Mate` before choosing it again.
+const MATE_PAUSE: Tick = 12 * 60;
+/// A lactating mother nurses the child she carries for `NURSE_TICKS`
+/// every `NURSE_EVERY` ticks, and whenever it cries.
+const NURSE_EVERY: Tick = 180;
+const NURSE_TICKS: Tick = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Goal {
@@ -398,6 +414,8 @@ struct Mind {
     shied: Option<(EntityId, Tick)>,
     /// When it last decided.
     now: Tick,
+    /// When it last chose `Mate`.
+    courted: Option<Tick>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1194,6 +1212,9 @@ impl Mind {
         if obs.core_temp >= CORE_CHILLED {
             self.woke_cold = None;
         }
+        if let Some(a) = self.life_reflex(obs, &view) {
+            return a;
+        }
         if obs.asleep {
             return self.sleeping(obs);
         }
@@ -1206,6 +1227,82 @@ impl Mind {
             return self.warm_up(obs, &view, rng);
         }
         action
+    }
+
+    /// Mating and care (a placeholder for the life cycle drives).
+    fn life_reflex(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
+        let night = obs.light < NIGHT;
+        // A bite given by another counts as a meal (for taste aversion).
+        if let Some(f) = obs.fed
+            && f.species != NO_SPECIES
+        {
+            self.note_bite(f.species, obs.tick);
+        }
+        if obs.carried_by.is_some() {
+            // Carried: what is within reach, otherwise rest.
+            if obs.asleep {
+                return None;
+            }
+            let bad_here = obs.thirst < THIRST_DESPERATE && self.bad_water_at((obs.x, obs.y), 0, obs.tick);
+            if obs.thirst >= THIRST_SIP && view.water_near() && !bad_here {
+                self.note_drink(obs);
+                return Some(Action::Drink);
+            }
+            if obs.hunger >= HUNGER_NIBBLE
+                && let Some(c) = view.at(0, 0).filter(|c| c.food > 0 && !self.avoids(c.species))
+            {
+                self.note_bite(c.species, obs.tick);
+                return Some(Action::Eat);
+            }
+            return Some(if night || obs.energy < ENERGY_RESTED { Action::Sleep } else { Action::Rest });
+        }
+        if let Some(child) = obs.carrying {
+            let crying = obs.others.iter().any(|o| o.id == child && o.distress);
+            let due = obs.tick % NURSE_EVERY < NURSE_TICKS;
+            if obs.lactating && (crying || (due && !obs.asleep)) {
+                return Some(Action::Nurse(child));
+            }
+            if crying && !obs.asleep && view.at(0, 0).is_some_and(|c| c.food > 0 && !self.avoids(c.species)) {
+                return Some(Action::Feed(child));
+            }
+        }
+        if obs.asleep {
+            return None;
+        }
+        if obs.carrying.is_none()
+            && let Some(o) = obs.others.iter().find(|o| {
+                o.life_stage == LifeStage::Infant
+                    && !o.carried
+                    && reach(o.dx, o.dy) <= 1
+                    && (obs.lactating || o.distress)
+            })
+        {
+            return Some(Action::Carry(o.id));
+        }
+        let adult = matches!(obs.life_stage, LifeStage::Adult | LifeStage::Elder);
+        let comfortable = (FEEL_COLD..=FEEL_HOT).contains(&obs.felt_temp)
+            && obs.core_temp >= CORE_CHILLED
+            && obs.core_temp <= CORE_HOT;
+        let calm = obs.hunger < HUNGER_GOAL
+            && obs.thirst < THIRST_GOAL
+            && obs.energy >= ENERGY_NAP
+            && !unwell(obs)
+            && comfortable;
+        let rested = self.courted.is_none_or(|t| obs.tick >= t + MATE_PAUSE);
+        if adult && calm && rested && !obs.pregnant {
+            let partner = obs.others.iter().find(|o| {
+                o.sex != obs.sex
+                    && !o.asleep
+                    && !o.carried
+                    && matches!(o.life_stage, LifeStage::Adult | LifeStage::Elder)
+                    && reach(o.dx, o.dy) <= 1
+            });
+            if let Some(o) = partner {
+                self.courted = Some(obs.tick);
+                return Some(Action::Mate(o.id));
+            }
+        }
+        None
     }
 
     /// What an awake agent does. `air`: the felt temperature at rest,
@@ -1730,7 +1827,7 @@ impl Brain for BrainV0 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use genesis_core::{AgentObs, EventKind, LifeStage, TickInputs, World};
+    use genesis_core::{AgentObs, EventKind, Sex, Temperament, TickInputs, World};
 
     fn run(seed: u64, ticks: u64) -> (World, BrainV0, Vec<genesis_core::Event>) {
         let (mut world, mut events) = World::genesis(genesis_pack::mvp(seed)).unwrap();
@@ -1860,6 +1957,16 @@ mod tests {
             pain: 0,
             fever: false,
             nausea: 0,
+            sex: Sex::Female,
+            life_stage: LifeStage::Adult,
+            size: 1000,
+            pregnant: false,
+            lactating: false,
+            carrying: None,
+            carried_by: None,
+            nursed_by: None,
+            fed: None,
+            temperament: Temperament::default(),
             cells,
             others: Vec::new(),
         }
@@ -1916,6 +2023,10 @@ mod tests {
             asleep: false,
             visibly_ill: false,
             life_stage: LifeStage::Adult,
+            sex: Sex::Male,
+            carried: false,
+            distress: false,
+            pregnant_visible: false,
         });
         // It sets off at once or after a short pause.
         let first = (0..5).map(|_| mind.decide(&obs, &mut rng)).find(|a| *a != Action::Rest);
@@ -2001,6 +2112,10 @@ mod tests {
                         asleep: true,
                         visibly_ill: false,
                         life_stage: LifeStage::Adult,
+                        sex: Sex::Male,
+                        carried: false,
+                        distress: false,
+                        pregnant_visible: false,
                     });
                 }
             }
@@ -2285,8 +2400,30 @@ mod tests {
     fn a_feverish_agent_sleeps_beside_the_sleepers_at_night() {
         let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
         let others = vec![
-            AgentObs { id: EntityId(2), dx: 1, dy: 0, asleep: true, visibly_ill: false, life_stage: LifeStage::Adult },
-            AgentObs { id: EntityId(3), dx: 0, dy: 1, asleep: true, visibly_ill: false, life_stage: LifeStage::Adult },
+            AgentObs {
+                id: EntityId(2),
+                dx: 1,
+                dy: 0,
+                asleep: true,
+                visibly_ill: false,
+                life_stage: LifeStage::Adult,
+                sex: Sex::Male,
+                carried: false,
+                distress: false,
+                pregnant_visible: false,
+            },
+            AgentObs {
+                id: EntityId(3),
+                dx: 0,
+                dy: 1,
+                asleep: true,
+                visibly_ill: false,
+                life_stage: LifeStage::Adult,
+                sex: Sex::Male,
+                carried: false,
+                distress: false,
+                pregnant_visible: false,
+            },
         ];
         let night = Observation {
             malaise: 400,
@@ -2351,8 +2488,18 @@ mod tests {
     #[test]
     fn a_hurt_agent_does_not_walk_about() {
         // Someone four cells off: a healthy agent walks over, a hurt one stays.
-        let other =
-            AgentObs { id: EntityId(2), dx: 4, dy: 0, asleep: false, visibly_ill: false, life_stage: LifeStage::Adult };
+        let other = AgentObs {
+            id: EntityId(2),
+            dx: 4,
+            dy: 0,
+            asleep: false,
+            visibly_ill: false,
+            life_stage: LifeStage::Adult,
+            sex: Sex::Male,
+            carried: false,
+            distress: false,
+            pregnant_visible: false,
+        };
         let well = Observation { others: vec![other], ..view_obs() };
         let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
         assert_eq!(Mind::default().decide(&well, &mut rng), Action::Move(Dir::E));
@@ -2372,6 +2519,10 @@ mod tests {
             asleep: false,
             visibly_ill,
             life_stage: LifeStage::Adult,
+            sex: Sex::Male,
+            carried: false,
+            distress: false,
+            pregnant_visible: false,
         };
         let steps_away = |visibly_ill: bool| {
             let mut mind = Mind::default();

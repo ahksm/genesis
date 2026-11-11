@@ -1666,6 +1666,55 @@ function healthRecord(t, counts) {
     injuries: counts.injuries,
     age_days: spreadOf(living.map((a) => Math.floor(ageAt(a, t) / TPD))),
     elders: living.filter((a) => ageAt(a, t) >= ELDER_YEARS * TPY).length,
+    ...lifeRecord(living, t),
+  };
+}
+
+// Жизненный цикл (часть 3): в макете детей не рождается, пол агента — по
+// чётности номера (как в мире: женщины и мужчины поровну).
+const STAGES = [
+  { id: 'infant', name: 'младенец', from: 0 },
+  { id: 'child', name: 'ребёнок', from: 3 },
+  { id: 'adolescent', name: 'подросток', from: 12 },
+  { id: 'adult', name: 'взрослый', from: 16 },
+  { id: 'elder', name: 'пожилой', from: ELDER_YEARS },
+];
+const PYRAMID_BANDS = 21;
+const DEATH_BANDS = 22;
+const PYRAMID_LABELS = Array.from({ length: PYRAMID_BANDS }, (_, b) => (b === PYRAMID_BANDS - 1 ? `${b * 5}+` : `${b * 5}–${b * 5 + 4}`));
+const DEATH_LABELS = Array.from({ length: DEATH_BANDS }, (_, b) =>
+  b === 0 ? 'до 1' : b === 1 ? '1–4' : b === DEATH_BANDS - 1 ? `${(b - 1) * 5}+` : `${(b - 1) * 5}–${(b - 1) * 5 + 4}`,
+);
+const sexOf = (a) => a.sex ?? (a.id % 2 === 1 ? 'female' : 'male');
+const sexIndex = (a) => (sexOf(a) === 'female' ? 0 : 1);
+const yearsOf = (a, t) => Math.floor(ageAt(a, t) / TPY);
+const deathBand = (years) => (years === 0 ? 0 : years < 5 ? 1 : Math.min(DEATH_BANDS - 1, 1 + Math.floor(years / 5)));
+
+/** Население в конце дня по стадиям и полосам возраста. */
+function lifeRecord(living, t) {
+  const stages = STAGES.map(() => [0, 0]);
+  const pyramid = Array.from({ length: PYRAMID_BANDS }, () => [0, 0]);
+  for (const a of living) {
+    const y = yearsOf(a, t);
+    let s = 0;
+    while (s + 1 < STAGES.length && y >= STAGES[s + 1].from) s++;
+    stages[s][sexIndex(a)]++;
+    pyramid[Math.min(PYRAMID_BANDS - 1, Math.floor(y / 5))][sexIndex(a)]++;
+  }
+  return {
+    births_by_sex: [0, 0],
+    twin_births: 0,
+    miscarriages: 0,
+    maternal_deaths: 0,
+    pregnant: 0,
+    nursing_mothers: 0,
+    stages,
+    pyramid,
+    max_generation: living.reduce((m, a) => Math.max(m, a.generation ?? 0), 0),
+    first_births: 0,
+    first_birth_age_days: 0,
+    birth_intervals: 0,
+    birth_interval_days: 0,
   };
 }
 
@@ -1758,8 +1807,9 @@ const DEATH_WORD = {
   illness: 'от болезни',
   old_age: 'от старости',
   injury: 'от раны',
+  childbirth: 'при родах',
 };
-const DEATH_CAUSES = ['dehydration', 'exhaustion', 'heatstroke', 'hypothermia', 'illness', 'injury', 'old_age', 'starvation'];
+const DEATH_CAUSES = ['dehydration', 'exhaustion', 'heatstroke', 'hypothermia', 'illness', 'injury', 'old_age', 'starvation', 'childbirth'];
 /** Какая потребность убивает при каждой причине смерти. */
 const LETHAL_NEED = { dehydration: 'thirst', starvation: 'hunger', hypothermia: 'cold', heatstroke: 'heat', exhaustion: 'energy' };
 const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'критическая жажда', energy: 'критическая усталость', cold: 'переохлаждение', heat: 'перегрев' };
@@ -2368,6 +2418,8 @@ function applyCommand(cmd) {
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return reject(`агентов уже слишком много (не больше ${MAX_AGENTS})`);
     const a = makeAgent(agents.length + 1, c.x, c.y, { hunger: 200000, thirst: 200000, energy: 900000 });
     a.born = tick;
+    if (c.sex != null) a.sex = c.sex;
+    if (c.age_years != null) a.ageAtSpawn = c.age_years * TPY;
     a.elder = a.ageAtSpawn >= ELDER_YEARS * TPY;
     agents.push(a);
     a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} появился в клетке (${a.x}, ${a.y})`).id;
@@ -2719,6 +2771,27 @@ function statsOut(q) {
     injuries: col((d) => d.injuries),
     age_days: spread('age_days'),
     elders: col((d) => d.elders),
+    births_female: col((d) => d.births_by_sex[0]),
+    births_male: col((d) => d.births_by_sex[1]),
+    twin_births: col((d) => d.twin_births),
+    miscarriages: col((d) => d.miscarriages),
+    maternal_deaths: col((d) => d.maternal_deaths),
+    pregnant: col((d) => d.pregnant),
+    nursing_mothers: col((d) => d.nursing_mothers),
+    stages: STAGES.map(({ id, name }) => ({ id, name })),
+    stage_female: STAGES.map((_, i) => col((d) => d.stages[i][0])),
+    stage_male: STAGES.map((_, i) => col((d) => d.stages[i][1])),
+    pyramid_bands: PYRAMID_LABELS,
+    pyramid_female: PYRAMID_LABELS.map((_, i) => col((d) => d.pyramid[i][0])),
+    pyramid_male: PYRAMID_LABELS.map((_, i) => col((d) => d.pyramid[i][1])),
+    max_generation: col((d) => d.max_generation),
+    death_bands: DEATH_LABELS,
+    deaths_by_age: DEATH_LABELS.map((_, b) => col((d) => (d.death_ages ?? []).filter((x) => x.band === b).reduce((n, x) => n + x.count, 0))),
+    death_ages: col((d) => d.death_ages ?? []),
+    first_births: col((d) => d.first_births),
+    first_birth_age_days: col((d) => d.first_birth_age_days),
+    birth_intervals: col((d) => d.birth_intervals),
+    birth_interval_days: col((d) => d.birth_interval_days),
   };
 }
 
@@ -2739,6 +2812,10 @@ const NOT_CONTRACT = 'запрос не по договору: проверьт�
 function commandShapeError(c) {
   if (!c || typeof c !== 'object' || !Object.hasOwn(COMMAND_FIELDS, c.type)) return NOT_CONTRACT;
   if (!COMMAND_FIELDS[c.type].every((f) => Number.isInteger(c[f]))) return NOT_CONTRACT;
+  if (c.type === 'spawn_agent') {
+    if (c.sex != null && c.sex !== 'female' && c.sex !== 'male') return NOT_CONTRACT;
+    if (c.age_years != null && !Number.isInteger(c.age_years)) return NOT_CONTRACT;
+  }
   if (c.type === 'tend_agent' && !NEEDS.includes(c.need)) return NOT_CONTRACT;
   if (c.type === 'infect_agent' && typeof c.disease !== 'string') return NOT_CONTRACT;
   return null;
@@ -2773,13 +2850,29 @@ function validateCommand(c) {
     if (bad) return bad;
     if (depth[idx(c.x, c.y)] > 0) return 'на этом месте вода';
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return `агентов уже слишком много (не больше ${MAX_AGENTS})`;
-    return { type: 'spawn_agent', x: c.x, y: c.y };
+    if (c.age_years != null && (c.age_years < 0 || c.age_years > 100)) return 'возраст — от 0 до 100 лет';
+    const out = { type: 'spawn_agent', x: c.x, y: c.y };
+    if (c.sex != null) out.sex = c.sex;
+    if (c.age_years != null) out.age_years = c.age_years;
+    return out;
   }
   const a = agents.find((x) => x.id === c.agent && x.alive);
   if (!a) return 'такого живого агента нет';
   if (c.type === 'infect_agent') return infectCheck(a, c.disease) ?? { type: 'infect_agent', agent: c.agent, disease: c.disease };
   if (c.type === 'heal_agent') return needsHealing(a) ? { type: 'heal_agent', agent: c.agent } : 'агент здоров: лечить нечего';
   return { type: 'tend_agent', agent: c.agent, need: c.need };
+}
+
+/** Как сервер genesis: «: женщина, 27 лет», «: мальчик, 4 года», «: новорождённая девочка». */
+function spawnWho(sex, years) {
+  if (sex == null && years == null) return '';
+  if (years === 0) return sex === 'female' ? ': новорождённая девочка' : sex === 'male' ? ': новорождённый мальчик' : ': новорождённый';
+  if (years == null) return sex === 'female' ? ': женщина' : ': мужчина';
+  const age = `${years} ${plural(years, 'год', 'года', 'лет')}`;
+  if (sex == null) return `: возраст ${age}`;
+  const word =
+    years < 12 ? (sex === 'female' ? 'девочка' : 'мальчик') : years < 16 ? (sex === 'female' ? 'девушка' : 'юноша') : sex === 'female' ? 'женщина' : 'мужчина';
+  return `: ${word}, ${age}`;
 }
 
 const TEND_SUMMARY = {
@@ -2801,7 +2894,7 @@ function summaryOf(c) {
     const n = landCells(c.x, c.y, c.radius).length;
     return `Убрать еду с ${n} ${plural(n, 'клетки', 'клеток', 'клеток')} суши вокруг (${c.x}, ${c.y})`;
   }
-  if (c.type === 'spawn_agent') return `Новый агент в клетке (${c.x}, ${c.y})`;
+  if (c.type === 'spawn_agent') return `Новый агент в клетке (${c.x}, ${c.y})${spawnWho(c.sex, c.age_years)}`;
   if (c.type === 'tend_agent') return TEND_SUMMARY[c.need](c.agent);
   if (c.type === 'infect_agent') return `Заразить агента A${c.agent}: ${DISEASES.find((d) => d.id === c.disease).name}`;
   if (c.type === 'heal_agent') {

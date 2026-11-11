@@ -590,6 +590,21 @@ mod tests {
             injuries: 0,
             age_days: Spread::default(),
             elders: 0,
+
+            births_by_sex: [0, 0],
+            twin_births: 0,
+            miscarriages: 0,
+            maternal_deaths: 0,
+            pregnant: 0,
+            nursing_mothers: 0,
+            stages: vec![],
+            pyramid: vec![],
+            max_generation: 0,
+            death_ages: vec![],
+            first_births: 0,
+            first_birth_age_days: 0,
+            birth_intervals: 0,
+            birth_interval_days: 0,
         }
     }
 

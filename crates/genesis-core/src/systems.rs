@@ -13,10 +13,12 @@ use crate::flora::{Eaten, PlantRecord};
 use crate::health::{Harm, Health, HealthRules, infect_check, operator_heal, operator_infect};
 use crate::ids::{EntityId, EventId};
 use crate::input::{Action, CommandEnvelope, TickInputs, WorldCommand};
+use crate::life::{GeneEffect, Sex};
 use crate::lifecycle::{Lifecycle, draw_adult_age};
 use crate::params::{CORE_NORMAL, NEED_MAX};
-use crate::rng::{Subsystem, chance, stream};
-use crate::time::{Tick, is_segment_end};
+use crate::reproduction::{self, Reproduction, founder_draw};
+use crate::rng::{Subsystem, below, chance, stream};
+use crate::time::{TICKS_PER_DAY, Tick, is_segment_end};
 use crate::world::{
     Activity, Body, DeadAgent, Life, MAX_AGENTS, MAX_CELL_FOOD, MAX_FOOD_RADIUS, Pos, RELIEF_MARGIN, WorldState,
 };
@@ -66,6 +68,8 @@ pub struct Act {
     pub drank_stagnant: bool,
     /// The step failed (illness or injury).
     pub stumbled: bool,
+    /// Chose `Mate` toward a partner it may mate with.
+    pub mating: bool,
 }
 
 /// Per-tick working data shared by the systems; not part of the state.
@@ -138,27 +142,48 @@ pub(crate) fn kill(
     s.body.remove(id);
     s.activity.remove(id);
     s.health.remove(id);
+    reproduction::forget(s, id);
     let born = life.as_ref().map_or(0, |l| l.born);
-    let age = life.map_or(0, |l| l.age(t));
-    s.dead.push(DeadAgent { id, born, died: t, cause, pos, age });
+    let age = life.as_ref().map_or(0, |l| l.age(t));
+    let (sex, generation) = life.as_ref().map_or((Sex::Female, 0), |l| (l.sex, l.generation));
+    let (mother, father) = life.as_ref().map_or((None, None), |l| (l.mother, l.father));
+    s.dead.push(DeadAgent { id, born, died: t, cause, pos, age, sex, generation, mother, father });
     ev.emit(Some(id), EventKind::Died { cause, age_ticks: age }, cause_event);
 }
 
-/// A new adult agent with a healthy body.
-pub(crate) fn add_agent(w: &mut WorldMut<'_>, pos: Pos, body: Body, ev: &mut Events<'_>) -> EntityId {
+/// A new agent with a healthy body: of the given sex and age in years, or
+/// drawn (an adult of the founders' ages). It has no parents in the world.
+pub(crate) fn add_agent(
+    w: &mut WorldMut<'_>,
+    pos: Pos,
+    mut body: Body,
+    sex: Option<Sex>,
+    age_years: Option<u16>,
+    ev: &mut Events<'_>,
+) -> EntityId {
     let t = w.state.tick;
     let c = w.env.config;
     let id = EntityId(w.state.next_entity);
     w.state.next_entity += 1;
-    let age_at_spawn = draw_adult_age(&c.physiology, c.seed, c.rng_salt, id, t);
+    let age_at_spawn = match age_years {
+        Some(y) => draw_adult_age((y, y), c.seed, c.rng_salt, id, t),
+        None => draw_adult_age(c.physiology.founder_age, c.seed, c.rng_salt, id, t),
+    };
+    let (sex, genome) = founder_draw(c, id, t, sex);
+    let life = Life { born: t, generation: 0, age_at_spawn, sex, mother: None, father: None, genome };
+    body.health = reproduction::max_health(c, &life, t);
     w.state.pos.insert(id, pos);
     w.state.body.insert(id, body);
-    w.state.life.insert(id, Life { born: t, generation: 0, age_at_spawn });
+    w.state.life.insert(id, life);
     w.state.activity.insert(id, Activity::Awake);
     w.state.health.insert(id, Health::default());
+    w.state.reproduction.insert(id, Reproduction::default());
     ev.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
     id
 }
+
+/// Oldest age an agent the operator adds can have, years.
+pub const MAX_SPAWN_AGE: u16 = 100;
 
 /// Operator commands, in the order they came.
 pub struct Commands;
@@ -168,8 +193,9 @@ impl RuleSystem for Commands {
         "genesis.commands"
     }
     fn version(&self) -> u32 {
+        // 3: spawn_agent with sex and age, agents with sexes and genes.
         // 2: infect_agent and heal_agent.
-        2
+        3
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         for cmd in &w.inputs.commands {
@@ -275,9 +301,12 @@ fn apply_command(w: &mut WorldMut<'_>, cmd: &CommandEnvelope, ev: &mut Events<'_
             }
             ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells }, None);
         }
-        WorldCommand::SpawnAgent { x, y } => {
+        WorldCommand::SpawnAgent { x, y, sex, age_years } => {
             if !terrain.in_bounds(x, y) {
                 return reject(ev, RejectReason::OutOfBounds);
+            }
+            if age_years.is_some_and(|a| a > MAX_SPAWN_AGE) {
+                return reject(ev, RejectReason::OutOfRange);
             }
             let idx = terrain.idx(x, y);
             if w.env.water_depth(w.now, idx) > 0 {
@@ -287,7 +316,7 @@ fn apply_command(w: &mut WorldMut<'_>, cmd: &CommandEnvelope, ev: &mut Events<'_
                 return reject(ev, RejectReason::TooMany);
             }
             let felt = w.env.air_at(w.now, idx) as i16;
-            add_agent(w, Pos { x, y }, Body::new(200_000, 200_000, 900_000, felt), ev);
+            add_agent(w, Pos { x, y }, Body::new(200_000, 200_000, 900_000, felt), sex, age_years, ev);
             ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
         }
         WorldCommand::TendAgent { agent, need } => {
@@ -358,8 +387,10 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 3: mating, nursing, feeding, carrying; steps of the young; no
+        // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        2
+        3
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -367,21 +398,44 @@ impl RuleSystem for Actions {
             chosen.entry(d.agent).or_insert(d.action);
         }
         let ids: Vec<EntityId> = w.state.body.ids().collect();
+        let mut mates = Vec::new();
+        let mut fed: BTreeMap<EntityId, (u16, u16)> = BTreeMap::new();
         for id in ids {
             let action = chosen.get(&id).copied().unwrap_or(Action::Idle);
-            let act = act(w, id, action, ev);
+            let act = act(w, id, action, &mut fed, ev);
+            if matches!(action, Action::Mate(_)) && act.mating {
+                mates.push(id);
+            }
             w.scratch.acts.insert(id, act);
         }
+        // A bite given counts as eaten by the child (poisonous food too).
+        for (child, ate) in fed {
+            if let Some(a) = w.scratch.acts.get_mut(&child) {
+                a.ate = a.ate.or(Some(ate));
+            }
+        }
+        reproduction::resolve_matings(w, &mates, ev);
+        reproduction::follow_carriers(w.state);
     }
 }
 
-fn act(w: &mut WorldMut<'_>, id: EntityId, action: Action, ev: &mut Events<'_>) -> Act {
+fn act(
+    w: &mut WorldMut<'_>,
+    id: EntityId,
+    action: Action,
+    fed: &mut BTreeMap<EntityId, (u16, u16)>,
+    ev: &mut Events<'_>,
+) -> Act {
     let t = w.state.tick;
     let mut done = Act::default();
     let Some(activity) = w.state.activity.get(id).copied() else { return done };
     let Some(pos) = w.state.pos.get(id).copied() else { return done };
     let phys = &w.env.config.physiology;
+    let life = &w.env.config.catalog.life;
     let terrain = w.env.terrain;
+    let age = w.state.life.get(id).map_or(0, |l| l.age(t));
+    let carried = w.state.reproduction.get(id).is_some_and(|r| r.carried_by.is_some());
+    let solid = age >= u64::from(life.solid_food_days) * TICKS_PER_DAY;
 
     if let Activity::Asleep { since } = activity {
         if action != Action::Sleep {
@@ -402,8 +456,21 @@ fn act(w: &mut WorldMut<'_>, id: EntityId, action: Action, ev: &mut Events<'_>) 
         Action::Move(dir) => {
             let (dx, dy) = dir.delta();
             let (nx, ny) = (pos.x + dx, pos.y + dy);
-            if !terrain.in_bounds(nx, ny) || !w.env.passable(w.now, terrain.idx(nx, ny)) {
+            // A carried child goes where it is carried.
+            if carried || !terrain.in_bounds(nx, ny) || !w.env.passable(w.now, terrain.idx(nx, ny)) {
                 return done;
+            }
+            // The young walk unsteadily (infants not at all); a carrier too.
+            let mut step = u32::from(life.step_success(age));
+            if w.state.reproduction.get(id).is_some_and(|r| r.carrying.is_some()) {
+                step = step * u32::from(life.carry_step) / 1000;
+            }
+            if step < 1000 {
+                let c = w.env.config;
+                let mut rng = stream(c.seed, c.rng_salt, Subsystem::Growth, id.0, t);
+                if below(&mut rng, 1000) >= step {
+                    return done;
+                }
             }
             let climb = i32::from(terrain.elevation(nx, ny)) - i32::from(terrain.elevation(pos.x, pos.y));
             let mut cost = phys.energy_per_step + climb.max(0) as u32 * phys.energy_per_dm_climb;
@@ -427,7 +494,9 @@ fn act(w: &mut WorldMut<'_>, id: EntityId, action: Action, ev: &mut Events<'_>) 
             done.moved = true;
             done.descent = (-climb).clamp(0, i32::from(u16::MAX)) as u16;
         }
-        Action::Eat => done.ate = eat(w, id, pos, ev),
+        Action::Eat if !solid => {}
+        Action::Eat => done.ate = eat(w, id, id, pos, ev),
+        Action::Drink if !solid => {}
         Action::Drink => {
             // The agent drinks from the deepest water within reach.
             let mut deepest: Option<(u8, usize)> = None;
@@ -459,13 +528,42 @@ fn act(w: &mut WorldMut<'_>, id: EntityId, action: Action, ev: &mut Events<'_>) 
             }
             ev.emit(Some(id), EventKind::Drank, None);
         }
+        Action::Mate(partner) => {
+            if reproduction::can_mate(w, id, partner)
+                && let Some(r) = w.state.reproduction.get_mut(id)
+            {
+                // Kept while the partner may still answer within the window.
+                if r.mate_intent.is_none_or(|(p, at)| p != partner || t >= at + u64::from(life.mate_window)) {
+                    r.mate_intent = Some((partner, t));
+                }
+                done.mating = true;
+            }
+        }
+        Action::Nurse(child) => {
+            reproduction::nurse(w, id, child);
+        }
+        Action::Feed(child) => {
+            if reproduction::can_feed(w, id, child)
+                && let Some(ate) = eat(w, id, child, pos, ev)
+            {
+                fed.entry(child).or_insert(ate);
+            }
+        }
+        Action::Carry(child) => {
+            reproduction::carry(w, id, child);
+        }
+        Action::PutDown => {
+            reproduction::put_down(w.state, id);
+        }
     }
     done
 }
 
-/// Eats one bite: operator food first, then the plant of the cell.
-/// Returns the plant species and units eaten (none for operator food).
-fn eat(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, ev: &mut Events<'_>) -> Option<(u16, u16)> {
+/// Takes one bite at `pos` for `eater` (the agent itself, or a child it
+/// feeds): operator food first, then the plant of the cell. Returns the
+/// plant species and units eaten (none for operator food). The draw of
+/// digging by hand is the taker's.
+fn eat(w: &mut WorldMut<'_>, id: EntityId, eater: EntityId, pos: Pos, ev: &mut Events<'_>) -> Option<(u16, u16)> {
     let t = w.state.tick;
     let idx = w.env.terrain.idx(pos.x, pos.y);
     let mut rec = record(w.state, idx);
@@ -501,14 +599,24 @@ fn eat(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, ev: &mut Events<'_>) -> Opt
         set_record(w, idx, rec);
         (n, food.hunger_relief, food.thirst_relief, usize::from(sp))
     };
-    if let Some(body) = w.state.body.get_mut(id) {
-        body.hunger = body.hunger.saturating_sub(hunger.saturating_mul(u32::from(units)));
-        body.thirst = body.thirst.saturating_sub(thirst.saturating_mul(u32::from(units)));
+    // A bigger body (size gene) takes more from a bite.
+    let lh = &catalog.life;
+    let size = w.state.life.get(eater).map_or(0, |l| l.genome.effect(lh, GeneEffect::Size));
+    let scale = |v: u32| (u64::from(v) * (1000 + size).max(0) as u64 / 1000) as u32;
+    if let Some(body) = w.state.body.get_mut(eater) {
+        body.hunger = body.hunger.saturating_sub(scale(hunger).saturating_mul(u32::from(units)));
+        body.thirst = body.thirst.saturating_sub(scale(thirst).saturating_mul(u32::from(units)));
     }
     if let Some(c) = w.state.eaten.get_mut(slot) {
         *c += u64::from(units);
     }
-    ev.emit(Some(id), EventKind::Ate { units }, None);
+    let species = if slot < catalog.plants.len() { slot as u16 } else { crate::NO_SPECIES };
+    if eater != id
+        && let Some(r) = w.state.reproduction.get_mut(eater)
+    {
+        r.fed = Some((t, id, species));
+    }
+    ev.emit(Some(eater), EventKind::Ate { units }, None);
     (slot < catalog.plants.len()).then_some((slot as u16, units))
 }
 
@@ -521,8 +629,9 @@ impl RuleSystem for Thermo {
         "genesis.thermo"
     }
     fn version(&self) -> u32 {
+        // 3: the cold tolerance gene shifts the comfort band.
         // 2: the fever set point.
-        2
+        3
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
         let phys = &w.env.config.physiology;
@@ -549,6 +658,8 @@ impl RuleSystem for Thermo {
             let shade = w.env.shade(idx);
             // A fever raises the set point the core returns to.
             let fever = w.state.health.get(id).map_or(0, |h| h.fever(&w.env.config.catalog));
+            let lh = &w.env.config.catalog.life;
+            let tolerance = w.state.life.get(id).map_or(0, |l| l.genome.effect(lh, GeneEffect::ColdTolerance));
             let Some(body) = w.state.body.get_mut(id) else { continue };
 
             let mut felt = air;
@@ -579,7 +690,7 @@ impl RuleSystem for Thermo {
                 if soaked { 1000 } else { body.wet.saturating_sub(phys.dry_per_tick + (air.max(0) / 30) as u16) };
 
             let critical = phys.critical_level;
-            let (low, high) = (i32::from(phys.comfort_low), i32::from(phys.comfort_high));
+            let (low, high) = (i32::from(phys.comfort_low) - tolerance, i32::from(phys.comfort_high) - tolerance);
             // Cold or heat beyond what shivering or sweat covers moves the
             // core (at least 1 m°C a tick); otherwise it returns to normal
             // (raised by a fever).
@@ -618,8 +729,10 @@ impl RuleSystem for Metabolism {
         "genesis.metabolism"
     }
     fn version(&self) -> u32 {
+        // 3: needs and energy use scaled by body size, the metabolism gene,
+        // pregnancy and lactation; health recovers up to the body's maximum.
         // 2: no healing while ill or bleeding.
-        2
+        3
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let ids: Vec<EntityId> = w.state.body.ids().collect();
@@ -629,6 +742,25 @@ impl RuleSystem for Metabolism {
     }
 }
 
+/// How fast a body uses food, water and energy, ‰ of an average adult's:
+/// (hunger and thirst, energy). Body size, the metabolism gene, pregnancy
+/// (by trimester) and lactation change it.
+pub fn need_scale(w: &WorldMut<'_>, id: EntityId) -> (u64, u64) {
+    let t = w.state.tick;
+    let lh = &w.env.config.catalog.life;
+    let Some(l) = w.state.life.get(id) else { return (1000, 1000) };
+    let size = u64::from(lh.size(l.age(t)));
+    let metabolism = (1000 + i64::from(l.genome.effect(lh, GeneEffect::Metabolism))).max(0) as u64;
+    let r = w.state.reproduction.get(id);
+    let mut extra = r.and_then(|r| r.pregnancy.as_ref()).map_or(0, |p| u64::from(lh.pregnancy_extra(p.day(t))));
+    let lactating = r.is_some_and(Reproduction::is_lactating);
+    let energy = size * (1000 + extra) / 1000;
+    if lactating {
+        extra += u64::from(lh.lactation_needs);
+    }
+    (size * metabolism / 1000 * (1000 + extra) / 1000, energy)
+}
+
 fn metabolize(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
     let t = w.state.tick;
     let phys = &w.env.config.physiology;
@@ -636,16 +768,19 @@ fn metabolize(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
     let rested = w.scratch.act(id).rested;
     // A sick body, or one with a bleeding wound, does not heal by itself.
     let sick = w.state.health.get(id).is_some_and(|h| h.is_sick() || h.is_bleeding(t));
+    let (needs, energy_use) = need_scale(w, id);
+    let max = w.state.life.get(id).map_or(NEED_MAX, |l| reproduction::max_health(w.env.config, l, t));
     let Some(body) = w.state.body.get_mut(id) else { return };
+    let scaled = |v: u32, by: u64| (u64::from(v) * by / 1000) as u32;
 
-    body.hunger = (body.hunger + phys.hunger_per_tick).min(NEED_MAX);
-    body.thirst = (body.thirst + phys.thirst_per_tick).min(NEED_MAX);
+    body.hunger = (body.hunger + scaled(phys.hunger_per_tick, needs)).min(NEED_MAX);
+    body.thirst = (body.thirst + scaled(phys.thirst_per_tick, needs)).min(NEED_MAX);
     if asleep {
         body.energy = (body.energy + phys.energy_asleep_per_tick).min(NEED_MAX);
     } else if rested {
-        body.energy = body.energy.saturating_sub(phys.energy_rest_per_tick);
+        body.energy = body.energy.saturating_sub(scaled(phys.energy_rest_per_tick, energy_use));
     } else {
-        body.energy = body.energy.saturating_sub(phys.energy_awake_per_tick);
+        body.energy = body.energy.saturating_sub(scaled(phys.energy_awake_per_tick, energy_use));
     }
 
     let collapsed = !asleep && body.energy == 0;
@@ -692,8 +827,8 @@ fn metabolize(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
     }
     if loss > 0 {
         body.health = body.health.saturating_sub(loss);
-    } else if !sick && body.critical.iter().all(Option::is_none) {
-        body.health = (body.health + phys.health_regen).min(NEED_MAX);
+    } else if !sick && body.critical.iter().all(Option::is_none) && body.health < max {
+        body.health = (body.health + phys.health_regen).min(max);
     }
 
     let need_harm = worst.map(|(amount, cause, need)| Harm {

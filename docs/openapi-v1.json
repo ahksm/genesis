@@ -1104,7 +1104,7 @@
           "rules_version": {
             "type": "integer",
             "minimum": 1,
-            "description": "Версия правил мира (сейчас 3)."
+            "description": "Версия правил мира (сейчас 4)."
           },
           "brain": {
             "$ref": "#/components/schemas/BrainRef"
@@ -1549,7 +1549,12 @@
               "eat",
               "drink",
               "sleep",
-              "rest"
+              "rest",
+              "mate",
+              "nurse",
+              "feed",
+              "carry",
+              "put_down"
             ],
             "description": "Что агент сделал на последнем такте; rest — лежит, не засыпая."
           },
@@ -1747,7 +1752,14 @@
               "recovered",
               "injured",
               "wound_healed",
-              "became_elder"
+              "became_elder",
+              "mated",
+              "conceived",
+              "pregnancy_noticed",
+              "born",
+              "miscarried",
+              "weaned",
+              "became_adult"
             ]
           },
           "importance": {
@@ -1897,6 +1909,11 @@
               "drink",
               "sleep",
               "rest",
+              "mate",
+              "nurse",
+              "feed",
+              "carry",
+              "put_down",
               null
             ],
             "description": "Что агент сделал на последнем такте; null у умершего."
@@ -2237,7 +2254,8 @@
                       "heatstroke",
                       "illness",
                       "old_age",
-                      "injury"
+                      "injury",
+                      "childbirth"
                     ]
                   },
                   "text": {
@@ -2525,6 +2543,20 @@
           "y": {
             "type": "integer",
             "minimum": 0
+          },
+          "sex": {
+            "type": "string",
+            "enum": [
+              "female",
+              "male"
+            ],
+            "description": "Пол; без него — случайно."
+          },
+          "age_years": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Возраст в годах; без него — взрослый возраста основателей."
           }
         },
         "required": [
@@ -2532,7 +2564,7 @@
           "x",
           "y"
         ],
-        "description": "Новый агент на клетке суши. Живых агентов не больше 1000."
+        "description": "Новый агент на клетке суши, поколение 0, без родителей; пол и возраст можно задать. Живых агентов не больше 1000."
       },
       "TendAgent": {
         "type": "object",
@@ -3250,6 +3282,13 @@
                   "type": "integer",
                   "minimum": 0
                 }
+              },
+              "childbirth": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
               }
             },
             "required": [
@@ -3260,7 +3299,8 @@
               "illness",
               "injury",
               "old_age",
-              "starvation"
+              "starvation",
+              "childbirth"
             ],
             "description": "Смертей за день по причинам; все причины, нули тоже."
           },
@@ -3643,6 +3683,226 @@
               "minimum": 0
             },
             "description": "Живых от 45 лет в конце дня."
+          },
+          "births_female": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Родилось за день девочек."
+          },
+          "births_male": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Родилось за день мальчиков."
+          },
+          "twin_births": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Родов двойней за день."
+          },
+          "miscarriages": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Прервавшихся беременностей за день."
+          },
+          "maternal_deaths": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Матерей, умерших при родах за день (они же в deaths.childbirth)."
+          },
+          "pregnant": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Беременных в конце дня."
+          },
+          "nursing_mothers": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Кормящих грудью в конце дня."
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "enum": [
+                    "infant",
+                    "child",
+                    "adolescent",
+                    "adult",
+                    "elder"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            "description": "Стадии жизни по порядку."
+          },
+          "stage_female": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "description": "Живых женщин в конце дня по стадиям: stage_female[стадия][день]."
+          },
+          "stage_male": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "description": "Живых мужчин в конце дня по стадиям: stage_male[стадия][день]."
+          },
+          "pyramid_bands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Подписи 21 полосы возраста по 5 лет: «0–4» … «100+»."
+          },
+          "pyramid_female": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "description": "Живых женщин в конце дня по полосам возраста: pyramid_female[полоса][день]."
+          },
+          "pyramid_male": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "description": "Живых мужчин в конце дня по полосам возраста: pyramid_male[полоса][день]."
+          },
+          "max_generation": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Старшее поколение среди живых (основатели — 0)."
+          },
+          "death_bands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Подписи 22 полос возраста при смерти: «до 1», «1–4», «5–9» … «100+»."
+          },
+          "deaths_by_age": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "description": "Смертей за день по полосам возраста (все причины): deaths_by_age[полоса][день]."
+          },
+          "death_ages": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "cause": {
+                    "type": "string"
+                  },
+                  "band": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 21
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "cause",
+                  "band",
+                  "count"
+                ]
+              }
+            },
+            "description": "По дням: смерти по причине и полосе возраста, только случившиеся."
+          },
+          "first_births": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Матерей, родивших за день впервые."
+          },
+          "first_birth_age_days": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Сумма их возрастов при родах, дни."
+          },
+          "birth_intervals": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Родов у матерей, рожавших раньше."
+          },
+          "birth_interval_days": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Сумма дней от их прошлых родов."
           }
         },
         "required": [
@@ -3689,7 +3949,28 @@
           "injured",
           "injuries",
           "age_days",
-          "elders"
+          "elders",
+          "births_female",
+          "births_male",
+          "twin_births",
+          "miscarriages",
+          "maternal_deaths",
+          "pregnant",
+          "nursing_mothers",
+          "stages",
+          "stage_female",
+          "stage_male",
+          "pyramid_bands",
+          "pyramid_female",
+          "pyramid_male",
+          "max_generation",
+          "death_bands",
+          "deaths_by_age",
+          "death_ages",
+          "first_births",
+          "first_birth_age_days",
+          "birth_intervals",
+          "birth_interval_days"
         ],
         "description": "Сводка по дням: в каждом массиве с днями — одно значение на день, в порядке day."
       },

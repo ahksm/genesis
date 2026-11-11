@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 /// daily statistics in `stats.log`.
 /// 4: rules v3 (diseases in the catalog; health, ages and day counters in
 /// the state; health and ages in the daily statistics).
-pub const FORMAT_VERSION: u32 = 4;
+/// 5: rules v4 (life history in the catalog, the preset in the config;
+/// sexes, kinship, genes and reproduction in the state; `SpawnAgent`
+/// with sex and age; births and the population in the daily statistics).
+pub const FORMAT_VERSION: u32 = 5;
 
 pub const WAL_MAGIC: &[u8; 8] = b"GNWAL001";
 pub const HASHES_MAGIC: &[u8; 8] = b"GNHSH001";

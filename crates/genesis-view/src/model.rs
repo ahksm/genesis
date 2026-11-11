@@ -520,9 +520,15 @@ pub enum CommandIn {
         y: i64,
         radius: i64,
     },
+    /// `sex` (`female`/`male`) and `age_years` are optional: drawn when
+    /// left out (an adult of the founders' ages).
     SpawnAgent {
         x: i64,
         y: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sex: Option<SexIn>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        age_years: Option<i64>,
     },
     TendAgent {
         agent: i64,
@@ -549,6 +555,23 @@ impl CommandIn {
             CommandIn::TendAgent { .. } => CommandKind::TendAgent,
             CommandIn::InfectAgent { .. } => CommandKind::InfectAgent,
             CommandIn::HealAgent { .. } => CommandKind::HealAgent,
+        }
+    }
+}
+
+/// A sex as the API names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SexIn {
+    Female,
+    Male,
+}
+
+impl From<SexIn> for genesis_core::Sex {
+    fn from(s: SexIn) -> Self {
+        match s {
+            SexIn::Female => genesis_core::Sex::Female,
+            SexIn::Male => genesis_core::Sex::Male,
         }
     }
 }
@@ -680,6 +703,50 @@ pub struct StatsOut {
     pub age_days: SpreadOut,
     /// Living agents aged 45 or more.
     pub elders: Vec<u32>,
+    /// Children born during the day by sex, deliveries of twins,
+    /// miscarriages and mothers who died giving birth.
+    pub births_female: Vec<u32>,
+    pub births_male: Vec<u32>,
+    pub twin_births: Vec<u32>,
+    pub miscarriages: Vec<u32>,
+    pub maternal_deaths: Vec<u32>,
+    /// Pregnant and nursing women at the end of the day.
+    pub pregnant: Vec<u32>,
+    pub nursing_mothers: Vec<u32>,
+    /// Life stages in order; the living by stage and sex at the end of the
+    /// day: `stage_female[stage][day]`.
+    pub stages: Vec<KindOut>,
+    pub stage_female: Vec<Vec<u32>>,
+    pub stage_male: Vec<Vec<u32>>,
+    /// 5-year age bands («0–4» … «100+»); the living by band and sex at
+    /// the end of the day: `pyramid_female[band][day]`.
+    pub pyramid_bands: Vec<String>,
+    pub pyramid_female: Vec<Vec<u32>>,
+    pub pyramid_male: Vec<Vec<u32>>,
+    /// Highest generation among the living (founders 0).
+    pub max_generation: Vec<u32>,
+    /// Bands of ages at death («до 1», «1–4», «5–9» … «100+»); deaths
+    /// during the day by band (`deaths_by_age[band][day]`) and, per day,
+    /// by cause and band (only those that occurred).
+    pub death_bands: Vec<String>,
+    pub deaths_by_age: Vec<Vec<u32>>,
+    pub death_ages: Vec<Vec<DeathAgeOut>>,
+    /// Mothers who gave birth for the first time during the day and the
+    /// sum of their ages then (days); deliveries of mothers who gave birth
+    /// before and the sum of the intervals since their previous delivery
+    /// (days). Means over a range: sum of sums / sum of counts.
+    pub first_births: Vec<u32>,
+    pub first_birth_age_days: Vec<u64>,
+    pub birth_intervals: Vec<u32>,
+    pub birth_interval_days: Vec<u64>,
+}
+
+/// Deaths of a day of one cause in one age band.
+#[derive(Clone, Debug, Serialize)]
+pub struct DeathAgeOut {
+    pub cause: &'static str,
+    pub band: u8,
+    pub count: u32,
 }
 
 /// `GET /v1/layers/disease`.
