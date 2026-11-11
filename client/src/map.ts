@@ -1,4 +1,7 @@
-// Карта на PixiJS (WebGL): рельеф, слои, агенты, камера и мышь.
+// Карта на PixiJS (WebGL): рельеф, слои, агенты, камера и мышь. Жетон агента:
+// у женщин круг, у мужчин скруглённый квадрат (пол — формой, не цветом); дети
+// мельче по размеру тела, ребёнок на руках нарисован у края жетона того, кто
+// его несёт; у беременной (видит только наблюдатель) — маленькая отметка.
 
 import { BufferImageSource, CanvasSource, Container, Graphics, GraphicsContext, Sprite, Texture, WebGLRenderer } from 'pixi.js';
 import { MARK_INJURED, MARK_SICK, type Need } from './api';
@@ -15,6 +18,16 @@ export interface MapAgent {
   /** Отметки здоровья: биты MARK_* (в повторе — только болен и ранен). */
   marks: number;
   hidden?: boolean;
+  /** Пол: форма жетона. */
+  male: boolean;
+  /** Размер тела, ‰ взрослого. */
+  size: number;
+  /** Кто несёт его на руках. */
+  carriedBy: number | null;
+  /** Беременна (только наблюдатель). */
+  pregnant: boolean;
+  /** Мать ребёнка младше 12 лет (для слоя «Семьи»). */
+  mother: number | null;
 }
 
 /** Слой «Болезни»: кто заразен, кто в скрытом периоде, кто кого заразил. */
@@ -27,6 +40,8 @@ export interface DiseaseDraw {
 
 /** Цвет болезни на карте: значок «болен» и слой «Болезни». */
 export const SICK_COLOUR = 0xff5cb8;
+/** Линии слоя «Семьи». */
+export const FAMILY_COLOUR = 0xf4f1e8;
 const MARK_INK = 0x0b0f14;
 
 export type OverlayKind = 'plants' | 'temp' | 'food' | 'trail';
@@ -55,6 +70,18 @@ const NEED_COLOURS: Record<Need | 'none', number> = {
 
 /** Радиус рисования жетона в его собственных единицах; на экран — через scale. */
 const R = 10;
+/** Полусторона и скругление квадратного жетона: площадь как у круга радиуса R. */
+const SQ = 8.9;
+const SQ_R = 3.2;
+/** Точка в отметке «беременна». */
+export const PREGNANT_COLOUR = 0x4f8a9e;
+/** Жетон новорождённого (размер 200 ‰) — 0,6 взрослого. */
+function sizeScale(size: number): number {
+  return 0.5 + 0.5 * Math.max(0, Math.min(1000, size)) / 1000;
+}
+/** Ребёнок на руках: сдвиг от центра того, кто несёт, в его единицах (влево и вниз). */
+const CARRY_DX = -0.95 * R;
+const CARRY_DY = 0.55 * R;
 const MAX_LERP_MS = 300;
 const MIN_TOKEN_PX = 7.5;
 /** С какого приближения (пикселей на клетку) видны значки растений, и где они уже в полную силу. */
@@ -164,6 +191,27 @@ const shapes = {
     .circle(0, 0, R + 0.6)
     .stroke({ width: 1.2, color: 0x101418, alpha: 0.8 }),
   ring: circleStroke(R - 2, 4, 0xffffff),
+  // Мужской жетон: скруглённый квадрат той же площади, что круг.
+  fillSq: new GraphicsContext()
+    .roundRect(-SQ, -SQ, 2 * SQ, 2 * SQ, SQ_R)
+    .fill({ color: 0xf4f1e8 })
+    .roundRect(-SQ - 0.6, -SQ - 0.6, 2 * SQ + 1.2, 2 * SQ + 1.2, SQ_R + 0.6)
+    .stroke({ width: 1.2, color: 0x101418, alpha: 0.8 }),
+  ringSq: new GraphicsContext().roundRect(-SQ + 2, -SQ + 2, 2 * SQ - 4, 2 * SQ - 4, SQ_R - 1.5).stroke({ width: 4, color: 0xffffff }),
+  haloSq: new GraphicsContext()
+    .roundRect(-SQ - 5.5, -SQ - 5.5, 2 * SQ + 11, 2 * SQ + 11, SQ_R + 5)
+    .stroke({ width: 5.5, color: 0x000000, alpha: 0.45 })
+    .roundRect(-SQ - 5.5, -SQ - 5.5, 2 * SQ + 11, 2 * SQ + 11, SQ_R + 5)
+    .stroke({ width: 3, color: 0xffffff }),
+  dangerSq: new GraphicsContext().roundRect(-SQ - 3, -SQ - 3, 2 * SQ + 6, 2 * SQ + 6, SQ_R + 3).stroke({ width: 3, color: 0xff2d2d }),
+  // Беременна: маленький круг с точкой слева снизу (видит только наблюдатель).
+  pregnant: new GraphicsContext()
+    .circle(-9.5, 8.5, 5.2)
+    .fill({ color: MARK_INK, alpha: 0.9 })
+    .circle(-9.5, 8.5, 4)
+    .fill({ color: 0xf4f1e8 })
+    .circle(-9.5, 8.5, 1.9)
+    .fill({ color: PREGNANT_COLOUR }),
   z: new GraphicsContext()
     .moveTo(8, -19)
     .lineTo(15, -19)
@@ -187,6 +235,13 @@ interface Token {
   z: Graphics;
   sick: Graphics;
   hurt: Graphics;
+  pregnant: Graphics;
+  male: boolean;
+  /** Где жетон на экране сейчас (с учётом рук). */
+  sx: number;
+  sy: number;
+  /** Радиус на экране. */
+  sr: number;
   data: MapAgent;
   fromX: number;
   fromY: number;
@@ -232,6 +287,9 @@ export class MapView {
   /** Слой «Болезни» в координатах экрана: под жетонами, над землёй и погодой. */
   private readonly diseaseG = new Graphics();
   private disease: DiseaseDraw | null = null;
+  /** Слой «Семьи»: тонкие линии от детей младше 12 лет к матери. */
+  private readonly familyG = new Graphics();
+  private families = false;
   private readonly fx = new WeatherFx();
   private terrain: Sprite | null = null;
   private terrainSource: BufferImageSource | null = null;
@@ -299,7 +357,9 @@ export class MapView {
     this.ground.addChild(this.glyphLayer);
     this.world.addChild(this.ground, this.overlayLayer, this.preview);
     this.preview.visible = false;
-    this.stage.addChild(this.world, this.fx.root, this.diseaseG, this.tokenLayer);
+    this.stage.addChild(this.world, this.fx.root, this.familyG, this.diseaseG, this.tokenLayer);
+    // Ребёнок на руках — поверх того, кто его несёт.
+    this.tokenLayer.sortableChildren = true;
 
     canvas.addEventListener('webglcontextlost', () => {
       this.lost = true;
@@ -433,6 +493,39 @@ export class MapView {
     this.dirty = true;
   }
 
+  /** Слой «Семьи»: линии от детей к матери. */
+  setFamilies(on: boolean): void {
+    this.families = on;
+    if (!on) this.familyG.clear();
+    this.dirty = true;
+  }
+
+  private drawFamilies(): void {
+    const g = this.familyG;
+    g.clear();
+    for (const t of this.tokens.values()) {
+      const m = t.data.mother;
+      if (m === null || !t.root.visible) continue;
+      const mt = this.tokens.get(m);
+      if (!mt || !mt.root.visible) continue;
+      const dx = mt.sx - t.sx;
+      const dy = mt.sy - t.sy;
+      const len = Math.hypot(dx, dy);
+      const gap0 = t.sr + 2;
+      const gap1 = mt.sr + 2;
+      if (len < gap0 + gap1 + 3) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const x0 = t.sx + ux * gap0;
+      const y0 = t.sy + uy * gap0;
+      const x1 = mt.sx - ux * gap1;
+      const y1 = mt.sy - uy * gap1;
+      g.moveTo(x0, y0).lineTo(x1, y1).stroke({ width: 3, color: MARK_INK, alpha: 0.3, cap: 'round' });
+      g.moveTo(x0, y0).lineTo(x1, y1).stroke({ width: 1.3, color: FAMILY_COLOUR, alpha: 0.7, cap: 'round' });
+      g.circle(x1, y1, 1.8).fill({ color: FAMILY_COLOUR, alpha: 0.85 });
+    }
+  }
+
   /** Слой «Болезни»; null — выключен. */
   setDisease(d: DiseaseDraw | null): void {
     this.disease = d;
@@ -449,7 +542,7 @@ export class MapView {
     const rTok = this.tokenRadiusPx();
     const pos = (id: number, fallback: { x: number; y: number }): { x: number; y: number; token: boolean } => {
       const t = this.tokens.get(id);
-      if (t && t.root.visible) return { x: this.cam.x + (t.curX + 0.5) * s, y: this.cam.y + (t.curY + 0.5) * s, token: true };
+      if (t && t.root.visible) return { x: t.sx, y: t.sy, token: true };
       return { x: this.cam.x + (fallback.x + 0.5) * s, y: this.cam.y + (fallback.y + 0.5) * s, token: false };
     };
     // Кто кого заразил: тонкая линия цвета болезни со стрелкой у заразившегося.
@@ -478,9 +571,9 @@ export class MapView {
     }
     for (const t of this.tokens.values()) {
       if (!t.root.visible) continue;
-      const x = this.cam.x + (t.curX + 0.5) * s;
-      const y = this.cam.y + (t.curY + 0.5) * s;
-      const ring = rTok + 4.5;
+      const x = t.sx;
+      const y = t.sy;
+      const ring = t.sr + 4.5;
       if (d.infectious.has(t.id)) {
         // Кому он может передать болезнь: соседние клетки.
         // Обрезаем по краю карты: за краем соседей нет.
@@ -523,6 +616,12 @@ export class MapView {
     const gen = ++this.seenGen;
     for (const a of agents) {
       let t = this.tokens.get(a.id);
+      if (t && t.male !== a.male) {
+        // Пол пришёл другим (в повторе до первого кадра): жетон заново.
+        t.root.destroy({ children: true });
+        this.tokens.delete(a.id);
+        t = undefined;
+      }
       if (!t) {
         t = this.createToken(a);
       }
@@ -553,16 +652,18 @@ export class MapView {
 
   private createToken(a: MapAgent): Token {
     const root = new Container();
-    const halo = new Graphics(shapes.halo);
-    const danger = new Graphics(shapes.danger);
+    const male = a.male;
+    const halo = new Graphics(male ? shapes.haloSq : shapes.halo);
+    const danger = new Graphics(male ? shapes.dangerSq : shapes.danger);
     const body = new Container();
-    const fill = new Graphics(shapes.fill);
-    const ring = new Graphics(shapes.ring);
+    const fill = new Graphics(male ? shapes.fillSq : shapes.fill);
+    const ring = new Graphics(male ? shapes.ringSq : shapes.ring);
     const z = new Graphics(shapes.z);
     const sick = new Graphics(shapes.pill);
     const hurt = new Graphics(shapes.bandage);
+    const pregnant = new Graphics(shapes.pregnant);
     body.addChild(fill, ring);
-    root.addChild(halo, danger, body, hurt, sick, z);
+    root.addChild(halo, danger, body, hurt, sick, pregnant, z);
     this.tokenLayer.addChild(root);
     const t: Token = {
       id: a.id,
@@ -574,6 +675,11 @@ export class MapView {
       z,
       sick,
       hurt,
+      pregnant,
+      male,
+      sx: 0,
+      sy: 0,
+      sr: 0,
       data: a,
       fromX: a.x,
       fromY: a.y,
@@ -598,7 +704,9 @@ export class MapView {
     t.hurt.visible = (a.marks & MARK_INJURED) !== 0;
     t.danger.visible = a.lowHealth;
     t.halo.visible = this.selected === a.id;
+    t.pregnant.visible = a.pregnant;
     t.root.visible = !a.hidden;
+    t.root.zIndex = a.carriedBy !== null ? 1 : 0;
   }
 
   setSelected(id: number | null): void {
@@ -985,16 +1093,17 @@ export class MapView {
   }
 
   private hitTest(px: number, py: number): number | null {
-    const r = this.tokenRadiusPx() + 4;
     let best: number | null = null;
     let bestD = Infinity;
     for (const t of this.tokens.values()) {
       if (!t.root.visible) continue;
-      const sx = this.cam.x + (t.curX + 0.5) * this.cam.s;
-      const sy = this.cam.y + (t.curY + 0.5) * this.cam.s;
-      const d = Math.hypot(px - sx, py - sy);
-      if (d <= r && d < bestD) {
-        bestD = d;
+      // Маленький жетон ловит мышь не хуже взрослого: радиус — не меньше обычного.
+      const r = Math.max(t.sr, this.tokenRadiusPx() * 0.75) + 4;
+      const d = Math.hypot(px - t.sx, py - t.sy);
+      // Ребёнок на руках лежит поверх: при равной близости — он.
+      const score = d - (t.data.carriedBy !== null ? 2 : 0);
+      if (d <= r && score < bestD) {
+        bestD = score;
         best = t.id;
       }
     }
@@ -1084,15 +1193,30 @@ export class MapView {
         t.curX = t.toX;
         t.curY = t.toY;
       }
-      t.root.position.set(this.cam.x + (t.curX + 0.5) * s, this.cam.y + (t.curY + 0.5) * s);
-      t.root.scale.set(scale);
+      const k = scale * sizeScale(t.data.size);
+      t.sx = this.cam.x + (t.curX + 0.5) * s;
+      t.sy = this.cam.y + (t.curY + 0.5) * s;
+      t.sr = R * k;
+      t.root.scale.set(k);
       if (t.danger.visible && t.root.visible) {
         t.danger.alpha = pulse;
         animating = true;
       }
     }
+    // Ребёнок на руках — у края жетона того, кто несёт (после того, как тот встал на место).
+    for (const t of this.tokens.values()) {
+      const by = t.data.carriedBy;
+      const c = by !== null ? this.tokens.get(by) : undefined;
+      if (c && c.root.visible) {
+        const kc = c.sr / R;
+        t.sx = c.sx + CARRY_DX * kc;
+        t.sy = c.sy + CARRY_DY * kc;
+      }
+      t.root.position.set(t.sx, t.sy);
+    }
     if (!this.dirty && !animating) return;
     this.dirty = false;
+    if (this.families) this.drawFamilies();
     if (this.disease) this.drawDisease();
     this.renderer.render(this.stage);
   };

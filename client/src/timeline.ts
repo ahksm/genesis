@@ -1,6 +1,6 @@
 // Нижняя полоса: перемотка по хранимой дорожке (/v1/track) и режим «Повтор».
 
-import { api, ApiError, TRACK_ABSENT, TRACK_ASLEEP, TRACK_INJURED, TRACK_SICK, type Frame, type TrackEntry, type WorldInfo } from './api';
+import { api, ApiError, TRACK_ABSENT, TRACK_ASLEEP, TRACK_CARRIED, TRACK_INJURED, TRACK_SICK, type Frame, type TrackEntry, type WorldInfo } from './api';
 import { WorldCalendar } from './calendar';
 import { byId, setText } from './dom';
 import { pad2 } from './format';
@@ -21,6 +21,8 @@ export interface ReplayAgent {
   hidden: boolean;
   sick: boolean;
   injured: boolean;
+  /** Его несут на руках. */
+  carried: boolean;
 }
 
 export interface TimelineCallbacks {
@@ -206,6 +208,7 @@ export class Timeline {
         hidden: (e[2] & TRACK_ABSENT) !== 0,
         sick: (e[2] & TRACK_SICK) !== 0,
         injured: (e[2] & TRACK_INJURED) !== 0,
+        carried: (e[2] & TRACK_CARRIED) !== 0,
       });
     });
     return agents;

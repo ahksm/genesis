@@ -69,7 +69,17 @@ export interface ChartSpec {
   yFormat(v: number): string;
   draw(ctx: DrawCtx): void;
   tooltip(i: number): TipRow[];
-  table: { columns: string[]; row(i: number): string[] };
+  /** Заголовок подсказки вместо даты дня (например, месяц). */
+  tipTitle?(i: number): string;
+  table: {
+    columns: string[];
+    row(i: number): string[];
+    /** Какие дни периода — строками таблицы (по умолчанию все); новые сверху. */
+    rows?(i0: number, i1: number): number[];
+    /** Подпись строки вместо даты дня, и заголовок этого столбца. */
+    label?(i: number): string;
+    labelTitle?: string;
+  };
 }
 
 /** Где сейчас перекрестие: один день на все графики вкладки. */
@@ -194,13 +204,17 @@ export class TimeChart {
     clear(box);
     const t = this.spec.table;
     const table = el('table', { class: 'data-table' });
-    const head = el('tr', null, el('th', { text: 'Дата' }));
+    const head = el('tr', null, el('th', { text: t.labelTitle ?? 'Дата' }));
     for (const c of t.columns) head.append(el('th', { text: c }));
     table.append(el('thead', null, head));
     const body = el('tbody');
     // Новые дни сверху.
-    for (let i = this.i1; i >= this.i0; i--) {
-      const tr = el('tr', null, el('td', { text: this.days.dateText[i] ?? '' }));
+    const rows: number[] = [];
+    if (t.rows) rows.push(...t.rows(this.i0, this.i1));
+    else for (let i = this.i0; i <= this.i1; i++) rows.push(i);
+    for (let k = rows.length - 1; k >= 0; k--) {
+      const i = rows[k] ?? 0;
+      const tr = el('tr', null, el('td', { text: t.label ? t.label(i) : (this.days.dateText[i] ?? '') }));
       for (const v of t.row(i)) tr.append(el('td', { text: v }));
       body.append(tr);
     }
@@ -434,7 +448,7 @@ export class TimeChart {
     }
     const tip = this.tip;
     clear(tip);
-    tip.append(el('div', { class: 'tip-date', text: this.days.dateText[i] ?? '' }));
+    tip.append(el('div', { class: 'tip-date', text: this.spec.tipTitle ? this.spec.tipTitle(i) : (this.days.dateText[i] ?? '') }));
     for (const r of this.spec.tooltip(i)) {
       const row = el('div', { class: 'tip-row' });
       if (r.colour) row.append(tipKey(r));

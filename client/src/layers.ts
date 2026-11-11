@@ -1,4 +1,5 @@
-// Слои поверх карты («Еда», «Растения», «Температура», «Где ходили», «Болезни»):
+// Слои поверх карты («Еда», «Растения», «Температура», «Где ходили», «Болезни»,
+// «Семьи»):
 // переключатели, раскраска и легенды. Легенды слоёв показываются прямо на карте
 // под переключателями (своей панелью: она занимает всю ширину карты и
 // прокручивается, если не помещается), а полоса под картой (вода, земля,
@@ -8,7 +9,8 @@ import { api, MARK_INCUBATING, MARK_INFECTIOUS, MARK_SICK, type DiseaseLayer, ty
 import { button, clear, el } from './dom';
 import { count, formatInt, formatTemp, plural } from './format';
 import { LEGEND_COLOURS, seasonSwatch, WATER_DEEP, WATER_SHALLOW } from './ground';
-import { SICK_COLOUR, type DiseaseDraw, type MapView, type OverlayKind } from './map';
+import { sexMark } from './kin';
+import { PREGNANT_COLOUR, SICK_COLOUR, type DiseaseDraw, type MapView, type OverlayKind } from './map';
 import { diseaseHex, foodSpecies, hexToRgb, OPERATOR_FOOD_HEX, OTHER_HEX, rgbCss, speciesHex, type RGB } from './palette';
 import { store } from './state';
 import { colourFood, colourPlants, colourTemp, colourTrail, TEMP_LEGEND_CSS, TRAIL_LEGEND_CSS, type TempRules } from './terrain';
@@ -69,6 +71,8 @@ export class Layers {
   private diseaseData: DiseaseLayer | null = null;
   private diseaseError: string | null = null;
   private diseaseKey = '';
+  private familiesOn = false;
+  private familyKey = '';
   /**
    * Вид, который показан один (нажатием в легенде слоя). Семь цветов видов на
    * карте рядом не различить наверняка, особенно при дальтонизме: так любой
@@ -105,6 +109,13 @@ export class Layers {
     const sick = el('input', { attrs: { type: 'checkbox' } });
     sick.addEventListener('change', () => this.setDisease(sick.checked));
     row.append(el('label', { class: 'check' }, sick, 'Болезни'));
+    const families = el('input', { attrs: { type: 'checkbox' } });
+    families.addEventListener('change', () => {
+      this.familiesOn = families.checked;
+      this.map.setFamilies(families.checked);
+      this.renderLayerLegends();
+    });
+    row.append(el('label', { class: 'check' }, families, 'Семьи'));
     togglesEl.append(row);
     this.layerLegendEl = layerLegendEl;
     clear(layerLegendEl);
@@ -142,6 +153,21 @@ export class Layers {
   onFrame(f: Frame): void {
     this.frame = f;
     if (this.diseaseOn) this.applyDisease();
+    if (this.familiesOn) {
+      const ids = new Set(f.agents.map((a) => a.id));
+      let kids = 0;
+      let withMother = 0;
+      for (const a of f.agents) {
+        if (a.mother === null || a.mother === undefined) continue;
+        kids++;
+        if (ids.has(a.mother)) withMother++;
+      }
+      const key = `${kids}|${withMother}`;
+      if (key !== this.familyKey) {
+        this.familyKey = key;
+        this.renderLayerLegends();
+      }
+    }
     if (this.state.temp.enabled) this.paintTemp(false);
     const doy = f.date?.day_of_year ?? 1;
     const key = `${Math.floor((doy - 1) / 7)}|${f.water?.snow_cover ? 1 : 0}|${f.date?.season ?? ''}`;
@@ -519,6 +545,15 @@ export class Layers {
       box.append(layerLegend('Болезни', this.diseaseNote(), items));
       if (this.diseaseError) box.append(el('div', { class: 'legend-error', text: `Болезни: не удалось загрузить (${this.diseaseError})` }));
     }
+    if (this.familiesOn) {
+      const children = (this.frame?.agents ?? []).filter((a) => a.mother !== null && a.mother !== undefined);
+      const withMother = children.filter((a) => this.frame?.agents.some((m) => m.id === a.mother)).length;
+      const note =
+        children.length === 0
+          ? 'Детей младше 12 лет сейчас нет.'
+          : `${capital(count(children.length, ['ребёнок', 'ребёнка', 'детей']))} младше 12 лет, у ${formatInt(withMother)} мать жива.`;
+      box.append(layerLegend('Семьи', note, [el('span', { class: 'legend-item' }, el('span', { class: 'legend-family' }), 'от ребёнка младше 12 лет к матери')]));
+    }
     for (const kind of ORDER) {
       const st = this.state[kind];
       if (st.error && st.enabled) {
@@ -574,7 +609,7 @@ function ring(cls: string, label: string): HTMLElement {
 }
 
 /** Жетон с отметкой «болен» (капсула) или «ранен» (повязка), как на карте. */
-function markIcon(kind: 'pill' | 'bandage'): HTMLElement {
+function markIcon(kind: 'pill' | 'bandage' | 'carried' | 'pregnant'): HTMLElement {
   const NS = 'http://www.w3.org/2000/svg';
   const s = document.createElementNS(NS, 'svg');
   s.setAttribute('width', '18');
@@ -586,8 +621,14 @@ function markIcon(kind: 'pill' | 'bandage'): HTMLElement {
     for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
     s.append(e);
   };
-  add('circle', { cx: '0', cy: '1', r: '6.5', fill: '#f4f1e8', stroke: '#3a4250', 'stroke-width': '2.5' });
-  if (kind === 'pill') {
+  add('circle', { cx: kind === 'carried' ? '2' : '0', cy: '1', r: '6.5', fill: '#f4f1e8', stroke: '#3a4250', 'stroke-width': '2.5' });
+  if (kind === 'carried') {
+    add('circle', { cx: '-5.5', cy: '5', r: '4.2', fill: '#f4f1e8', stroke: '#0b0f14', 'stroke-width': '1.2' });
+  } else if (kind === 'pregnant') {
+    add('circle', { cx: '-6', cy: '5.5', r: '4.2', fill: '#0b0f14' });
+    add('circle', { cx: '-6', cy: '5.5', r: '3.2', fill: '#f4f1e8' });
+    add('circle', { cx: '-6', cy: '5.5', r: '1.5', fill: PREGNANT_HEX });
+  } else if (kind === 'pill') {
     add('rect', { x: '-11', y: '-8.5', width: '11', height: '5.6', rx: '2.8', transform: 'rotate(45 -5.5 -5.7)', fill: '#0b0f14' });
     add('rect', { x: '-10.2', y: '-7.7', width: '9.4', height: '4', rx: '2', transform: 'rotate(45 -5.5 -5.7)', fill: '#f4f1e8' });
     add('rect', { x: '-5.5', y: '-7.7', width: '4.7', height: '4', rx: '2', transform: 'rotate(45 -5.5 -5.7)', fill: SICK_HEX });
@@ -599,6 +640,7 @@ function markIcon(kind: 'pill' | 'bandage'): HTMLElement {
 }
 
 const SICK_HEX = `#${SICK_COLOUR.toString(16).padStart(6, '0')}`;
+const PREGNANT_HEX = `#${PREGNANT_COLOUR.toString(16).padStart(6, '0')}`;
 
 function agentLegend(): HTMLElement {
   return el(
@@ -618,6 +660,10 @@ function agentLegend(): HTMLElement {
       ring('ring-asleep', 'спит (z)'),
       el('span', { class: 'legend-item' }, markIcon('pill'), 'болен'),
       el('span', { class: 'legend-item' }, markIcon('bandage'), 'ранен'),
+      el('span', { class: 'legend-item' }, sexMark('female', 12), 'женщина'),
+      el('span', { class: 'legend-item' }, sexMark('male', 12), 'мужчина'),
+      el('span', { class: 'legend-item' }, markIcon('carried'), 'ребёнок на руках'),
+      el('span', { class: 'legend-item' }, markIcon('pregnant'), 'беременна'),
     ),
   );
 }

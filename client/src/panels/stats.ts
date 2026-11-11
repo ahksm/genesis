@@ -1,10 +1,12 @@
 // Вкладка «Статистика»: сводка по дням из /v1/stats — живые и смерти (и сводка
-// смертей по причинам), болезни и раны, возраст, еда на карте по видам и
-// съеденное, температура с дождём, доля агентов в беде, вода.
+// смертей по причинам), население по поколениям (по /v1/lineages), рождения и
+// смерти по месяцам, пирамида населения, возраст при смерти, болезни и раны,
+// возраст, еда на карте по видам и съеденное, температура с дождём, доля
+// агентов в беде, вода.
 // Сводка дополняется, когда в кадре наступает новый день; после фона или обрыва
 // связи дозапрашиваются пропущенные дни.
 
-import { api, ApiError, MARK_INJURED, MARK_SICK, type DeathCause, type Disease, type Frame, type Plant, type Stats, type WorldInfo } from '../api';
+import { api, ApiError, MARK_INJURED, MARK_SICK, type DeathCause, type Disease, type Frame, type Plant, type Stats, type TreePerson, type WorldInfo } from '../api';
 import type { WorldCalendar } from '../calendar';
 import {
   bandPath,
@@ -28,6 +30,7 @@ import { button, clear, el, setText } from '../dom';
 import { count, formatCompact, formatDecimal, formatInt, formatTemp, plural } from '../format';
 import { DEATH_CAUSES, diseaseHatched, diseaseHex, foodSpecies, hasOwnColour, markAttrs, markPath, OPERATOR_FOOD_HEX, OTHER_HEX, speciesHex, VIZ } from '../palette';
 import { store } from '../state';
+import { DeathAgeFigure, generationCounts, LIFE, PyramidFigure } from './lifestats';
 
 /** С какого возраста агент пожилой (life_stages в /v1/world). */
 let ELDER_YEARS = 45;
@@ -36,6 +39,10 @@ let ELDER_YEARS = 45;
 const STD_RELIEF = 25000;
 /** Не чаще: на «Макс» дни мира кончаются много раз в секунду. */
 const FETCH_GAP_MS = 1000;
+/** Роды (/v1/lineages) для поколений — не чаще, мс. */
+const LINEAGE_GAP_MS = 8000;
+/** Поколения на графике: 0…5, шестое и дальше — вместе с пятым. */
+const GEN_SHOWN = LIFE.generations.length - 1;
 
 type RangeKey = '30' | '90' | '365' | '730' | 'all';
 const RANGES: Array<{ key: RangeKey; label: string; days: number | null }> = [
@@ -98,6 +105,24 @@ class Columns {
   ageMin: number[] = [];
   ageMax: number[] = [];
   elders: number[] = [];
+  // ---- жизненный цикл ----
+  births: number[] = [];
+  birthsF: number[] = [];
+  birthsM: number[] = [];
+  twins: number[] = [];
+  miscarriages: number[] = [];
+  maternalDeaths: number[] = [];
+  pregnant: number[] = [];
+  nursing: number[] = [];
+  /** pyrF[полоса][i] — женщин в пятилетней полосе возраста. */
+  pyrF: number[][] = [];
+  pyrM: number[][] = [];
+  maxGen: number[] = [];
+  /** Смерти дня по причине и полосе возраста. */
+  deathAges: Array<Array<{ cause: DeathCause; band: number; count: number }>> = [];
+  /** Подписи полос пирамиды и возраста смерти (с сервера). */
+  pyramidBands: string[] = [];
+  deathBands: string[] = [];
 
   get length(): number {
     return this.day.length;
@@ -164,6 +189,22 @@ class Columns {
     add(this.ageMin, s.age_days?.min, 0);
     add(this.ageMax, s.age_days?.max, 0);
     add(this.elders, s.elders, 0);
+    add(this.births, s.births, 0);
+    add(this.birthsF, s.births_female, 0);
+    add(this.birthsM, s.births_male, 0);
+    add(this.twins, s.twin_births, 0);
+    add(this.miscarriages, s.miscarriages, 0);
+    add(this.maternalDeaths, s.maternal_deaths, 0);
+    add(this.pregnant, s.pregnant, 0);
+    add(this.nursing, s.nursing_mothers, 0);
+    if (Array.isArray(s.pyramid_bands) && s.pyramid_bands.length > 0) this.pyramidBands = s.pyramid_bands;
+    if (Array.isArray(s.death_bands) && s.death_bands.length > 0) this.deathBands = s.death_bands;
+    for (let b = 0; b < this.pyramidBands.length; b++) {
+      add((this.pyrF[b] ??= []), s.pyramid_female?.[b], 0);
+      add((this.pyrM[b] ??= []), s.pyramid_male?.[b], 0);
+    }
+    add(this.maxGen, s.max_generation, 0);
+    add(this.deathAges, s.death_ages, []);
   }
 }
 
@@ -185,6 +226,18 @@ export class StatsPanel {
   private readonly empty: HTMLElement;
   private readonly rangeBtns = new Map<RangeKey, HTMLButtonElement>();
   private readonly charts: TimeChart[] = [];
+  private readonly pyramid: PyramidFigure;
+  private readonly deathAge: DeathAgeFigure;
+  /** Все, кто жил (если их не больше 300), для поколений; null — не загружено или мир больше. */
+  private people: TreePerson[] | null = null;
+  private peopleTotal = 0;
+  private peopleComplete = true;
+  private peopleKey = '';
+  private peopleAt = -Infinity;
+  private peopleBusy = false;
+  /** gens[поколение][i] — живых этого поколения в конце дня i; пересчёт по gensKey. */
+  private gens: number[][] = [];
+  private gensKey = '';
   private range: RangeKey = '365';
   /** Первый и последний день всей сводки мира (с сервера). */
   private worldFirst: number | null = null;
@@ -208,6 +261,8 @@ export class StatsPanel {
     ELDER_YEARS = world.life_stages?.find((st) => st.id === 'elder')?.from_years ?? ELDER_YEARS;
     this.diseaseCount = this.diseases.reduce((m, d) => Math.max(m, d.index + 1), 0);
     this.deaths = new DeathsByCause(this.cols);
+    this.pyramid = new PyramidFigure(this.bus);
+    this.deathAge = new DeathAgeFigure();
     const filters = el('div', { class: 'seg stats-range', attrs: { role: 'group', 'aria-label': 'Период' } });
     for (const r of RANGES) {
       const b = button(r.label, () => this.setRange(r.key), 'seg-btn');
@@ -288,6 +343,7 @@ export class StatsPanel {
         if (s.to_day === null || s.last_day === null || s.to_day >= s.last_day) break;
       }
       if (this.range === 'all') await this.fetchOlder();
+      void this.fetchPeople();
       this.error = null;
     } catch (e) {
       if (!(e instanceof DOMException)) this.error = e instanceof ApiError ? e.message : 'Не удалось загрузить сводку.';
@@ -372,8 +428,51 @@ export class StatsPanel {
     setText(this.status, `${count(shown, ['день', 'дня', 'дней'])}: с ${from} по ${to}. Сводка за день появляется в его конце.${err}`);
     const days: Days = { day: this.cols.day, dateText: this.cols.dateText };
     if (this.bus.index !== null && (this.bus.index < i0 || this.bus.index > i1)) this.bus.set(null, null);
+    this.updateGens();
     for (const c of this.charts) c.setData(days, i0, i1);
     this.deaths.render(i0, i1);
+    this.pyramid.setData(this.cols, i0, i1);
+    this.deathAge.setData(this.cols, i0, i1);
+  }
+
+  /** Все, кто жил: по ним — сколько живых в каждом поколении. Не чаще LINEAGE_GAP_MS и только если кто-то родился или умер. */
+  private async fetchPeople(): Promise<void> {
+    const f = store.frame;
+    const key = f ? `${f.alive}|${f.dead}` : '';
+    if (this.peopleBusy || (key === this.peopleKey && this.people !== null) || performance.now() - this.peopleAt < LINEAGE_GAP_MS) return;
+    this.peopleBusy = true;
+    this.peopleAt = performance.now();
+    try {
+      const l = await api.lineages();
+      this.peopleKey = key;
+      this.peopleTotal = l.total;
+      this.peopleComplete = l.complete;
+      this.people = l.complete ? l.people : null;
+      this.gensKey = '';
+      if (this.visible) this.renderAll();
+      else this.stale = true;
+    } catch {
+      // попробуем при следующей сводке
+    } finally {
+      this.peopleBusy = false;
+    }
+  }
+
+  private updateGens(): void {
+    const c = this.cols;
+    const key = `${c.length}|${c.first ?? ''}|${this.peopleAt}|${this.people?.length ?? -1}`;
+    if (key === this.gensKey) return;
+    this.gensKey = key;
+    const people = this.people;
+    if (!people) {
+      this.gens = [];
+      return;
+    }
+    const cal = this.world.calendar;
+    const tpd = this.world.ticks_per_day || 1440;
+    const tph = this.world.ticks_per_hour || 60;
+    const offset = cal.start.calendar_day * tpd + cal.start.hour * tph;
+    this.gens = generationCounts(people, c.day, (d) => (d + 1) * tpd - 1 - offset, GEN_SHOWN);
   }
 
   // ---- плитки ----
@@ -415,6 +514,18 @@ export class StatsPanel {
     for (const d of this.diseases) caught += sum(c.infections[d.index] ?? []);
     const sickNote = [hurtNow > 0 ? `ранены ${formatInt(hurtNow)}` : 'ран нет', last >= 0 ? `заражений за период ${formatInt(caught)}` : ''].filter((x) => x).join(', ');
     this.tiles.append(tile('Болеют', formatInt(sickNow), sickNote));
+    // Рождения — за период; беременные — сейчас, по кадру (видит только наблюдатель).
+    if (last >= 0) {
+      const born = sum(c.births);
+      const girls = sum(c.birthsF);
+      const boys = sum(c.birthsM);
+      const twins = sum(c.twins);
+      const bornNote = born === 0 ? 'за период — ни одного' : `за период: девочек ${formatInt(girls)}, мальчиков ${formatInt(boys)}${twins > 0 ? `, ${count(twins, ['двойня', 'двойни', 'двоен'])}` : ''}`;
+      this.tiles.append(tile('Родились', formatInt(born), bornNote));
+    }
+    const pregnantNow = f.agents.filter((a) => a.pregnant).length;
+    const nursingNote = last >= 0 ? `кормят грудью ${formatInt(c.nursing[last] ?? 0)}` : '';
+    this.tiles.append(tile('Беременны', formatInt(pregnantNow), [nursingNote, `младшее поколение ${formatInt(last >= 0 ? (c.maxGen[last] ?? 0) : 0)}`].filter((x) => x).join(', ')));
     if (last >= 0) {
       const total = this.food.reduce((a, p) => a + this.std(p, c.food[p.index]?.[last] ?? 0), 0) + (c.foodOperator[last] ?? 0);
       this.tiles.append(tile('Еда на карте', formatCompact(Math.round(total)), `ед. в конце дня ${this.cal.shortText(c.day[last] ?? 0)}`));
@@ -524,6 +635,161 @@ export class StatsPanel {
         row: (i) => {
           const died = DEATH_CAUSES.filter((d) => (c.deaths[d.id][i] ?? 0) > 0).map((d) => `${d.from}: ${formatInt(c.deaths[d.id][i] ?? 0)}`);
           return [formatInt(c.alive[i] ?? 0), died.length ? died.join(', ') : '—'];
+        },
+      },
+    };
+
+    // ---- население по поколениям ----
+    const genAt = (g: number, i: number): number => this.gens[g]?.[i] ?? 0;
+    const genName = (g: number): string => (g === 0 ? 'поколение 0 (без родителей в мире)' : g >= GEN_SHOWN ? `поколение ${GEN_SHOWN} и младше` : `поколение ${g}`);
+    const genShort = (g: number): string => (g === 0 ? 'поколение 0' : g >= GEN_SHOWN ? `поколение ${GEN_SHOWN}+` : `поколение ${g}`);
+    const gensShown = (): number[] => {
+      const out: number[] = [];
+      for (let g = 0; g < this.gens.length; g++) if ((this.gens[g] ?? []).some((v) => v > 0)) out.push(g);
+      return out;
+    };
+    const generations: ChartSpec = {
+      title: 'Население по поколениям',
+      subtitle: 'сколько живых в конце дня, по поколениям: 0 — первые агенты мира и добавленные оператором, у ребёнка — на 1 больше, чем у старшего из родителей',
+      height: 120,
+      legend: LIFE.generations.map((colour, g) => ({ name: genName(g), colour, kind: 'area' as const })).reverse(),
+      domain: (i0, i1) => {
+        let m = 0;
+        for (let i = i0; i <= i1; i++) m = Math.max(m, c.alive[i] ?? 0);
+        return [0, niceMax(m, 5, tickCount(120))];
+      },
+      yFormat: (v) => formatInt(v),
+      draw: (ctx) => {
+        if (this.gens.length > 0) {
+          drawStack(
+            ctx,
+            LIFE.generations.map((colour, g) => ({ colour, value: (i: number) => genAt(g, i) })),
+            true,
+          );
+          return;
+        }
+        // Мир больше 300 человек (или роды ещё не загружены): только всего живых.
+        ctx.plot.append(svg('path', { d: stepPath(ctx, (i) => c.alive[i] ?? 0), fill: 'none', stroke: LIFE.population, 'stroke-width': 2 }));
+      },
+      tooltip: (i) => {
+        const alive = c.alive[i] ?? 0;
+        const rows: TipRow[] = [{ value: formatInt(alive), label: plural(alive, ['живой', 'живых', 'живых']) }];
+        if (this.gens.length === 0) {
+          rows.push({ value: '', label: this.peopleComplete ? 'поколения загружаются…' : `в мире жило ${formatInt(this.peopleTotal)}: поколения не показаны` });
+          rows.push({ value: formatInt(c.maxGen[i] ?? 0), label: 'младшее поколение среди живых' });
+          return rows;
+        }
+        for (const g of gensShown().reverse()) {
+          const v = genAt(g, i);
+          if (v > 0) rows.push({ colour: LIFE.generations[g] ?? LIFE.population, kind: 'area', value: formatInt(v), label: genShort(g) });
+        }
+        return rows;
+      },
+      table: {
+        columns: ['Живых', ...LIFE.generations.map((_, g) => genShort(g))],
+        row: (i) => [formatInt(c.alive[i] ?? 0), ...LIFE.generations.map((_, g) => (this.gens.length > 0 ? formatInt(genAt(g, i)) : '—'))],
+      },
+    };
+
+    // ---- рождения и смерти по месяцам ----
+    const deathsOn = (i: number): number => DEATH_CAUSES.reduce((a, d) => a + (c.deaths[d.id][i] ?? 0), 0);
+    /** Месяцы периода: индексы первого и последнего дня и суммы. */
+    const months = (i0: number, i1: number): Array<{ a: number; b: number; births: number; deaths: number }> => {
+      const out: Array<{ a: number; b: number; births: number; deaths: number }> = [];
+      let cur: { a: number; b: number; births: number; deaths: number; key: number } | null = null;
+      for (let i = i0; i <= i1; i++) {
+        const d = this.cal.date(c.day[i] ?? 0);
+        const key = d.year * 12 + d.month;
+        if (!cur || cur.key !== key) {
+          if (cur) out.push(cur);
+          cur = { a: i, b: i, births: 0, deaths: 0, key };
+        }
+        cur.b = i;
+        cur.births += c.births[i] ?? 0;
+        cur.deaths += deathsOn(i);
+      }
+      if (cur) out.push(cur);
+      return out;
+    };
+    const monthOf = (i: number): { a: number; b: number } => {
+      const d = this.cal.date(c.day[i] ?? 0);
+      let a = i;
+      let b = i;
+      while (a > 0 && sameMonth(this.cal.date(c.day[a - 1] ?? 0), d)) a--;
+      while (b < c.length - 1 && sameMonth(this.cal.date(c.day[b + 1] ?? 0), d)) b++;
+      return { a, b };
+    };
+    const sumOf = (arr: number[], a: number, b: number): number => {
+      let n = 0;
+      for (let i = a; i <= b; i++) n += arr[i] ?? 0;
+      return n;
+    };
+    const monthName = (i: number): string => {
+      const d = this.cal.date(c.day[i] ?? 0);
+      const name = this.world.calendar.months[d.month - 1]?.name ?? '';
+      return `${name.charAt(0).toUpperCase()}${name.slice(1)}, ${d.year}-й год`;
+    };
+    const perMonth: ChartSpec = {
+      title: 'Рождения и смерти по месяцам',
+      subtitle: 'вверх — родились за месяц, вниз — умерли; у первого и последнего месяца периода — только его дни',
+      height: 110,
+      legend: [
+        { name: 'родились', colour: LIFE.births, kind: 'area' },
+        { name: 'умерли', colour: LIFE.deaths, kind: 'area' },
+      ],
+      domain: (i0, i1) => {
+        let b = 0;
+        let d = 0;
+        for (const m of months(i0, i1)) {
+          b = Math.max(b, m.births);
+          d = Math.max(d, m.deaths);
+        }
+        const top = niceMax(Math.max(b, d), 2, 2);
+        return [-top, top];
+      },
+      yFormat: (v) => formatInt(Math.abs(v)),
+      draw: (ctx) => {
+        const span = ctx.i1 > ctx.i0 ? (ctx.x(ctx.i1) - ctx.x(ctx.i0)) / Math.max(1, (c.day[ctx.i1] ?? 0) - (c.day[ctx.i0] ?? 0)) : SINGLE_DAY_PX * 2;
+        const y0 = ctx.y(0);
+        for (const m of months(ctx.i0, ctx.i1)) {
+          const xa = ctx.x(m.a) - span / 2;
+          const xb = ctx.x(m.b) + span / 2;
+          const w = Math.max(2, Math.min(28, (xb - xa) * 0.72));
+          const x = (xa + xb) / 2 - w / 2;
+          if (m.births > 0) ctx.plot.append(svg('path', { d: columnPath(x, w, y0 - 1, ctx.y(m.births), true), fill: LIFE.births }));
+          if (m.deaths > 0) ctx.plot.append(svg('path', { d: columnPath(x, w, y0 + 1, ctx.y(-m.deaths), false), fill: LIFE.deaths }));
+        }
+      },
+      tipTitle: (i) => monthName(i),
+      tooltip: (i) => {
+        const { a, b } = monthOf(i);
+        const births = sumOf(c.births, a, b);
+        const girls = sumOf(c.birthsF, a, b);
+        const boys = sumOf(c.birthsM, a, b);
+        const twins = sumOf(c.twins, a, b);
+        let deaths = 0;
+        for (let k = a; k <= b; k++) deaths += deathsOn(k);
+        const rows: TipRow[] = [
+          { colour: LIFE.births, kind: 'area', value: formatInt(births), label: births > 0 ? `${plural(births, ['родился', 'родились', 'родились'])}: девочек ${formatInt(girls)}, мальчиков ${formatInt(boys)}` : 'рождений не было' },
+        ];
+        if (twins > 0) rows.push({ value: formatInt(twins), label: plural(twins, ['двойня', 'двойни', 'двоен']) });
+        rows.push({ colour: LIFE.deaths, kind: 'area', value: formatInt(deaths), label: deaths > 0 ? plural(deaths, ['умер', 'умерли', 'умерли']) : 'смертей не было' });
+        const maternal = sumOf(c.maternalDeaths, a, b);
+        if (maternal > 0) rows.push({ value: formatInt(maternal), label: plural(maternal, ['мать умерла при родах', 'матери умерли при родах', 'матерей умерли при родах']) });
+        const lost = sumOf(c.miscarriages, a, b);
+        if (lost > 0) rows.push({ value: formatInt(lost), label: plural(lost, ['беременность прервалась', 'беременности прервались', 'беременностей прервались']) });
+        return rows;
+      },
+      table: {
+        labelTitle: 'Месяц',
+        columns: ['Родились', 'Девочек', 'Мальчиков', 'Двойней', 'Умерли', 'Умерли при родах', 'Выкидышей'],
+        rows: (i0, i1) => months(i0, i1).map((m) => m.b),
+        label: (i) => monthName(i),
+        row: (i) => {
+          const { a, b } = monthOf(i);
+          let deaths = 0;
+          for (let k = a; k <= b; k++) deaths += deathsOn(k);
+          return [sumOf(c.births, a, b), sumOf(c.birthsF, a, b), sumOf(c.birthsM, a, b), sumOf(c.twins, a, b), deaths, sumOf(c.maternalDeaths, a, b), sumOf(c.miscarriages, a, b)].map(formatInt);
         },
       },
     };
@@ -905,12 +1171,13 @@ export class StatsPanel {
       },
     };
 
-    for (const spec of [alive, health, age, food, eaten, temp, critical, water]) {
+    for (const spec of [alive, generations, perMonth, health, age, food, eaten, temp, critical, water]) {
       const chart = new TimeChart(spec, this.cal, this.bus);
       this.charts.push(chart);
       this.chartsBox.append(chart.root);
-      // Сводка смертей — сразу под живыми.
+      // Сводка смертей — сразу под живыми; пирамида и возраст при смерти — под рождениями и смертями.
       if (spec === alive) this.chartsBox.append(this.deaths.root);
+      if (spec === perMonth) this.chartsBox.append(this.pyramid.root, this.deathAge.root);
     }
   }
 
@@ -976,4 +1243,16 @@ class DeathsByCause {
 
 function tile(label: string, value: string, note: string): HTMLElement {
   return el('div', { class: 'tile' }, el('div', { class: 'tile-label', text: label }), el('div', { class: 'tile-value', text: value }), el('div', { class: 'tile-note', text: note }));
+}
+
+function sameMonth(a: { year: number; month: number }, b: { year: number; month: number }): boolean {
+  return a.year === b.year && a.month === b.month;
+}
+
+/** Столбик от базовой линии y0 до y1 со скруглённым концом 4 px (вверх или вниз). */
+function columnPath(x: number, w: number, y0: number, y1: number, up: boolean): string {
+  const h = Math.abs(y0 - y1);
+  const r = Math.min(4, w / 2, h);
+  if (up) return `M${x},${y0}V${y1 + r}Q${x},${y1} ${x + r},${y1}H${x + w - r}Q${x + w},${y1} ${x + w},${y1 + r}V${y0}Z`;
+  return `M${x},${y0}V${y1 - r}Q${x},${y1} ${x + r},${y1}H${x + w - r}Q${x + w},${y1} ${x + w},${y1 - r}V${y0}Z`;
 }

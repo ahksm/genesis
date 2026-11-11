@@ -17,6 +17,7 @@ import {
   WATER_SNOW,
   WATER_STAGNANT,
   type Frame,
+  type FrameAgent,
   type WorldInfo,
 } from './api';
 import { WorldCalendar } from './calendar';
@@ -32,6 +33,7 @@ import { ConsolePanel, type PickControl } from './panels/console';
 import { EventsPanel } from './panels/events';
 import { StatsPanel } from './panels/stats';
 import { TopBar } from './panels/topbar';
+import { FamilyTree } from './panels/tree';
 import { store, type TabName } from './state';
 import { cellAir } from './terrain';
 import { Timeline, type ReplayAgent } from './timeline';
@@ -124,16 +126,56 @@ async function loadWorld(): Promise<WorldInfo | null> {
   }
 }
 
+/** Пол и размер тела, какими их видел последний кадр: для повтора, где их нет. */
+const lastLook = new Map<number, { male: boolean; size: number; mother: number | null }>();
+
 function frameAgents(f: Frame): MapAgent[] {
-  return f.agents.map((a) => ({
-    id: a.id,
-    x: a.x,
-    y: a.y,
-    asleep: a.asleep,
-    need: a.need,
-    lowHealth: a.health < 300000,
-    marks: a.marks ?? 0,
-  }));
+  return f.agents.map((a) => {
+    const male = a.sex === 'male';
+    const size = a.size ?? 1000;
+    const mother = a.mother ?? null;
+    lastLook.set(a.id, { male, size, mother });
+    return {
+      id: a.id,
+      x: a.x,
+      y: a.y,
+      asleep: a.asleep,
+      need: a.need,
+      lowHealth: a.health < 300000,
+      marks: a.marks ?? 0,
+      male,
+      size,
+      carriedBy: a.carried_by ?? null,
+      pregnant: a.pregnant === true,
+      mother,
+    };
+  });
+}
+
+/** Кто он по полу и возрасту жизни — для подсказки над жетоном. */
+function stageWord(a: FrameAgent): string {
+  const f = a.sex === 'female';
+  switch (a.stage) {
+    case 'infant':
+      return 'маленький ребёнок';
+    case 'child':
+      return f ? 'девочка' : 'мальчик';
+    case 'adolescent':
+      return f ? 'девушка' : 'юноша';
+    case 'elder':
+      return f ? 'пожилая женщина' : 'пожилой мужчина';
+    default:
+      return f ? 'женщина' : 'мужчина';
+  }
+}
+
+/** Дети на руках, беременность: « · на руках у A3». */
+function lifeWords(a: FrameAgent): string {
+  const parts: string[] = [];
+  if (a.carried_by !== null && a.carried_by !== undefined) parts.push(`на руках у ${agentName(a.carried_by)}`);
+  if (a.carrying !== null && a.carrying !== undefined) parts.push(`несёт ${agentName(a.carrying)}`);
+  if (a.pregnant) parts.push('беременна');
+  return parts.map((p) => ` · ${p}`).join('');
 }
 
 /** Болезнь и рана для подсказки над агентом: « · болен, заразен · ранен». */
@@ -229,13 +271,13 @@ async function main(): Promise<void> {
     tooltip: (id) => {
       if (store.replay.active) {
         const r = replayAgents.get(id);
-        const was = [r?.asleep ? 'спит' : '', r?.sick ? 'болен' : '', r?.injured ? 'ранен' : ''].filter((x) => x);
+        const was = [r?.carried ? 'на руках' : '', r?.asleep ? 'спит' : '', r?.sick ? 'болен' : '', r?.injured ? 'ранен' : ''].filter((x) => x);
         return [`${agentName(id)} · повтор`, ...was].join(' · ');
       }
       const a = store.agent(id);
       if (!a) return agentName(id);
       const sleep = a.asleep ? ' · спит' : '';
-      return `${agentName(id)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}${healthWords(a.marks ?? 0)}`;
+      return `${agentName(id)} · ${stageWord(a)}${lifeWords(a)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}${healthWords(a.marks ?? 0)}`;
     },
     contextLost: () => showMapMessage('Видеокарта сбросила изображение карты. Обычно помогает перезагрузка страницы.', true),
     contextRestored: () => hideMapMessage(),
@@ -356,7 +398,14 @@ async function main(): Promise<void> {
   new StatsPanel(byId('tab-stats'), world, calendar);
   new ChroniclePanel(byId('tab-chronicle'));
   const consolePanel = new ConsolePanel(byId('tab-console'), pick);
-  new AgentPanel(byId('tab-agent'), centerOn, (command) => consolePanel.proposeAndShow(command), (x, y) => map.centerOn(x, y));
+  const tree = new FamilyTree(byId('tree-panel'));
+  new AgentPanel(
+    byId('tab-agent'),
+    centerOn,
+    (command) => consolePanel.proposeAndShow(command),
+    (x, y) => map.centerOn(x, y),
+    (id) => tree.open(id),
+  );
 
   store.on('select', ({ id, center }) => {
     map.setSelected(id);
@@ -367,17 +416,42 @@ async function main(): Promise<void> {
     show: (agents) => {
       if (!agents) return;
       replayAgents = new Map(agents.map((a) => [a.id, a]));
+      // Кого несли на руках, дорожка не говорит: того, кто стоял на той же клетке
+      // (сначала — кто несёт его сейчас).
+      const onCell = new Map<string, number[]>();
+      for (const a of agents) {
+        if (a.hidden || a.carried) continue;
+        const k = `${a.x},${a.y}`;
+        const list = onCell.get(k) ?? [];
+        list.push(a.id);
+        onCell.set(k, list);
+      }
+      const carrierOf = (a: ReplayAgent): number | null => {
+        if (!a.carried) return null;
+        const here = onCell.get(`${a.x},${a.y}`) ?? [];
+        const now = store.agent(a.id)?.carried_by ?? null;
+        const mother = lastLook.get(a.id)?.mother ?? null;
+        return here.find((id) => id === now) ?? here.find((id) => id === mother) ?? here[0] ?? null;
+      };
       map.updateAgents(
-        agents.map((a) => ({
-          id: a.id,
-          x: a.x,
-          y: a.y,
-          asleep: a.asleep,
-          need: null,
-          lowHealth: false,
-          marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0),
-          hidden: a.hidden,
-        })),
+        agents.map((a) => {
+          const look = lastLook.get(a.id);
+          return {
+            id: a.id,
+            x: a.x,
+            y: a.y,
+            asleep: a.asleep,
+            need: null,
+            lowHealth: false,
+            marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0),
+            hidden: a.hidden,
+            male: look?.male ?? false,
+            size: look?.size ?? 1000,
+            carriedBy: carrierOf(a),
+            pregnant: false,
+            mother: look?.mother ?? null,
+          };
+        }),
         true,
       );
       map.refreshTooltip();
