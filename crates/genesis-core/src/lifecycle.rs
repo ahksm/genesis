@@ -221,6 +221,7 @@ mod tests {
             lactation_needs: 0,
             lactation_stop_days: 1,
             milk_fails: (900_000, 1_000_000),
+            extra_fails: (900_000, 1_000_000),
             nurse_hunger: 0,
             nurse_thirst: 0,
             milk: vec![(0, 1000)],
@@ -265,5 +266,11 @@ mod tests {
         assert_eq!(lh.milk_yield(750_000), 500);
         assert_eq!(lh.milk_yield(900_000), 0);
         assert_eq!(lh.milk_yield(1_000_000), 0);
+        // Her body spares the extra needs on its own scale.
+        lh.extra_fails = (400_000, 800_000);
+        assert_eq!(lh.extra_kept(400_000), 1000);
+        assert_eq!(lh.extra_kept(600_000), 500);
+        assert_eq!(lh.extra_kept(800_000), 0);
+        assert_eq!(lh.milk_yield(700_000), 666);
     }
 }

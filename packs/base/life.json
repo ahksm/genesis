@@ -39,6 +39,7 @@
     "extra_needs": 100,
     "stop_days": 5,
     "milk_fails": [600000, 900000],
+    "extra_fails": [400000, 800000],
     "relief": { "hunger": 15000, "thirst": 30000 },
     "milk": [[0, 1000], [6, 1000], [24, 300], [36, 0]],
     "solid_food_months": 6,

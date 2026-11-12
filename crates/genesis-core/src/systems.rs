@@ -760,8 +760,8 @@ pub fn need_scale(w: &WorldMut<'_>, id: EntityId) -> (u64, u64) {
     let lactating = r.is_some_and(Reproduction::is_lactating);
     let energy = size * (1000 + extra) / 1000;
     // A starving body spares itself: the extra needs of pregnancy and milk
-    // fall as the mother starves (and the milk fails with them).
-    let spare = w.state.body.get(id).map_or(1000, |b| u64::from(lh.milk_yield(b.hunger)));
+    // fall as the mother starves.
+    let spare = w.state.body.get(id).map_or(1000, |b| u64::from(lh.extra_kept(b.hunger)));
     extra = extra * spare / 1000;
     if lactating {
         extra += u64::from(lh.lactation_needs) * spare / 1000;

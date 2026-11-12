@@ -238,9 +238,11 @@ pub struct LifeHistory {
     pub lactation_stop_days: u16,
     /// A starving or parched mother's milk fails: full while the need is
     /// below the first value, none from the second (need scale, linear
-    /// between). Her hunger takes the food from it (and the extra needs
-    /// of lactation fall with it), her thirst the water.
+    /// between). Her hunger takes the food from it, her thirst the water.
     pub milk_fails: (u32, u32),
+    /// A starving body spares itself: the extra needs of pregnancy and
+    /// lactation are full below the first hunger, none from the second.
+    pub extra_fails: (u32, u32),
     /// Hunger and thirst one tick of nursing relieves for a child whose
     /// milk share is 1000 ‰.
     pub nurse_hunger: u32,
@@ -309,14 +311,13 @@ impl LifeHistory {
     /// How much of a mother's milk is left at this need, ‰: her hunger
     /// for the food in it, her thirst for the water.
     pub fn milk_yield(&self, need: u32) -> u32 {
-        let (from, to) = self.milk_fails;
-        if need <= from {
-            1000
-        } else if need >= to {
-            0
-        } else {
-            (u64::from(to - need) * 1000 / u64::from((to - from).max(1))) as u32
-        }
+        fade(self.milk_fails, need)
+    }
+
+    /// How much of the extra needs of pregnancy and lactation a body
+    /// still spends at this hunger, ‰.
+    pub fn extra_kept(&self, hunger: u32) -> u32 {
+        fade(self.extra_fails, hunger)
     }
 
     /// Share of a full feed that milk gives a child of this age, ‰.
@@ -391,6 +392,11 @@ impl LifeHistory {
         if self.milk_fails.0 >= self.milk_fails.1 || self.milk_fails.1 > crate::NEED_MAX {
             return Err(at(
                 "молоко пропадает от голода и жажды: сначала меньший порог, потом больший, не выше шкалы 1 000 000",
+            ));
+        }
+        if self.extra_fails.0 >= self.extra_fails.1 || self.extra_fails.1 > crate::NEED_MAX {
+            return Err(at(
+                "прибавки беременности и кормления убывают с голодом: сначала меньший порог, потом больший, не выше шкалы 1 000 000",
             ));
         }
         let need = [
@@ -554,5 +560,16 @@ mod tests {
         assert_eq!(g.phenotype(3), ALLELE_MID);
         let g = Genome { alleles: vec![[1000, 1000]], noise: vec![100] };
         assert_eq!(g.phenotype(0), 1000);
+    }
+}
+
+/// 1000 ‰ up to `from`, nothing from `to`, linear between.
+fn fade((from, to): (u32, u32), need: u32) -> u32 {
+    if need <= from {
+        1000
+    } else if need >= to {
+        0
+    } else {
+        (u64::from(to - need) * 1000 / u64::from((to - from).max(1))) as u32
     }
 }

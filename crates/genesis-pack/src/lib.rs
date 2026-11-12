@@ -433,6 +433,7 @@ struct NursingJson {
     extra_needs: u16,
     stop_days: u16,
     milk_fails: (u32, u32),
+    extra_fails: (u32, u32),
     relief: NeedsJson,
     milk: Vec<(u16, u16)>,
     solid_food_months: u16,
@@ -591,6 +592,7 @@ fn life(l: LifeJson) -> Result<LifeHistory, String> {
         lactation_needs: n.extra_needs,
         lactation_stop_days: n.stop_days,
         milk_fails: n.milk_fails,
+        extra_fails: n.extra_fails,
         nurse_hunger: n.relief.hunger,
         nurse_thirst: n.relief.thirst,
         milk: n.milk.iter().map(|(m, v)| (months(*m), *v)).collect(),
@@ -1207,6 +1209,9 @@ mod tests {
         let e = with_life(&BASE_LIFE.replace("\"milk_fails\": [600000, 900000]", "\"milk_fails\": [900000, 600000]"))
             .unwrap_err();
         assert!(e.message.contains("молоко пропадает от голода и жажды: сначала меньший порог"), "{e}");
+        let e = with_life(&BASE_LIFE.replace("\"extra_fails\": [400000, 800000]", "\"extra_fails\": [800000, 400000]"))
+            .unwrap_err();
+        assert!(e.message.contains("прибавки беременности и кормления убывают с голодом"), "{e}");
         let e = with_life(&BASE_LIFE.replace("\"id\": \"size\"", "\"id\": \"metabolism\"")).unwrap_err();
         assert_eq!(e.message, "ген metabolism: id повторяется");
         let e = parse(BASE_PACK, |name| match name {
