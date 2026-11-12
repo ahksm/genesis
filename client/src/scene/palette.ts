@@ -319,9 +319,15 @@ export function skinOf(doy: number, daysPerYear: number, dryness: number): Skin 
       rock: ramp('rock'),
       snow: ramp('snow'),
       mud: [mixRgb(PAL['soil1'] as RGB, PAL['sand0'] as RGB, 0.4), mixRgb(PAL['soil2'] as RGB, PAL['sand1'] as RGB, 0.4), mixRgb(PAL['soil3'] as RGB, PAL['sand2'] as RGB, 0.4), PAL['sand2'] as RGB],
-      // Крутой склон: освещённый — светлее камня под ногами, теневой — тоном скалы.
+      // Каменистый склон: освещённый — светлее камня под ногами, теневой — тот
+      // же камень в тени (не тон отвесной скалы: тёмная плита читалась дорогой).
       scree: [PAL['rock0'] as RGB, PAL['rock2'] as RGB, PAL['rock3'] as RGB, PAL['rock4'] as RGB],
-      screeDark: [PAL['cliff1'] as RGB, PAL['cliff2'] as RGB, PAL['cliff3'] as RGB, PAL['rock1'] as RGB],
+      screeDark: [
+        mixRgb(PAL['cliff1'] as RGB, PAL['rock0'] as RGB, 0.35),
+        mixRgb(PAL['cliff2'] as RGB, PAL['rock1'] as RGB, 0.4),
+        mixRgb(PAL['cliff3'] as RGB, PAL['rock2'] as RGB, 0.4),
+        PAL['rock2'] as RGB,
+      ],
     },
     leaf: set.leaf,
     bush: set.bush,

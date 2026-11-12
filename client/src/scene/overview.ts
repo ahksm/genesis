@@ -5,7 +5,7 @@
 import { WATER_FROZEN, WATER_STAGNANT } from '../api';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { OVERVIEW_PX } from './camera';
-import { DROP_S, Kind, STEEP_E, STEEP_FACE, STEEP_W, type Cells, type KindId } from './cells';
+import { DROP_S, Kind, STEEP_FACE, type Cells, type KindId } from './cells';
 import { CLIFF_RAMP, ICE_RAMP, MURK_RAMP, PAL, WATER_RAMP, type GroundKind, type RGB } from './palette';
 import { emptyRaster, type Raster } from './pixels';
 import { step } from './tiles';
@@ -77,7 +77,7 @@ export class Overview {
         const flags = cells.flagsAt(i);
         let c: RGB;
         let dark: RGB;
-        // Скала посреди спуска: сплошной камень, без черты по краю.
+        // Стена посреди спуска к югу: сплошной камень, без черты по краю.
         let rock = false;
         if (depth > 0) {
           const ramp = (flags & WATER_FROZEN) !== 0 ? ICE_RAMP : (flags & WATER_STAGNANT) !== 0 ? MURK_RAMP : WATER_RAMP;
@@ -94,17 +94,13 @@ export class Overview {
           // Лес заметен крапинкой: один пиксель из четырёх темнее.
           dark = kind === Kind.Forest ? step(ramp, 0, shade) : c;
           const steep = cells.steepAt(i);
-          rock = steep === STEEP_FACE || steep === STEEP_E || steep === STEEP_W;
-          if (steep === STEEP_FACE) {
+          rock = steep === STEEP_FACE;
+          if (rock) {
             c = CLIFF_RAMP[2];
             dark = CLIFF_RAMP[1];
-          } else if (steep === STEEP_E) {
-            c = CLIFF_RAMP[1];
-            dark = CLIFF_RAMP[0];
-          } else if (steep === STEEP_W) {
-            c = CLIFF_RAMP[3];
-            dark = CLIFF_RAMP[2];
           } else if ((cells.edgesAt(i) & DROP_S) !== 0) dark = PAL['ink2'] as RGB;
+          // Каменистый склон: крапинка, как на осыпи вблизи.
+          else if (cells.slopeAt(i)) dark = step(ramp, 0, 0);
         }
         for (let py = 0; py < OVERVIEW_PX; py++) {
           for (let px = 0; px < OVERVIEW_PX; px++) {

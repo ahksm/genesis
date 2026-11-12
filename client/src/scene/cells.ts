@@ -15,6 +15,8 @@ export const CELL = 16;
  * дециметры). Такие места сцена показывает обрывом: именно там агенты падают.
  */
 export const FALL_DROP_DM = 30;
+/** Сколько крутых клеток подряд уже считаются каменистым склоном. */
+const SLOPE_MIN = 4;
 /**
  * Высота одной ступени склона, дм. Ступени должны быть редкими: иначе поле
  * расчерчено линиями, а не похоже на склон. Ступени рисуются по сглаженной
@@ -23,8 +25,8 @@ export const FALL_DROP_DM = 30;
 export const LEVEL_DM = 70;
 
 /**
- * Виды земли. Scree — осыпь на крутом склоне к северу; ScreeDark — её теневой
- * вариант (сейчас сцена им не пользуется, краски оставлены).
+ * Виды земли. Scree — осыпь каменистого склона на свету (к западу и северу);
+ * ScreeDark — она же в тени (склон к востоку).
  */
 export const Kind = { Meadow: 0, Forest: 1, Soil: 2, Sand: 3, Rock: 4, Snow: 5, Mud: 6, Scree: 7, ScreeDark: 8 } as const;
 export type KindId = (typeof Kind)[keyof typeof Kind];
@@ -153,6 +155,8 @@ export class Cells {
   private dropS = new Uint8Array(0);
   /** Крутизна клетки (STEEP_*). */
   private steep = new Uint8Array(0);
+  /** Каменистый склон: вид земли (осыпь светлая или тёмная) или 0. */
+  private slope = new Uint8Array(0);
   /** Насколько высоко лежит камень: 0–3, чем выше, тем светлее. */
   private lift = new Uint8Array(0);
   /** Котловина или вода: 1. По этому полю рисуется берег. */
@@ -239,9 +243,10 @@ export class Cells {
         if (north >= FALL_DROP_DM && y > 0) bits |= DROP_N;
         this.edges[i] = bits;
         // Крутизна — клетка посреди спуска: сосед с одной стороны выше на
-        // обрыв, а с другой — ниже на обрыв. Такая клетка целиком скала: к
-        // югу — отвесная стена, вбок — каменный бок склона. Одиночный обрыв
-        // клетку не занимает: он рисуется стеной или гранью на её краю.
+        // обрыв, а с другой — ниже на обрыв. К югу такая клетка целиком
+        // скала — отвесная стена; вбок и к северу — каменистый склон (осыпь
+        // с уступами). Одиночный обрыв клетку не занимает: он рисуется
+        // стеной или гранью на её краю.
         let steep = 0;
         if ((bits & DROP_S) !== 0 && y > 0 && -north >= FALL_DROP_DM) steep = STEEP_FACE;
         else if ((bits & DROP_E) !== 0 && x > 0 && -west >= FALL_DROP_DM) steep = STEEP_E;
@@ -252,7 +257,53 @@ export class Cells {
         this.basin[i] = t.water[i] ? 1 : 0;
       }
     }
+    this.markSlopes();
     this.applyPlantsToBase();
+  }
+
+  /**
+   * Каменистые склоны: крутые клетки вбок и к северу, если их набирается
+   * хотя бы SLOPE_MIN подряд (считая и стены рядом). Пятно в две-три клетки
+   * посреди луга склоном не выглядит — там остаётся обычная земля.
+   */
+  private markSlopes(): void {
+    const W = this.width;
+    const H = this.height;
+    const n = this.cells;
+    this.slope = new Uint8Array(n);
+    const seen = new Uint8Array(n);
+    const stack: number[] = [];
+    const group: number[] = [];
+    for (let start = 0; start < n; start++) {
+      if (seen[start] || !this.steep[start]) continue;
+      group.length = 0;
+      stack.push(start);
+      seen[start] = 1;
+      while (stack.length > 0) {
+        const i = stack.pop() as number;
+        group.push(i);
+        const x = i % W;
+        const y = (i - x) / W;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+            const j = ny * W + nx;
+            if (seen[j] || !this.steep[j]) continue;
+            seen[j] = 1;
+            stack.push(j);
+          }
+        }
+      }
+      if (group.length < SLOPE_MIN) continue;
+      for (const i of group) {
+        const steep = this.steep[i] ?? 0;
+        // Свет с северо-запада: склон к востоку в тени, к западу и северу — на свету.
+        if (steep === STEEP_E) this.slope[i] = Kind.ScreeDark;
+        else if (steep === STEEP_W || steep === STEEP_N) this.slope[i] = Kind.Scree;
+      }
+    }
   }
 
   setPlants(plants: PlantsMap, catalog: Plant[]): void {
@@ -366,10 +417,16 @@ export class Cells {
   kindAt(i: number): KindId {
     if ((this.flagsAt(i) & WATER_SNOW) !== 0) return Kind.Snow;
     if (this.terrain?.water[i]) return Kind.Mud;
-    // Склон к северу стены не показывает (она смотрит от зрителя): там осыпь.
-    // Склоны вбок и к югу рисуются скалой поверх земли (`chunks.ts`).
-    if ((this.steep[i] ?? 0) === STEEP_N) return Kind.Scree;
+    // Склон вбок и к северу стены не показывает: там осыпь с уступами.
+    // Склон к югу рисуется скалой поверх земли (`chunks.ts`).
+    const slope = this.slope[i] ?? 0;
+    if (slope !== 0) return slope as KindId;
     return (this.base[i] ?? Kind.Meadow) as KindId;
+  }
+
+  /** Клетка каменистого склона (осыпь с уступами). */
+  slopeAt(i: number): boolean {
+    return (this.slope[i] ?? 0) !== 0;
   }
 
   steepAt(i: number): number {
@@ -472,9 +529,9 @@ export class Cells {
     const cls = this.classOf[s] ?? 0;
     const h = hash2(x, y, 11);
     const crop = food > 0;
-    // На скале посреди спуска ничего не стоит.
-    const steep = this.steep[i] ?? 0;
-    if (steep === STEEP_FACE || steep === STEEP_E || steep === STEEP_W) return 0;
+    // На отвесной стене ничего не стоит, а на каменистом склоне зелень редкая.
+    if ((this.steep[i] ?? 0) === STEEP_FACE) return 0;
+    if ((this.slope[i] ?? 0) !== 0 && !crop && h % 4 !== 0) return 0;
     switch (cls) {
       case 1: {
         // Дерево стоит не на каждой лесной клетке: лес идёт куртинами с

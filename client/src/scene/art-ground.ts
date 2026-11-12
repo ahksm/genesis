@@ -515,10 +515,21 @@ const MUD_CRACKED: readonly GroundTile[] = [
   ],
 ];
 
+/** Камни осыпи: светлая грань слева сверху, тень справа снизу (свет с северо-запада). */
+const SCREE_STONES: readonly GroundTile[] = [
+  ['ll.', '.dd'],
+  ['.l', 'ld', '.d'],
+  ['lh.', 'l.d', '.dd'],
+  ['hl..', 'l..d', '.ddd'],
+  ['l', 'd'],
+  ['ld'],
+];
+
 /**
- * Крутой каменный склон: косые гребешки породы (светлая грань слева сверху,
- * тень справа снизу — свет с северо-запада). Плитки собираются из коротких
- * штрихов по номеру; зеркальный набор — для склона на другую сторону.
+ * Каменистый склон: щебень и обломки разного размера вразброс, без общего
+ * направления (косая штриховка читалась мощёной плитой). Плитки собираются по
+ * номеру, камни переходят через край плитки, поэтому клеток не видно;
+ * зеркальный набор — для склона на другую сторону.
  */
 function screeTile(seed: number, mirror: boolean): GroundTile {
   const grid: string[][] = Array.from({ length: 16 }, () => Array.from({ length: 16 }, () => '.'));
@@ -528,18 +539,25 @@ function screeTile(seed: number, mirror: boolean): GroundTile {
     return (state >>> 16) % n;
   };
   const set = (x: number, y: number, ch: string): void => {
-    const row = grid[y];
-    if (row && x >= 0 && x < 16) row[x] = ch;
+    const row = grid[y & 15];
+    if (row) row[x & 15] = ch;
   };
+  // Четыре камня по четвертям плитки (со сдвигом), чтобы не слипались в кучу.
   for (let k = 0; k < 4; k++) {
-    const len = 3 + rnd(4);
-    const x = rnd(4) + k * 4 - 1;
-    const y = 5 + rnd(10);
-    for (let t = 0; t < len; t++) {
-      set(x + t + 1, y - t, 'd');
-      set(x + t, y - t, 'l');
+    const stone = SCREE_STONES[rnd(SCREE_STONES.length)] ?? [];
+    const x = (k & 1) * 8 + rnd(7);
+    const y = (k >> 1) * 8 + rnd(7);
+    for (let r = 0; r < stone.length; r++) {
+      const row = stone[r] ?? '';
+      for (let c = 0; c < row.length; c++) {
+        const ch = row[c] ?? '.';
+        if (ch !== '.') set(x + c, y + r, ch);
+      }
     }
   }
+  // Мелкая крошка между камнями.
+  for (let k = 0; k < 3; k++) set(rnd(16), rnd(16), 'd');
+  set(rnd(16), rnd(16), 'l');
   set(rnd(14) + 1, rnd(14) + 1, 'p');
   return grid.map((row) => (mirror ? [...row].reverse() : row).join(''));
 }
