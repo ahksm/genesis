@@ -79,6 +79,8 @@ const CAMERA_RUSH_MS = 400;
 const SEASON_GAP_MS = 1500;
 /** Дольше этого смена времени года не ждёт выпечки видимых кусков, мс. */
 const SEASON_WAIT_MS = 2500;
+/** Дольше этого перепечённые куски не копятся (вода и снег на большой скорости мира меняются без конца), мс. */
+const HOLD_WAIT_MS = 1200;
 /**
  * Сколько текстур сразу берёт один пакет спрайтов. У PixiJS по умолчанию 16,
  * и шейдер пакета выбирает нужную цепочкой из 16 условий; программная
@@ -199,6 +201,8 @@ export class SceneView {
   /** Идёт смена красок времени года: куски пекутся «в запас», потом всё меняется разом. */
   private seasonStaging = false;
   private seasonStart = 0;
+  /** С какого времени копятся перепечённые куски (0 — не копятся). */
+  private holdSince = 0;
   /** Шаг времени года пришёл, пока шла прошлая смена: начать следующую, когда можно. */
   private seasonLate = false;
   /** Когда карту двигали в последний раз. */
@@ -429,6 +433,7 @@ export class SceneView {
   private commitSeason(now: number): void {
     this.seasonStaging = false;
     this.seasonAt = now;
+    this.holdSince = 0;
     this.perf.seasons++;
     this.buildAtlasTextures();
     this.perf.held += this.chunks.flushHeld();
@@ -1411,9 +1416,10 @@ export class SceneView {
   /**
    * Выпечка земли, шаг кадра. Пустые куски в окне пекутся сразу (сколько
    * успеем за `BAKE_MS`), ближние к середине окна — первыми. Куски, у которых
-   * картинка уже есть, перепекаются по одному с паузой `REBAKE_GAP_MS`; пока
-   * идёт смена времени года, готовые картинки копятся и выходят на экран
-   * разом. На обзоре земля не видна — там куски пекутся впрок, не спеша.
+   * картинка уже есть, перепекаются по одному с паузой `REBAKE_GAP_MS`;
+   * готовые картинки копятся и выходят на экран разом, когда перепечено всё
+   * видимое (или вышло время). На обзоре земля не видна — там куски пекутся
+   * впрок, не спеша.
    */
   private bakeStep(now: number): void {
     const cam = this.camera;
@@ -1428,6 +1434,10 @@ export class SceneView {
     let shown = false;
     if (cam.overview) {
       if (this.seasonStaging) this.commitSeason(now);
+      else if (this.holdSince > 0) {
+        this.holdSince = 0;
+        this.chunks.flushHeld();
+      }
       if (now - this.bakeAt > AHEAD_GAP_MS) {
         this.bakeAt = now;
         if (this.chunks.bakeOne(near, true) || this.chunks.bakeOne(near, false)) baked++;
@@ -1438,22 +1448,26 @@ export class SceneView {
         baked++;
         shown = true;
       }
-      if (this.seasonStaging) {
-        if (baked === 0 && now - this.rebakeAt >= REBAKE_GAP_MS && this.chunks.bakeOne(seen, false, true)) {
-          baked++;
-          this.rebakeAt = now;
-        }
-        if (this.chunks.waiting(seen).stale === 0 || now - this.seasonStart > SEASON_WAIT_MS) this.commitSeason(now);
-      } else if (now - this.cameraAt < CAMERA_RUSH_MS) {
+      if (!this.seasonStaging && now - this.cameraAt < CAMERA_RUSH_MS) {
         // Карту двигают: в окно въезжают куски с давней картинкой — их тоже сразу.
         while (performance.now() < until && this.chunks.bakeOne(seen, false)) {
           baked++;
           shown = true;
         }
-      } else if (baked === 0 && now - this.rebakeAt >= REBAKE_GAP_MS && this.chunks.bakeOne(seen, false)) {
+      } else if (baked === 0 && now - this.rebakeAt >= REBAKE_GAP_MS && this.chunks.bakeOne(seen, false, true)) {
+        // Перепечённый кусок ждёт остальных: вода, снег и краски времени года
+        // меняются на всём экране разом, а не куском за куском.
         baked++;
-        shown = true;
         this.rebakeAt = now;
+        if (this.holdSince === 0) this.holdSince = now;
+      }
+      const left = this.chunks.waiting(seen).stale;
+      if (this.seasonStaging) {
+        if (left === 0 || now - this.seasonStart > SEASON_WAIT_MS) this.commitSeason(now);
+      } else if (this.holdSince > 0 && (left === 0 || now - this.holdSince > HOLD_WAIT_MS)) {
+        this.holdSince = 0;
+        this.perf.held += this.chunks.flushHeld();
+        shown = true;
       }
     }
     if (baked > 0) {
