@@ -180,7 +180,7 @@ export function moodOf(a: MoodInput, prev?: MoodMemory | null): MoodResult {
   }
   const c = was === 'content';
   if (under(hunger, EASY, c) && under(thirst, EASY, c) && energy !== null && energy > (c ? FULL - EASY - HOLD : FULL - EASY)) {
-    return result('content', `сыт и полон сил: голод ${pct(hunger ?? 0)}, жажда ${pct(thirst ?? 0)}, силы ${pct(energy)}`, meal);
+    return result('content', `сыт и полон сил (голод ${pct(hunger ?? 0)}, жажда ${pct(thirst ?? 0)}, силы ${pct(energy)})`, meal);
   }
 
   // 10. Спокоен.
