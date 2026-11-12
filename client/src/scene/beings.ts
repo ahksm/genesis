@@ -624,9 +624,11 @@ export class Beings {
     if (chosen) {
       if (!b.label) b.label = this.makeLabel(b.id);
       b.label.visible = true;
-      // Подпись — вплотную к фигурке, чтобы её не приняли за имя соседа: над
-      // головой; если там сосед с севера или значки (пузырёк, «болен») — под
-      // ногами; а если и снизу сосед — над значками.
+      // Подпись — вплотную к фигурке и никогда не на чужом теле, чтобы её не
+      // приняли за имя соседа: над головой; если там сосед с севера или
+      // значки (пузырёк, «болен») — под ногами; если снизу сосед, а сверху
+      // только значки — над значками; если соседи и сверху, и снизу — сбоку
+      // от головы, где свободно (а если заняты и бока — над значками северного соседа).
       let above = top - LABEL_H - 2;
       let marked = false;
       for (const s of [b.bubble, b.sick]) {
@@ -634,22 +636,42 @@ export class Beings {
         marked = true;
         above = Math.min(above, Math.round(s.position.y) - LABEL_H - 1);
       }
-      const under = this.neighbour(b, -1) || (marked && !this.neighbour(b, 1));
-      b.label.position.set(px - Math.round(b.label.width / 2), under ? py + 3 : above);
+      const north = this.neighbour(b, -1);
+      const south = this.neighbour(b, 1);
+      const lw = Math.round(b.label.width);
+      let lx = px - Math.round(lw / 2);
+      let ly = above;
+      if ((north || marked) && !south) ly = py + 3;
+      else if (north && south) {
+        ly = top + 1;
+        if (!this.neighbour(b, 0, 1)) lx = left + w + 1;
+        else if (!this.neighbour(b, 0, -1)) lx = left - lw - 1;
+        else {
+          // Над головой северного соседа и над его значками.
+          ly = top - CELL - LABEL_H - 2;
+          const n = this.neighbourOf(b, -1, 0);
+          for (const s of [n?.bubble, n?.sick]) if (s && s.visible) ly = Math.min(ly, Math.round(s.position.y) - LABEL_H - 1);
+        }
+      }
+      b.label.position.set(lx, ly);
     } else if (b.label) {
       b.label.visible = false;
     }
     b.beat = beat;
   }
 
-  /** Стоит ли кто-то в соседней клетке к северу (dy = −1) или к югу (dy = 1). */
-  private neighbour(b: Being, dy: number): boolean {
-    const x = Math.round(b.curX);
+  /** Стоит ли кто-то в соседней клетке: к северу (dy = −1), к югу (dy = 1), к западу (dx = −1), к востоку (dx = 1). */
+  private neighbour(b: Being, dy: number, dx = 0): boolean {
+    return this.neighbourOf(b, dy, dx) !== null;
+  }
+
+  private neighbourOf(b: Being, dy: number, dx: number): Being | null {
+    const x = Math.round(b.curX) + dx;
     const y = Math.round(b.curY) + dy;
     for (const o of this.map.values()) {
-      if (o !== b && !o.data.hidden && Math.round(o.curX) === x && Math.round(o.curY) === y) return true;
+      if (o !== b && !o.data.hidden && Math.round(o.curX) === x && Math.round(o.curY) === y) return o;
     }
-    return false;
+    return null;
   }
 
   /**
