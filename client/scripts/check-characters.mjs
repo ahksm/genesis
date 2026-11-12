@@ -262,15 +262,24 @@ Texture.EMPTY = new Texture({ source: null, frame: new Rectangle(0, 0, 0, 0) });
     let taken = new Map();
     let generation = 0;
     // 4000 агентов, у каждого свой цвет одежды: все облики разные, кадры — все тринадцать.
+    let early = 0;
+    let stuck = 0;
     for (let id = 1; id <= 4000; id++) {
       const look = lookOf({ id, garmentColour: (id * 7919) & 0xffffff });
       for (const frame of FIGURE_FRAMES) {
-        const t = sheets.frame(lookKey(look), look, {}, frame);
+        let t = sheets.frame(lookKey(look), look, {}, frame);
+        if (!t) {
+          // Места нет: кеш не начинается заново посреди кадра, а ждёт начала следующего.
+          if (sheets.generation !== generation || !sheets.pending) early++;
+          if (sheets.frame(lookKey(look), look, {}, frame)) stuck++;
+          sheets.beginFrame();
+          t = sheets.frame(lookKey(look), look, {}, frame);
+        }
         if (sheets.generation !== generation) {
           generation = sheets.generation;
           taken = new Map();
         }
-        if (!t.source || t.frame.width <= 0) {
+        if (!t || !t.source || t.frame.width <= 0) {
           empty++;
           continue;
         }
@@ -285,7 +294,9 @@ Texture.EMPTY = new Texture({ source: null, frame: new Rectangle(0, 0, 0, 0) });
       pages = Math.max(pages, sheets.stats.pages);
       textures = Math.max(textures, sheets.stats.textures);
     }
-    ok(empty === 0, `кеш фигурок всегда отдаёт рисунок (пустых ответов ${empty})`);
+    ok(empty === 0, `с начала нового кадра кеш фигурок всегда отдаёт рисунок (пустых ответов ${empty})`);
+    ok(early === 0, `когда место кончилось, кеш ждёт начала следующего кадра, а не стирает страницы посреди этого (${early})`);
+    ok(stuck === 0, `пока кеш ждёт, новых рисунков он не отдаёт (${stuck})`);
     ok(overlap === 0, `рисунки на странице не накладываются друг на друга (наложений ${overlap})`);
     ok(pages <= 8, `страниц с фигурками не больше восьми (было ${pages})`);
     ok(sheets.generation > 0, 'когда место кончается, кеш начинается заново');

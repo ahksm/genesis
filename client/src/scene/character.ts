@@ -167,11 +167,18 @@ export interface FrameMeta {
   slumps: boolean;
 }
 
-export function frameMeta(frame: FigureFrame): FrameMeta {
+function metaOf(frame: FigureFrame): FrameMeta {
   if (frame === 'fig_lie') return { view: 'lie', headX: 0, headY: 0, eat: false, slumps: false };
   if (frame === 'fig_drink') return { view: 'e', headX: DRINK_HEAD.x, headY: DRINK_HEAD.y, eat: false, slumps: false };
   const view: HeadView = frame.startsWith('fig_n_') ? 'n' : frame.startsWith('fig_e_') ? 'e' : 's';
   return { view, headX: 0, headY: HEADROOM, eat: frame === 'fig_eat', slumps: true };
+}
+
+/** Сведения о кадрах посчитаны один раз: сцена спрашивает их на каждом кадре у каждого агента. */
+const FRAME_META = new Map<FigureFrame, Readonly<FrameMeta>>(FIGURE_FRAMES.map((f) => [f, metaOf(f)]));
+
+export function frameMeta(frame: FigureFrame): Readonly<FrameMeta> {
+  return FRAME_META.get(frame) ?? metaOf(frame);
 }
 
 /** Состояние, от которого зависит сам рисунок тела (а не слои поверх). */

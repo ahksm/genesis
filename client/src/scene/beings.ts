@@ -71,7 +71,9 @@ interface Being {
   look: CharacterLook;
   lookId: string;
   frames: Map<string, Texture>;
-  framesKey: string;
+  /** Для какого состояния тела и какого поколения кеша собраны `frames`. */
+  framesBody: number;
+  framesGen: number;
   sweat: Sprite | null;
   facing: Facing;
   fromX: number;
@@ -261,7 +263,8 @@ export class Beings {
       look,
       lookId: lookKey(look),
       frames: new Map(),
-      framesKey: '',
+      framesBody: -1,
+      framesGen: -1,
       sweat: null,
       facing: 's',
       fromX: a.x,
@@ -295,33 +298,36 @@ export class Beings {
     return `fig_${side}_walk${phase}`;
   }
 
-  /** [персонажи] Состояние тела, от которого зависит сам рисунок: бледная кожа больного, опущенная голова усталого. */
-  private bodyOf(b: Being): { sick: boolean; slump: boolean } {
-    return { sick: ((b.data.marks ?? 0) & MARK_SICK) !== 0, slump: b.data.mood === 'tired' };
-  }
-
-  /** [персонажи] Собранный кадр человечка из кеша (у агента — своя короткая память на кадры). */
-  private figureTexture(b: Being, sheets: CharacterSheets, frame: FigureFrame, ghost: '' | 'line' | 'fill' = ''): Texture {
-    const body = this.bodyOf(b);
-    const key = `${b.lookId}|${body.sick ? 1 : 0}${body.slump ? 1 : 0}`;
-    const stamp = `${key}#${sheets.generation}`;
-    if (b.framesKey !== stamp) {
-      b.framesKey = stamp;
+  /**
+   * [персонажи] Собранный кадр человечка из кеша (у агента — своя короткая
+   * память на кадры). От состояния тела зависит сам рисунок: у больного кожа
+   * бледная, усталый опускает голову. null — в кеше нет места до следующего
+   * кадра: фигурка пока остаётся с прежним рисунком.
+   */
+  private figureTexture(b: Being, sheets: CharacterSheets, frame: FigureFrame, ghost: '' | 'line' | 'fill' = ''): Texture | null {
+    const sick = ((b.data.marks ?? 0) & MARK_SICK) !== 0;
+    const slump = b.data.mood === 'tired';
+    const bodyKey = (sick ? 2 : 0) | (slump ? 1 : 0);
+    if (b.framesBody !== bodyKey || b.framesGen !== sheets.generation) {
+      b.framesBody = bodyKey;
+      b.framesGen = sheets.generation;
       b.frames.clear();
     }
     const id = ghost ? `${frame}|${ghost}` : frame;
-    let tex = b.frames.get(id);
-    if (!tex) {
-      if (ghost) {
-        const g = sheets.ghost(key, b.look, body, frame);
-        b.frames.set(`${frame}|line`, g.line);
-        b.frames.set(`${frame}|fill`, g.fill);
-        tex = ghost === 'line' ? g.line : g.fill;
-      } else {
-        tex = sheets.frame(key, b.look, body, frame);
-        b.frames.set(id, tex);
-      }
+    const hit = b.frames.get(id);
+    if (hit) return hit;
+    // Сюда доходим только за новым рисунком: строка-ключ на каждом кадре не собирается.
+    const key = `${b.lookId}|${sick ? 1 : 0}${slump ? 1 : 0}`;
+    const body = { sick, slump };
+    if (ghost) {
+      const g = sheets.ghost(key, b.look, body, frame);
+      if (!g) return null;
+      b.frames.set(`${frame}|line`, g.line);
+      b.frames.set(`${frame}|fill`, g.fill);
+      return ghost === 'line' ? g.line : g.fill;
     }
+    const tex = sheets.frame(key, b.look, body, frame);
+    if (tex) b.frames.set(id, tex);
     return tex;
   }
 
@@ -333,7 +339,8 @@ export class Beings {
     b.cloth.visible = !figure;
     b.hair.visible = !figure;
     if (figure) {
-      b.base.texture = this.figureTexture(b, sheets, name);
+      const tex = this.figureTexture(b, sheets, name);
+      if (tex) b.base.texture = tex;
       return name;
     }
     const base = this.textures[`b_${name}`];
@@ -363,6 +370,8 @@ export class Beings {
     const stepped = shiverStep !== this.shiverStep;
     this.shiverStep = shiverStep;
     const generation = this.sheets?.generation ?? 0;
+    // [персонажи] Если в прошлом кадре в кеше фигурок кончилось место, он начинается заново здесь, до расстановки.
+    this.sheets?.beginFrame();
     for (const b of this.map.values()) {
       if (b.dur > 0) {
         const k = Math.min(1, (now - b.start) / b.dur);
@@ -388,9 +397,9 @@ export class Beings {
       if (b.dur > 0 || b.data.lowHealth) animating = true;
       if (stepped && this.look !== 'token' && (b.data.mood === 'cold' || b.data.mood === 'hot')) animating = true;
     }
-    // [персонажи] Новые рисунки — в видеопамять; если кеш начался заново, нужен ещё кадр.
+    // [персонажи] Новые рисунки — в видеопамять; если кеш начался заново или ждёт этого, нужен ещё кадр.
     if (this.sheets) {
-      if (this.sheets.generation !== generation) animating = true;
+      if (this.sheets.generation !== generation || this.sheets.pending) animating = true;
       this.sheets.flush();
     }
     return animating;
@@ -569,8 +578,10 @@ export class Beings {
     if (!raised && this.hidesAt(Math.round(b.curX), Math.round(b.curY))) {
       // [персонажи] У человечка контур свой — по его же собранному кадру.
       if (figure && this.sheets) {
-        b.ghostLine.texture = this.figureTexture(b, this.sheets, frame as FigureFrame, 'line');
-        b.ghostFill.texture = this.figureTexture(b, this.sheets, frame as FigureFrame, 'fill');
+        const line = this.figureTexture(b, this.sheets, frame as FigureFrame, 'line');
+        const fill = this.figureTexture(b, this.sheets, frame as FigureFrame, 'fill');
+        if (line) b.ghostLine.texture = line;
+        if (fill) b.ghostFill.texture = fill;
       }
       for (const g of [b.ghostFill, b.ghostLine]) {
         g.visible = true;
