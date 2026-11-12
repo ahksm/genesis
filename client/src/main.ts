@@ -260,6 +260,7 @@ async function main(): Promise<void> {
   byId('btn-fit').addEventListener('click', () => map.fit());
   // Мини-карта в углу: весь мир, рамка видимого, «Следить» и приближение.
   const minimap = new Minimap(byId('minimap'), map);
+  map.avoidCorner(() => minimap.overviewBox());
 
   const layers = new Layers(map, world, data, byId('layer-toggles'), byId('layer-legends'), byId('map-legend'));
   // Карта «по размеру окна» не прячется под переключателями слоёв, кнопкой и легендами.

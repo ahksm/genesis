@@ -183,6 +183,8 @@ export class SceneView {
   private viewH = 1;
   private autoFit = true;
   private overlaysEl: HTMLElement[] = [];
+  /** Полоска кнопок мини-карты в правом нижнем углу на обзоре (точки страницы); fit() её обходит. */
+  private corner: (() => Box | null) | null = null;
   private legendLayouts: LegendLayout[] = [];
 
   private dirty = true;
@@ -799,6 +801,12 @@ export class SceneView {
     legends.addEventListener('scroll', () => this.markLegends(), { passive: true });
   }
 
+  /** Что лежит в правом нижнем углу карты на обзоре: fit() не кладёт туда картинку мира. */
+  avoidCorner(box: () => Box | null): void {
+    this.corner = box;
+    if (this.autoFit) this.fit();
+  }
+
   /** Весь мир на виду и как можно крупнее: это обзорная картинка. */
   fit(): void {
     const legendEl = this.overlaysEl[2];
@@ -834,8 +842,8 @@ export class SceneView {
     const full = Math.min((viewW - pad * 2) / W, (viewH - pad * 2) / H);
     let p: Placement = { s: full, x: (viewW - W * full) / 2, y: (viewH - H * full) / 2 };
     const [row, button, legends] = this.overlayRects();
-    if (row || button) {
-      const line = [row, button].filter((r): r is Box => r !== null);
+    if (row || button || this.cornerRect()) {
+      const line = [row, button].filter((r): r is Box => !!r);
       p = legends ? this.placeBesideLegends(line, legends) : this.placeAround(line);
       if (legends) {
         const under = this.placeAround(line);
@@ -878,12 +886,24 @@ export class SceneView {
     return best.p;
   }
 
-  /** Самое крупное место для карты, где её не закрывает ни одна из панелей. */
+  /** Полоска мини-карты на обзоре — в точках карты. */
+  private cornerRect(): Box | null {
+    const b = this.corner?.();
+    if (!b) return null;
+    const host = this.host.getBoundingClientRect();
+    return { left: b.left - host.left, top: b.top - host.top, right: b.right - host.left, bottom: b.bottom - host.top };
+  }
+
+  /**
+   * Самое крупное место для карты, где её не закрывает ни одна из панелей:
+   * они висят сверху (`boxes`), а в правом нижнем углу — полоска мини-карты.
+   */
   private placeAround(boxes: Box[]): Placement {
     const pad = this.fitPad;
     const gap = 8;
     const { W, H, viewW, viewH } = this;
     const bottom = viewH - pad;
+    const corner = this.cornerRect();
     let best: Placement = { s: 0, x: 0, y: 0 };
     for (const top of [pad, ...boxes.map((b) => b.bottom + gap)]) {
       if (top >= bottom) continue;
@@ -898,16 +918,22 @@ export class SceneView {
         from = Math.max(from, r);
       }
       if (viewW - pad > from) spans.push([from, viewW - pad]);
-      for (const [l, r] of spans) {
-        const s = Math.min((r - l) / W, (bottom - top) / H);
-        if (s > best.s + 1e-9) {
-          const w = W * s;
-          const h = H * s;
-          best = {
-            s,
-            x: Math.min(Math.max((viewW - w) / 2, l), r - w),
-            y: Math.min(Math.max((viewH - h) / 2, top), bottom - h),
-          };
+      for (const [l, r0] of spans) {
+        // Полоска в углу: картинка либо левее неё, либо выше.
+        const rects: Array<[number, number]> = [[r0, bottom]];
+        if (corner && corner.left - gap < r0 && corner.top - gap < bottom) rects.splice(0, 1, [Math.min(r0, corner.left - gap), bottom], [r0, Math.min(bottom, corner.top - gap)]);
+        for (const [r, b] of rects) {
+          if (r <= l || b <= top) continue;
+          const s = Math.min((r - l) / W, (b - top) / H);
+          if (s > best.s + 1e-9) {
+            const w = W * s;
+            const h = H * s;
+            best = {
+              s,
+              x: Math.min(Math.max((viewW - w) / 2, l), r - w),
+              y: Math.min(Math.max((viewH - h) / 2, top), b - h),
+            };
+          }
         }
       }
     }

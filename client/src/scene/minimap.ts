@@ -75,6 +75,21 @@ export class Minimap {
     this.sync();
   }
 
+  /**
+   * Где будет полоска кнопок, когда весь мир на виду (мини-карта свёрнута,
+   * кнопки «Мини-карта» нет), — в точках страницы. По ней fit() кладёт
+   * обзорную картинку так, чтобы полоска не закрывала её угол.
+   */
+  overviewBox(): { left: number; top: number; right: number; bottom: number } | null {
+    const r = this.root.getBoundingClientRect();
+    const bar = this.followBtn.parentElement?.getBoundingClientRect();
+    const a = this.followBtn.getBoundingClientRect();
+    const b = this.inBtn.getBoundingClientRect();
+    if (!bar || r.width <= 0 || a.width <= 0 || b.width <= 0) return null;
+    const inset = Math.max(0, r.right - bar.right);
+    return { left: r.right - inset * 2 - (b.right - a.left), top: r.bottom - bar.height - inset * 2, right: r.right, bottom: r.bottom };
+  }
+
   /** Кто выбран: без выбранного агента следить не за кем. */
   setSelected(id: number | null): void {
     this.selected = id;
@@ -98,6 +113,9 @@ export class Minimap {
     const all = this.map.seesAll;
     this.toggleBtn.textContent = this.collapsed ? 'Мини-карта ▴' : 'Мини-карта ▾';
     this.toggleBtn.disabled = all;
+    // Когда весь мир на виду, мини-карта не нужна, и кнопки её нет: полоска
+    // короче и не заходит на угол обзорной картинки (см. `overviewBox`).
+    this.toggleBtn.hidden = all;
     this.toggleBtn.title = all ? 'Весь мир и так на виду' : this.collapsed ? 'Показать мини-карту' : 'Свернуть мини-карту';
     this.toggleBtn.setAttribute('aria-expanded', String(!this.collapsed && !all));
     this.canvas.hidden = !this.shown;
