@@ -135,7 +135,9 @@ export class SceneView {
   private readonly tooltipEl: HTMLElement;
 
   private readonly stage = new Container();
-  /** Земля, вещи, агенты и слои-накладки. */
+  /** Земля: куски, обзорная картинка, блики воды. Над ней — туман (`sky.ground`). */
+  private readonly ground = new Container();
+  /** Вещи, агенты и слои-накладки: над туманом. */
   private readonly world = new Container();
   /** Отметки над головами, подписи и рамка выбора клетки: поверх ночи, тумана и теней облаков. */
   private readonly worldTop = new Container();
@@ -275,9 +277,10 @@ export class SceneView {
 
     this.actors.sortableChildren = true;
     this.actorsTop.sortableChildren = true;
-    this.world.addChild(this.chunks.root, this.overview.root, this.waterFx.root, this.actors, this.ghosts, this.overlayRoot, this.actorsTop, this.mist);
+    this.ground.addChild(this.chunks.root, this.overview.root, this.waterFx.root);
+    this.world.addChild(this.actors, this.ghosts, this.overlayRoot, this.actorsTop, this.mist);
     this.worldTop.addChild(this.marks, this.labels, this.preview);
-    this.stage.addChild(this.world, this.sky.low, this.worldTop, this.diseaseG, this.sky.high);
+    this.stage.addChild(this.ground, this.sky.ground, this.world, this.sky.low, this.worldTop, this.diseaseG, this.sky.high);
     this.preview.visible = false;
     this.measureNudge(dpr);
     this.camera.setViewport(this.viewW, this.viewH);
@@ -980,7 +983,7 @@ export class SceneView {
     this.host.dataset['zoom'] = String(cam.nominal);
     // И клетка в середине окна — тоже для проверок (мини-карта, «Следить»).
     this.host.dataset['centre'] = `${((this.viewW / 2 - cam.x) / cam.s).toFixed(2)},${((this.viewH / 2 - cam.y) / cam.s).toFixed(2)}`;
-    for (const w of [this.world, this.worldTop]) {
+    for (const w of [this.ground, this.world, this.worldTop]) {
       w.scale.set(k);
       w.position.set(cam.x, cam.y);
     }

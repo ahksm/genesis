@@ -40,7 +40,12 @@ interface Drop {
 }
 
 export class Sky {
-  /** Под отметками и подписями: лунный свет, тени облаков, туман. */
+  /**
+   * Туман — на земле, под агентами: он бледнит землю, а не людей (иначе
+   * фигурки в тумане выходят белёсыми призраками, а пузыри над ними — чёткими).
+   */
+  readonly ground = new Container();
+  /** Под отметками и подписями: лунный свет, тени облаков. */
   readonly low = new Container();
   /** Поверх всего: дождь, снег, вспышка грозы. */
   readonly high = new Container();
@@ -88,7 +93,8 @@ export class Sky {
     this.clouds = new TilingSprite({ texture: cloudTexture(), width: 1, height: 1 });
     this.clouds.tint = 0x2a3550;
     this.clouds.visible = false;
-    this.low.addChild(this.moon, this.clouds, this.fog);
+    this.ground.addChild(this.fog);
+    this.low.addChild(this.moon, this.clouds);
     this.high.addChild(this.flash);
   }
 
