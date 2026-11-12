@@ -421,3 +421,39 @@ fn a_reloaded_world_continues_exactly_across_conception_and_birth() {
     assert_eq!(a.state_hash(), b.state_hash());
     assert_eq!(a.day_stats(), b.day_stats());
 }
+
+fn spawn(w: &mut World, sex: Sex, age: u16) -> EntityId {
+    let at = *w.state().pos.get(by_sex(w, Sex::Female)).unwrap();
+    let mut inputs = idle(w);
+    inputs.commands.push(CommandEnvelope {
+        id: w.tick() + 1000,
+        command: WorldCommand::SpawnAgent { x: at.x, y: at.y, sex: Some(sex), age_years: Some(age) },
+    });
+    let events = w.step(&inputs).unwrap();
+    find(&events, |k| matches!(k, EventKind::Spawned { .. })).and_then(|e| e.agent).expect("spawned")
+}
+
+/// Founders and agents the operator adds past the solid-food age were
+/// weaned long ago: no `Weaned` event for them.
+#[test]
+fn only_a_child_of_nursing_age_is_weaned() {
+    let (mut w, _) = World::genesis(mvp(7)).unwrap();
+    assert!(w.state().reproduction.iter().all(|(_, r)| r.weaned), "founders start weaned");
+    let adult = spawn(&mut w, Sex::Female, 30);
+    let child = spawn(&mut w, Sex::Male, 1);
+    let newborn = spawn(&mut w, Sex::Female, 0);
+    let weaned = |w: &World, id| w.state().reproduction.get(id).unwrap().weaned;
+    assert!(weaned(&w, adult) && weaned(&w, child) && !weaned(&w, newborn));
+    // Age 0 is a newborn, not an infant of some months.
+    assert_eq!(w.state().life.get(newborn).unwrap().age(w.tick()), 1);
+    assert_eq!(w.state().life.get(adult).unwrap().age(w.tick()) / TICKS_PER_YEAR, 30);
+    let mut seen = Vec::new();
+    for _ in 0..2 * TICKS_PER_DAY {
+        for e in w.step(&idle(&w)).unwrap() {
+            if e.kind == EventKind::Weaned {
+                seen.push(e.agent);
+            }
+        }
+    }
+    assert!(seen.is_empty(), "Weaned events in the first days: {seen:?}");
+}

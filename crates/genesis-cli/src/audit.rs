@@ -15,7 +15,7 @@ use genesis_core::{
 };
 use genesis_view::text;
 use health::{HealthTrack, WAYS};
-use life::{HEREDITY, LifeTrack, slope};
+use life::{ADULT_CLASSES, HEREDITY, LifeTrack, slope};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -733,16 +733,19 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
 
 /// One line per year, for long runs.
 fn years_table(run: &Run, out: &mut String) {
-    let _ =
-        writeln!(out, "год живых осн. род. д/м  двоен выкид. †роды †<1г берем. корм. пок. крит% бол%  возр. смерти");
+    let _ = writeln!(
+        out,
+        "год живых осн. жен. род. д/м  двоен выкид. †роды †<1г берем. корм. пок. крит% бол%  возр. смерти"
+    );
     for (i, y) in run.years.iter().enumerate() {
         let end = (i as u64 + 1) * TICKS_PER_YEAR - 1;
         let _ = writeln!(
             out,
-            "{:>3} {:>5} {:>4} {:>4} {:>2}/{:<2} {:>5} {:>6} {:>5} {:>4} {:>6} {:>5} {:>4} {:>5} {:>4} {:>6} {}",
+            "{:>3} {:>5} {:>4} {:>4} {:>4} {:>2}/{:<2} {:>5} {:>6} {:>5} {:>4} {:>6} {:>5} {:>4} {:>5} {:>4} {:>6} {}",
             i + 1,
             y.alive_end,
             run.life.founders_alive(end),
+            run.life.women.get(i).map_or("—".to_string(), u32::to_string),
             y.births[0] + y.births[1],
             y.births[0],
             y.births[1],
@@ -761,7 +764,7 @@ fn years_table(run: &Run, out: &mut String) {
     }
     let _ = writeln!(
         out,
-        "  (осн. — живых основателей; род. — родилось, д/м — девочек и мальчиков; †роды — умерло матерей при родах; †<1г — умерло детей до года; берем., корм. — беременных и кормящих в конце года; пок. — старшее поколение живых; возр. — средний возраст живых, лет)"
+        "  (осн. — живых основателей; жен. — взрослых женщин в конце года; род. — родилось, д/м — девочек и мальчиков; †роды — умерло матерей при родах; †<1г — умерло детей до года; берем., корм. — беременных и кормящих в конце года; пок. — старшее поколение живых; возр. — средний возраст живых, лет)"
     );
 }
 
@@ -1158,14 +1161,37 @@ fn targets3_text(t: &Targets, preset: Preset, full: bool, out: &mut String) {
     }
     let ratio = |g: usize| if l.founder_sd[g] > 0.0 { l.end_sd[g] * 100.0 / l.founder_sd[g] } else { 0.0 };
     lines.push(format!(
-        "зачатий {}, выкидышей {}, пар {} (родитель с ребёнком {}, дети одной матери {}), двоен {}",
+        "зачатий {}, выкидышей {}, пар {} (родитель с ребёнком {}, дети одной матери {}, дети одного отца от разных матерей {}), двоен {}",
         l.conceptions,
         l.miscarriages,
         l.matings,
         l.parent_child,
         l.siblings,
+        l.half_siblings,
         l.twin_deliveries()
     ));
+    lines.push(format!(
+        "из пар двух рождённых в мире ({}) между детьми одной матери или одного отца — {}",
+        l.world_born, l.world_born_siblings
+    ));
+    lines.push(adults_text(&[l]));
+    let none: Vec<String> =
+        l.women.iter().enumerate().filter(|(_, n)| **n == 0).map(|(i, _)| (i + 1).to_string()).collect();
+    lines.push(if none.is_empty() {
+        "взрослая женщина была в конце каждого года".to_string()
+    } else {
+        format!("лет без взрослой женщины в конце года — {} (годы {})", none.len(), none.join(", "))
+    });
+    lines.push(format!(
+        "дети, дожившие до года, — {}; из них умерли до 15 лет при живой матери — {}",
+        l.past_infancy, l.left_alive_mother
+    ));
+    let (twins, lived) = l.second_twins();
+    if twins > 0 {
+        lines.push(format!(
+            "вторые дети из двоен, родившиеся не позже чем за год до конца, — {twins}; дожили до года — {lived}"
+        ));
+    }
     lines.push(format!(
         "разброс признаков у живых в конце, % разброса основателей: {}",
         HEREDITY
@@ -1181,6 +1207,26 @@ fn targets3_text(t: &Targets, preset: Preset, full: bool, out: &mut String) {
     }
 }
 
+/// Deaths of adults by class, with the years lived in it: mothers with
+/// milk must not starve much more often than the others.
+fn adults_text(lives: &[&LifeTrack]) -> String {
+    let parts: Vec<String> = ADULT_CLASSES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let years = lives.iter().map(|l| l.adult_days[i]).sum::<u64>() as f64 / 365.0;
+            let deaths: u32 = lives.iter().map(|l| l.adult_deaths[i]).sum();
+            let starved: u32 = lives.iter().map(|l| l.adult_starved[i]).sum();
+            let rate = if years > 0.0 { dec(f64::from(starved) * 100.0 / years, 1) } else { "—".to_string() };
+            format!(
+                "{name} — {} чел.-лет, умерло {deaths}, от голода {starved} ({rate} на 100 чел.-лет)",
+                dec(years, 1)
+            )
+        })
+        .collect();
+    format!("взрослые (16 лет и старше): {}", parts.join("; "))
+}
+
 /// Part 3 numbers over all seeds.
 fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
     let lives: Vec<&LifeTrack> = summary.iter().map(|(_, _, t)| &t.life).collect();
@@ -1189,6 +1235,18 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
     let alive = summary.iter().filter(|(_, _, t)| t.ended.is_none()).count();
     let seeds = summary.len();
     println!("Часть 3 за все зёрна («{}»):", preset.name());
+    println!("  {}", adults_text(&lives));
+    println!(
+        "  лет без взрослой женщины в конце года, по зёрнам: {}",
+        lives.iter().map(|l| l.years_without_women().to_string()).collect::<Vec<_>>().join(" / ")
+    );
+    println!(
+        "  дети, дожившие до года, — {}; из них умерли до 15 лет при живой матери — {}",
+        sum(&|l| l.past_infancy),
+        sum(&|l| l.left_alive_mother)
+    );
+    let (twins, lived) = lives.iter().map(|l| l.second_twins()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    println!("  вторые дети из двоен, родившиеся не позже чем за год до конца, — {twins}; дожили до года — {lived}");
     if preset == Preset::Pair {
         let above = summary.iter().filter(|(_, _, t)| t.population > 2).count();
         println!("  рождений ≥ 3 в каждом зерне: {}", judged(lives.iter().all(|l| l.births.len() >= 3), full));
@@ -1258,6 +1316,16 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
         "  пары детей одной матери < 5 % пар, когда есть неродственный взрослый другого пола — {}: {}",
         share_of(siblings, matings),
         yes(pct(siblings.into(), matings.into()) < 5.0)
+    );
+    let half = sum(&|l| l.half_siblings);
+    println!(
+        "  пары детей одного отца от разных матерей (то же условие; мозг узнаёт родню только по общему детству) — {}; вместе с детьми одной матери — {}",
+        share_of(half, matings),
+        share_of(siblings + half, matings)
+    );
+    println!(
+        "  из пар двух рождённых в мире между детьми одной матери или одного отца — {}",
+        share_of(sum(&|l| l.world_born_siblings), sum(&|l| l.world_born))
     );
     for (g, e) in HEREDITY.iter().enumerate() {
         let mut s = [0.0; 5];

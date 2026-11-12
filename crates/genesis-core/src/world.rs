@@ -501,7 +501,7 @@ impl World {
             self.state.life.insert(id, life);
             self.state.activity.insert(id, Activity::Awake);
             self.state.health.insert(id, Health::default());
-            self.state.reproduction.insert(id, Reproduction::default());
+            self.state.reproduction.insert(id, Reproduction::arrived(&self.config.catalog.life, age_at_spawn));
             events.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
         }
         Ok(events.into_events())

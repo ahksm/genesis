@@ -89,6 +89,13 @@ impl Reproduction {
     pub fn is_lactating(&self) -> bool {
         self.lactation.is_some()
     }
+
+    /// Of an agent that did not come from a birth (a founder, or one the
+    /// operator adds) at the given age in ticks: past the solid-food age
+    /// it is weaned already, with no `Weaned` event.
+    pub fn arrived(life: &LifeHistory, age: u64) -> Self {
+        Self { weaned: age >= u64::from(life.solid_food_days) * TICKS_PER_DAY, ..Self::default() }
+    }
 }
 
 /// Chebyshev distance of two places.

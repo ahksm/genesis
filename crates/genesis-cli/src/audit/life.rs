@@ -2,7 +2,7 @@
 //! mothers, kinship of mates, heredity and care.
 
 use genesis_core::{DeathCause, Event, EventKind, GeneEffect, Sex, TICKS_PER_YEAR, Tick, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Genes whose heredity is checked, in report order.
 pub const HEREDITY: [GeneEffect; 2] = [GeneEffect::Size, GeneEffect::Metabolism];
@@ -54,6 +54,24 @@ pub struct LifeTrack {
     /// Matings of children of one mother while an unrelated adult of the
     /// opposite sex was alive (for either of them).
     pub siblings: u32,
+    /// The same for children of one father by different mothers.
+    pub half_siblings: u32,
+    /// Matings of two agents born in the world, and those of them between
+    /// children of one mother or one father.
+    pub world_born: u32,
+    pub world_born_siblings: u32,
+    /// Adults (16 and older) by [`ADULT_CLASSES`]: days lived, deaths, and
+    /// deaths of starvation.
+    pub adult_days: [u64; 3],
+    pub adult_deaths: [u32; 3],
+    pub adult_starved: [u32; 3],
+    /// Adult women alive at the end of each year.
+    pub women: Vec<u32>,
+    /// Children who reached their first birthday, and those of them who
+    /// died before 15 while their mother was alive.
+    pub past_infancy: u32,
+    pub left_alive_mother: u32,
+    lactating: BTreeSet<u64>,
     /// Highest generation of a child born.
     pub max_generation: u32,
     /// Phenotype spread of the founders and of the living at the end.
@@ -62,6 +80,12 @@ pub struct LifeTrack {
     genes: [Option<usize>; 2],
     end: Tick,
 }
+
+/// Classes of adults in the mortality lines: women with milk, other
+/// women, men.
+pub const ADULT_CLASSES: [&str; 3] = ["кормящие женщины", "остальные женщины", "мужчины"];
+
+const ADULT: i64 = (16 * TICKS_PER_YEAR) as i64;
 
 fn sd(v: &[f64]) -> f64 {
     if v.len() < 2 {
@@ -118,19 +142,19 @@ impl LifeTrack {
             || pb.mother == Some(a)
             || pb.father == Some(a)
             || (pa.mother.is_some() && pa.mother == pb.mother)
+            || (pa.father.is_some() && pa.father == pb.father)
     }
 
     /// An adult of the other sex alive at `t`, unrelated to `id`, other than `not`.
     fn alternative(&self, id: u64, not: u64, t: Tick) -> bool {
         let Some(me) = self.people.get(&id) else { return false };
-        let adult = (16 * TICKS_PER_YEAR) as i64;
         self.people.iter().any(|(o, p)| {
             *o != id
                 && *o != not
                 && p.sex != me.sex
                 && p.alive_at(t)
                 && p.born <= t as i64
-                && p.age_at(t) >= adult
+                && p.age_at(t) >= ADULT
                 && !self.related(id, *o)
         })
     }
@@ -160,6 +184,19 @@ impl LifeTrack {
                     if cause == DeathCause::Childbirth {
                         self.maternal_deaths += 1;
                     }
+                    if let Some(p) = self.people.get(&a) {
+                        let age = p.age_at(t);
+                        if age >= ADULT {
+                            let class = self.adult_class(a, p.sex);
+                            self.adult_deaths[class] += 1;
+                            self.adult_starved[class] += u32::from(cause == DeathCause::Starvation);
+                        }
+                        let child = (TICKS_PER_YEAR as i64..15 * TICKS_PER_YEAR as i64).contains(&age);
+                        let mother = p.mother.and_then(|m| self.people.get(&m));
+                        if child && !p.founder && mother.is_some_and(|m| m.alive_at(t)) {
+                            self.left_alive_mother += 1;
+                        }
+                    }
                 }
                 EventKind::Mated { partner } => {
                     // Both partners get the event: counted once, on the woman.
@@ -173,19 +210,81 @@ impl LifeTrack {
                         self.parent_child += 1;
                     }
                     let siblings = pa.zip(pm).is_some_and(|(x, y)| x.mother.is_some() && x.mother == y.mother);
-                    if siblings && (self.alternative(a, m, t) || self.alternative(m, a, t)) {
-                        self.siblings += 1;
+                    let half = !siblings && pa.zip(pm).is_some_and(|(x, y)| x.father.is_some() && x.father == y.father);
+                    if (siblings || half) && (self.alternative(a, m, t) || self.alternative(m, a, t)) {
+                        if siblings {
+                            self.siblings += 1;
+                        } else {
+                            self.half_siblings += 1;
+                        }
+                    }
+                    if pa.zip(pm).is_some_and(|(x, y)| !x.founder && !y.founder) {
+                        self.world_born += 1;
+                        self.world_born_siblings += u32::from(siblings || half);
                     }
                 }
                 _ => {}
             }
         }
+        // Who has milk now: the class of a woman who dies in a later tick.
+        self.lactating =
+            world.state().reproduction.iter().filter(|(_, r)| r.is_lactating()).map(|(id, _)| id.0).collect();
+        if (t + 1).is_multiple_of(genesis_core::TICKS_PER_DAY) {
+            let now = t + 1;
+            let mut days = [0u64; 3];
+            for (id, p) in &self.people {
+                if p.alive_at(now) && p.age_at(now) >= ADULT {
+                    days[self.adult_class(*id, p.sex)] += 1;
+                }
+            }
+            for (a, d) in self.adult_days.iter_mut().zip(days) {
+                *a += d;
+            }
+            if now.is_multiple_of(TICKS_PER_YEAR) {
+                let women = self
+                    .people
+                    .values()
+                    .filter(|p| p.sex == Sex::Female && p.alive_at(now) && p.age_at(now) >= ADULT)
+                    .count();
+                self.women.push(women as u32);
+            }
+        }
+    }
+
+    /// Index in [`ADULT_CLASSES`].
+    fn adult_class(&self, id: u64, sex: Sex) -> usize {
+        match sex {
+            Sex::Female if self.lactating.contains(&id) => 0,
+            Sex::Female => 1,
+            Sex::Male => 2,
+        }
+    }
+
+    /// Years that ended with no adult woman alive.
+    pub fn years_without_women(&self) -> u32 {
+        self.women.iter().filter(|n| **n == 0).count() as u32
     }
 
     /// At the end of the run: the spread of the living.
     pub fn finish(&mut self) {
         let end = self.end;
         self.end_sd = self.spread(|p| p.alive_at(end) && p.born <= end as i64);
+        self.past_infancy = self.born_before(1).filter(|p| p.reached(1)).count() as u32;
+    }
+
+    /// Second twins born at least a year before the end, and those of
+    /// them who lived to one year.
+    pub fn second_twins(&self) -> (u32, u32) {
+        let limit = self.end as i64 - TICKS_PER_YEAR as i64;
+        let (mut n, mut lived) = (0, 0);
+        for pair in self.births.windows(2) {
+            let (Some(a), Some(b)) = (self.people.get(&pair[0]), self.people.get(&pair[1])) else { continue };
+            if a.born == b.born && a.mother == b.mother && b.born <= limit {
+                n += 1;
+                lived += u32::from(b.reached(1));
+            }
+        }
+        (n, lived)
     }
 
     /// Children born at least `years` before the end.

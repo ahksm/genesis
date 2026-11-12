@@ -614,4 +614,10 @@ fn golden_hash_is_stable_across_machines() {
 // with her hunger and thirst (`nursing.milk_fails`), and the carry step
 // is 95 %. The value with brain version 10 was
 // 4ec105767f2b00e1183342ac7f51640e55905eb975e034e1508cc8fa2152f9bf.
-const GOLDEN_DAY_ONE: &str = "7193a826766c878438d422bf09347709580e4b55b47e713db4e2209eac20ba74";
+//
+// Changed on purpose after the part 3 review (still rules v4): founders
+// and agents the operator adds past the solid-food age start weaned (no
+// `Weaned` event for adults), and `spawn_agent` with age 0 makes a
+// newborn. The value before was
+// 7193a826766c878438d422bf09347709580e4b55b47e713db4e2209eac20ba74.
+const GOLDEN_DAY_ONE: &str = "113ab35b24a73fd1b3040084a7542353cf5c76c067a01864c5dae65bbcb42511";

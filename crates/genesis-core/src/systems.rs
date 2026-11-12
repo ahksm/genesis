@@ -166,6 +166,8 @@ pub(crate) fn add_agent(
     let id = EntityId(w.state.next_entity);
     w.state.next_entity += 1;
     let age_at_spawn = match age_years {
+        // Age 0 is a newborn; other ages get a part of a year on top.
+        Some(0) => 0,
         Some(y) => draw_adult_age((y, y), c.seed, c.rng_salt, id, t),
         None => draw_adult_age(c.physiology.founder_age, c.seed, c.rng_salt, id, t),
     };
@@ -177,7 +179,7 @@ pub(crate) fn add_agent(
     w.state.life.insert(id, life);
     w.state.activity.insert(id, Activity::Awake);
     w.state.health.insert(id, Health::default());
-    w.state.reproduction.insert(id, Reproduction::default());
+    w.state.reproduction.insert(id, Reproduction::arrived(&c.catalog.life, age_at_spawn));
     ev.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
     id
 }
@@ -193,7 +195,8 @@ impl RuleSystem for Commands {
         "genesis.commands"
     }
     fn version(&self) -> u32 {
-        // 3: spawn_agent with sex and age, agents with sexes and genes.
+        // 3: spawn_agent with sex and age (age 0 is a newborn), agents with
+        // sexes and genes; one past the solid-food age arrives weaned.
         // 2: infect_agent and heal_agent.
         3
     }
