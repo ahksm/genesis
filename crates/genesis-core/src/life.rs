@@ -545,6 +545,17 @@ pub fn mutate<R: Rng + ?Sized>(g: &Gene, allele: u16, rng: &mut R) -> u16 {
     (i32::from(allele) + signed).clamp(0, i32::from(ALLELE_MAX)) as u16
 }
 
+/// 1000 ‰ up to `from`, nothing from `to`, linear between.
+fn fade((from, to): (u32, u32), need: u32) -> u32 {
+    if need <= from {
+        1000
+    } else if need >= to {
+        0
+    } else {
+        (u64::from(to - need) * 1000 / u64::from((to - from).max(1))) as u32
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,16 +571,5 @@ mod tests {
         assert_eq!(g.phenotype(3), ALLELE_MID);
         let g = Genome { alleles: vec![[1000, 1000]], noise: vec![100] };
         assert_eq!(g.phenotype(0), 1000);
-    }
-}
-
-/// 1000 ‰ up to `from`, nothing from `to`, linear between.
-fn fade((from, to): (u32, u32), need: u32) -> u32 {
-    if need <= from {
-        1000
-    } else if need >= to {
-        0
-    } else {
-        (u64::from(to - need) * 1000 / u64::from((to - from).max(1))) as u32
     }
 }
