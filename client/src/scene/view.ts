@@ -67,22 +67,21 @@ const FIT_PAD_TIGHT = 2;
 const USABLE_SHARE = 0.4;
 /** Не чаще этого пересобирается обзорная картинка, мс. */
 const OVERVIEW_GAP_MS = 500;
-/** Сколько миллисекунд за кадр отдаём выпечке ещё пустых кусков земли (их ждут на экране). */
+/**
+ * Сколько миллисекунд за кадр отдаём выпечке кусков, которых ждут на экране:
+ * ещё пустых и тех, чья картинка старше экрана (въехали в окно).
+ */
 const BAKE_MS = 6;
 /**
- * Куски, у которых картинка уже есть (сменилось время года, вода, тень),
- * перепекаются по одному и не чаще, чем раз в столько миллисекунд: на большой
- * скорости мира выпечка не должна съедать кадры.
+ * Сколько миллисекунд за кадр отдаём новой картинке земли (вода, снег,
+ * краски времени года), пока старая ещё на экране. Кусок печётся по шагам,
+ * поэтому кадр не ждёт целой выпечки, и карта не дёргается на большой
+ * скорости мира. Новая картинка выходит на экран целиком, когда испечены все
+ * видимые куски, — позже, но без шахматки.
  */
-const REBAKE_GAP_MS = 70;
-/** Столько миллисекунд после сдвига карты куски с давней картинкой пекутся без пауз. */
-const CAMERA_RUSH_MS = 400;
+const SLICE_MS = 4;
 /** Краски времени года меняются на экране не чаще, чем раз в столько миллисекунд. */
 const SEASON_GAP_MS = 1500;
-/** Дольше этого смена времени года не ждёт выпечки видимых кусков, мс. */
-const SEASON_WAIT_MS = 2500;
-/** Дольше этого перепечённые куски не копятся (вода и снег на большой скорости мира меняются без конца), мс. */
-const HOLD_WAIT_MS = 1200;
 /**
  * Сколько текстур сразу берёт один пакет спрайтов. У PixiJS по умолчанию 16,
  * и шейдер пакета выбирает нужную цепочкой из 16 условий; программная
@@ -198,18 +197,18 @@ export class SceneView {
   private overviewAt = 0;
   private bakeAt = 0;
   private overviewDirty = true;
-  /** Когда в последний раз перепекали уже показанный кусок земли. */
-  private rebakeAt = 0;
-  /** Идёт смена красок времени года: куски пекутся «в запас», потом всё меняется разом. */
-  private seasonStaging = false;
-  private seasonStart = 0;
-  /** С какого времени копятся перепечённые куски (0 — не копятся). */
-  private holdSince = 0;
-  /** Шаг времени года пришёл, пока шла прошлая смена: начать следующую, когда можно. */
-  private seasonLate = false;
-  /** Когда карту двигали в последний раз. */
+  /**
+   * Смена картинки земли: с `startPass` сцена рисует новое состояние мира, но
+   * видимые куски пекутся «в запас», а на экране остаётся старая картинка;
+   * `commitPass` выводит всё разом. `skin` — в эту смену входят и краски
+   * времени года, `water` — новая вода.
+   */
+  private pass: { since: number; skin: boolean; water: boolean } | null = null;
+  /** Пришло с сервера, пока шла смена: войдёт в следующую. */
+  private pendingWater: WaterDay | null = null;
+  private pendingFood: Uint8Array | null = null;
+  private pendingSkin: Skin | null = null;
   private fitPad = FIT_PAD;
-  private cameraAt = 0;
   /** Когда краски времени года менялись на экране в последний раз. */
   private seasonAt = -Infinity;
   /** Во сколько раз холст меньше окна (1 — точка в точку; см. `syncResolution`). */
@@ -219,7 +218,7 @@ export class SceneView {
   /** Для сверки картинок: рисовать точка в точку на любой ступени (`__scene.fullResolution = true; __scene.fit()`). */
   fullResolution = false;
   /** Счётчики для замеров (`__scene.perf` в консоли разработчика). */
-  readonly perf = { loops: 0, renders: 0, renderMs: 0, bakes: 0, bakeMs: 0, held: 0, seasons: 0, atlases: 0, overviews: 0, tallLayouts: 0 };
+  readonly perf = { loops: 0, renders: 0, renderMs: 0, bakes: 0, bakeMs: 0, held: 0, seasons: 0, atlases: 0, overviews: 0, tallLayouts: 0, passes: 0, passMs: 0, passMax: 0 };
   private focused = false;
   private tint = 0xffffff;
   private agentTint = 0xffffff;
@@ -353,8 +352,13 @@ export class SceneView {
     this.dirty = true;
   }
 
-  /** Вода этого дня: перепекаются только те куски, где она изменилась. */
+  /** Вода этого дня. На картинку попадает со следующей сменой земли (`startPass`). */
   setWaterDay(w: WaterDay): void {
+    this.pendingWater = w;
+  }
+
+  /** Перепекаются только те куски, где вода изменилась. */
+  private applyWater(w: WaterDay): void {
     const prev = this.prevWater;
     this.cells.setWater(w);
     if (!prev || prev.depth.length !== w.depth.length) {
@@ -379,17 +383,11 @@ export class SceneView {
       }
     }
     this.prevWater = { depth: Uint8Array.from(w.depth), flags: Uint8Array.from(w.flags) };
-    for (const i of this.cells.recomputeTalls()) this.chunks.markCell(i);
-    this.tallsDirty = true;
-    this.overviewDirty = true;
-    this.dirty = true;
   }
 
+  /** Еда на клетках (урожай на ветках): тоже со следующей сменой земли. */
   setFood(food: Uint8Array): void {
-    this.cells.setFood(food);
-    for (const i of this.cells.recomputeTalls()) this.chunks.markCell(i);
-    this.tallsDirty = true;
-    this.dirty = true;
+    this.pendingFood = food;
   }
 
   /** День года: меняет краски времени года (с шагом, а не каждый день). */
@@ -400,51 +398,92 @@ export class SceneView {
   }
 
   /**
-   * Краски времени года. Земля перекрашивается не сразу: видимые куски пекутся
-   * «в запас» понемногу (старая картинка всё это время на экране), а потом
-   * земля, деревья и обзорная картинка меняются разом, одним кадром
-   * (`commitSeason`). Так нет шахматки из старых и новых кусков, а на большой
-   * скорости мира, когда шаг времени года приходит чаще раза в секунду,
-   * выпечка не занимает каждый кадр: следующая смена начинается не раньше,
-   * чем через `SEASON_GAP_MS` после прошлой, и сразу на свежий шаг.
+   * Краски времени года. Земля перекрашивается не сразу: шаг времени года
+   * входит в ближайшую смену картинки (`startPass`), но не чаще, чем раз в
+   * `SEASON_GAP_MS`: на большой скорости мира шаги приходят чаще раза в
+   * секунду, и каждый перекрашивал бы весь экран.
    */
   private refreshSkin(force: boolean): void {
     const skin = skinOf(this.doy, this.daysPerYear, this.dryness);
     if (force || !this.skin || !this.cells.terrain) {
       this.skin = skin;
+      this.pendingSkin = null;
       this.cells.setSkin(skin);
       this.chunks.markAll();
-      this.seasonStaging = false;
-      this.commitSeason(performance.now());
+      // Испечённое раньше уже не годится: печём сразу, без общей смены.
+      this.chunks.markBehind();
+      this.seasonAt = performance.now();
+      this.showSkin();
+      this.cells.recomputeTalls();
+      this.tallsDirty = true;
+      this.overviewDirty = true;
+      this.dirty = true;
       return;
     }
-    this.seasonLate = false;
-    if (skin.step === this.skin.step) return;
-    const now = performance.now();
-    if (this.seasonStaging || now - this.seasonAt < SEASON_GAP_MS) {
-      this.seasonLate = true;
-      return;
-    }
-    this.skin = skin;
-    this.cells.setSkin(skin);
-    this.chunks.markAll();
-    this.seasonStaging = true;
-    this.seasonStart = now;
+    this.pendingSkin = skin.step === this.skin.step ? null : skin;
   }
 
-  /** Новые краски — на экран: атлас, деревья, обзорная картинка и куски земли, испечённые «в запас». */
-  private commitSeason(now: number): void {
-    this.seasonStaging = false;
-    this.seasonAt = now;
-    this.holdSince = 0;
+  /** Новые краски — в атлас (деревья, вода, агенты) и в легенду. */
+  private showSkin(): void {
     this.perf.seasons++;
     this.buildAtlasTextures();
-    this.perf.held += this.chunks.flushHeld();
-    this.cells.recomputeTalls();
-    this.tallsDirty = true;
-    this.overviewDirty = true;
-    this.dirty = true;
     for (const fn of this.skinHandlers) fn();
+  }
+
+  /** Есть ли что начать менять на картинке земли. */
+  private passDue(now: number, seen: ChunkRank): boolean {
+    if (this.pendingWater || this.pendingFood) return true;
+    if (this.pendingSkin && now - this.seasonAt >= SEASON_GAP_MS) return true;
+    // Кусок с картинкой, которая была на экране, стал неверным (растения пришли с сервера).
+    return this.chunks.waiting(seen).stale > 0;
+  }
+
+  /**
+   * Начало смены картинки земли: всё, что пришло с сервера, — в данные сцены;
+   * куски, где что-то изменилось, помечены к выпечке. Пока смена идёт, новое
+   * с сервера ждёт следующей: так смена всегда кончается, даже когда мир
+   * меняется быстрее, чем печётся экран.
+   */
+  private startPass(now: number): void {
+    let skin = false;
+    if (this.pendingSkin && now - this.seasonAt >= SEASON_GAP_MS) {
+      this.skin = this.pendingSkin;
+      this.pendingSkin = null;
+      this.cells.setSkin(this.skin);
+      this.chunks.markAll();
+      skin = true;
+    }
+    const water = this.pendingWater !== null;
+    if (this.pendingWater) {
+      this.applyWater(this.pendingWater);
+      this.pendingWater = null;
+    }
+    if (this.pendingFood) {
+      this.cells.setFood(this.pendingFood);
+      this.pendingFood = null;
+    }
+    for (const i of this.cells.recomputeTalls()) this.chunks.markCell(i);
+    this.pass = { since: now, skin, water };
+  }
+
+  /** Все видимые куски испечены: новая картинка земли, деревья и обзор — на экран одним кадром. */
+  private commitPass(now: number): void {
+    const pass = this.pass;
+    if (!pass) return;
+    this.pass = null;
+    this.perf.passes++;
+    this.perf.passMs += now - pass.since;
+    this.perf.passMax = Math.max(this.perf.passMax, now - pass.since);
+    this.perf.held += this.chunks.flushHeld();
+    this.chunks.markBehind();
+    if (pass.skin) {
+      this.seasonAt = now;
+      this.showSkin();
+    }
+    this.tallsDirty = true;
+    // Обзорная картинка — это земля и вода, еды на ней нет.
+    if (pass.skin || pass.water) this.overviewDirty = true;
+    this.dirty = true;
   }
 
   /** Краски времени года сменились: легенде под картой пора перерисоваться. */
@@ -945,7 +984,6 @@ export class SceneView {
       w.scale.set(k);
       w.position.set(cam.x, cam.y);
     }
-    this.cameraAt = performance.now();
     const over = cam.overview;
     this.chunks.root.visible = !over;
     this.waterFx.root.visible = !over;
@@ -1422,8 +1460,6 @@ export class SceneView {
     this.perf.loops++;
 
     if (this.cells.terrain) this.bakeStep(now);
-    // Шаг времени года, пришедший во время прошлой смены или сразу после неё.
-    if (this.seasonLate && !this.seasonStaging && now - this.seasonAt >= SEASON_GAP_MS) this.refreshSkin(false);
     if (this.overviewDirty && now - this.overviewAt > OVERVIEW_GAP_MS) {
       this.overviewAt = now;
       this.overviewDirty = false;
@@ -1467,12 +1503,13 @@ export class SceneView {
   };
 
   /**
-   * Выпечка земли, шаг кадра. Пустые куски в окне пекутся сразу (сколько
-   * успеем за `BAKE_MS`), ближние к середине окна — первыми. Куски, у которых
-   * картинка уже есть, перепекаются по одному с паузой `REBAKE_GAP_MS`;
-   * готовые картинки копятся и выходят на экран разом, когда перепечено всё
-   * видимое (или вышло время). На обзоре земля не видна — там куски пекутся
-   * впрок, не спеша.
+   * Выпечка земли, шаг кадра. Пустые куски в окне и куски с картинкой старше
+   * экрана (въехали в окно) пекутся сразу, сколько успеем за `BAKE_MS`,
+   * ближние к середине окна — первыми. Смена картинки (`startPass`) печёт
+   * видимые куски «в запас» по `SLICE_MS` за кадр, а когда испечено всё
+   * видимое, выводит их разом (`commitPass`). Срока у смены нет: недопечённую
+   * картинку экран не показывает никогда. На обзоре земля не видна — там
+   * смена кончается сразу, а куски пекутся впрок, не спеша.
    */
   private bakeStep(now: number): void {
     const cam = this.camera;
@@ -1486,47 +1523,28 @@ export class SceneView {
     let baked = 0;
     let shown = false;
     if (cam.overview) {
-      if (this.seasonStaging) this.commitSeason(now);
-      else if (this.holdSince > 0) {
-        this.holdSince = 0;
-        this.chunks.flushHeld();
-      }
+      if (!this.pass && this.passDue(now, seen)) this.startPass(now);
+      this.commitPass(now);
       if (now - this.bakeAt > AHEAD_GAP_MS) {
         this.bakeAt = now;
         if (this.chunks.bakeOne(near, true) || this.chunks.bakeOne(near, false)) baked++;
       }
     } else {
       const until = now + BAKE_MS;
-      while (performance.now() < until && this.chunks.bakeOne(seen, true)) {
+      while (performance.now() < until && this.chunks.bakeUrgent(seen)) {
         baked++;
         shown = true;
       }
-      if (!this.seasonStaging && now - this.cameraAt < CAMERA_RUSH_MS) {
-        // Карту двигают: в окно въезжают куски с давней картинкой — их тоже сразу.
-        while (performance.now() < until && this.chunks.bakeOne(seen, false)) {
-          baked++;
-          shown = true;
-        }
-      } else if (baked === 0 && now - this.rebakeAt >= REBAKE_GAP_MS && this.chunks.bakeOne(seen, false, true)) {
-        // Перепечённый кусок ждёт остальных: вода, снег и краски времени года
-        // меняются на всём экране разом, а не куском за куском.
-        baked++;
-        this.rebakeAt = now;
-        if (this.holdSince === 0) this.holdSince = now;
-      }
-      const left = this.chunks.waiting(seen).stale;
-      if (this.seasonStaging) {
-        if (left === 0 || now - this.seasonStart > SEASON_WAIT_MS) this.commitSeason(now);
-      } else if (this.holdSince > 0 && (left === 0 || now - this.holdSince > HOLD_WAIT_MS)) {
-        this.holdSince = 0;
-        this.perf.held += this.chunks.flushHeld();
-        shown = true;
+      if (!this.pass && this.passDue(now, seen)) this.startPass(now);
+      if (this.pass) {
+        const left = this.chunks.waiting(seen);
+        if (left.fresh === 0 && left.behind === 0 && left.stale > 0) baked += this.chunks.bakeSome(seen, performance.now() + SLICE_MS);
+        const still = this.chunks.waiting(seen);
+        if (still.fresh === 0 && still.behind === 0 && still.stale === 0) this.commitPass(now);
       }
     }
-    if (baked > 0) {
-      this.perf.bakes += baked;
-      this.perf.bakeMs += performance.now() - t0;
-    }
+    if (baked > 0) this.perf.bakes += baked;
+    this.perf.bakeMs += performance.now() - t0;
     if (shown) this.dirty = true;
   }
 

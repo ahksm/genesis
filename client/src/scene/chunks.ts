@@ -88,6 +88,18 @@ interface Chunk {
   baked: boolean;
   /** Испечён заново, но в видеопамять ещё не отдан (ждёт общей смены, см. `flushHeld`). */
   held: boolean;
+  /**
+   * Картинка старше той, что сейчас на экране (кусок был за краем окна, пока
+   * земля менялась). Такой кусок, въехав в окно, печётся сразу и сразу
+   * показывается: ждать общей смены ему незачем, он и так не совпадает с соседями.
+   */
+  behind: boolean;
+}
+
+/** Выпечка одного куска по шагам: между шагами можно отдать кадр браузеру. */
+interface Job {
+  c: Chunk;
+  steps: Generator<undefined, void, undefined>;
 }
 
 /** Какой кусок печь: расстояние от середины окна (меньше — раньше); отрицательное — не печь. */
@@ -153,8 +165,12 @@ export class Chunks {
   /** Цвета плитки по ключу «вид земли, свет, высота камня, цветок» (ключ меньше 2048). */
   private readonly colourCache: Array<TileColours | undefined> = new Array<TileColours | undefined>(2048).fill(undefined);
   private cacheSkin: unknown = null;
-  /** Плитка клетки на время выпечки одного куска: её спрашивает каждый пиксель у границ. */
+  /** Плитка клетки по её месту в мире: её спрашивает каждый пиксель у границ (кэш чистится, когда разрастается). */
   private readonly tileCache = new Map<number, GroundTile>();
+  /** Для какого куска заполнены сетки. */
+  private gridsOf: Chunk | null = null;
+  /** Кусок, который сейчас перепекается по шагам (`bakeSome`). */
+  private job: Job | null = null;
 
   constructor(cells: Cells) {
     this.cells = cells;
@@ -183,13 +199,14 @@ export class Chunks {
         const sprite = new Sprite(new Texture({ source }));
         sprite.position.set(cx * CHUNK_PX, cy * CHUNK_PX);
         this.root.addChild(sprite);
-        this.list.push({ cx, cy, sprite, source, raster, dirty: true, baked: false, held: false });
+        this.list.push({ cx, cy, sprite, source, raster, dirty: true, baked: false, held: false, behind: false });
       }
     }
   }
 
   markAll(): void {
     for (const c of this.list) c.dirty = true;
+    this.job = null;
   }
 
   /** Клетка изменилась: её кусок и соседние (обрыв и тень заходят за край). */
@@ -202,9 +219,20 @@ export class Chunks {
         const cy = Math.floor((y + dy) / CHUNK);
         if (cx < 0 || cy < 0 || cx >= this.cols || cy >= this.rows) continue;
         const c = this.list[cy * this.cols + cx];
-        if (c) c.dirty = true;
+        if (!c) continue;
+        c.dirty = true;
+        // Начатая выпечка этого куска шла по прежним данным.
+        if (this.job?.c === c) this.job = null;
       }
     }
+  }
+
+  /**
+   * Новая картинка земли целиком на экране: куски, что ещё ждут выпечки (они
+   * за краем окна), теперь старше экрана.
+   */
+  markBehind(): void {
+    for (const c of this.list) c.behind = c.dirty && c.baked;
   }
 
   get dirtyCount(): number {
@@ -220,17 +248,20 @@ export class Chunks {
 
   /**
    * Сколько кусков ждут выпечки среди тех, что выбирает `rank`: `fresh` — ещё
-   * пустые, `stale` — с прежней картинкой.
+   * пустые, `stale` — с картинкой, которая сейчас на экране, `behind` — с
+   * картинкой старше экрана.
    */
-  waiting(rank: ChunkRank): { fresh: number; stale: number } {
+  waiting(rank: ChunkRank): { fresh: number; stale: number; behind: number } {
     let fresh = 0;
     let stale = 0;
+    let behind = 0;
     for (const c of this.list) {
       if (!c.dirty || rank(c.cx, c.cy) < 0) continue;
-      if (c.baked) stale++;
-      else fresh++;
+      if (!c.baked) fresh++;
+      else if (c.behind) behind++;
+      else stale++;
     }
-    return { fresh, stale };
+    return { fresh, stale, behind };
   }
 
   /**
@@ -252,6 +283,56 @@ export class Chunks {
     if (!pick) return false;
     this.bake(pick, hold);
     return true;
+  }
+
+  /**
+   * Печёт один кусок, который нельзя заставлять ждать: пустой или с картинкой
+   * старше экрана (см. `behind`). Показывается сразу. true — что-то испекли.
+   */
+  bakeUrgent(rank: ChunkRank): boolean {
+    let pick: Chunk | null = null;
+    let best = Infinity;
+    for (const c of this.list) {
+      if (!c.dirty || (c.baked && !c.behind)) continue;
+      const r = rank(c.cx, c.cy);
+      if (r < 0 || r >= best) continue;
+      best = r;
+      pick = c;
+    }
+    if (!pick) return false;
+    this.bake(pick);
+    return true;
+  }
+
+  /**
+   * Перепекает показанные куски «в запас» по шагам, пока не наступит `until`
+   * (performance.now()): кадр не ждёт целой выпечки куска. Начатый кусок
+   * доделывается в следующих кадрах. Возвращает, сколько кусков допечено.
+   */
+  bakeSome(rank: ChunkRank, until: number): number {
+    let done = 0;
+    if (this.job && rank(this.job.c.cx, this.job.c.cy) < 0) this.job = null;
+    while (performance.now() < until) {
+      if (!this.job) {
+        let pick: Chunk | null = null;
+        let best = Infinity;
+        for (const c of this.list) {
+          if (!c.dirty || !c.baked) continue;
+          const r = rank(c.cx, c.cy);
+          if (r < 0 || r >= best) continue;
+          best = r;
+          pick = c;
+        }
+        if (!pick) break;
+        this.job = { c: pick, steps: this.steps(pick) };
+      }
+      const job = this.job;
+      if (!job.steps.next().done) continue;
+      this.job = null;
+      this.finish(job.c, true);
+      done++;
+    }
+    return done;
   }
 
   /** Отдаёт в видеопамять всё, что было испечено «в запас»; возвращает число кусков. */
@@ -283,20 +364,53 @@ export class Chunks {
   }
 
   private bake(c: Chunk, hold = false): void {
+    // Целиком, без пауз. Если этот кусок пёкся по шагам — та выпечка больше не нужна.
+    if (this.job?.c === c) this.job = null;
+    const steps = this.steps(c);
+    while (!steps.next().done);
+    this.finish(c, hold);
+  }
+
+  /** Кусок испечён: отдать картинку в видеопамять или придержать до общей смены. */
+  private finish(c: Chunk, hold: boolean): void {
+    c.dirty = false;
+    c.behind = false;
+    // Пустой кусок показываем сразу: ждать общей смены ему незачем.
+    if (hold && c.baked) c.held = true;
+    else {
+      c.held = false;
+      c.source.update();
+    }
+    c.baked = true;
+  }
+
+  /**
+   * Готовит сетки куска. Между шагами выпечки по частям мог испечься другой
+   * кусок (сетки общие) — тогда их надо заполнить заново.
+   */
+  private prepare(c: Chunk): void {
     const cells = this.cells;
-    if (!cells.skin || !cells.terrain) return;
     if (this.cacheSkin !== cells.skin) {
       this.cacheSkin = cells.skin;
       this.colourCache.fill(undefined);
     }
-    this.tileCache.clear();
+    if (this.tileCache.size > 4096) this.tileCache.clear();
+    this.fillGrids(c.cx * CHUNK, c.cy * CHUNK);
+    this.gridsOf = c;
+  }
+
+  /** Выпечка куска по шагам (строка клеток, ступени склона, обрывы, валуны и тени). */
+  private *steps(c: Chunk): Generator<undefined, void, undefined> {
+    const cells = this.cells;
+    if (!cells.skin || !cells.terrain) return;
     const x0 = c.cx * CHUNK;
     const y0 = c.cy * CHUNK;
     const dst = c.raster;
-    this.fillGrids(x0, y0);
+    this.prepare(c);
     // 1. Земля, вода и берег.
     for (let y = y0; y < y0 + CHUNK; y++) {
       if (y >= cells.height) break;
+      if (this.gridsOf !== c) this.prepare(c);
       for (let x = x0; x < x0 + CHUNK; x++) {
         if (x >= cells.width) break;
         const gx = x - x0 + 1;
@@ -306,10 +420,14 @@ export class Chunks {
         if (this.nearBasin(gx, gy)) this.paintShoreCell(dst, ox, oy, gx, gy, x, y);
         else this.paintLandCell(dst, ox, oy, gx, gy, x, y);
       }
+      yield;
     }
     // 2. Ступени склона, потом обрывы (рисуются и на соседние клетки, поэтому
     // с запасом; стена может спускаться на две клетки к югу).
+    if (this.gridsOf !== c) this.prepare(c);
     this.paintLedges(dst, x0, y0);
+    yield;
+    if (this.gridsOf !== c) this.prepare(c);
     for (let y = y0 - 3; y <= y0 + CHUNK; y++) {
       for (let x = x0 - 1; x <= x0 + CHUNK; x++) {
         if (x < 0 || y < 0 || x >= cells.width || y >= cells.height) continue;
@@ -325,14 +443,6 @@ export class Chunks {
         this.paintShadow(dst, (x - x0) * CELL, (y - y0) * CELL, i, x, y);
       }
     }
-    c.dirty = false;
-    // Пустой кусок показываем сразу: ждать общей смены ему незачем.
-    if (hold && c.baked) c.held = true;
-    else {
-      c.held = false;
-      c.source.update();
-    }
-    c.baked = true;
   }
 
   // ---- сетки куска ----
