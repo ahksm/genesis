@@ -1204,7 +1204,7 @@ mod tests {
         assert!(e.message.contains("доли задаются в промилле"), "{e}");
         let e = with_life(&BASE_LIFE.replace("\"twins\": 12", "\"twinz\": 12")).unwrap_err();
         assert!(e.message.starts_with("не читается как JSON"), "{e}");
-        let e = with_life(&BASE_LIFE.replace("\"milk_fails\": [500000, 850000]", "\"milk_fails\": [850000, 500000]"))
+        let e = with_life(&BASE_LIFE.replace("\"milk_fails\": [600000, 900000]", "\"milk_fails\": [900000, 600000]"))
             .unwrap_err();
         assert!(e.message.contains("молоко пропадает от голода и жажды: сначала меньший порог"), "{e}");
         let e = with_life(&BASE_LIFE.replace("\"id\": \"size\"", "\"id\": \"metabolism\"")).unwrap_err();
