@@ -270,6 +270,10 @@ pub struct AgentFrame {
     pub pregnant: bool,
     /// A child under 12: its mother (for the «Семьи» layer), alive or not.
     pub mother: Option<u64>,
+    /// The pregnancy shows: others see it (from the pack's visible day).
+    pub pregnancy_visible: bool,
+    /// Age in whole days.
+    pub age_days: u64,
 }
 
 /// Ill with symptoms of at least one disease.

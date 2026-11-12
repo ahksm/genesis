@@ -238,6 +238,10 @@ export interface FrameAgent {
   pregnant: boolean;
   /** У ребёнка младше 12 лет — мать (жива или нет), иначе null. */
   mother: number | null;
+  /** Беременность видна со стороны (с дня `visible_day` набора данных): только тогда на карте отметка. */
+  pregnancy_visible?: boolean;
+  /** Возраст в полных днях. */
+  age_days?: number;
 }
 
 /** Биты FrameAgent.marks. */

@@ -1770,6 +1770,15 @@
             ],
             "minimum": 1,
             "description": "У ребёнка до 12 лет — мать (живая или нет), для слоя «Семьи»; иначе null."
+          },
+          "pregnancy_visible": {
+            "type": "boolean",
+            "description": "Беременность уже видна со стороны (как visible в карточке, обычно со 120-го дня): тогда страница рисует отметку."
+          },
+          "age_days": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Возраст в полных днях."
           }
         },
         "required": [
@@ -1791,7 +1800,9 @@
           "carried_by",
           "carrying",
           "pregnant",
-          "mother"
+          "mother",
+          "pregnancy_visible",
+          "age_days"
         ]
       },
       "Link": {

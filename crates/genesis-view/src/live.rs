@@ -1332,6 +1332,10 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
                 carrying: repro.and_then(|r| r.carrying).map(|c| c.0),
                 pregnant: repro.is_some_and(|r| r.pregnancy.is_some()),
                 mother: life.filter(|_| young).and_then(|l| l.mother).map(|m| m.0),
+                pregnancy_visible: repro
+                    .and_then(|r| r.pregnancy.as_ref())
+                    .is_some_and(|p| p.day(tick) >= u64::from(lh.pregnancy_visible_days)),
+                age_days: age / TICKS_PER_DAY,
             })
         })
         .collect();

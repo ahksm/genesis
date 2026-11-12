@@ -3596,6 +3596,8 @@ function frame() {
         carrying: care.carrying.get(a.id) ?? null,
         pregnant: a.pregnancy !== null,
         mother: age < 12 * TPY ? a.mother : null,
+        pregnancy_visible: a.pregnancy !== null && tick - a.pregnancy.conceived >= PREGNANCY_VISIBLE * TPD,
+        age_days: Math.floor(age / TPD),
       };
     }),
     last_link: tick >= TPH ? { segment: Math.floor(tick / TPH), hash: hashHex(Math.floor(tick / TPH)) } : null,

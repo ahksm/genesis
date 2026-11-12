@@ -1903,6 +1903,9 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     );
     assert!(m["carried_by"].is_null() && m["mother"].is_null());
     assert_eq!(frame_agent(&frame, father)["pregnant"], false);
+    // Day 12: others do not see it yet (they do from day 20); founders are adults.
+    assert_eq!(m["pregnancy_visible"], false);
+    assert!(m["age_days"].as_u64().unwrap() >= 16 * 365, "{m}");
     // Pregnant: the observer knows from the start, she feels it from day 5,
     // others see it from day 20.
     let (_, card) = w.get(&format!("/v1/agents/{mother}")).await;
@@ -1951,6 +1954,8 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
         (Some("infant"), Some(mother), Some(false))
     );
     assert!(c["size"].as_u64().unwrap() < 300, "{}", c["size"]);
+    assert!(c["age_days"].as_u64().unwrap() < 30, "{c}");
+    assert_eq!(c["pregnancy_visible"], false);
     // A newborn's full health is about a fifth of an adult's: the page
     // shows it against `health_max`, not against 1 000 000.
     let max = c["health_max"].as_u64().unwrap();
