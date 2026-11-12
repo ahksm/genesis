@@ -4,10 +4,11 @@
 //   2) настроения выбираются по твёрдому порядку;
 //   3) у порогов есть запас: лицо не мигает, когда число качается у порога;
 //   4) любые двое из первых 50 агентов различаются хотя бы двумя чертами;
-//   5) число текстур с фигурками ограничено, сколько бы обликов ни прошло.
+//   5) число текстур с фигурками ограничено, сколько бы обликов ни прошло;
+//   6) таблица «Что выражают лица» в README совпадает с таблицей в коде.
 // Запуск: npm run check:characters (без тестовой библиотеки, только node).
 import { build } from 'esbuild';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -292,6 +293,31 @@ Texture.EMPTY = new Texture({ source: null, frame: new Rectangle(0, 0, 0, 0) });
     const again = lookOf({ id: 1 });
     ok(sheets.frame(lookKey(again), again, {}, 'fig_s_stand') === sheets.frame(lookKey(again), again, {}, 'fig_s_stand'), 'один и тот же кадр берётся из кеша, а не собирается заново');
     console.log(`  кеш фигурок: самое большее ${textures} рисунков на ${pages} страницах 512×512, сбросов ${sheets.generation}`);
+  }
+
+  // ---- 6. Таблица в README та же, что в коде ----
+  // Слова о лицах должны совпадать со страницей: строка README на каждое
+  // нарисованное настроение, в том же порядке, с теми же «когда» и «как видно».
+  {
+    const plain = (t) => t.replace(/\u00a0/g, ' ').trim();
+    const readme = await readFile(join(root, '..', 'README.md'), 'utf8');
+    const at = readme.indexOf('### Что выражают лица');
+    ok(at >= 0, 'в README есть раздел «Что выражают лица»');
+    const section = readme.slice(Math.max(0, at) + 4);
+    const end = section.search(/\n#{1,6} /);
+    const rows = (end < 0 ? section : section.slice(0, end))
+      .split('\n')
+      .filter((line) => line.startsWith('| ') && !line.startsWith('| ---') && !line.startsWith('| Выражение'))
+      .map((line) => line.split('|').slice(1, 4).map(plain));
+    const drawn = MOODS.filter((r) => r.drawn);
+    ok(rows.length === drawn.length, `в таблице README столько же строк, сколько нарисованных настроений (${rows.length} и ${drawn.length})`);
+    drawn.forEach((r, i) => {
+      const row = rows[i] ?? [];
+      ok(row[0] === r.label, `строка ${i + 1} README — «${r.label}» (там «${row[0]}»)`);
+      ok(row[1] === plain(r.cause), `README, «${r.label}»: когда — «${plain(r.cause)}» (там «${row[1]}»)`);
+      ok(row[2] === plain(r.face), `README, «${r.label}»: как видно — «${plain(r.face)}» (там «${row[2]}»)`);
+    });
+    for (const r of MOODS) ok(!/\d %/.test(r.cause), `перед знаком процента неразрывный пробел: «${r.label}»`);
   }
 } finally {
   await rm(dir, { recursive: true, force: true });

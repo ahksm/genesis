@@ -17,7 +17,7 @@
 // таблице для них есть, рисунков пока нет, и `moodOf` их не возвращает.
 
 import { MARK_INJURED, MARK_SICK } from '../api';
-import { formatPercent } from '../format';
+import { formatPercent, NO_BREAK } from '../format';
 
 export type Mood = 'sleep' | 'suffer' | 'pain' | 'sick' | 'cold' | 'hot' | 'worry' | 'tired' | 'content' | 'calm' | 'fear' | 'care';
 
@@ -73,7 +73,10 @@ export interface MoodRow {
   drawn: boolean;
 }
 
-export const MOODS: readonly MoodRow[] = [
+/** Неразрывный пробел перед знаком процента: число и «%» не разъезжаются по строкам. */
+const units = (text: string): string => text.replace(/(\d) %/g, `$1${NO_BREAK}%`);
+
+const ROWS: readonly MoodRow[] = [
   { mood: 'sleep', label: 'спит', cause: 'агент спит', face: 'глаза закрыты, лежит', drawn: true },
   {
     mood: 'suffer',
@@ -100,6 +103,8 @@ export const MOODS: readonly MoodRow[] = [
   { mood: 'fear', label: 'боится', cause: 'опасность рядом (появится в части 4)', face: '', drawn: false },
   { mood: 'care', label: 'заботится', cause: 'ухаживает за ребёнком (появится в части 3)', face: '', drawn: false },
 ];
+
+export const MOODS: readonly MoodRow[] = ROWS.map((r) => ({ ...r, cause: units(r.cause) }));
 
 const ROW = new Map<Mood, MoodRow>(MOODS.map((r) => [r.mood, r]));
 

@@ -9,6 +9,7 @@
 
 import { MARK_INJURED, MARK_SICK, type FrameAgent } from '../api';
 import { clear, el } from '../dom';
+import { NO_BREAK } from '../format';
 import { describeLook, lookOf } from '../scene/character';
 import { resolveLook, type AgentLook } from '../scene/look';
 import { MOODS, moods, type Mood, type MoodResult } from '../scene/mood';
@@ -135,7 +136,7 @@ function moodHelp(id: number, look: AgentLook): HTMLDetailsElement {
       el('div', {
         class: 'hint',
         text: faces
-          ? 'Лицо берётся из состояния агента в эту минуту: подходит первая строка сверху вниз. Случайного в нём нет; у порогов есть запас в 3 %, чтобы лицо не мигало.'
+          ? `Лицо берётся из состояния агента в эту минуту: подходит первая строка сверху вниз. Случайного в нём нет; у порогов есть запас в 3${NO_BREAK}%, чтобы лицо не мигало.`
           : 'Состояние берётся из тела агента в эту минуту: подходит первая строка сверху вниз. Случайного в нём нет.',
       }),
       table,
