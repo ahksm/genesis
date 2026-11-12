@@ -3,10 +3,11 @@
 //   1) один и тот же вход всегда даёт один и тот же ответ (ничего случайного);
 //   2) настроения выбираются по твёрдому порядку;
 //   3) у порогов есть запас: лицо не мигает, когда число качается у порога;
-//   4) любые двое из первых 50 агентов различаются хотя бы двумя чертами.
+//   4) любые двое из первых 50 агентов различаются хотя бы двумя чертами;
+//   5) число текстур с фигурками ограничено, сколько бы обликов ни прошло.
 // Запуск: npm run check:characters (без тестовой библиотеки, только node).
 import { build } from 'esbuild';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -223,6 +224,74 @@ try {
       seen.set(key, id);
     }
     ok(new Set(Array.from({ length: 50 }, (_, i) => lookKey(lookOf({ id: i + 1 })))).size === 50, 'у первых 50 агентов 50 разных обликов');
+  }
+
+  // ---- 5. Число текстур ограничено ----
+  // Кеш собранных фигурок (scene/sheets.ts) проверяется без браузера: вместо
+  // PixiJS — три пустых класса с теми же именами.
+  {
+    const stub = join(dir, 'pixi-stub.mjs');
+    await writeFile(
+      stub,
+      `export class BufferImageSource { constructor(o) { Object.assign(this, o); this.updates = 0; } update() { this.updates++; } }
+export class Rectangle { constructor(x, y, width, height) { this.x = x; this.y = y; this.width = width; this.height = height; } }
+export class Texture { constructor(o) { this.source = o.source; this.frame = o.frame; } }
+Texture.EMPTY = new Texture({ source: null, frame: new Rectangle(0, 0, 0, 0) });
+`,
+    );
+    const sheetsBundle = join(dir, 'sheets.mjs');
+    await build({
+      absWorkingDir: root,
+      entryPoints: ['src/scene/sheets.ts'],
+      outfile: sheetsBundle,
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      target: 'node20',
+      logLevel: 'warning',
+      alias: { 'pixi.js': stub },
+    });
+    const { CharacterSheets } = await import(pathToFileURL(sheetsBundle).href);
+    const sheets = new CharacterSheets();
+    let pages = 0;
+    let textures = 0;
+    let empty = 0;
+    let overlap = 0;
+    /** Занятые прямоугольники страниц в текущем поколении кеша. */
+    let taken = new Map();
+    let generation = 0;
+    // 4000 агентов, у каждого свой цвет одежды: все облики разные, кадры — все тринадцать.
+    for (let id = 1; id <= 4000; id++) {
+      const look = lookOf({ id, garmentColour: (id * 7919) & 0xffffff });
+      for (const frame of FIGURE_FRAMES) {
+        const t = sheets.frame(lookKey(look), look, {}, frame);
+        if (sheets.generation !== generation) {
+          generation = sheets.generation;
+          taken = new Map();
+        }
+        if (!t.source || t.frame.width <= 0) {
+          empty++;
+          continue;
+        }
+        const list = taken.get(t.source) ?? [];
+        if (id <= 300) {
+          for (const r of list) if (t.frame.x < r.x + r.width && r.x < t.frame.x + t.frame.width && t.frame.y < r.y + r.height && r.y < t.frame.y + t.frame.height) overlap++;
+          list.push(t.frame);
+          taken.set(t.source, list);
+        }
+        ok(t.frame.x >= 0 && t.frame.y >= 0 && t.frame.x + t.frame.width <= 512 && t.frame.y + t.frame.height <= 512, `кадр ${frame} агента ${id} лежит внутри страницы`);
+      }
+      pages = Math.max(pages, sheets.stats.pages);
+      textures = Math.max(textures, sheets.stats.textures);
+    }
+    ok(empty === 0, `кеш фигурок всегда отдаёт рисунок (пустых ответов ${empty})`);
+    ok(overlap === 0, `рисунки на странице не накладываются друг на друга (наложений ${overlap})`);
+    ok(pages <= 8, `страниц с фигурками не больше восьми (было ${pages})`);
+    ok(sheets.generation > 0, 'когда место кончается, кеш начинается заново');
+    ok(textures < 4000 * FIGURE_FRAMES.length, `рисунков в кеше не больше, чем помещается на страницах (было ${textures})`);
+    const again = lookOf({ id: 1 });
+    ok(sheets.frame(lookKey(again), again, {}, 'fig_s_stand') === sheets.frame(lookKey(again), again, {}, 'fig_s_stand'), 'один и тот же кадр берётся из кеша, а не собирается заново');
+    console.log(`  кеш фигурок: самое большее ${textures} рисунков на ${pages} страницах 512×512, сбросов ${sheets.generation}`);
   }
 } finally {
   await rm(dir, { recursive: true, force: true });

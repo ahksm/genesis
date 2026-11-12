@@ -136,6 +136,7 @@ export class SceneView {
   private readonly sheets = new CharacterSheets();
   /** [персонажи] Портрет и текст в подсказке над агентом. */
   private tipFace: HTMLCanvasElement | null = null;
+  private figureCount = -1;
   private tipText: HTMLElement | null = null;
   private readonly waterFx: WaterFx;
   private readonly overview: Overview;
@@ -1260,6 +1261,12 @@ export class SceneView {
     const detail = !this.camera.overview;
     if (detail && this.waterFx.update(now)) animating = true;
     if (this.beings.tick(now, this.camera.rect(), detail)) animating = true;
+    // [персонажи] Сколько собранных рисунков фигурок и страниц под них занято — для проверок (число ограничено).
+    const figures = this.sheets.stats;
+    if (figures.textures !== this.figureCount) {
+      this.figureCount = figures.textures;
+      this.host.dataset['figures'] = `${figures.textures},${figures.pages},${this.sheets.generation}`;
+    }
     this.followStep();
     if (!detail) this.overview.setAgents((fn) => this.beings.each(fn));
     if (!this.dirty && !animating) return;
