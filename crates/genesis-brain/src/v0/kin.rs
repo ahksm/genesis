@@ -77,6 +77,9 @@ const NURSE_TICKS: Tick = 5;
 /// After a bout she nurses again (even a crying child) only after this
 /// pause: a starving mother has little milk, and she must eat and drink.
 const NURSE_PAUSE: Tick = 30;
+/// The pause when hunger or thirst presses her: her milk is failing
+/// anyway, and she must find food and water first.
+const NURSE_PAUSE_PRESSED: Tick = 120;
 /// A young one is carried until this age (counted from its birth), and
 /// put down to eat and drink from [`SOLID_AGE`] (it can then eat and drink
 /// beside its mother). From this age it walks beside her: it is put down,
@@ -278,6 +281,11 @@ fn comfortable(obs: &Observation) -> bool {
 
 fn at(obs: &Observation, o: &AgentObs) -> (i32, i32) {
     (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy))
+}
+
+/// The pause between bouts of nursing: longer while a need presses her.
+fn nurse_pause(obs: &Observation) -> Tick {
+    if obs.hunger >= NIGHT_HUNGER || obs.thirst >= THIRST_URGENT { NURSE_PAUSE_PRESSED } else { NURSE_PAUSE }
 }
 
 /// `who` holds a child other than `but`: one in arms on its cell.
@@ -594,7 +602,7 @@ impl Mind {
                 .filter(|id| self.bonds.get(id).is_some_and(Bond::in_my_care));
             let mut kids: Vec<EntityId> = obs.carrying.into_iter().chain(beside).collect();
             kids.dedup();
-            let rested = self.nurse_bout.is_none_or(|(_, until)| t >= until + NURSE_PAUSE);
+            let rested = self.nurse_bout.is_none_or(|(_, until)| t >= until + nurse_pause(obs));
             for c in kids {
                 let bout = self.nurse_bout.is_some_and(|(k, until)| k == c && t < until);
                 let due = !obs.asleep && self.bonds.get(&c).is_none_or(|b| t >= b.nursed_at + NURSE_EVERY);
@@ -909,7 +917,7 @@ impl Mind {
         if nurse || self.is_kin(crier.id, max_reared) {
             if d <= 1 {
                 let t = obs.tick;
-                let rested = self.nurse_bout.is_none_or(|(_, until)| t >= until + NURSE_PAUSE);
+                let rested = self.nurse_bout.is_none_or(|(_, until)| t >= until + nurse_pause(obs));
                 let bout = self.nurse_bout.is_some_and(|(k, until)| k == crier.id && t < until);
                 if obs.lactating && (bout || rested) {
                     if !bout {

@@ -499,7 +499,7 @@ export class StatsPanel {
         ? 'смертей не было'
         : last < 0
           ? 'причины — в «Событиях»'
-          : [`за всё время ${formatInt(f.dead)}`, top ? `чаще всего ${top.d.from}` : ''].filter((x) => x).join(', ');
+          : [top ? `за период чаще всего ${top.d.from}` : '', `за всё время ${formatInt(f.dead)}`].filter((x) => x).join('; ');
     this.tiles.append(tile('Живы', formatInt(f.alive), last >= 0 ? `на ${this.cal.shortText(c.day[i0] ?? 0)}: ${formatInt(c.alive[i0] ?? 0)}` : ''));
     this.tiles.append(tile(last >= 0 ? 'Умерли за период' : 'Умерли', formatInt(last >= 0 ? died : f.dead), deathNote));
     // Болеют и ранены — сейчас, по кадру; заражения — за период.

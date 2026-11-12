@@ -620,4 +620,9 @@ fn golden_hash_is_stable_across_machines() {
 // `Weaned` event for adults), and `spawn_agent` with age 0 makes a
 // newborn. The value before was
 // 7193a826766c878438d422bf09347709580e4b55b47e713db4e2209eac20ba74.
-const GOLDEN_DAY_ONE: &str = "113ab35b24a73fd1b3040084a7542353cf5c76c067a01864c5dae65bbcb42511";
+//
+// Changed on purpose by the review balance fix (pack only, rules v4):
+// `nursing.milk_fails` is [500000, 850000] (was [600000, 900000]), so a
+// hungry mother's extra need falls earlier. The value before was
+// 113ab35b24a73fd1b3040084a7542353cf5c76c067a01864c5dae65bbcb42511.
+const GOLDEN_DAY_ONE: &str = "1586fb00ca362f4205df7f82c4481c321aea7f9ecf0d212910ef084df4799029";
