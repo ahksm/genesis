@@ -16,6 +16,9 @@ export interface WeatherLook {
   hour?: number;
 }
 
+/** Сколько раз в секунду шагают капли и снег и сколько — туман и тени облаков. */
+const FALL_HZ = 24;
+const DRIFT_HZ = 8;
 const RAIN_MAX = 300;
 const SNOW_MAX = 220;
 /** Площадь экрана, на которую рассчитаны RAIN_MAX и SNOW_MAX. */
@@ -54,6 +57,10 @@ export class Sky {
   /** Гроза: когда следующая вспышка и сколько она ещё длится, секунды. */
   private flashIn = 5;
   private flashLeft = 0;
+  /** Номер прошлого шага погоды, яркость вспышки на нём и время, набежавшее с тех пор, секунды. */
+  private step = -1;
+  private flashShown = 0;
+  private pending = 0;
 
   constructor() {
     this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -150,6 +157,7 @@ export class Sky {
       return true;
     }
     this.time += dt;
+    this.pending += dt;
     // Вспышка молнии: редкая и неяркая (раз в несколько секунд, не чаще).
     if (this.level.storm > 0.6) {
       this.flashIn -= dt;
@@ -161,7 +169,18 @@ export class Sky {
     } else {
       this.flashLeft = 0;
     }
-    this.layout(dt, false);
+    // Погода идёт шагами, а не каждым кадром браузера: капли и снег —
+    // FALL_HZ раз в секунду, туман и тени облаков — DRIFT_HZ (они и так
+    // сдвигаются на пиксель рисунка несколько раз в секунду). Между шагами
+    // картинка не меняется, и сцена кадр не рисует.
+    const falling = this.level.rain > 0.001 || this.level.snow > 0.001;
+    const step = Math.floor(this.time * (falling ? FALL_HZ : DRIFT_HZ));
+    const flash = this.flashLeft > 0.09 ? 2 : this.flashLeft > 0 ? 1 : 0;
+    if (step === this.step && flash === this.flashShown && !this.dirty) return false;
+    this.step = step;
+    this.flashShown = flash;
+    this.layout(Math.min(0.1, this.pending), false);
+    this.pending = 0;
     this.dirty = false;
     return true;
   }

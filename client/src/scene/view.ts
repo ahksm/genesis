@@ -12,7 +12,7 @@ import { buildAtlas, type Atlas } from './atlas';
 import { Beings, type MapAgent } from './beings';
 import { Camera, OVERVIEW_PX, type ViewRect } from './camera';
 import { Cells, CELL } from './cells';
-import { CHUNK, Chunks } from './chunks';
+import { CHUNK, Chunks, type ChunkRank } from './chunks';
 import { resolveLook, type AgentLook } from './look';
 // [персонажи] портрет в подсказке и кеш собранных фигурок
 import { drawPortrait, portraitCanvas } from './portrait';
@@ -65,8 +65,28 @@ const FIT_PAD = 10;
 const USABLE_SHARE = 0.4;
 /** Не чаще этого пересобирается обзорная картинка, мс. */
 const OVERVIEW_GAP_MS = 500;
-/** Сколько миллисекунд за кадр отдаём выпечке кусков земли. */
+/** Сколько миллисекунд за кадр отдаём выпечке ещё пустых кусков земли (их ждут на экране). */
 const BAKE_MS = 6;
+/**
+ * Куски, у которых картинка уже есть (сменилось время года, вода, тень),
+ * перепекаются по одному и не чаще, чем раз в столько миллисекунд: на большой
+ * скорости мира выпечка не должна съедать кадры.
+ */
+const REBAKE_GAP_MS = 70;
+/** Столько миллисекунд после сдвига карты куски с давней картинкой пекутся без пауз. */
+const CAMERA_RUSH_MS = 400;
+/** Краски времени года меняются на экране не чаще, чем раз в столько миллисекунд. */
+const SEASON_GAP_MS = 1500;
+/** Дольше этого смена времени года не ждёт выпечки видимых кусков, мс. */
+const SEASON_WAIT_MS = 2500;
+/**
+ * Сколько текстур сразу берёт один пакет спрайтов. У PixiJS по умолчанию 16,
+ * и шейдер пакета выбирает нужную цепочкой из 16 условий; программная
+ * отрисовка (без видеокарты) считает все 16 выборок на каждую точку экрана —
+ * слой земли во всё окно стоил десятки миллисекунд. Сцене хватает двух:
+ * атлас и ещё одна (кусок земли или страница фигурок).
+ */
+const BATCH_TEXTURES = 2;
 /** Ширина дымки по краю мира, пикселей рисунка. */
 const MIST_PX = 28;
 /** Цвет фона карты (за краем мира). */
@@ -174,6 +194,25 @@ export class SceneView {
   private overviewAt = 0;
   private bakeAt = 0;
   private overviewDirty = true;
+  /** Когда в последний раз перепекали уже показанный кусок земли. */
+  private rebakeAt = 0;
+  /** Идёт смена красок времени года: куски пекутся «в запас», потом всё меняется разом. */
+  private seasonStaging = false;
+  private seasonStart = 0;
+  /** Шаг времени года пришёл, пока шла прошлая смена: начать следующую, когда можно. */
+  private seasonLate = false;
+  /** Когда карту двигали в последний раз. */
+  private cameraAt = 0;
+  /** Когда краски времени года менялись на экране в последний раз. */
+  private seasonAt = -Infinity;
+  /** Во сколько раз холст меньше окна (1 — точка в точку; см. `syncResolution`). */
+  private res = 0;
+  /** На сколько пикселей страницы холст сдвинут вверх и влево, к целой точке экрана. */
+  private nudge = { x: 0, y: 0 };
+  /** Для сверки картинок: рисовать точка в точку на любой ступени (`__scene.fullResolution = true; __scene.fit()`). */
+  fullResolution = false;
+  /** Счётчики для замеров (`__scene.perf` в консоли разработчика). */
+  readonly perf = { loops: 0, renders: 0, renderMs: 0, bakes: 0, bakeMs: 0, held: 0, seasons: 0, atlases: 0, overviews: 0, tallLayouts: 0 };
   private focused = false;
   private tint = 0xffffff;
   private agentTint = 0xffffff;
@@ -218,6 +257,10 @@ export class SceneView {
       powerPreference: 'high-performance',
       skipExtensionImports: true,
     });
+    // Число текстур в пакете закрепляем до первого кадра (и после потери
+    // контекста PixiJS не вернёт его к шестнадцати).
+    const limits = (renderer as unknown as { limits?: object }).limits;
+    if (limits) Object.defineProperty(limits, 'maxBatchableTextures', { configurable: true, get: () => BATCH_TEXTURES, set: () => undefined });
     this.renderer = renderer;
     const canvas = renderer.canvas;
     canvas.classList.add('map-canvas');
@@ -230,6 +273,7 @@ export class SceneView {
     this.worldTop.addChild(this.marks, this.labels, this.preview);
     this.stage.addChild(this.world, this.sky.low, this.worldTop, this.diseaseG, this.sky.high);
     this.preview.visible = false;
+    this.measureNudge(dpr);
     this.camera.setViewport(this.viewW, this.viewH);
     this.camera.onChange(() => this.applyCamera());
     this.buildAtlasTextures();
@@ -248,6 +292,13 @@ export class SceneView {
     this.bindInput(canvas);
     new ResizeObserver(() => this.resize()).observe(this.host);
     this.watchDpr();
+    // Для замеров: с пометкой `genesis.debug` в памяти браузера сцена видна из
+    // консоли разработчика как `__scene` (счётчики — в `__scene.perf`).
+    try {
+      if (localStorage.getItem('genesis.debug') === '1') (window as unknown as { __scene?: SceneView }).__scene = this;
+    } catch {
+      // Память браузера закрыта: обойдёмся без замеров.
+    }
     this.loop();
   }
 
@@ -279,6 +330,7 @@ export class SceneView {
     this.cells.setTerrain(t);
     this.chunks.rebuild();
     this.chunks.markAll();
+    this.cullChunks();
     this.cells.recomputeTalls();
     this.tallsDirty = true;
     this.overviewDirty = true;
@@ -340,13 +392,46 @@ export class SceneView {
     this.refreshSkin(false);
   }
 
+  /**
+   * Краски времени года. Земля перекрашивается не сразу: видимые куски пекутся
+   * «в запас» понемногу (старая картинка всё это время на экране), а потом
+   * земля, деревья и обзорная картинка меняются разом, одним кадром
+   * (`commitSeason`). Так нет шахматки из старых и новых кусков, а на большой
+   * скорости мира, когда шаг времени года приходит чаще раза в секунду,
+   * выпечка не занимает каждый кадр: следующая смена начинается не раньше,
+   * чем через `SEASON_GAP_MS` после прошлой, и сразу на свежий шаг.
+   */
   private refreshSkin(force: boolean): void {
     const skin = skinOf(this.doy, this.daysPerYear, this.dryness);
-    if (!force && this.skin && skin.step === this.skin.step) return;
+    if (force || !this.skin || !this.cells.terrain) {
+      this.skin = skin;
+      this.cells.setSkin(skin);
+      this.chunks.markAll();
+      this.seasonStaging = false;
+      this.commitSeason(performance.now());
+      return;
+    }
+    this.seasonLate = false;
+    if (skin.step === this.skin.step) return;
+    const now = performance.now();
+    if (this.seasonStaging || now - this.seasonAt < SEASON_GAP_MS) {
+      this.seasonLate = true;
+      return;
+    }
     this.skin = skin;
     this.cells.setSkin(skin);
-    this.buildAtlasTextures();
     this.chunks.markAll();
+    this.seasonStaging = true;
+    this.seasonStart = now;
+  }
+
+  /** Новые краски — на экран: атлас, деревья, обзорная картинка и куски земли, испечённые «в запас». */
+  private commitSeason(now: number): void {
+    this.seasonStaging = false;
+    this.seasonAt = now;
+    this.perf.seasons++;
+    this.buildAtlasTextures();
+    this.perf.held += this.chunks.flushHeld();
     this.cells.recomputeTalls();
     this.tallsDirty = true;
     this.overviewDirty = true;
@@ -365,6 +450,7 @@ export class SceneView {
     const skin = this.skin ?? skinOf(this.doy, this.daysPerYear, this.dryness);
     this.skin = skin;
     this.cells.setSkin(skin);
+    this.perf.atlases++;
     const atlas = buildAtlas(skin);
     if (this.atlasSource && this.atlas && this.atlas.width === atlas.width && this.atlas.height === atlas.height) {
       this.atlas.rgba.set(atlas.rgba);
@@ -766,9 +852,59 @@ export class SceneView {
     return { left: r.left - host.left, top: r.top - host.top, right: r.right - host.left, bottom: r.bottom - host.top };
   }
 
+  /**
+   * Размер холста. Когда пиксель рисунка — целое число точек экрана, мир
+   * рисуется в размере рисунка: холст во столько раз меньше окна, а браузер
+   * растягивает его целыми пикселями (`image-rendering: pixelated`). Картинка
+   * та же, точка в точку (мир стоит на сетке пикселей рисунка, см. камеру), а
+   * закрашивать приходится в k² раз меньше точек — это и есть цена кадра.
+   * На дробной обзорной ступени холст остаётся точка в точку.
+   */
+  private syncResolution(force = false): void {
+    const renderer = this.renderer;
+    if (!renderer) return;
+    const dpr = this.camera.dpr;
+    const art = this.fullResolution ? 0 : this.camera.artDevice;
+    const res = art > 0 ? dpr / art : dpr;
+    // Холст — из целого числа своих точек; он может выйти на пиксель-другой шире окна (край срезан).
+    const w = Math.ceil((this.viewW + this.nudge.x) * res - 1e-6) / res;
+    const h = Math.ceil((this.viewH + this.nudge.y) * res - 1e-6) / res;
+    if (!force && res === this.res && w === renderer.screen.width && h === renderer.screen.height) return;
+    this.res = res;
+    renderer.resize(w, h, res);
+    const style = renderer.canvas.style;
+    style.marginLeft = this.nudge.x > 0 ? `${-this.nudge.x}px` : '';
+    style.marginTop = this.nudge.y > 0 ? `${-this.nudge.y}px` : '';
+    this.host.dataset['canvas'] = `${renderer.canvas.width}x${renderer.canvas.height}`;
+    this.dirty = true;
+  }
+
+  /**
+   * При масштабе экрана 125 % или 150 % окно карты может начинаться не с целой
+   * точки экрана (скажем, с 73,75). Растянутый холст браузер тогда поджимает
+   * на точку, и один ряд пикселей рисунка выходит тоньше остальных. Поэтому
+   * холст сдвигается к ближайшей целой точке вверх и влево (меньше чем на
+   * точку) и берётся на эту долю больше.
+   */
+  private measureNudge(dpr: number): void {
+    const rect = this.host.getBoundingClientRect();
+    const part = (v: number): number => {
+      const f = v * dpr - Math.floor(v * dpr + 1e-4);
+      return f > 1e-3 ? f / dpr : 0;
+    };
+    this.nudge = { x: part(rect.left), y: part(rect.top) };
+  }
+
+  /** Показывает только куски земли, попавшие в окно. */
+  private cullChunks(): void {
+    const rect = this.camera.rect();
+    this.chunks.cull(rect.x - 1, rect.y - 1, rect.x + rect.w + 1, rect.y + rect.h + 1);
+  }
+
   private applyCamera(): void {
     const cam = this.camera;
     const k = cam.pixelScale;
+    this.syncResolution();
     // Ступень приближения видна в разметке: по ней подстраиваются подписи и
     // мини-карта, да и проверять картинку так проще.
     this.host.dataset['zoom'] = String(cam.nominal);
@@ -778,6 +914,7 @@ export class SceneView {
       w.scale.set(k);
       w.position.set(cam.x, cam.y);
     }
+    this.cameraAt = performance.now();
     const over = cam.overview;
     this.chunks.root.visible = !over;
     this.waterFx.root.visible = !over;
@@ -807,7 +944,8 @@ export class SceneView {
       return;
     }
     this.overview.hideAgents();
-    this.chunks.cull(rect.x - 1, rect.y - 1, rect.x + rect.w + 1, rect.y + rect.h + 1);
+    this.cullChunks();
+    this.perf.tallLayouts++;
     this.talls.update(rect);
     this.tallsDirty = false;
     this.host.dataset['talls'] = String(this.talls.shown);
@@ -859,8 +997,10 @@ export class SceneView {
     const cam = this.camera;
     const x0 = Math.max(0, cam.x);
     const y0 = Math.max(0, cam.y);
-    const x1 = Math.min(this.viewW, cam.x + this.W * cam.s);
-    const y1 = Math.min(this.viewH, cam.y + this.H * cam.s);
+    // Край неба — край холста (он бывает на пиксель рисунка шире окна), а не окна:
+    // иначе крайний столбец пикселей остался бы без ночи и теней облаков.
+    const x1 = Math.min(this.renderer?.screen.width ?? this.viewW, cam.x + this.W * cam.s);
+    const y1 = Math.min(this.renderer?.screen.height ?? this.viewH, cam.y + this.H * cam.s);
     this.sky.setBounds(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
   }
 
@@ -883,11 +1023,12 @@ export class SceneView {
     const cy = (this.viewH / 2 - cam.y) / cam.s;
     this.viewW = w;
     this.viewH = h;
-    this.renderer.resize(w, h, dpr);
+    this.measureNudge(dpr);
     cam.setDpr(dpr);
     cam.setViewport(w, h);
     if (this.autoFit) this.fit();
     else cam.place(cam.s, w / 2 - cx * cam.s, h / 2 - cy * cam.s, cam.y > 0);
+    this.syncResolution(true);
     this.dirty = true;
   }
 
@@ -1220,30 +1361,15 @@ export class SceneView {
     const now = performance.now();
     const dt = this.lastLoopAt ? now - this.lastLoopAt : 16;
     this.lastLoopAt = now;
+    this.perf.loops++;
 
-    // Земля печётся понемногу: не больше нескольких миллисекунд за кадр. На
-    // обзоре земля не видна — там куски печём впрок, по одному и не спеша,
-    // чтобы при возврате к подробному виду они уже были готовы.
-    if (this.cells.terrain) {
-      const over = this.camera.overview;
-      const until = now + BAKE_MS;
-      const rect = this.camera.rect();
-      const visible = (cx: number, cy: number): boolean =>
-        cx * CHUNK <= rect.x + rect.w + 1 && (cx + 1) * CHUNK >= rect.x - 1 && cy * CHUNK <= rect.y + rect.h + 1 && (cy + 1) * CHUNK >= rect.y - 1;
-      let baked = false;
-      if (over) {
-        if (now - this.bakeAt > AHEAD_GAP_MS) {
-          this.bakeAt = now;
-          baked = this.chunks.bakeOne(() => true);
-        }
-      } else {
-        while (performance.now() < until && this.chunks.bakeOne(visible)) baked = true;
-      }
-      if (baked) this.dirty = !over;
-    }
+    if (this.cells.terrain) this.bakeStep(now);
+    // Шаг времени года, пришедший во время прошлой смены или сразу после неё.
+    if (this.seasonLate && !this.seasonStaging && now - this.seasonAt >= SEASON_GAP_MS) this.refreshSkin(false);
     if (this.overviewDirty && now - this.overviewAt > OVERVIEW_GAP_MS) {
       this.overviewAt = now;
       this.overviewDirty = false;
+      this.perf.overviews++;
       this.overview.rebuild();
       this.dirty = true;
       for (const fn of this.pictureHandlers) fn();
@@ -1252,11 +1378,15 @@ export class SceneView {
     // года), а камера стоит: расставляем картинки заново.
     if (this.tallsDirty && !this.camera.overview) {
       this.tallsDirty = false;
+      this.perf.tallLayouts++;
       this.talls.update(this.camera.rect());
       this.host.dataset['talls'] = String(this.talls.shown);
       this.dirty = true;
     }
 
+    // Всё, что движется само, идёт своими шагами (погода, блики, отметки над
+    // головами), а не каждым кадром браузера: кадр рисуется, только когда на
+    // экране что-то изменилось.
     let animating = this.sky.update(dt);
     const detail = !this.camera.overview;
     if (detail && this.waterFx.update(now)) animating = true;
@@ -1272,8 +1402,66 @@ export class SceneView {
     if (!this.dirty && !animating) return;
     this.dirty = false;
     if (this.disease) this.drawDisease();
+    const t0 = performance.now();
     this.renderer.render(this.stage);
+    this.perf.renders++;
+    this.perf.renderMs += performance.now() - t0;
   };
+
+  /**
+   * Выпечка земли, шаг кадра. Пустые куски в окне пекутся сразу (сколько
+   * успеем за `BAKE_MS`), ближние к середине окна — первыми. Куски, у которых
+   * картинка уже есть, перепекаются по одному с паузой `REBAKE_GAP_MS`; пока
+   * идёт смена времени года, готовые картинки копятся и выходят на экран
+   * разом. На обзоре земля не видна — там куски пекутся впрок, не спеша.
+   */
+  private bakeStep(now: number): void {
+    const cam = this.camera;
+    const rect = cam.rect();
+    const midX = (rect.x + rect.w / 2) / CHUNK - 0.5;
+    const midY = (rect.y + rect.h / 2) / CHUNK - 0.5;
+    const near: ChunkRank = (cx, cy) => Math.abs(cx - midX) + Math.abs(cy - midY);
+    const seen: ChunkRank = (cx, cy) =>
+      cx * CHUNK <= rect.x + rect.w + 1 && (cx + 1) * CHUNK >= rect.x - 1 && cy * CHUNK <= rect.y + rect.h + 1 && (cy + 1) * CHUNK >= rect.y - 1 ? near(cx, cy) : -1;
+    const t0 = performance.now();
+    let baked = 0;
+    let shown = false;
+    if (cam.overview) {
+      if (this.seasonStaging) this.commitSeason(now);
+      if (now - this.bakeAt > AHEAD_GAP_MS) {
+        this.bakeAt = now;
+        if (this.chunks.bakeOne(near, true) || this.chunks.bakeOne(near, false)) baked++;
+      }
+    } else {
+      const until = now + BAKE_MS;
+      while (performance.now() < until && this.chunks.bakeOne(seen, true)) {
+        baked++;
+        shown = true;
+      }
+      if (this.seasonStaging) {
+        if (baked === 0 && now - this.rebakeAt >= REBAKE_GAP_MS && this.chunks.bakeOne(seen, false, true)) {
+          baked++;
+          this.rebakeAt = now;
+        }
+        if (this.chunks.waiting(seen).stale === 0 || now - this.seasonStart > SEASON_WAIT_MS) this.commitSeason(now);
+      } else if (now - this.cameraAt < CAMERA_RUSH_MS) {
+        // Карту двигают: в окно въезжают куски с давней картинкой — их тоже сразу.
+        while (performance.now() < until && this.chunks.bakeOne(seen, false)) {
+          baked++;
+          shown = true;
+        }
+      } else if (baked === 0 && now - this.rebakeAt >= REBAKE_GAP_MS && this.chunks.bakeOne(seen, false)) {
+        baked++;
+        shown = true;
+        this.rebakeAt = now;
+      }
+    }
+    if (baked > 0) {
+      this.perf.bakes += baked;
+      this.perf.bakeMs += performance.now() - t0;
+    }
+    if (shown) this.dirty = true;
+  }
 
   /**
    * Картинка из атласа для легенды: рисунок сцены, увеличенный в k раз.

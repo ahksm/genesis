@@ -182,11 +182,13 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 
 .map-area { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 .map-view { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-.map-host { position: absolute; inset: 0; cursor: grab; }
+.map-host { position: absolute; inset: 0; cursor: grab; overflow: hidden; }
 .map-host.over-agent { cursor: pointer; }
 .map-host.dragging { cursor: grabbing; }
 .map-host.picking, .map-host.picking.over-agent { cursor: crosshair; }
-.map-canvas { display: block; cursor: inherit; touch-action: none; }
+/* The scene draws at the size of the art (one canvas pixel per art pixel) whenever an art
+   pixel is a whole number of screen dots; the browser enlarges it with whole pixels. */
+.map-canvas { display: block; cursor: inherit; touch-action: none; image-rendering: pixelated; }
 .map-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 
 /* Over the map: a line with the layer switches on the left and «По размеру окна» on

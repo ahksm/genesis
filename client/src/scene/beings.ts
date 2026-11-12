@@ -85,6 +85,8 @@ interface Being {
   start: number;
   dur: number;
   seen: number;
+  /** Что на прошлом шаге было у отметок, которые движутся сами (пузырёк, капля, дрожь, кольцо): кадр нужен, только когда это сменилось. */
+  beat: number;
 }
 
 /** Цвет точки у жетона по тому, что он делает. */
@@ -107,9 +109,8 @@ export class Beings {
   private gen = 0;
   private lastFrameAt = 0;
   private far = false;
-  /** [персонажи] Кеш собранных фигурок (ставит сцена) и шаг дрожи на прошлом кадре. */
+  /** [персонажи] Кеш собранных фигурок (ставит сцена). */
   private sheets: CharacterSheets | null = null;
-  private shiverStep = -1;
   /** Проверка, заслонена ли клетка кроной (ставит сцена). */
   hidesAt: (x: number, y: number) => boolean = () => false;
 
@@ -276,6 +277,7 @@ export class Beings {
       start: 0,
       dur: 0,
       seen: 0,
+      beat: -1,
     };
     this.map.set(a.id, b);
     return b;
@@ -363,12 +365,12 @@ export class Beings {
    */
   tick(now: number, rect: ViewRect, detail = true): boolean {
     let animating = false;
-    const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now / 180));
     const raised = this.home !== this.layer;
-    // [персонажи] Дрожь и капля пота двигаются шагами: кадр нужен только на смене шага.
-    const shiverStep = Math.floor(now / SHIVER_MS);
-    const stepped = shiverStep !== this.shiverStep;
-    this.shiverStep = shiverStep;
+    // [персонажи] Дрожь, капля пота, пузырёк и кольцо двигаются шагами: кадр
+    // нужен только на смене шага и только если у кого-то на экране что-то
+    // сменилось. Стоящие агенты поэтому не заставляют рисовать каждый кадр.
+    const beat = Math.floor(now / SHIVER_MS) * SHIVER_MS;
+    const pulse = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(beat / 180));
     const generation = this.sheets?.generation ?? 0;
     // [персонажи] Если в прошлом кадре в кеше фигурок кончилось место, он начинается заново здесь, до расстановки.
     this.sheets?.beginFrame();
@@ -393,9 +395,9 @@ export class Beings {
       if (b.label) b.label.visible = false;
       if (!inView) continue;
       const frame = this.applyLook(b, now);
-      this.place(b, now, pulse, frame, raised);
-      if (b.dur > 0 || b.data.lowHealth) animating = true;
-      if (stepped && this.look !== 'token' && (b.data.mood === 'cold' || b.data.mood === 'hot')) animating = true;
+      const was = b.beat;
+      this.place(b, beat, pulse, frame, raised);
+      if (b.dur > 0 || b.beat !== was) animating = true;
     }
     // [персонажи] Новые рисунки — в видеопамять; если кеш начался заново или ждёт этого, нужен ещё кадр.
     if (this.sheets) {
@@ -405,6 +407,7 @@ export class Beings {
     return animating;
   }
 
+  /** `now` — время шага отметок (дрожь, капля, пузырёк, кольцо), а не время кадра. */
   private place(b: Being, now: number, pulse: number, frame: string, raised: boolean): void {
     const px = Math.round(b.curX * CELL + CELL / 2);
     const py = Math.round(b.curY * CELL + GROUND_Y);
@@ -416,6 +419,8 @@ export class Beings {
     const figure = this.look === 'figure' && isFigureFrame(frame);
     const mood = figure ? (b.data.mood ?? null) : null;
     const shiver = mood === 'cold' && !b.data.asleep ? Math.floor(now / SHIVER_MS) & 1 : 0;
+    /** Что сейчас у самодвижущихся отметок: по смене этого числа сцена понимает, что нужен кадр. */
+    let beat = shiver;
     const left = px - (w >> 1) + shiver;
     const top = py - h;
     b.box.position.set(0, 0);
@@ -449,6 +454,7 @@ export class Beings {
       b.ring.position.set(px - (ringTex.width >> 1), py - 3);
       b.ring.tint = chosen ? 0xffffff : b.data.lowHealth ? 0xff3b3b : brighten(b.colour);
       b.ring.alpha = chosen || !b.data.lowHealth ? 1 : pulse;
+      if (!chosen && b.data.lowHealth) beat |= (Math.floor(now / SHIVER_MS) & 1023) << 8;
     } else {
       b.ring.visible = false;
     }
@@ -517,6 +523,7 @@ export class Beings {
       b.sweat.texture = sweatTex;
       b.sweat.visible = true;
       const drop = Math.floor(now / SWEAT_MS + b.id) % 3;
+      beat |= (drop + 1) << 1;
       // У виска со стороны затылка: слева от головы, а у отражённого кадра — справа.
       const sx = mirror ? left + w - meta.headX - 2 : left + meta.headX - 1;
       b.sweat.position.set(sx, top + headY + 2 + drop);
@@ -569,6 +576,7 @@ export class Beings {
       b.bubble.texture = bubbleTex;
       b.bubble.visible = true;
       const bob = Math.sin(now / 420 + b.id) > 0 ? 0 : 1;
+      beat |= (bob + 1) << 3;
       b.bubble.position.set(px + 1, top - bubbleTex.height + 2 - bob);
     } else if (b.bubble) {
       b.bubble.visible = false;
@@ -599,6 +607,7 @@ export class Beings {
     } else if (b.label) {
       b.label.visible = false;
     }
+    b.beat = beat;
   }
 
   /** Подпись «A12» из пиксельных цифр на тёмной подложке. */

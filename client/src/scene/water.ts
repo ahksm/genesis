@@ -24,6 +24,8 @@ export class WaterFx {
   private raining = false;
   private rect: ViewRect = { x: 0, y: 0, w: 0, h: 0 };
   private tint = 0xffffff;
+  /** Сколько бликов и кругов сейчас на экране. */
+  private shown = 0;
 
   constructor(cells: Cells) {
     this.cells = cells;
@@ -47,18 +49,20 @@ export class WaterFx {
     this.layout();
   }
 
-  /** Шаг кадра; true — картинку надо перерисовать. */
+  /** Шаг кадра; true — картинку надо перерисовать (на экране есть или были блики либо круги). */
   update(now: number): boolean {
     if (now - this.at < FRAME_MS) return false;
     this.at = now;
     this.frame = (this.frame + 1) & 7;
+    const had = this.shown;
     this.layout();
-    return true;
+    return had > 0 || this.shown > 0;
   }
 
   hideAll(): void {
     for (const s of this.glints) s.visible = false;
     for (const s of this.ripples) s.visible = false;
+    this.shown = 0;
   }
 
   private layout(): void {
@@ -109,6 +113,7 @@ export class WaterFx {
       const s = this.ripples[i];
       if (s) s.visible = false;
     }
+    this.shown = n + r;
   }
 
   private take(pool: Sprite[], i: number, layer: Container): Sprite {

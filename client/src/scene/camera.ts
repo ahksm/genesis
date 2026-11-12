@@ -1,6 +1,7 @@
 // Камера сцены: сколько пикселей экрана приходится на клетку и где лежит
 // левый верхний угол мира. Приближение идёт целыми ступенями, положение
-// округляется до целого пикселя — иначе пиксельная картинка «плывёт».
+// встаёт на целый пиксель рисунка — иначе пиксельная картинка «плывёт» (и
+// сцену нельзя было бы рисовать в размере рисунка, см. `artDevice`).
 //
 // Считаем в пикселях УСТРОЙСТВА: при масштабе Windows 125 % или 150 % пиксель
 // рисунка должен занимать целое число точек экрана, иначе пиксели выходят
@@ -46,7 +47,7 @@ function stepsFor(dpr: number): Step[] {
 export class Camera {
   /** Пикселей страницы на клетку (всегда одна из ступеней). */
   s = CELL;
-  /** Где на странице левый верхний угол мира; кратно одной точке экрана. */
+  /** Где на странице левый верхний угол мира; кратно пикселю рисунка (а на дробной обзорной ступени — точке экрана). */
   x = 0;
   y = 0;
   viewW = 1;
@@ -140,6 +141,29 @@ export class Camera {
     return this.overview ? this.s / OVERVIEW_PX : this.s / CELL;
   }
 
+  /** Точек экрана в пикселе рисунка на ступени (на обзорной ступени «три точки на клетку» — дробное число). */
+  private artOf(index: number): number {
+    const st = this.steps[index];
+    return st ? st.dev / (st.overview ? OVERVIEW_PX : CELL) : 1;
+  }
+
+  /**
+   * Сколько точек экрана в пикселе рисунка, если их целое число; иначе 0.
+   * При целом числе сцена рисует мир в размере рисунка (холст во столько раз
+   * меньше окна), а браузер растягивает его целыми пикселями: закрашивать
+   * приходится в k² раз меньше точек.
+   */
+  get artDevice(): number {
+    const a = this.artOf(this.index);
+    return Number.isInteger(a) && a >= 1 ? a : 0;
+  }
+
+  /** Шаг, на который встаёт мир, в пикселях страницы: пиксель рисунка, а если он не из целых точек — одна точка экрана. */
+  private gridOf(index: number): number {
+    const a = this.artOf(index);
+    return (Number.isInteger(a) && a >= 1 ? a : 1) / this.dpr;
+  }
+
   /** Ступень числом для разметки и проверок: точек экрана на клетку. */
   get nominal(): number {
     return this.steps[this.index]?.dev ?? CELL;
@@ -187,12 +211,19 @@ export class Camera {
     const size = this.sizeOf(this.index);
     const ww = this.worldW * size;
     const wh = this.worldH * size;
-    const clamp = (v: number, lo: number, hi: number): number => (lo > hi ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, v)));
     const top = soft && !this.overview ? this.marginTop : 0;
-    let nx = ww >= this.viewW ? clamp(x, this.viewW - ww, 0) : clamp(x, 0, this.viewW - ww);
-    let ny = wh >= this.viewH ? clamp(y, this.viewH - wh, top) : clamp(y, 0, this.viewH - wh);
-    nx = Math.round(nx * this.dpr) / this.dpr;
-    ny = Math.round(ny * this.dpr) / this.dpr;
+    // Мир встаёт на целый пиксель рисунка и при этом не выходит за границы:
+    // если ближайший шаг за границей, берётся соседний внутри неё.
+    const u = this.gridOf(this.index);
+    const settle = (v: number, lo: number, hi: number): number => {
+      if (lo > hi) return Math.round((lo + hi) / 2 / u) * u;
+      let r = Math.round(Math.min(hi, Math.max(lo, v)) / u) * u;
+      if (r < lo - 1e-6) r = Math.ceil((lo - 1e-6) / u) * u;
+      if (r > hi + 1e-6) r = Math.floor((hi + 1e-6) / u) * u;
+      return r;
+    };
+    const nx = ww >= this.viewW ? settle(x, this.viewW - ww, 0) : settle(x, 0, this.viewW - ww);
+    const ny = wh >= this.viewH ? settle(y, this.viewH - wh, top) : settle(y, 0, this.viewH - wh);
     if (size === this.s && nx === this.x && ny === this.y) return;
     this.s = size;
     this.x = nx;

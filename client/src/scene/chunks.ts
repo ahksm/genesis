@@ -80,7 +80,14 @@ interface Chunk {
   source: BufferImageSource;
   raster: Raster;
   dirty: boolean;
+  /** Картинка хоть раз испечена: пока нет, кусок пуст и печётся в первую очередь. */
+  baked: boolean;
+  /** Испечён заново, но в видеопамять ещё не отдан (ждёт общей смены, см. `flushHeld`). */
+  held: boolean;
 }
+
+/** Какой кусок печь: расстояние от середины окна (меньше — раньше); отрицательное — не печь. */
+export type ChunkRank = (cx: number, cy: number) => number;
 
 function mix(a: RGB, b: RGB, k: number): RGB {
   return [Math.round(a[0] + (b[0] - a[0]) * k), Math.round(a[1] + (b[1] - a[1]) * k), Math.round(a[2] + (b[2] - a[2]) * k)];
@@ -124,8 +131,11 @@ export class Chunks {
   private a = 0;
   private u = 0;
   private v = 0;
-  private colourCache = new Map<number, TileColours>();
+  /** Цвета плитки по ключу «вид земли, свет, высота камня, цветок» (ключ меньше 2048). */
+  private readonly colourCache: Array<TileColours | undefined> = new Array<TileColours | undefined>(2048).fill(undefined);
   private cacheSkin: unknown = null;
+  /** Плитка клетки на время выпечки одного куска: её спрашивает каждый пиксель у границ. */
+  private readonly tileCache = new Map<number, GroundTile>();
 
   constructor(cells: Cells) {
     this.cells = cells;
@@ -154,7 +164,7 @@ export class Chunks {
         const sprite = new Sprite(new Texture({ source }));
         sprite.position.set(cx * CHUNK_PX, cy * CHUNK_PX);
         this.root.addChild(sprite);
-        this.list.push({ cx, cy, sprite, source, raster, dirty: true });
+        this.list.push({ cx, cy, sprite, source, raster, dirty: true, baked: false, held: false });
       }
     }
   }
@@ -189,18 +199,57 @@ export class Chunks {
     }
   }
 
-  /** Печёт один кусок, который виден; true — что-то испекли. */
-  bakeOne(visible: (cx: number, cy: number) => boolean): boolean {
-    let pick: Chunk | null = null;
+  /**
+   * Сколько кусков ждут выпечки среди тех, что выбирает `rank`: `fresh` — ещё
+   * пустые, `stale` — с прежней картинкой.
+   */
+  waiting(rank: ChunkRank): { fresh: number; stale: number } {
+    let fresh = 0;
+    let stale = 0;
     for (const c of this.list) {
-      if (!c.dirty) continue;
-      if (!visible(c.cx, c.cy)) continue;
+      if (!c.dirty || rank(c.cx, c.cy) < 0) continue;
+      if (c.baked) stale++;
+      else fresh++;
+    }
+    return { fresh, stale };
+  }
+
+  /**
+   * Печёт один кусок — ближайший к середине окна; true — что-то испекли.
+   * `fresh` — брать только пустые куски (или только уже показанные).
+   * `hold` — готовую картинку пока не отдавать в видеопамять: так вся видимая
+   * земля меняется разом (`flushHeld`), а не шахматкой из старых и новых кусков.
+   */
+  bakeOne(rank: ChunkRank, fresh: boolean, hold = false): boolean {
+    let pick: Chunk | null = null;
+    let best = Infinity;
+    for (const c of this.list) {
+      if (!c.dirty || c.baked === fresh) continue;
+      const r = rank(c.cx, c.cy);
+      if (r < 0 || r >= best) continue;
+      best = r;
       pick = c;
-      break;
     }
     if (!pick) return false;
-    this.bake(pick);
+    this.bake(pick, hold);
     return true;
+  }
+
+  /** Отдаёт в видеопамять всё, что было испечено «в запас»; возвращает число кусков. */
+  flushHeld(): number {
+    let n = 0;
+    for (const c of this.list) {
+      if (!c.held) continue;
+      c.held = false;
+      c.source.update();
+      n++;
+    }
+    return n;
+  }
+
+  /** Есть ли куски, испечённые «в запас». */
+  get holding(): boolean {
+    return this.list.some((c) => c.held);
   }
 
   /** Печёт все куски сразу (при первой загрузке мир должен появиться целиком). */
@@ -214,13 +263,14 @@ export class Chunks {
     return n;
   }
 
-  private bake(c: Chunk): void {
+  private bake(c: Chunk, hold = false): void {
     const cells = this.cells;
     if (!cells.skin || !cells.terrain) return;
     if (this.cacheSkin !== cells.skin) {
       this.cacheSkin = cells.skin;
-      this.colourCache.clear();
+      this.colourCache.fill(undefined);
     }
+    this.tileCache.clear();
     const x0 = c.cx * CHUNK;
     const y0 = c.cy * CHUNK;
     const dst = c.raster;
@@ -256,8 +306,14 @@ export class Chunks {
         this.paintShadow(dst, (x - x0) * CELL, (y - y0) * CELL, i, x, y);
       }
     }
-    c.source.update();
     c.dirty = false;
+    // Пустой кусок показываем сразу: ждать общей смены ему незачем.
+    if (hold && c.baked) c.held = true;
+    else {
+      c.held = false;
+      c.source.update();
+    }
+    c.baked = true;
   }
 
   // ---- сетки куска ----
@@ -362,20 +418,25 @@ export class Chunks {
   // ---- земля ----
 
   private tileOf(kind: KindId, x: number, y: number): GroundTile {
+    const id = (kind << 24) | ((y & 4095) << 12) | (x & 4095);
+    const had = this.tileCache.get(id);
+    if (had) return had;
     const set = TILE_SETS[KIND_SET[kind]];
+    let tile: GroundTile;
     if (kind === Kind.Mud) {
       // Глина трескается пятнами, а не сплошь: между ними дно гладкое.
       const cracked = clump(x, y, 67, 5) > 0.56;
-      return set[(cracked ? 0 : 1) + 2 * (hash2(x, y, 1) & 1)] ?? (set[0] as GroundTile);
-    }
-    return set[hash2(x, y, 1) % set.length] ?? (set[0] as GroundTile);
+      tile = set[(cracked ? 0 : 1) + 2 * (hash2(x, y, 1) & 1)] ?? (set[0] as GroundTile);
+    } else tile = set[hash2(x, y, 1) % set.length] ?? (set[0] as GroundTile);
+    this.tileCache.set(id, tile);
+    return tile;
   }
 
   /** Цвета плитки: вид земли, ступень света, высота камня, цветок. */
   private colours(kind: KindId, shift: number, lift: number, flower: number): TileColours {
     const k = shift < -2 ? 0 : shift > 1 ? 3 : shift + 2;
     const id = kind | (k << 4) | (lift << 6) | (flower << 8);
-    const had = this.colourCache.get(id);
+    const had = this.colourCache[id];
     if (had) return had;
     const skin = this.cells.skin;
     if (!skin) throw new Error('нет красок времени года');
@@ -387,7 +448,7 @@ export class Chunks {
       ramp = [mix(ramp[0], top, m), mix(ramp[1], top, m), mix(ramp[2], top, m), mix(ramp[3], top, m * 0.6)];
     }
     const c = tileColours(ramp, k - 2, flower < 4 ? flowerFor(flower, skin) : null);
-    this.colourCache.set(id, c);
+    this.colourCache[id] = c;
     return c;
   }
 
