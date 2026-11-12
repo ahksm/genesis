@@ -18,6 +18,15 @@ export const FALL_DROP_DM = 30;
 /** Сколько крутых клеток подряд уже считаются каменистым склоном. */
 const SLOPE_MIN = 4;
 /**
+ * Склон шириной (поперёк спуска) в среднем не больше стольких клеток — узкий
+ * уступ: земля на нём остаётся своей (трава, лесная подстилка), видны только
+ * каменные кромки уступов, камни и тень у подножия. Залитая осыпью узкая
+ * полоса читается дорогой или сухим руслом.
+ */
+const NARROW_MAX = 3.2;
+/** Значение в `slope` для клетки узкого уступа (земля своя, см. `kindAt`). */
+const NARROW = 255;
+/**
  * Высота одной ступени склона, дм. Ступени должны быть редкими: иначе поле
  * расчерчено линиями, а не похоже на склон. Ступени рисуются по сглаженной
  * высоте (см. `chunks.ts`), поэтому идут плавными дугами, а не по краям клеток.
@@ -297,13 +306,43 @@ export class Cells {
         }
       }
       if (group.length < SLOPE_MIN) continue;
+      const narrow = this.groupWidth(group) <= NARROW_MAX;
       for (const i of group) {
         const steep = this.steep[i] ?? 0;
+        if (steep === STEEP_FACE) continue;
         // Свет с северо-запада: склон к востоку в тени, к западу и северу — на свету.
-        if (steep === STEEP_E) this.slope[i] = Kind.ScreeDark;
+        if (narrow) this.slope[i] = NARROW;
+        else if (steep === STEEP_E) this.slope[i] = Kind.ScreeDark;
         else if (steep === STEEP_W || steep === STEEP_N) this.slope[i] = Kind.Scree;
       }
     }
+  }
+
+  /**
+   * Средняя ширина склона поперёк спуска, клеток: бок к востоку или западу
+   * меряется по строкам, склон к северу — по столбцам; стены не в счёт.
+   */
+  private groupWidth(group: number[]): number {
+    const W = this.width;
+    const side = (i: number): boolean => {
+      const s = this.steep[i] ?? 0;
+      return s === STEEP_E || s === STEEP_W;
+    };
+    const inGroup = new Set(group);
+    let runs = 0;
+    let cells = 0;
+    for (const i of group) {
+      const x = i % W;
+      if (side(i)) {
+        cells++;
+        // Начало ряда — слева нет такой же клетки склона.
+        if (!(x > 0 && inGroup.has(i - 1) && side(i - 1))) runs++;
+      } else if ((this.steep[i] ?? 0) === STEEP_N) {
+        cells++;
+        if (!(i >= W && inGroup.has(i - W) && this.steep[i - W] === STEEP_N)) runs++;
+      }
+    }
+    return runs > 0 ? cells / runs : 0;
   }
 
   setPlants(plants: PlantsMap, catalog: Plant[]): void {
@@ -417,16 +456,22 @@ export class Cells {
   kindAt(i: number): KindId {
     if ((this.flagsAt(i) & WATER_SNOW) !== 0) return Kind.Snow;
     if (this.terrain?.water[i]) return Kind.Mud;
-    // Склон вбок и к северу стены не показывает: там осыпь с уступами.
-    // Склон к югу рисуется скалой поверх земли (`chunks.ts`).
+    // Склон вбок и к северу стены не показывает: там осыпь с уступами (на
+    // узком уступе — своя земля). Склон к югу рисуется скалой поверх земли
+    // (`chunks.ts`).
     const slope = this.slope[i] ?? 0;
-    if (slope !== 0) return slope as KindId;
+    if (slope !== 0 && slope !== NARROW) return slope as KindId;
     return (this.base[i] ?? Kind.Meadow) as KindId;
   }
 
-  /** Клетка каменистого склона (осыпь с уступами). */
+  /** Клетка каменистого склона (осыпь с уступами или узкий уступ). */
   slopeAt(i: number): boolean {
     return (this.slope[i] ?? 0) !== 0;
+  }
+
+  /** Клетка узкого уступа: земля своя, только кромки уступов и камни. */
+  narrowAt(i: number): boolean {
+    return this.slope[i] === NARROW;
   }
 
   steepAt(i: number): number {
@@ -531,7 +576,9 @@ export class Cells {
     const crop = food > 0;
     // На отвесной стене ничего не стоит, а на каменистом склоне зелень редкая.
     if ((this.steep[i] ?? 0) === STEEP_FACE) return 0;
-    if ((this.slope[i] ?? 0) !== 0 && !crop && h % 4 !== 0) return 0;
+    // На узком уступе — почти как вокруг: голая полоса через лес читалась бы просекой.
+    const slope = this.slope[i] ?? 0;
+    if (slope !== 0 && !crop && (slope === NARROW ? h % 3 === 0 : h % 4 !== 0)) return 0;
     switch (cls) {
       case 1: {
         // Дерево стоит не на каждой лесной клетке: лес идёт куртинами с
