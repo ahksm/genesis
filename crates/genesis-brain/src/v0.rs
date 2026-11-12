@@ -2633,6 +2633,16 @@ mod tests {
         mind.decide(&at(&base, t, mother_and_child), &mut rng);
         let kin = mind.kin_summary();
         assert!(kin.iter().any(|k| k.agent == EntityId(7) && k.cues == [crate::KinCue::MateInfant]), "{kin:?}");
+        // Back after a long time away, he first sees her next one (A6) in
+        // her arms at 4 months old: his too.
+        let t2 = base.tick + (270 + 120) * TICKS_PER_DAY;
+        let later = vec![
+            agent(3, 1, 0, Sex::Female, LifeStage::Adult),
+            AgentObs { carried: true, ..agent(6, 1, 0, Sex::Female, LifeStage::Infant) },
+        ];
+        mind.decide(&at(&base, t2, later), &mut rng);
+        let kin = mind.kin_summary();
+        assert!(kin.iter().any(|k| k.agent == EntityId(6) && k.cues == [crate::KinCue::MateInfant]), "{kin:?}");
         // Grown up, she is never courted; a stranger (A8) is.
         let t = t + 17 * genesis_core::TICKS_PER_YEAR;
         mind.urge = 1000;

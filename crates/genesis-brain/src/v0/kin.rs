@@ -64,6 +64,9 @@ const CARE_MIN: u32 = 60;
 /// An infant first seen with a partner it mated with this long before (a
 /// pregnancy ago, in months of 30 days) is taken for its own young.
 const MATE_YOUNG_MONTHS: (u32, u32) = (8, 10);
+/// The same for an infant in the partner's arms: it may be first seen
+/// some months after its birth.
+const MATE_YOUNG_IN_ARMS: (u32, u32) = (8, 16);
 const MONTH: Tick = 30 * TICKS_PER_DAY;
 /// Others remembered.
 const BOND_LIMIT: usize = 64;
@@ -502,7 +505,7 @@ impl Mind {
                 cue |= CUE_CARER_INFANT;
                 with = Some(c.id);
             }
-            let (from, to) = MATE_YOUNG_MONTHS;
+            let (from, to) = if o.carried { MATE_YOUNG_IN_ARMS } else { MATE_YOUNG_MONTHS };
             if self.bonds.get(&c.id).is_some_and(|b| b.mated_months_ago(t, from, to)) {
                 cue |= CUE_MATE_INFANT;
                 with = with.or(Some(c.id));
