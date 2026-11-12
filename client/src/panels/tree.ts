@@ -74,7 +74,7 @@ export class FamilyTree {
     );
     this.treeKeys.push(
       el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-root' }), 'чьё это древо'),
-      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-line' }), 'линии — от родителей к детям'),
+      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-line' }), 'линии — от родителей к детям; дети агента — от второго родителя'),
     );
     legend.append(...this.treeKeys);
     root.append(el('div', { class: 'tree-head' }, this.title, modes, close), this.note, this.scroll, legend);
@@ -433,6 +433,10 @@ function drawTree(placed: Placed[], rootId: number, pick: (id: number) => void):
   const anchor = (c: TreeNode): { x: number; y: number } | null => {
     const m = c.mother !== null ? at.get(c.mother) : undefined;
     const f = c.father !== null ? at.get(c.father) : undefined;
+    // Ребёнок агента и одной из его пар (они стоят в ряд справа от него) —
+    // от этой пары: линия от середины пары легла бы под чужую рамку.
+    const partner = m && f && m.y === f.y ? (m.p.id === rootId ? f : f.p.id === rootId ? m : undefined) : undefined;
+    if (partner) return { x: partner.x, y: partner.y + BOX_H };
     if (m && f && m.y === f.y) {
       const key = `${m.p.id}:${f.p.id}`;
       let a = couples.get(key);
@@ -471,18 +475,22 @@ function drawTree(placed: Placed[], rootId: number, pick: (id: number) => void):
   path.setAttribute('class', 'tree-path');
   s.append(path);
   canvas.append(s);
+  const root = at.get(rootId)?.p;
   for (const q of placed) {
     const p = q.p;
     const dead = !p.alive;
+    // У ребёнка агента — и второй родитель: «дочь, мать — A15».
+    const other = root && p.depth === 1 ? (p.mother === root.id ? p.father : p.father === root.id ? p.mother : null) : null;
+    const rel = p.relation && other !== null ? `${p.relation}, ${p.mother === other ? 'мать' : 'отец'} — ${agentName(other)}` : p.relation ?? '';
     const status = dead ? bySex(p.sex, ['умер', 'умерла']) : '';
     const b = el(
       'button',
       {
         class: `tree-box${dead ? ' dead' : ''}${p.id === rootId ? ' root' : ''}`,
         attrs: { type: 'button' },
-        title: [agentName(p.id), p.relation ?? 'чьё это древо', p.life_text, p.years_text, status, p.children > 0 ? `детей ${formatInt(p.children)}` : ''].filter((x) => x).join(' · '),
+        title: [agentName(p.id), rel || 'чьё это древо', p.life_text, p.years_text, status, p.children > 0 ? `детей ${formatInt(p.children)}` : ''].filter((x) => x).join(' · '),
       },
-      el('span', { class: 'tree-line1' }, sexMark(p.sex, 12, dead), el('span', { class: 'tree-name', text: agentName(p.id) }), el('span', { class: 'tree-rel', text: p.relation ?? '' })),
+      el('span', { class: 'tree-line1' }, sexMark(p.sex, 12, dead), el('span', { class: 'tree-name', text: agentName(p.id) }), el('span', { class: 'tree-rel', text: rel })),
       el('span', { class: 'tree-line2', text: dead ? `${p.years_text}, ${status}` : p.years_text }),
       el('span', { class: 'tree-line3', text: p.life_text }),
     );

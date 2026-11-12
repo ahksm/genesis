@@ -1691,6 +1691,12 @@
             "maximum": 1000000,
             "description": "Целое от 0 до 1 000 000."
           },
+          "health_max": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Наибольшее здоровье тела сейчас: у ребёнка меньше по размеру тела, в старости ниже."
+          },
           "need": {
             "type": [
               "string",
@@ -1776,6 +1782,7 @@
           "thirst",
           "energy",
           "health",
+          "health_max",
           "need",
           "marks",
           "sex",
@@ -2074,6 +2081,12 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1000000
+          },
+          "health_max": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Как в кадре; у умершего — каким его видели последним."
           },
           "action": {
             "type": [
@@ -2643,6 +2656,7 @@
           "thirst",
           "energy",
           "health",
+          "health_max",
           "action",
           "action_text",
           "core_temp",
@@ -5165,7 +5179,14 @@
           },
           "text": {
             "type": "string",
-            "description": "«мать — A3, женщина, 45 лет»."
+            "description": "«мать — A3, женщина, 45 лет»; у ребёнка в конце второй родитель: «дочь — A14, младенец, 3 месяца; отец — A6»."
+          },
+          "other_parent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "У ребёнка — второй родитель (не сам агент), если известен; у остальных null."
           }
         },
         "required": [
@@ -5178,7 +5199,8 @@
           "died_tick",
           "death_cause",
           "death_text",
-          "text"
+          "text",
+          "other_parent"
         ]
       },
       "Partner": {

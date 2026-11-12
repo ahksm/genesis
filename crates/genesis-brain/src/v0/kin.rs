@@ -1,4 +1,4 @@
-//! Life cycle drives of brain v0 (version 11): the mating urge and the
+//! Life cycle drives of brain v0 (version 12): the mating urge and the
 //! choice of a partner, kin learned from care and from growing up
 //! together, the care of the young, and a child's attachment to the one
 //! who nursed and carried it. The drives and the ways of learning are
@@ -77,15 +77,27 @@ const NURSE_TICKS: Tick = 5;
 /// After a bout she nurses again (even a crying child) only after this
 /// pause: a starving mother has little milk, and she must eat and drink.
 const NURSE_PAUSE: Tick = 30;
-/// The youngest is carried until this age (counted from its birth), and
+/// A young one is carried until this age (counted from its birth), and
 /// put down to eat and drink from [`SOLID_AGE`] (it can then eat and drink
-/// beside its mother).
+/// beside its mother). From this age it walks beside her: it is put down,
+/// and carried again only while a need presses her and her arms are free.
 const CARRY_UNTIL: Tick = 2 * TICKS_PER_YEAR;
 const SOLID_AGE: Tick = TICKS_PER_YEAR / 2;
 /// Young ones up to this age are waited for: a step that would leave one
 /// farther than [`STAY_NEAR`] cells is not taken (unless a need presses).
+/// One too young to walk that lies on the ground (her arms are full) is
+/// kept within one cell.
 const STAY_NEAR_AGE: Tick = 8 * TICKS_PER_YEAR;
 const STAY_NEAR: i32 = 3;
+/// A newborn first seen on her own cell within this time of her delivery
+/// is hers too (a twin).
+const TWIN_SEEN: Tick = TICKS_PER_DAY;
+/// One too young to walk is gone back to this long after it was last
+/// seen, from any distance.
+const BABY_LOOK_FOR: Tick = 2 * TICKS_PER_DAY;
+/// Body size (‰ of an adult's, about 10 years) from which kin pick up a
+/// young child left on the ground.
+const HELP_SIZE: u16 = 680;
 /// Eating when not hungry itself (food is plenty), now and then a bite
 /// (this chance, ‰) goes to its own child beside it, aged [`SOLID_AGE`]
 /// up to [`FEED_UNTIL`]; to one under 3 only when it cries.
@@ -112,9 +124,11 @@ pub(super) const ENERGY_RESTED_CHILD: u32 = 850_000;
 /// One not in sight is looked for where it was last seen, this recently.
 const LOOK_FOR: Tick = 12 * 60;
 
-/// Learned cues of kinship (bits).
+/// Learned cues of kinship (bits). [`CUE_BORN`]: born to it (a newborn
+/// first seen in its arms, or on its cell at the delivery).
 const CUE_CARER_INFANT: u8 = 1;
 const CUE_MATE_INFANT: u8 = 2;
+const CUE_BORN: u8 = 4;
 
 /// What an agent learned about another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +167,8 @@ pub(super) struct Bond {
     pub birth: Option<Tick>,
     /// Last courted without an answer.
     pub courted: Option<Tick>,
+    /// Last seen in someone's arms.
+    pub held: bool,
 }
 
 impl Bond {
@@ -180,6 +196,7 @@ impl Bond {
             with: None,
             birth: None,
             courted: None,
+            held: false,
         }
     }
 
@@ -205,15 +222,16 @@ impl Bond {
         self.nursed_me + self.carried_me >= CARE_MIN
     }
 
-    /// Its own young: nursed or carried, or first seen as an infant with
-    /// a partner.
+    /// Its own young: born to it, nursed or carried, or first seen as an
+    /// infant with a partner.
     fn my_young(&self) -> bool {
-        self.nursed + self.carried >= CARE_MIN || self.cue & CUE_MATE_INFANT != 0
+        self.in_my_care() || self.cue & CUE_MATE_INFANT != 0
     }
 
-    /// A young one it nursed or carried itself (its mother, most likely).
+    /// A young one born to it (or one it nursed long). One it only
+    /// carried for its mother is not: that one stays hers.
     fn in_my_care(&self) -> bool {
-        self.nursed + self.carried >= CARE_MIN
+        self.nursed >= CARE_MIN || self.cue & CUE_BORN != 0
     }
 
     fn sibling(&self) -> bool {
@@ -233,7 +251,7 @@ impl Bond {
 
     /// A partner never chosen: one who raised it, or its own young.
     fn barred(&self) -> bool {
-        self.raised_me() || self.my_young()
+        self.raised_me() || self.my_young() || self.carried >= CARE_MIN
     }
 
     /// Weight for keeping it in memory.
@@ -260,6 +278,11 @@ fn comfortable(obs: &Observation) -> bool {
 
 fn at(obs: &Observation, o: &AgentObs) -> (i32, i32) {
     (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy))
+}
+
+/// `who` holds a child other than `but`: one in arms on its cell.
+fn arms_full(obs: &Observation, who: &AgentObs, but: EntityId) -> bool {
+    obs.others.iter().any(|o| o.carried && o.id != but && o.dx == who.dx && o.dy == who.dy)
 }
 
 impl Mind {
@@ -345,14 +368,19 @@ impl Mind {
         self.care = None;
         let me_adult = adult(obs.life_stage);
         let small = obs.size < REARED_SIZE;
+        // Her delivery, if it was lately: a newborn on her cell is a twin.
+        let mut delivered = None;
         if let Some(c) = obs.carrying {
             let b = self.bond(c, t);
             // A child first held at once: a newborn in its mother's arms.
             if b.first == t && b.carried == 0 {
                 b.birth = Some(t);
+                b.cue |= CUE_BORN;
             }
             b.carried += 1;
+            b.held = true;
             let cares = b.in_my_care();
+            delivered = b.birth.filter(|at| b.cue & CUE_BORN != 0 && t < at + TWIN_SEEN);
             self.cares |= cares;
         }
         if let Some(c) = obs.carried_by {
@@ -374,9 +402,12 @@ impl Mind {
         }
         let carer = self.carer_id;
         let mut reared_max = self.reared_max;
+        let mut twins = false;
         for o in &obs.others {
             let d = reach(o.dx, o.dy);
-            let new_infant = o.life_stage == LifeStage::Infant && !obs.asleep && !self.bonds.contains_key(&o.id);
+            let unknown = o.life_stage == LifeStage::Infant && !self.bonds.contains_key(&o.id);
+            let twin = delivered.filter(|_| unknown && !o.carried && d == 0);
+            let new_infant = unknown && !obs.asleep && twin.is_none();
             let (cue, with) = if new_infant { self.newborn_cue(obs, o, carer) } else { (0, None) };
             let (x, y) = at(obs, o);
             let b = self.bond(o.id, t);
@@ -384,6 +415,7 @@ impl Mind {
             (b.x, b.y) = (x, y);
             b.sex = Some(o.sex);
             b.stage = Some(o.life_stage);
+            b.held = o.carried;
             if o.visibly_ill {
                 b.ill = Some(t);
             }
@@ -391,6 +423,11 @@ impl Mind {
                 b.cue |= cue;
                 b.with = with;
                 b.birth = Some(t);
+            }
+            if let Some(at) = twin {
+                b.cue |= CUE_BORN;
+                b.birth = Some(at);
+                twins = true;
             }
             if obs.asleep {
                 continue;
@@ -404,6 +441,7 @@ impl Mind {
             }
         }
         self.reared_max = reared_max;
+        self.cares |= twins;
         if me_adult && !obs.asleep {
             let max_reared = self.max_reared();
             let eligible = obs
@@ -439,12 +477,17 @@ impl Mind {
     }
 
     /// A newborn first seen: with its own carer (a younger sibling), or
-    /// with a partner of the last years (its own young).
+    /// with a partner of the last years (its own young). In arms it is
+    /// with the one on its cell; lying on the ground, with one beside it.
     fn newborn_cue(&self, obs: &Observation, o: &AgentObs, carer: Option<EntityId>) -> (u8, Option<EntityId>) {
         let t = obs.tick;
         let (mut cue, mut with) = (0, None);
+        let near = if o.carried { 0 } else { 1 };
         let holders = obs.others.iter().filter(|c| {
-            c.dx == o.dx && c.dy == o.dy && c.id != o.id && !c.carried && c.life_stage != LifeStage::Infant
+            chebyshev(i32::from(c.dx), i32::from(c.dy), i32::from(o.dx), i32::from(o.dy)) <= near
+                && c.id != o.id
+                && !c.carried
+                && c.life_stage != LifeStage::Infant
         });
         for c in holders {
             if Some(c.id) == carer {
@@ -591,10 +634,16 @@ impl Mind {
         food && old_enough && (obs.hunger < HUNGER_GOAL || obs.tick.is_multiple_of(2))
     }
 
-    /// Care that overrides what the agent was about to do: its youngest
-    /// is picked up before it walks off or lies down, put down to eat and
-    /// drink, gone back to when left behind; older young ones are waited
-    /// for; at meals a bite now and then goes to a child of its own.
+    /// Care that overrides what the agent was about to do. A young one of
+    /// its own under the walking age is carried: picked up before it walks
+    /// off or lies down, put down to eat and drink, gone back to when left
+    /// behind; with its arms full, it keeps beside another such one lying
+    /// on the ground. From the walking age the child is put down to walk
+    /// beside it, waited for and gone back to; while a need presses, it is
+    /// carried along if the arms are free. One that carries a child it
+    /// cannot nurse keeps beside the child's mother. Kin pick up a young
+    /// child left on the ground. At meals a bite now and then goes to a
+    /// child of its own.
     pub(super) fn keep_young(
         &mut self,
         obs: &Observation,
@@ -602,64 +651,192 @@ impl Mind {
         rng: &mut Stream,
         action: Action,
     ) -> Action {
+        // A need that presses comes before the young until it is met: a
+        // trip to water or food is not broken off half-way.
+        if obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER {
+            self.pressed = true;
+        } else if obs.thirst < THIRST_GOAL && obs.hunger < HUNGER_GOAL {
+            self.pressed = false;
+        }
         if self.care.is_some() || obs.carried_by.is_some() {
             return action;
         }
         let t = obs.tick;
-        let urgent = obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER;
-        let youngest = if self.cares {
-            self.bonds
-                .iter()
-                .filter(|(_, b)| b.in_my_care() && b.carry_age(t) && t < b.seen + LOOK_FOR)
-                .max_by_key(|(id, b)| (b.birth, core::cmp::Reverse(**id)))
-                .map(|(id, b)| (*id, *b))
-        } else {
-            None
-        };
-        if let Some((c, b)) = youngest {
-            if obs.carrying == Some(c) {
+        let pressed = self.pressed;
+        let free = matches!(action, Action::Move(_) | Action::Rest | Action::Idle | Action::Sleep);
+        // Its own under the walking age, the youngest first.
+        let mut babies: Vec<(EntityId, Bond)> = Vec::new();
+        if self.cares {
+            babies.extend(
+                self.bonds
+                    .iter()
+                    .filter(|(_, b)| b.in_my_care() && b.carry_age(t) && t < b.seen + BABY_LOOK_FOR)
+                    .map(|(id, b)| (*id, *b)),
+            );
+            babies.sort_by_key(|(id, b)| (core::cmp::Reverse(b.birth), *id));
+        }
+        if let Some(c) = obs.carrying {
+            let b = self.bonds.get(&c).copied();
+            let baby = b.is_none_or(|b| b.carry_age(t));
+            // The mother of a child it only helps with, if she is about.
+            let mother = b.and_then(|b| b.with).filter(|_| !obs.lactating);
+            let her = mother.and_then(|m| obs.others.iter().find(|o| o.id == m));
+            let her_arms_full = her.is_some_and(|m| arms_full(obs, m, c));
+            if baby {
                 let long = match action {
                     Action::Eat => view.at(0, 0).is_some_and(|c| c.food >= MEAL_UNITS),
                     Action::Drink => obs.thirst >= THIRST_GOAL,
                     _ => false,
                 };
-                if long && b.age(t).is_some_and(|a| a >= SOLID_AGE) {
+                if long && b.is_some_and(|b| b.age(t).is_some_and(|a| a >= SOLID_AGE)) {
                     self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
                     return Action::PutDown;
                 }
-                self.care = Some(CareNow { kind: CareKind::Carrying, agent: c });
-                return action;
+            } else if !pressed && (mother.is_none() || her.is_some_and(|m| !her_arms_full && reach(m.dx, m.dy) <= 1)) {
+                // Of walking age: down it goes, to walk beside its mother.
+                self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
+                return Action::PutDown;
             }
-            if obs.carrying.is_none() {
-                match obs.others.iter().find(|o| o.id == c) {
-                    Some(o) if o.carried => {}
-                    Some(o) if reach(o.dx, o.dy) <= 1 => {
-                        if matches!(action, Action::Move(_) | Action::Sleep) {
-                            self.care = Some(CareNow { kind: CareKind::PickingUp, agent: c });
-                            return Action::Carry(c);
-                        }
-                    }
-                    Some(o) if !urgent => {
-                        self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
+            self.care = Some(CareNow { kind: CareKind::Carrying, agent: c });
+            // It cannot nurse the child: beside the mother, who can.
+            if let Some(m) = mother
+                && !pressed
+                && free
+                && !unwell(obs)
+            {
+                match her {
+                    Some(o) if reach(o.dx, o.dy) > 1 => {
                         return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
                     }
-                    None if !urgent
-                        && !obs.asleep
-                        && chebyshev(b.x, b.y, obs.x, obs.y) <= ROOST_RANGE
-                        && (b.x, b.y) != (obs.x, obs.y) =>
-                    {
-                        self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
+                    Some(o) => {
+                        if let Action::Move(d) = action {
+                            let (dx, dy) = d.delta();
+                            if chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > 1 {
+                                return Action::Rest;
+                            }
+                        }
+                        // It lies down when she does, unless worn out.
+                        if action == Action::Sleep && !o.asleep && obs.energy >= ENERGY_NAP {
+                            return Action::Rest;
+                        }
+                    }
+                    None => {
+                        // Back to where it last saw her: she comes back
+                        // there for the child too.
+                        if let Some(mb) = self.bonds.get(&m).copied()
+                            && !obs.asleep
+                            && obs.light >= NIGHT
+                            && t < mb.seen + BABY_LOOK_FOR
+                            && (mb.x, mb.y) != (obs.x, obs.y)
+                        {
+                            return self.step_towards(obs, view, (mb.x, mb.y), rng, false, super::Why::Spot);
+                        }
+                    }
+                }
+            }
+        } else if let Some((c, b)) = babies.first().copied() {
+            match obs.others.iter().find(|o| o.id == c) {
+                Some(o) if o.carried => {}
+                Some(o) if reach(o.dx, o.dy) <= 1 => {
+                    if matches!(action, Action::Move(_) | Action::Sleep) {
+                        self.care = Some(CareNow { kind: CareKind::PickingUp, agent: c });
+                        return Action::Carry(c);
+                    }
+                }
+                Some(o) if !pressed => {
+                    self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
+                    return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
+                }
+                None if !pressed && !obs.asleep && (b.x, b.y) != (obs.x, obs.y) => {
+                    self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
+                    let (x, y) = (b.x, b.y);
+                    return self.step_towards(obs, view, (x, y), rng, false, super::Why::Spot);
+                }
+                _ => {}
+            }
+        }
+        if obs.carrying.is_none() && matches!(action, Action::Move(_)) {
+            // A need presses and the arms are free: a small child of its
+            // own that walks beside it is carried along.
+            let own = pressed.then(|| {
+                obs.others.iter().find(|o| {
+                    o.life_stage == LifeStage::Infant
+                        && !o.carried
+                        && reach(o.dx, o.dy) <= 1
+                        && self.bonds.get(&o.id).is_some_and(Bond::in_my_care)
+                })
+            });
+            if let Some(o) = own.flatten() {
+                self.care = Some(CareNow { kind: CareKind::PickingUp, agent: o.id });
+                return Action::Carry(o.id);
+            }
+        }
+        // Kin help, by day and when well: a young child of its kin (under
+        // the child stage) near it while its mother, in sight, has her arms
+        // full (a twin, or a toddler with a baby sibling) is picked up.
+        if obs.carrying.is_none()
+            && obs.size >= HELP_SIZE
+            && !pressed
+            && !obs.asleep
+            && obs.light >= NIGHT
+            && !unwell(obs)
+            && free
+        {
+            let left = obs
+                .others
+                .iter()
+                .filter(|o| o.life_stage == LifeStage::Infant && !o.carried && reach(o.dx, o.dy) <= STAY_NEAR)
+                .filter(|o| {
+                    self.bonds.get(&o.id).is_some_and(|b| {
+                        (b.my_young() || b.sibling())
+                            && b.with
+                                .and_then(|m| obs.others.iter().find(|x| x.id == m))
+                                .is_some_and(|m| arms_full(obs, m, o.id))
+                    })
+                })
+                .min_by_key(|o| (reach(o.dx, o.dy), o.id));
+            if let Some(o) = left {
+                if reach(o.dx, o.dy) <= 1 {
+                    self.care = Some(CareNow { kind: CareKind::PickingUp, agent: o.id });
+                    return Action::Carry(o.id);
+                }
+                self.care = Some(CareNow { kind: CareKind::GoingTo, agent: o.id });
+                return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
+            }
+        }
+        // Another one too young to walk, on the ground (the arms are full)
+        // or in the arms of one who helps: it keeps beside the one on the
+        // ground and near the one held, and goes back to it.
+        if !pressed && free {
+            for (c, b) in babies.iter().filter(|(c, _)| obs.carrying != Some(*c)) {
+                match obs.others.iter().find(|o| o.id == *c) {
+                    Some(o) => {
+                        let near = if o.carried { STAY_NEAR } else { 1 };
+                        if reach(o.dx, o.dy) > near {
+                            self.care = Some(CareNow { kind: CareKind::GoingTo, agent: *c });
+                            return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
+                        }
+                        if let Action::Move(d) = action {
+                            let (dx, dy) = d.delta();
+                            if chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > near {
+                                self.care = Some(CareNow { kind: CareKind::Waiting, agent: *c });
+                                return Action::Rest;
+                            }
+                        }
+                    }
+                    None if !obs.asleep && (b.x, b.y) != (obs.x, obs.y) => {
+                        self.care = Some(CareNow { kind: CareKind::GoingTo, agent: *c });
                         let (x, y) = (b.x, b.y);
                         return self.step_towards(obs, view, (x, y), rng, false, super::Why::Spot);
                     }
-                    _ => {}
+                    None => {}
                 }
             }
         }
         // A young one of its own lost from sight by day: back to where it
         // was last seen, instead of an idle step.
         if self.cares
-            && !urgent
+            && !pressed
             && !obs.asleep
             && obs.light >= NIGHT
             && matches!(action, Action::Move(_) | Action::Rest | Action::Idle)
@@ -667,7 +844,7 @@ impl Mind {
             let lost = self
                 .bonds
                 .iter()
-                .filter(|(_, b)| b.in_my_care() && b.age(t).is_some_and(|a| a < STAY_NEAR_AGE))
+                .filter(|(_, b)| b.in_my_care() && !b.held && b.age(t).is_some_and(|a| a < STAY_NEAR_AGE))
                 .filter(|(_, b)| b.seen != t && t < b.seen + LOOK_FOR && (b.x, b.y) != (obs.x, obs.y))
                 .filter(|(_, b)| chebyshev(b.x, b.y, obs.x, obs.y) <= ROOST_RANGE)
                 .max_by_key(|(id, b)| (b.birth, core::cmp::Reverse(**id)))
@@ -677,6 +854,8 @@ impl Mind {
                 return self.step_towards(obs, view, spot, rng, false, super::Why::Spot);
             }
         }
+        // A walking child is waited for unless a need presses right now.
+        let urgent = obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER;
         if let Action::Move(d) = action
             && !urgent
         {
@@ -791,8 +970,8 @@ impl Mind {
         if held || obs.size < WALK_SIZE {
             return Some(if night || tired { Action::Sleep } else { Action::Rest });
         }
-        // Walking, it goes to water and food itself when the need grows.
-        if obs.thirst >= THIRST_GOAL || obs.hunger >= NIGHT_HUNGER {
+        // Walking, it goes to water and food itself when the need presses.
+        if obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER {
             return None;
         }
         let carer = self.carer()?;

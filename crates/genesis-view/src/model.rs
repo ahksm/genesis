@@ -251,6 +251,9 @@ pub struct AgentFrame {
     pub thirst: u32,
     pub energy: u32,
     pub health: u32,
+    /// Most health its body can have now: it grows with body size and
+    /// falls in old age (a healthy newborn has about a fifth of an adult's).
+    pub health_max: u32,
     pub need: Option<&'static str>,
     /// Health marks for the map, bits: [`MARK_SICK`], [`MARK_LOOKS_ILL`],
     /// [`MARK_INJURED`], [`MARK_INFECTIOUS`], [`MARK_INCUBATING`].
@@ -454,6 +457,8 @@ pub struct AgentDetail {
     pub thirst: Option<u32>,
     pub energy: Option<u32>,
     pub health: u32,
+    /// As in the frame; for the dead, as last seen.
+    pub health_max: u32,
     /// What it did on the last tick, as in the frame; `None` for the dead.
     pub action: Option<&'static str>,
     pub action_text: Option<&'static str>,
@@ -929,6 +934,8 @@ pub struct RelativeOut {
     pub death_text: Option<String>,
     /// «мать — A3, женщина, 45 лет».
     pub text: String,
+    /// Of a child: its other parent (not this agent), if known.
+    pub other_parent: Option<u64>,
 }
 
 /// A partner: someone the agent formed a pair with or had a child with.

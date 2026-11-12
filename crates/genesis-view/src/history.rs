@@ -486,7 +486,8 @@ impl Chronicle {
             m.peak = Some((alive, d.day));
             m.halved = false;
             let last = m.record_written.unwrap_or(0);
-            let step = (u64::from(last) * RECORD_STEP / 1000).max(1) as u32;
+            // At least 20 % more, rounded up: 6 -> 8, not 7.
+            let step = (u64::from(last) * RECORD_STEP).div_ceil(1000).max(1) as u32;
             if alive >= last + step || (last == 0 && alive > 0) {
                 m.record_written = Some(alive);
                 let text =
@@ -723,15 +724,20 @@ impl History {
     }
 
     fn tell(&mut self, agent: u64, item: StoryItem) {
+        // One not born in the world also gets `appeared` on output: it counts.
+        let kept = if self.families.get(agent).is_none_or(|p| p.born_here()) { STORY_KEPT } else { STORY_KEPT - 1 };
         let st = self.stories.entry(agent).or_default();
         st.items.push_back(item);
-        while st.items.len() > STORY_KEPT {
-            // The birth stays: it starts the story.
-            if st.items.front().is_some_and(|i| i.kind == "born") {
-                st.items.remove(1);
-            } else {
-                st.items.pop_front();
-            }
+        while st.items.len() > kept {
+            // Illnesses and wounds go first, the oldest first; then the
+            // oldest of the rest. The birth stays: it starts the story.
+            let at = st
+                .items
+                .iter()
+                .position(|i| matches!(i.kind, "fell_ill" | "injured"))
+                .or_else(|| st.items.iter().position(|i| i.kind != "born"))
+                .unwrap_or(0);
+            st.items.remove(at);
             st.omitted += 1;
         }
     }
@@ -1118,6 +1124,43 @@ mod tests {
         let t = texts(&h);
         assert_eq!(t.len(), 2, "{t:?}");
         assert_eq!(t[1].1, "Голод кончился. Он длился 1 день, никто не умер от голода.");
+    }
+
+    /// A long life: illnesses are trimmed first, family entries stay, and
+    /// `appeared` counts in the cap.
+    #[test]
+    fn a_long_story_keeps_family_events() {
+        use crate::family::tests::person;
+        use genesis_core::Sex::{Female as F, Male as M};
+        let mut h = history();
+        let people = vec![person(1, F, 0, None, 0), person(2, M, 0, None, 0), person(5, F, 100, Some((1, 2)), 1)];
+        h.families.add(people);
+        let e = |a: u64| EntityId(a);
+        let mut events = vec![
+            ev(1, 50, 1, EventKind::Mated { partner: e(2) }, None),
+            ev(2, 50, 2, EventKind::Mated { partner: e(1) }, None),
+            ev(4, 100, 5, EventKind::Born { mother: e(1), father: e(2), twin: false, sex: F }, None),
+        ];
+        // 40 years of colds, four a year.
+        for k in 0..160u64 {
+            let t = 1000 + k * 90 * TICKS_PER_DAY;
+            events.push(ev(10 + 2 * k, t, 1, EventKind::FellIll { disease: 0, severity: 200 }, None));
+            events.push(ev(
+                11 + 2 * k,
+                t + 3 * TICKS_PER_DAY,
+                1,
+                EventKind::Recovered { disease: 0 },
+                Some(10 + 2 * k),
+            ));
+        }
+        h.feed(&events, &[]);
+        let s = h.story_out(1).unwrap();
+        let count = |k: &str| s.entries.iter().filter(|x| x.kind == k).count();
+        assert_eq!(s.entries.len(), STORY_KEPT);
+        assert_eq!(s.entries[0].kind, "appeared");
+        assert_eq!((count("paired"), count("child_born")), (1, 1));
+        assert_eq!(count("fell_ill") + 3, STORY_KEPT);
+        assert_eq!(s.omitted, 160 + 2 - (STORY_KEPT as u32 - 1));
     }
 
     #[test]

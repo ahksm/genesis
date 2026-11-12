@@ -750,7 +750,7 @@ const PROFILE = {
 };
 // Учебный сервер считает хеши через SHA-256, а не BLAKE3 канонического JSON, как genesis.
 const fakeHash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const BRAIN = { name: 'genesis.brain.v0.associative', version: 11 };
+const BRAIN = { name: 'genesis.brain.v0.associative', version: 12 };
 const MANIFEST = {
   format: 'genesis.manifest.v1',
   world: 'first',
@@ -1085,6 +1085,8 @@ const isInfectious = (a) => a.ills.some(infectiousWith);
 const healTicks = (sev) => Math.max(TPH, Math.floor(((3 * 1000 + 25 * sev) * TPD) / 1000));
 /** Наибольшее здоровье в этом возрасте: с 45 лет −0,8 % в год, не ниже половины. */
 const maxHealth = (age) => NEED_MAX - Math.min(NEED_MAX / 2, Math.max(0, Math.floor(age / TPY) - ELDER_YEARS) * 8000);
+/** Наибольшее здоровье тела: ещё и по его размеру (у новорождённого — пятая часть). */
+const bodyMaxHealth = (age) => Math.floor((maxHealth(age) * sizeAt(age)) / 1000);
 
 function injuryNow(inj, t = tick) {
   if (t >= inj.healsAt) return 0;
@@ -1127,10 +1129,12 @@ function frailtyOf(a, except) {
   return Math.min(1000, f);
 }
 
-const viaText = (via, species) => (via === 'food' ? `съел: ${PLANTS[species].name}` : VIA_WORD[via]);
+/** Как заразился — в роде агента: «съела», «подхватила сама». */
+const viaText = (a, via, species) =>
+  via === 'food' ? `${bySex(a, 'съел', 'съела')}: ${PLANTS[species].name}` : via === 'environment' ? `не от другого агента — ${bySex(a, 'подхватил сам', 'подхватила сама')}` : VIA_WORD[via];
 
 function infectedText(a, d, via, species) {
-  const how = viaText(via, species);
+  const how = viaText(a, via, species);
   if (DISEASES[d].kind === 'poisoning') return `агент A${a.id} ${bySex(a, 'отравился', 'отравилась')} (${how})`;
   if (DISEASES[d].kind === 'wound_infection') {
     return via === 'wound' ? `в рану агента A${a.id} попала зараза` : `в рану агента A${a.id} попала зараза (${how})`;
@@ -1430,20 +1434,21 @@ function healthFacts(a) {
   const facts = [];
   for (const x of a.ills) {
     const dis = DISEASES[x.d];
-    if (x.stage === 'sick') facts.push(`Болезнь: ${dis.name}, тяжесть ${percentText(x.severity)}; заболел ${timeText(x.since)}, за ${spanText(tick - x.since)} до смерти.`);
-    else if (x.stage === 'incubating') facts.push(`Заражён: ${dis.name}, признаков ещё не было.`);
+    if (x.stage === 'sick') facts.push(`Болезнь: ${dis.name}, тяжесть ${percentText(x.severity)}; ${bySex(a, 'заболел', 'заболела')} ${timeText(x.since)}, за ${spanText(tick - x.since)} до смерти.`);
+    else if (x.stage === 'incubating') facts.push(`${bySex(a, 'Заражён', 'Заражена')}: ${dis.name}, признаков ещё не было.`);
     else continue;
     const i = infections.get(x.infected);
     if (!i) continue;
     const at = timeText(i.tick);
-    if (i.via === 'contact') facts.push(i.from !== null ? `Заразился ${at}: от агента A${i.from}.` : `Заразился ${at}: от другого агента.`);
-    else if (i.via === 'food') facts.push(`Отравился ${at}: съел ${PLANTS[i.species].name}.`);
+    const caught = bySex(a, 'Заразился', 'Заразилась');
+    if (i.via === 'contact') facts.push(i.from !== null ? `${caught} ${at}: от агента A${i.from}.` : `${caught} ${at}: от другого агента.`);
+    else if (i.via === 'food') facts.push(`${bySex(a, 'Отравился', 'Отравилась')} ${at}: ${bySex(a, 'съел', 'съела')} ${PLANTS[i.species].name}.`);
     else if (i.via === 'wound') facts.push(`Зараза попала в рану ${at}.`);
-    else facts.push(`Заразился ${at}: ${VIA_WORD[i.via]}.`);
+    else facts.push(`${caught} ${at}: ${viaText(a, i.via, i.species)}.`);
   }
   if (a.injury) {
     const i = a.injury;
-    facts.push(`Рана: тяжесть ${percentText(i.severity)} (перед смертью ${percentText(injuryNow(i))}); поранился ${timeText(i.since)}, за ${spanText(tick - i.since)} до смерти.`);
+    facts.push(`Рана: тяжесть ${percentText(i.severity)} (перед смертью ${percentText(injuryNow(i))}); ${bySex(a, 'поранился', 'поранилась')} ${timeText(i.since)}, за ${spanText(tick - i.since)} до смерти.`);
   }
   return facts;
 }
@@ -1525,7 +1530,7 @@ function chronEvent(ev) {
     chron.caught.delete(ev.cause);
     if (!chron.seen.has(d)) {
       chron.seen.add(d);
-      const how = c ? ` (${viaText(c.via, c.species)})` : '';
+      const how = c ? ` (${viaText(byId(a), c.via, c.species)})` : '';
       chronAdd(ev.tick, 'first_case', `Впервые в мире: ${DISEASES[d].name}. ${bySex(byId(a), 'Заболел', 'Заболела')} агент A${a}${how}.`, a, ev.id, d);
     }
     chron.open.set(ev.id, { a, d });
@@ -2235,8 +2240,12 @@ function tell(a, kind, text, ev, other = null) {
   if (!a) return null;
   const item = { tick: ev.tick, kind, text, event: ev.id, agent: other };
   a.story.push(item);
-  if (a.story.length > STORY_KEPT) {
-    a.story.splice(1, 1);
+  // Запись «появился» (у не рождённых в мире) тоже в счёт; первыми уходят болезни и раны.
+  const kept = bornHere(a) ? STORY_KEPT : STORY_KEPT - 1;
+  while (a.story.length > kept) {
+    let at = a.story.findIndex((i) => i.kind === 'fell_ill' || i.kind === 'injured');
+    if (at < 0) at = a.story.findIndex((i) => i.kind !== 'born');
+    a.story.splice(Math.max(0, at), 1);
     a.storyOmitted++;
   }
   return item;
@@ -2359,7 +2368,7 @@ function chronPopulation(t) {
   if (alive > L.peak.n) {
     L.peak = { n: alive, day: dayOfTick(t) };
     L.halved = false;
-    const step = Math.max(1, Math.floor((L.recordWritten * 200) / 1000));
+    const step = Math.max(1, Math.ceil((L.recordWritten * 200) / 1000));
     if (alive >= L.recordWritten + step) {
       L.recordWritten = alive;
       chronAdd(t, 'population_record', `Население мира — ${agentsWord(alive)}: больше, чем когда-либо раньше.`);
@@ -2373,8 +2382,11 @@ function chronPopulation(t) {
 
 // ---- ответы
 
-function relativeOut(o, kind, relation) {
+function relativeOut(o, kind, relation, parent = null) {
   const age = ageAtDeathOrNow(o);
+  // У ребёнка — второй родитель, кроме самого агента.
+  const other = parent === null ? null : o.mother === parent.id ? o.father : o.mother;
+  const role = parent !== null && o.mother === parent.id ? 'отец' : 'мать';
   const life = lifeText(o, age);
   const deathText = o.death ? `${bySex(o, 'умер', 'умерла')} ${DEATH_WORD[o.death.cause]} в возрасте ${ageOfText(age)}` : null;
   return {
@@ -2387,7 +2399,8 @@ function relativeOut(o, kind, relation) {
     died_tick: o.death ? o.death.tick : null,
     death_cause: o.death ? o.death.cause : null,
     death_text: deathText,
-    text: `${relation} — A${o.id}, ${deathText ?? life}`,
+    text: `${relation} — A${o.id}, ${deathText ?? life}${other != null ? `; ${role} — A${other}` : ''}`,
+    other_parent: other ?? null,
   };
 }
 
@@ -2452,7 +2465,7 @@ function familyOut(a) {
     mother: rel(a.mother, 'mother', 'мать'),
     father: rel(a.father, 'father', 'отец'),
     partners,
-    children: a.children.map(byId).map((c) => relativeOut(c, 'child', bySex(c, 'сын', 'дочь'))),
+    children: a.children.map(byId).map((c) => relativeOut(c, 'child', bySex(c, 'сын', 'дочь'), a)),
     siblings: siblingsOf(a),
     descendants: desc.length,
     living_descendants: desc.filter((d) => d.alive).length,
@@ -3300,9 +3313,10 @@ function stepAgent(a) {
   for (const n of NEEDS) checkCritical(a, n);
 
   const lethal = a.thirst >= NEED_MAX || a.hunger >= NEED_MAX || coldOf(a) >= NEED_MAX || heatOf(a) >= NEED_MAX;
+  a.health = Math.min(a.health, bodyMaxHealth(ageAt(a, tick)));
   if (lethal) a.health = Math.max(0, a.health - a.healthLoss);
   // Пока болен или кровоточит рана, здоровье само не восстанавливается; с 45 лет его предел ниже.
-  else if (a.hunger < 500000 && a.thirst < 500000 && !isSick(a) && !(a.injury && injuryNow(a.injury) > 500)) a.health = Math.min(maxHealth(ageAt(a, tick)), a.health + 300);
+  else if (a.hunger < 500000 && a.thirst < 500000 && !isSick(a) && !(a.injury && injuryNow(a.injury) > 500)) a.health = Math.min(bodyMaxHealth(ageAt(a, tick)), a.health + 300);
   if (a.health <= 0) {
     const cause =
       a.thirst >= NEED_MAX ? 'dehydration'
@@ -3469,7 +3483,8 @@ function frame() {
         hunger: a.hunger,
         thirst: a.thirst,
         energy: a.energy,
-        health: a.health,
+        health: Math.min(a.health, bodyMaxHealth(age)),
+        health_max: bodyMaxHealth(age),
         need: needOf(a),
         marks: marksOf(a),
         sex: sexOf(a),
@@ -3899,7 +3914,8 @@ function agentOut(a) {
     hunger: body ? a.hunger : null,
     thirst: body ? a.thirst : null,
     energy: body ? a.energy : null,
-    health: body ? a.health : 0,
+    health: body ? Math.min(a.health, bodyMaxHealth(age)) : 0,
+    health_max: bodyMaxHealth(age),
     action: body ? a.action : null,
     action_text: body ? ACTION_TEXT[a.action] ?? 'стоит на месте' : null,
     core_temp: body ? Math.round(a.core / 100) : null,

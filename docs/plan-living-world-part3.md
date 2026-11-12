@@ -16,6 +16,7 @@ Integer-only fields, validated with Russian errors naming the file. One object f
 - Birth: maternal death chance (‰) with frailty factors (age < 18 or > 40, sick, starving, twins), a «birth exhaustion» of energy and health for the mother; infant birth size.
 - Lactation: while nursing, extra hunger/thirst for the mother (‰); lactational infertility: no conception while the youngest child is under `lactation_infertile_months` (default 18) and still nursed in the last day.
 - Growth: body size by age (‰ of adult, table per year 0–20) used to scale needs (hunger, thirst, energy use, max health) and food eaten per bite; step success by age (infants 0, toddlers 1–3 slow, children slightly slower than adults).
+  - As built (part 3 review): body size by age scales needs and max health, but not the bite — a child takes a whole bite like an adult (only the `size` gene changes a bite). A child still eats less food in total, because its hunger grows more slowly. Stated in `docs/living-world.md` («Пол, стадии и рост»).
 - Weaning: solid food can be eaten from 6 months; nursing alone covers needs fully until 6 months, partly until 2 years, not after 3.
 - Genes: list of ~10 genes `{ id, name, effect, founder_mean, founder_spread, mutation_permille, mutation_step }`, alleles 0–1000, phenotype = mean of the two alleles. Genes and effects (effect strength in ‰ per 1000 of phenotype away from 500, so 500 = average):
   - `metabolism` — hunger and thirst rates ±15 %;

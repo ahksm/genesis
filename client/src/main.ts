@@ -22,7 +22,7 @@ import {
 } from './api';
 import { WorldCalendar } from './calendar';
 import { button, byId, clear, el, setText } from './dom';
-import { agentName, formatInt, formatTemp, shortPercent } from './format';
+import { agentName, formatInt, formatTemp, healthShare, shortPercent } from './format';
 import { PlantGlyphs } from './glyphs';
 import { Ground } from './ground';
 import { Layers } from './layers';
@@ -142,7 +142,7 @@ function frameAgents(f: Frame): MapAgent[] {
       y: a.y,
       asleep: a.asleep,
       need: a.need,
-      lowHealth: a.health < 300000,
+      lowHealth: healthShare(a.health, a.health_max) < 300000,
       marks: a.marks ?? 0,
       male,
       size,
@@ -280,7 +280,7 @@ async function main(): Promise<void> {
       const a = store.agent(id);
       if (!a) return agentName(id);
       const sleep = a.asleep ? ' · спит' : '';
-      return `${agentName(id)} · ${stageWord(a)}${lifeWords(a)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}${healthWords(a.marks ?? 0, a.sex)}`;
+      return `${agentName(id)} · ${stageWord(a)}${lifeWords(a)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(healthShare(a.health, a.health_max))}${sleep}${healthWords(a.marks ?? 0, a.sex)}`;
     },
     contextLost: () => showMapMessage('Видеокарта сбросила изображение карты. Обычно помогает перезагрузка страницы.', true),
     contextRestored: () => hideMapMessage(),

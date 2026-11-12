@@ -222,6 +222,8 @@ export interface FrameAgent {
   thirst: number;
   energy: number;
   health: number;
+  /** Наибольшее здоровье тела сейчас: у ребёнка меньше по размеру тела, в старости ниже. */
+  health_max: number;
   need: Need | null;
   /** Отметки здоровья: биты MARK_*; 0 — здоров. */
   marks: number;
@@ -325,6 +327,8 @@ export interface AgentDetail {
   thirst: number | null;
   energy: number | null;
   health: number;
+  /** Как в кадре; у умершего — каким его видели последним. */
+  health_max: number;
   /** Ниже — null у умершего. */
   action: AgentAction | string | null;
   action_text: string | null;
@@ -384,8 +388,10 @@ export interface Relative {
   death_cause: DeathCause | string | null;
   /** «умерла в возрасте 52 лет (от болезни)» */
   death_text: string | null;
-  /** «мать — A3, женщина, 45 лет» */
+  /** «мать — A3, женщина, 45 лет»; у ребёнка в конце второй родитель: «…; отец — A6». */
   text: string;
+  /** У ребёнка — второй родитель (не сам агент), если известен; у остальных null. */
+  other_parent: number | null;
 }
 
 /** С кем агент образовывал пару или растил общих детей. */

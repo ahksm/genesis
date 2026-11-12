@@ -493,16 +493,15 @@ export class StatsPanel {
       .sort((a, b) => b.n - a.n);
     const died = causes.reduce((a, x) => a + x.n, 0);
     const top = causes[0];
+    // «Умерли» и «Родились» — одинаково: крупно за выбранный период, мелко — за всё время.
     const deathNote =
       f.dead === 0
         ? 'смертей не было'
         : last < 0
           ? 'причины — в «Событиях»'
-          : top
-            ? `за период ${formatInt(died)}, чаще всего ${top.d.from}`
-            : 'за период — ни одной';
+          : [`за всё время ${formatInt(f.dead)}`, top ? `чаще всего ${top.d.from}` : ''].filter((x) => x).join(', ');
     this.tiles.append(tile('Живы', formatInt(f.alive), last >= 0 ? `на ${this.cal.shortText(c.day[i0] ?? 0)}: ${formatInt(c.alive[i0] ?? 0)}` : ''));
-    this.tiles.append(tile('Умерли', formatInt(f.dead), deathNote));
+    this.tiles.append(tile(last >= 0 ? 'Умерли за период' : 'Умерли', formatInt(last >= 0 ? died : f.dead), deathNote));
     // Болеют и ранены — сейчас, по кадру; заражения — за период.
     let sickNow = 0;
     let hurtNow = 0;
@@ -520,8 +519,15 @@ export class StatsPanel {
       const girls = sum(c.birthsF);
       const boys = sum(c.birthsM);
       const twins = sum(c.twins);
-      const bornNote = born === 0 ? 'за период — ни одного' : `за период: девочек ${formatInt(girls)}, мальчиков ${formatInt(boys)}${twins > 0 ? `, ${count(twins, ['двойня', 'двойни', 'двоен'])}` : ''}`;
-      this.tiles.append(tile('Родились', formatInt(born), bornNote));
+      // За всё время — по списку людей мира, если он загружен целиком.
+      const ever = this.people ? this.people.filter((p) => p.mother !== null || p.father !== null).length : null;
+      const bornNote = [
+        born > 0 ? `девочек ${formatInt(girls)}, мальчиков ${formatInt(boys)}${twins > 0 ? `, ${count(twins, ['двойня', 'двойни', 'двоен'])}` : ''}` : '',
+        ever !== null ? `за всё время ${formatInt(ever)}` : '',
+      ]
+        .filter((x) => x)
+        .join('; ');
+      this.tiles.append(tile('Родились за период', formatInt(born), bornNote));
     }
     const pregnantNow = f.agents.filter((a) => a.pregnant).length;
     const nursingNote = last >= 0 ? `кормят грудью ${formatInt(c.nursing[last] ?? 0)}` : '';
@@ -772,10 +778,12 @@ export class StatsPanel {
         let deaths = 0;
         for (let k = a; k <= b; k++) deaths += deathsOn(k);
         const rows: TipRow[] = [
-          { colour: LIFE.births, kind: 'area', value: formatInt(births), label: births > 0 ? `${plural(births, ['родился', 'родились', 'родились'])}: девочек ${formatInt(girls)}, мальчиков ${formatInt(boys)}` : 'рождений не было' },
+          births > 0
+            ? { colour: LIFE.births, kind: 'area', value: formatInt(births), label: `${plural(births, ['родился', 'родились', 'родились'])}: девочек ${formatInt(girls)}, мальчиков ${formatInt(boys)}` }
+            : { colour: LIFE.births, kind: 'area', value: '', label: 'рождений не было' },
         ];
         if (twins > 0) rows.push({ value: formatInt(twins), label: plural(twins, ['двойня', 'двойни', 'двоен']) });
-        rows.push({ colour: LIFE.deaths, kind: 'area', value: formatInt(deaths), label: deaths > 0 ? plural(deaths, ['умер', 'умерли', 'умерли']) : 'смертей не было' });
+        rows.push({ colour: LIFE.deaths, kind: 'area', value: deaths > 0 ? formatInt(deaths) : '', label: deaths > 0 ? plural(deaths, ['умер', 'умерли', 'умерли']) : 'смертей не было' });
         const maternal = sumOf(c.maternalDeaths, a, b);
         if (maternal > 0) rows.push({ value: formatInt(maternal), label: plural(maternal, ['мать умерла при родах', 'матери умерли при родах', 'матерей умерли при родах']) });
         const lost = sumOf(c.miscarriages, a, b);
@@ -784,7 +792,7 @@ export class StatsPanel {
       },
       table: {
         labelTitle: 'Месяц',
-        columns: ['Родились', 'Девочек', 'Мальчиков', 'Двойней', 'Умерли', 'Умерли при родах', 'Выкидышей'],
+        columns: ['Родились', 'Девочек', 'Мальчиков', 'Двоен', 'Умерли', 'Умерли при родах', 'Выкидышей'],
         rows: (i0, i1) => months(i0, i1).map((m) => m.b),
         label: (i) => monthName(i),
         row: (i) => {

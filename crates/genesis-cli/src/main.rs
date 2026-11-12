@@ -603,6 +603,13 @@ fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
     let cal = genesis_core::Calendar::new(config.start);
     // Verbs agree with the sex of the agent: the world knows it.
     let world = inspect(dir).ok().map(|i| i.world);
+    // A pairing is an event of each partner: printed once, for the lower number.
+    let list: Vec<&genesis_core::Event> = list
+        .iter()
+        .filter(
+            |e| !matches!(e.kind, genesis_core::EventKind::Mated { partner } if e.agent.is_some_and(|a| a > partner)),
+        )
+        .collect();
     for e in &list[list.len().saturating_sub(last)..] {
         let sex = world.as_ref().and_then(|w| e.agent.and_then(|a| genesis_view::live::sex_in(w, a)));
         println!("{}", text::event(&cal, &config.catalog, e, sex));

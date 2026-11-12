@@ -7,7 +7,7 @@
 
 import { api, ApiError, type AgentDetail, type AgentMemory, type Command, type Condition, type Disease, type Family, type FrameAgent, type Need, type Partner, type Relative, type Story } from '../api';
 import { button, clear, el, setText } from '../dom';
-import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, NO_BREAK, toPercent } from '../format';
+import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, healthShare, NO_BREAK, toPercent } from '../format';
 import { agentLink, bySex, descendantsText, linkify, sexMark, stateWord } from '../kin';
 import { diseaseHex, speciesHex } from '../palette';
 import { store } from '../state';
@@ -426,8 +426,10 @@ export class AgentPanel {
     this.renderHealthTools(v, alive);
     if (!alive) return;
     for (const b of BARS) {
-      const value = src[b.key];
-      if (value === null) continue;
+      const raw = src[b.key];
+      if (raw === null) continue;
+      // Здоровье — от наибольшего для этого тела: у здорового младенца оно полное.
+      const value = b.key === 'health' ? healthShare(raw, src.health_max) : raw;
       const bar = v.bars[b.key];
       bar.fill.style.width = `${toPercent(value)}%`;
       setText(bar.value, formatPercent(value));
@@ -831,7 +833,7 @@ export class AgentPanel {
     const groups: Array<{ title: string; rows: HTMLElement[] }> = [
       { title: 'Родители', rows: parents.map((r) => this.kinRow(r)) },
       { title: f.partners.length === 1 ? 'Пара' : 'Пары', rows: f.partners.map((p) => this.kinRow(p, partnerMeta(p))) },
-      { title: 'Дети', rows: f.children.map((r) => this.kinRow(r)) },
+      { title: 'Дети', rows: f.children.map((r) => this.kinRow(r, r.other_parent != null ? `${bySex(d.sex, ['мать', 'отец'])} — ${agentName(r.other_parent)}` : '')) },
       { title: 'Братья и сёстры', rows: f.siblings.map((r) => this.kinRow(r)) },
     ];
     let any = false;

@@ -250,6 +250,7 @@ impl Families {
             died_tick: p.died.map(|d| d.0),
             death_cause: p.died.map(|d| text::death_cause(d.1).0),
             death_text,
+            other_parent: None,
         }
     }
 
@@ -298,7 +299,14 @@ impl Families {
             .filter_map(|c| {
                 let o = self.people.get(c)?;
                 let word = text::by_sex(Some(o.sex), "сын", "дочь").to_string();
-                Some(self.relative(o, "child", word, now, stages))
+                let mut r = self.relative(o, "child", word, now, stages);
+                // Whose child it is besides this agent: «…; мать — A15».
+                let (other, role) = if o.mother == Some(id) { (o.father, "отец") } else { (o.mother, "мать") };
+                if let Some(other) = other {
+                    r.text = format!("{}; {role} — A{other}", r.text);
+                    r.other_parent = Some(other);
+                }
+                Some(r)
             })
             .collect();
         let siblings = self
@@ -534,7 +542,9 @@ pub(crate) mod tests {
         let sib: Vec<(u64, &str)> = five.siblings.iter().map(|s| (s.agent, s.relation.as_str())).collect();
         assert_eq!(sib, [(6, "брат"), (9, "единоутробный брат")]);
         assert_eq!(five.children.len(), 1);
-        assert_eq!(five.children[0].text, "дочь — A10, девочка, 10 лет");
+        assert_eq!(five.children[0].text, "дочь — A10, девочка, 10 лет; отец — A7");
+        assert_eq!(five.children[0].other_parent, Some(7));
+        assert_eq!(five.mother.as_ref().unwrap().other_parent, None);
         let p = &five.partners[0];
         assert_eq!((p.relative.agent, p.mated, p.children), (7, 2, 1));
         assert_eq!(p.relative.text, "партнёр — A7, мужчина, 28 лет; образовывали пару 2 раза, общих детей: 1");

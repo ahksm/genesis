@@ -1951,6 +1951,12 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
         (Some("infant"), Some(mother), Some(false))
     );
     assert!(c["size"].as_u64().unwrap() < 300, "{}", c["size"]);
+    // A newborn's full health is about a fifth of an adult's: the page
+    // shows it against `health_max`, not against 1 000 000.
+    let max = c["health_max"].as_u64().unwrap();
+    assert!((150_000..=250_000).contains(&max), "{c}");
+    assert!(c["health"].as_u64().unwrap() <= max, "{c}");
+    assert_eq!(frame_agent(&frame, mother)["health_max"].as_u64(), Some(1_000_000));
     let csex = c["sex"].as_str().unwrap().to_string();
     let girl = csex == "female";
     // Born carried by the mother; she nurses it.

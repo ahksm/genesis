@@ -6,7 +6,7 @@
 import type { DeathCause } from '../api';
 import { HoverBus, niceMax, niceTicks, svg } from '../charts';
 import { clear, el, setText } from '../dom';
-import { count, formatDecimal, formatInt, plural } from '../format';
+import { count, formatInt, plural } from '../format';
 import { DEATH_CAUSES, VIZ } from '../palette';
 
 /** Цвета жизненного цикла: население — синяя ступенчатая шкала, рождения и смерти — два цвета палитры. */
@@ -331,7 +331,7 @@ export class DeathAgeFigure extends Figure {
       this.sub,
       total === 0
         ? 'за выбранный период никто не умер'
-        : `${count(total, ['смерть', 'смерти', 'смертей'])} за период по возрасту умерших; в среднем около ${count(Math.round(mean ?? 0), ['года', 'лет', 'лет'])} (по серединам групп возраста)${infants > 0 ? `, до года — ${formatInt(infants)}` : ''}`,
+        : `${count(total, ['смерть', 'смерти', 'смертей'])} за период по возрасту умерших; в среднем ${meanWords(mean ?? 0)} (по серединам групп возраста)${infants > 0 ? `, до года — ${formatInt(infants)}` : ''}`,
     );
     const causeText = (b: number): string =>
       DEATH_CAUSES.filter((c) => (causes[b]?.get(c.id) ?? 0) > 0)
@@ -354,7 +354,8 @@ export class DeathAgeFigure extends Figure {
     if (width <= 0) return;
     const left = 50;
     const right = 14;
-    const top = 10;
+    // Над графиком — место для подписи среднего: она не ложится на столбики.
+    const top = 24;
     const plotH = 110;
     const axisH = 34;
     const height = top + plotH + axisH;
@@ -390,10 +391,11 @@ export class DeathAgeFigure extends Figure {
       // Где на оси средний возраст: внутри своей группы — по её годам.
       const xm = left + bandPos(mean, n) * step;
       const xx = Math.round(xm) + 0.5;
-      s.append(svg('line', { x1: xx, x2: xx, y1: top, y2: top + plotH, stroke: VIZ.ink, 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }));
-      const label = svg('text', { x: xx + 5, y: top + 10, 'text-anchor': xm > left + plotW * 0.7 ? 'end' : 'start', class: 'tick fig-mean' });
-      if (xm > left + plotW * 0.7) label.setAttribute('x', String(xx - 5));
-      label.textContent = `≈ ${formatDecimal(mean, 0)} ${plural(Math.round(mean), ['год', 'года', 'лет'])}`;
+      s.append(svg('line', { x1: xx, x2: xx, y1: top - 4, y2: top + plotH, stroke: VIZ.ink, 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }));
+      // Подпись — над графиком, у верха линии; у правого края — влево от неё.
+      const toLeft = xm > left + plotW * 0.7;
+      const label = svg('text', { x: toLeft ? xx - 4 : xx + 4, y: top - 8, 'text-anchor': toLeft ? 'end' : 'start', class: 'tick fig-mean' });
+      label.textContent = mean < 1 ? 'в среднем меньше года' : `в среднем ≈ ${count(Math.round(mean), ['год', 'года', 'лет'])}`;
       s.append(label);
     }
     s.addEventListener('pointermove', (e) => {
@@ -416,6 +418,11 @@ export class DeathAgeFigure extends Figure {
 }
 
 /** Середина группы возраста при смерти, лет: до 1, 1–4, 5–9 … 100+. */
+/** «меньше года» или «около 26 лет»: средний возраст при смерти словами. */
+function meanWords(mean: number): string {
+  return mean < 1 ? 'меньше года' : `около ${count(Math.round(mean), ['года', 'лет', 'лет'])}`;
+}
+
 function bandMid(b: number, n: number): number {
   if (b === 0) return 0.5;
   if (b === 1) return 3;
