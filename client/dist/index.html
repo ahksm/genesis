@@ -60,6 +60,7 @@
         </div>
         <div id="layer-legends" class="map-tools layer-legends" hidden></div>
       </div>
+      <div id="minimap" class="minimap"></div>
       <div id="pick-hint" class="pick-hint" hidden></div>
       <div id="tooltip" class="tooltip" hidden></div>
       <div id="cell-info" class="cell-info" hidden></div>
@@ -71,13 +72,15 @@
 
   <aside class="side">
     <nav class="tabs" role="tablist">
+      <button type="button" class="tab" data-tab="agents" role="tab">Агенты</button>
       <button type="button" class="tab" data-tab="agent" role="tab">Агент</button>
       <button type="button" class="tab" data-tab="events" role="tab">События</button>
       <button type="button" class="tab" data-tab="stats" role="tab">Статистика</button>
       <button type="button" class="tab" data-tab="chronicle" role="tab">Летопись</button>
       <button type="button" class="tab" data-tab="console" role="tab">Консоль оператора</button>
     </nav>
-    <div id="tab-agent" class="tab-body" role="tabpanel"></div>
+    <div id="tab-agents" class="tab-body tab-agents" role="tabpanel"></div>
+    <div id="tab-agent" class="tab-body" role="tabpanel" hidden></div>
     <div id="tab-events" class="tab-body" role="tabpanel" hidden></div>
     <div id="tab-stats" class="tab-body tab-stats" role="tabpanel" hidden></div>
     <div id="tab-chronicle" class="tab-body tab-chronicle" role="tabpanel" hidden></div>

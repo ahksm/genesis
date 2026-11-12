@@ -11,6 +11,7 @@ import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, 
 import { agentLink, bySex, descendantsText, linkify, sexMark, stateWord } from '../kin';
 import { diseaseHex, speciesHex } from '../palette';
 import { store } from '../state';
+import { buildCardFace, pageLook, renderCardFace, type CardFace } from './faces'; // [персонажи]
 
 interface Bar {
   fill: HTMLElement;
@@ -91,6 +92,8 @@ const NIGHT_LIGHT = 300;
 interface View {
   id: number;
   token: HTMLElement;
+  /** [персонажи] Портрет, строка «Выражение» и облик. */
+  face: CardFace;
   title: HTMLElement;
   stateChip: HTMLElement;
   who: HTMLElement;
@@ -281,7 +284,8 @@ export class AgentPanel {
     );
     const v: View = {
       id,
-      token: el('div', { class: 'agent-token' }),
+      token: el('div', { class: 'agent-token', hidden: pageLook() !== 'token' }),
+      face: buildCardFace(id),
       title: el('span', { class: 'agent-id', text: agentName(id) }),
       stateChip: el('span', { class: 'chip', text: '…' }),
       who: el('span', { text: '—' }),
@@ -323,7 +327,17 @@ export class AgentPanel {
     this.view = v;
     const showBtn = button('Показать на карте', () => this.centerOn(id), 'btn btn-small');
     this.root.append(
-      el('div', { class: 'agent-head' }, v.token, v.title, v.stateChip, showBtn),
+      // [персонажи] В шапке — портрет агента (у жетонов — прежний кружок), под именем — его выражение.
+      el(
+        'div',
+        { class: 'agent-head' },
+        v.token,
+        v.face.face,
+        el('div', { class: 'agent-head-main' }, el('div', { class: 'agent-head-top' }, v.title, v.stateChip), v.face.line),
+      ),
+      // Кнопка — отдельной строкой под портретом: рядом с ним она переносилась как попало.
+      el('div', { class: 'agent-show' }, showBtn),
+      v.face.more,
       v.error,
       el(
         'dl',
@@ -410,6 +424,7 @@ export class AgentPanel {
     v.stateChip.className = `chip ${!alive ? 'chip-dead' : src.asleep ? 'chip-sleep' : 'chip-awake'}`;
     v.token.className = `agent-token need-${live?.need ?? 'none'}${sex === 'male' ? ' male' : ''}${!alive ? ' dead' : src.asleep ? ' asleep' : ''}`;
     v.token.title = live?.need ? `самая острая потребность: ${NEED_WORDS[live.need]}` : 'острых потребностей нет';
+    renderCardFace(v.face, v.id, alive, live); // [персонажи]
     const action = live?.action ?? d?.action ?? (src.asleep ? 'sleep' : null);
     setText(v.action, !alive || action === null ? '—' : (ACTIONS[action] ?? action));
     const hunger = live?.hunger ?? d?.hunger ?? null;

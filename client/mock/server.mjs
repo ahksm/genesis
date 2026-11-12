@@ -9,7 +9,9 @@
 // которые выключить (например console.spawn_agent), GENESIS_FORBID — запреты
 // действий через запятую (control_clock, propose, confirm).
 // GENESIS_CLIMATE — климат: warm_dry_summer (по умолчанию), temperate или
-// harsh. GENESIS_START — дата такта 0, «ДД.ММ» (01.04). GENESIS_PAST_DAYS —
+// harsh. GENESIS_MOODS=1 — только для снимков: первые десять агентов стоят
+// в ряд, у каждого своё выражение лица (см. «показ настроений» ниже).
+// GENESIS_START — дата такта 0, «ДД.ММ» (01.04). GENESIS_PAST_DAYS —
 // сколько дней мир уже прожил до открытия страницы (100): за них есть
 // сводка /v1/stats, вода успела высохнуть или замёрзнуть по сезону.
 // Как и сервер genesis, /v1/track прижимает from и to к хранимому диапазону,
@@ -3223,8 +3225,108 @@ function seekFood(a) {
   return randomStep(a, (x, y) => -Math.max(Math.abs(tx - x), Math.abs(ty - y)) + rand() * 0.2);
 }
 
+// ---------------------------------------------------------------- [персонажи] показ настроений
+//
+// ТОЛЬКО ДЛЯ УЧЕБНОГО СЕРВЕРА И ТОЛЬКО ДЛЯ СНИМКОВ: с GENESIS_MOODS=1 первые
+// десять агентов стоят в ряд на лугу, и состояние каждого закреплено так,
+// чтобы страница показала по одному выражению лица из таблицы «Что выражают
+// лица» (scene/mood.ts), по порядку: A1 спит, A2 страдает, A3 больно, A4
+// болен, A5 мёрзнет, A6 жарко, A7 тревожится, A8 устал, A9 доволен, A10
+// спокоен. Страница об этом не знает: она видит обычные кадры и карточки.
+// К настоящему миру и к серверу genesis это отношения не имеет.
+const MOOD_SHOW = process.env.GENESIS_MOODS === '1';
+let moodSpot = null;
+
+/** Ровный ряд луга без деревьев и воды ближе всего к середине карты. */
+function moodRow() {
+  // Кроны деревьев закрывают клетки выше себя, поэтому деревьев не должно быть и на несколько рядов ниже.
+  const tall = (s) => s === TREE || s === FRUIT || s === NUT;
+  const open = (x, y) => inBounds(x, y) && basin[idx(x, y)] === 0 && depth[idx(x, y)] === 0 && !tall(species[idx(x, y)]);
+  // Ровное место: без уступов рельефа (ступень страницы — 70 единиц высоты) в самом ряду и рядом.
+  const level = (x, y) => Math.floor(elevation[idx(x, y)] / 70);
+  const even = (x, y) => Math.abs(elevation[idx(x, y)] - elevation[idx(x + 1, y)]) < 12 && Math.abs(elevation[idx(x, y)] - elevation[idx(x, y + 1)]) < 12;
+  for (const flat of [true, false]) {
+    for (let r = 0; r < H / 2 - 8; r++) {
+      for (const y of [Math.floor(H / 2) - r, Math.floor(H / 2) + r]) {
+        for (let x = 6; x + 26 < W; x++) {
+          let ok = true;
+          for (let k = 0; k < 24 && ok; k++) {
+            for (let dy = -2; dy <= 5 && ok; dy++) ok = open(x + k, y + dy) && (!flat || dy > 3 || (level(x + k, y + dy) === level(x, y) && even(x + k, y + dy)));
+            ok &&= species[idx(x + k, y)] === GRASS;
+          }
+          if (ok) return [x + 2, y];
+        }
+      }
+    }
+  }
+  return [16, Math.floor(H / 2)];
+}
+
+function pinMood(a) {
+  if (a.id > 10) return false;
+  moodSpot ??= moodRow();
+  a.x = moodSpot[0] + (a.id - 1) * 2;
+  a.y = moodSpot[1];
+  a.asleep = false;
+  a.action = 'idle';
+  a.lost = null;
+  a.hunger = 400000;
+  a.thirst = 400000;
+  a.energy = 620000;
+  a.health = maxHealth(ageAt(a, tick));
+  a.core = 37000;
+  a.felt = 210;
+  a.wet = 0;
+  if (a.id !== 3) a.injury = null;
+  if (a.id !== 4) a.ills = a.ills.filter((x) => x.stage === 'immune');
+  switch (a.id) {
+    case 1: // спит
+      a.asleep = true;
+      a.action = 'sleep';
+      a.energy = 420000;
+      break;
+    case 2: // страдает: критическая жажда
+      a.thirst = 870000;
+      break;
+    case 3: // больно: открытая рана
+      if (!a.injury) injure(a, 420);
+      break;
+    case 4: { // болен: простуда с признаками
+      const x = illOf(a, COLD);
+      if (!x || x.stage === 'immune') infect(a, COLD, 'environment');
+      const y = illOf(a, COLD);
+      if (y && y.stage !== 'sick') fallIll(a, y);
+      break;
+    }
+    case 5: // мёрзнет: тело остыло
+      a.core = 35500;
+      a.felt = 20;
+      break;
+    case 6: // жарко: тело перегрелось
+      a.core = 39000;
+      a.felt = 360;
+      break;
+    case 7: // тревожится: голоден, но ещё не критически
+      a.hunger = 660000;
+      break;
+    case 8: // устал
+      a.energy = 310000;
+      break;
+    case 9: // доволен: сыт, напоен и полон сил
+      a.hunger = 120000;
+      a.thirst = 150000;
+      a.energy = 900000;
+      break;
+    default: // спокоен
+      break;
+  }
+  return true;
+}
+
 function stepAgent(a) {
-  if (!a.alive || careFor(a)) return;
+  if (!a.alive) return;
+  if (MOOD_SHOW && pinMood(a)) return; // [персонажи] только для снимков
+  if (careFor(a)) return;
   settleAll(tick, [a]);
   suffer(a);
   a.hunger = Math.min(NEED_MAX, a.hunger + 260);
