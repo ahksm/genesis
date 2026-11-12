@@ -37,6 +37,8 @@ export interface MapAgent {
 /** [персонажи] Шаг дрожи замёрзшего и шаг капли пота, мс. */
 const SHIVER_MS = 130;
 const SWEAT_MS = 520;
+/** Высота подписи выбранного, пикселей рисунка. */
+const LABEL_H = 9;
 
 /** Сколько миллисекунд длится один кадр шага. */
 const STEP_MS = 150;
@@ -62,6 +64,8 @@ interface Being {
   top: Container;
   sick: Sprite | null;
   bubble: Sprite | null;
+  /** Ближняя дуга кольца выбранного — поверх высоких вещей. */
+  ringTop: Sprite | null;
   ghostFill: Sprite;
   ghostLine: Sprite;
   label: Container | null;
@@ -256,6 +260,7 @@ export class Beings {
       top,
       sick: null,
       bubble: null,
+      ringTop: null,
       ghostFill,
       ghostLine,
       label: null,
@@ -458,6 +463,21 @@ export class Beings {
     } else {
       b.ring.visible = false;
     }
+    // Кольцо выбранного видно и за кустом: ближняя дуга рисуется ещё раз поверх
+    // высоких вещей (дальняя остаётся за ногами, где ей и место).
+    const frontTex = chosen ? this.textures['m_ring_front'] : undefined;
+    if (frontTex) {
+      if (!b.ringTop) {
+        b.ringTop = new Sprite();
+        b.ringTop.anchor.set(0, 0);
+        b.top.addChildAt(b.ringTop, 0);
+      }
+      b.ringTop.texture = frontTex;
+      b.ringTop.visible = true;
+      b.ringTop.position.set(px - (frontTex.width >> 1), py - 3);
+    } else if (b.ringTop) {
+      b.ringTop.visible = false;
+    }
 
     // [персонажи] Лицо по настроению — слой поверх головы (под повязкой). Со
     // спины лица нет; у вида `figure` и у жетона его нет совсем.
@@ -525,7 +545,8 @@ export class Beings {
       const drop = Math.floor(now / SWEAT_MS + b.id) % 3;
       beat |= (drop + 1) << 1;
       // У виска со стороны затылка: слева от головы, а у отражённого кадра — справа.
-      const sx = mirror ? left + w - meta.headX - 2 : left + meta.headX - 1;
+      // Середина капли — на контуре головы: снаружи не больше пикселя (там обычно волосы).
+      const sx = mirror ? left + w - meta.headX - 4 : left + meta.headX + 1;
       b.sweat.position.set(sx, top + headY + 2 + drop);
       b.sweat.tint = this.tint;
     } else if (b.sweat) {
@@ -603,11 +624,52 @@ export class Beings {
     if (chosen) {
       if (!b.label) b.label = this.makeLabel(b.id);
       b.label.visible = true;
-      b.label.position.set(px - Math.round(b.label.width / 2), top - 20);
+      // Подпись — вплотную к фигурке, чтобы её не приняли за имя соседа: над
+      // головой; если там сосед с севера или значки (пузырёк, «болен») — под
+      // ногами; а если и снизу сосед — над значками.
+      let above = top - LABEL_H - 2;
+      let marked = false;
+      for (const s of [b.bubble, b.sick]) {
+        if (!s || !s.visible) continue;
+        marked = true;
+        above = Math.min(above, Math.round(s.position.y) - LABEL_H - 1);
+      }
+      const under = this.neighbour(b, -1) || (marked && !this.neighbour(b, 1));
+      b.label.position.set(px - Math.round(b.label.width / 2), under ? py + 3 : above);
     } else if (b.label) {
       b.label.visible = false;
     }
     b.beat = beat;
+  }
+
+  /** Стоит ли кто-то в соседней клетке к северу (dy = −1) или к югу (dy = 1). */
+  private neighbour(b: Being, dy: number): boolean {
+    const x = Math.round(b.curX);
+    const y = Math.round(b.curY) + dy;
+    for (const o of this.map.values()) {
+      if (o !== b && !o.data.hidden && Math.round(o.curX) === x && Math.round(o.curY) === y) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Сколько агентов (кроме `except`) задевает прямоугольник клеток: фигурка —
+   * от пузырька над головой до ног. Подсказка под мышью встаёт с той стороны,
+   * где закроет меньше соседей.
+   */
+  countIn(x0: number, y0: number, x1: number, y1: number, except: number): number {
+    let n = 0;
+    for (const b of this.map.values()) {
+      if (b.id === except || b.data.hidden) continue;
+      if (b.curX + 0.9 > x0 && b.curX + 0.1 < x1 && b.curY + 0.95 > y0 && b.curY - 0.9 < y1) n++;
+    }
+    return n;
+  }
+
+  /** Клетка, где агент виден сейчас (с учётом шага), или null. */
+  spotOf(id: number): { x: number; y: number } | null {
+    const b = this.map.get(id);
+    return b && !b.data.hidden ? { x: b.curX, y: b.curY } : null;
   }
 
   /** Подпись «A12» из пиксельных цифр на тёмной подложке. */
@@ -618,7 +680,7 @@ export class Beings {
     plate.tint = 0x241c2b;
     plate.alpha = 0.78;
     plate.width = text.length * 4 + 3;
-    plate.height = 9;
+    plate.height = LABEL_H;
     box.addChild(plate);
     let x = 2;
     for (const ch of text) {

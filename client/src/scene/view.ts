@@ -57,6 +57,8 @@ export type LegendLayout = () => void;
 
 /** Отступ карты от краёв окна «по размеру окна», пикселей. */
 const FIT_PAD = 10;
+/** Поля вплотную: на них fit() идёт, если так влезает следующая, более крупная ступень. */
+const FIT_PAD_TIGHT = 2;
 /**
  * Рядом с легендами или под ними карта должна выйти хотя бы такой долей того
  * размера, какой у неё под одной строкой переключателей; иначе легенды лягут
@@ -206,6 +208,7 @@ export class SceneView {
   /** Шаг времени года пришёл, пока шла прошлая смена: начать следующую, когда можно. */
   private seasonLate = false;
   /** Когда карту двигали в последний раз. */
+  private fitPad = FIT_PAD;
   private cameraAt = 0;
   /** Когда краски времени года менялись на экране в последний раз. */
   private seasonAt = -Infinity;
@@ -751,13 +754,40 @@ export class SceneView {
       else this.markLegends();
     });
     for (const e of this.overlaysEl) ro.observe(e);
+    legends.addEventListener('scroll', () => this.markLegends(), { passive: true });
   }
 
   /** Весь мир на виду и как можно крупнее: это обзорная картинка. */
   fit(): void {
     const legendEl = this.overlaysEl[2];
     const keepTop = legendEl ? legendEl.scrollTop : 0;
-    const pad = FIT_PAD;
+    const { W, H } = this;
+    // Поля вокруг карты — для красоты, а не в ущерб размеру: если без них
+    // влезает следующая ступень, берём её (768 точек в окне высотой 781).
+    this.fitPad = FIT_PAD;
+    let p = this.placeFit();
+    const roomy = this.camera.snap(Math.max(0.5, p.s));
+    this.fitPad = FIT_PAD_TIGHT;
+    const tight = this.placeFit();
+    if (this.camera.snap(Math.max(0.5, tight.s)) > roomy) p = tight;
+    else {
+      this.fitPad = FIT_PAD;
+      p = this.placeFit();
+    }
+    if (legendEl) legendEl.scrollTop = keepTop;
+    this.markLegends();
+    // Ступень приближения — целая: пиксели не должны «плыть».
+    this.setFollow(false);
+    const s = this.camera.snap(Math.max(0.5, p.s));
+    const x = p.x + (W * p.s - W * s) / 2;
+    const y = p.y + (H * p.s - H * s) / 2;
+    this.autoFit = true;
+    this.camera.place(s, x, y);
+  }
+
+  /** Место для всего мира при полях `fitPad` (раскладка легенд слоёв выбирается тут же). */
+  private placeFit(): Placement {
+    const pad = this.fitPad;
     const { W, H, viewW, viewH } = this;
     const full = Math.min((viewW - pad * 2) / W, (viewH - pad * 2) / H);
     let p: Placement = { s: full, x: (viewW - W * full) / 2, y: (viewH - H * full) / 2 };
@@ -773,15 +803,7 @@ export class SceneView {
         }
       }
     }
-    if (legendEl) legendEl.scrollTop = keepTop;
-    this.markLegends();
-    // Ступень приближения — целая: пиксели не должны «плыть».
-    this.setFollow(false);
-    const s = this.camera.snap(Math.max(0.5, p.s));
-    const x = p.x + (W * p.s - W * s) / 2;
-    const y = p.y + (H * p.s - H * s) / 2;
-    this.autoFit = true;
-    this.camera.place(s, x, y);
+    return p;
   }
 
   /**
@@ -790,7 +812,11 @@ export class SceneView {
    */
   markLegends(): void {
     const el = this.overlaysEl[2];
-    if (el) el.classList.toggle('scrollable', !el.hidden && el.scrollHeight > el.clientHeight + 1);
+    if (!el) return;
+    const more = !el.hidden && el.scrollHeight > el.clientHeight + 1;
+    el.classList.toggle('scrollable', more);
+    // Пока ниже есть ещё легенды, внизу окошка висит пометка «ниже ещё» (см. app.css).
+    el.classList.toggle('at-end', !more || el.scrollTop + el.clientHeight >= el.scrollHeight - 2);
   }
 
   private placeBesideLegends(line: Box[], legends: Box): Placement {
@@ -812,7 +838,7 @@ export class SceneView {
 
   /** Самое крупное место для карты, где её не закрывает ни одна из панелей. */
   private placeAround(boxes: Box[]): Placement {
-    const pad = FIT_PAD;
+    const pad = this.fitPad;
     const gap = 8;
     const { W, H, viewW, viewH } = this;
     const bottom = viewH - pad;
@@ -1271,6 +1297,33 @@ export class SceneView {
     let y = py + 16;
     if (x + w > this.viewW - 4) x = px - w - 10;
     if (y + h > this.viewH - 4) y = py - h - 10;
+    if (agent !== null) {
+      // В группе подсказка встаёт с той стороны, где закроет меньше соседей
+      // (при равенстве — как обычно, справа снизу). Ещё два места — сразу под
+      // ногами наведённого: так она не ложится на ряд соседей рядом с ним.
+      const cam = this.camera;
+      const spots: [number, number][] = [
+        [px + 14, py + 16],
+        [px - w - 10, py + 16],
+        [px + 14, py - h - 10],
+        [px - w - 10, py - h - 10],
+      ];
+      const at = this.beings.spotOf(agent);
+      if (at) {
+        const feet = Math.round(cam.y + (at.y + 0.95) * cam.s) + 4;
+        spots.push([px + 14, feet], [px - w - 10, feet]);
+      }
+      let least = Infinity;
+      for (const [cx, cy] of spots) {
+        if (cx < 4 || cy < 4 || cx + w > this.viewW - 4 || cy + h > this.viewH - 4) continue;
+        const n = this.beings.countIn((cx - cam.x) / cam.s, (cy - cam.y) / cam.s, (cx + w - cam.x) / cam.s, (cy + h - cam.y) / cam.s, agent);
+        if (n < least) {
+          least = n;
+          x = cx;
+          y = cy;
+        }
+      }
+    }
     tip.style.transform = `translate(${Math.max(4, x)}px, ${Math.max(4, y)}px)`;
   }
 

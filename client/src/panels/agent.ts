@@ -289,8 +289,10 @@ export class AgentPanel {
         { class: 'agent-head' },
         v.token,
         v.face.face,
-        el('div', { class: 'agent-head-main' }, el('div', { class: 'agent-head-top' }, v.title, v.stateChip, showBtn), v.face.line),
+        el('div', { class: 'agent-head-main' }, el('div', { class: 'agent-head-top' }, v.title, v.stateChip), v.face.line),
       ),
+      // Кнопка — отдельной строкой под портретом: рядом с ним она переносилась как попало.
+      el('div', { class: 'agent-show' }, showBtn),
       v.face.more,
       v.error,
       el(

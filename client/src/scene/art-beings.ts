@@ -283,6 +283,8 @@ const ICON_SUN = ['...T...', '..TTT..', '.TTTTT.', 'TTTTTTT', '.TTTTT.', '..TTT.
 const SHADOW = ['..oooooo..', '.oooooooo.', '..oooooo..'];
 
 const RING = ['.....oooooo.....', '...oo......oo...', '..o..........o..', '...oo......oo...', '.....oooooo.....'];
+/** То же кольцо без дальней дуги: у выбранного оно рисуется ещё и поверх кустов, а дальняя дуга остаётся за ногами. */
+const RING_FRONT = ['................', '...oo......oo...', '..o..........o..', '...oo......oo...', '.....oooooo.....'];
 
 /** Блики на воде: четыре кадра, 16×16 (перебор кадров и даёт движение). */
 const GLINTS = [
@@ -409,6 +411,7 @@ export const MARK_ART: Record<string, Art> = {
   mark_hurt: art(MARK_HURT, { o: 'ink', L: 'linen', i: 'ink2' }),
   pip: art(PIP, { o: 'ink', P: 'cloth2' }),
   ring: art(RING, { o: 'linen' }),
+  ring_front: art(RING_FRONT, { o: 'linen' }),
   shadow: art(SHADOW, { o: 'shade:70' }),
   bubble: art(BUBBLE, { o: 'ink', P: 'paper' }),
 };

@@ -19,6 +19,13 @@ export interface WeatherLook {
 /** Сколько раз в секунду шагают капли и снег и сколько — туман и тени облаков. */
 const FALL_HZ = 24;
 const DRIFT_HZ = 8;
+/**
+ * Туман: непрозрачность гряд и ровной дымки между ними. Она записана в сам
+ * рисунок (в прозрачность его точек), а не в прозрачность спрайта: та
+ * умножает цвет дважды, и белый туман выходил серой тенью.
+ */
+const FOG_BANK = 0.42;
+const FOG_HAZE = 0.13;
 const RAIN_MAX = 300;
 const SNOW_MAX = 220;
 /** Площадь экрана, на которую рассчитаны RAIN_MAX и SNOW_MAX. */
@@ -268,7 +275,7 @@ export class Sky {
       this.flash.height = b.h;
       this.flash.alpha = this.flashLeft > 0.09 ? 0.2 : 0.1;
     }
-    this.placeTile(this.fog, fog > 0.002, 0.3 * fog, 5, 1.5);
+    this.placeTile(this.fog, fog > 0.002, fog, 5, 1.5);
     // Тени облаков плывут над землёй: небо не плоское даже в пасмурный день.
     this.placeTile(this.clouds, cloud > 0.002, 0.16 * cloud, 4, 1);
   }
@@ -322,16 +329,28 @@ function texFrom(w: number, h: number, fill: (x: number, y: number) => [RGB, num
 }
 
 /**
- * Туман: не ровная сетка точек по всему полю, а светлые пятна, которые
- * плывут. Два уровня плотности: середина пятна сплошная, край — через пиксель.
+ * Туман: не ровная сетка точек по всему полю, а длинные светлые гряды,
+ * которые плывут, и лёгкая ровная дымка между ними. Гряды — волны с целым
+ * числом периодов на сторону рисунка (иначе плитки не сойдутся краями),
+ * вытянутые вдоль ветра и изломанные второй волной; край гряды — вперемешку.
  */
 function fogTexture(): Texture {
-  const white = [255, 255, 255] as RGB;
-  const period = 40;
-  return blotches(period, (v, x, y) => {
-    if (v < 0.4) return null;
-    if (v >= 0.56) return [white, 255];
-    return bayer(x, y) < 8 ? [white, 255] : null;
+  const veil = (k: number): [RGB, number] => [[255, 255, 255], Math.round(255 * k)];
+  const side = 256;
+  const t = (Math.PI * 2) / side;
+  const bank = veil(FOG_BANK);
+  // Между грядами — ровная лёгкая дымка: земля под туманом бледнее и серее.
+  const haze = veil(FOG_HAZE);
+  return texFrom(side, side, (x, y) => {
+    const long = Math.sin(t * (x + 2 * y) + 2.4 * Math.sin(t * x + 0.6) + 1.1 * Math.sin(t * 2 * y + 2));
+    const cross = Math.sin(t * (3 * x - y) + 1.7 * Math.sin(t * 2 * y + 1.1));
+    const fine = Math.sin(t * (7 * x + 5 * y) + 0.4) * 0.6 + Math.sin(t * (11 * x - 9 * y) + 2.2) * 0.4;
+    const v = 0.5 + 0.24 * long + 0.2 * cross + 0.07 * fine;
+    if (v < 0.5) return haze;
+    if (v >= 0.66) return bank;
+    // Край гряды — вперемешку, к середине гуще.
+    const dense = v >= 0.6 ? 12 : v >= 0.55 ? 8 : 4;
+    return bayer(x, y) < dense ? bank : haze;
   });
 }
 
