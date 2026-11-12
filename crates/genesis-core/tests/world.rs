@@ -539,9 +539,9 @@ fn the_rule_systems_are_listed_in_order() {
         [
             ("genesis.commands", 3),
             ("genesis.climate", 1),
-            ("genesis.actions", 3),
+            ("genesis.actions", 4),
             ("genesis.thermo", 3),
-            ("genesis.metabolism", 3),
+            ("genesis.metabolism", 4),
             ("genesis.health", 2),
             ("genesis.lifecycle", 2),
             ("genesis.flora", 1)

@@ -1,4 +1,4 @@
-//! Life cycle drives of brain v0 (version 12): the mating urge and the
+//! Life cycle drives of brain v0 (version 13): the mating urge and the
 //! choice of a partner, kin learned from care and from growing up
 //! together, the care of the young, and a child's attachment to the one
 //! who nursed and carried it. The drives and the ways of learning are
@@ -95,6 +95,10 @@ const SOLID_AGE: Tick = TICKS_PER_YEAR / 2;
 /// kept within one cell.
 const STAY_NEAR_AGE: Tick = 8 * TICKS_PER_YEAR;
 const STAY_NEAR: i32 = 3;
+/// One that carries a child for its mother and has lost her, when a need
+/// presses: it takes the child back to where it last saw her only from
+/// this near; from farther it puts the child down where it is.
+const HAND_BACK_RANGE: i32 = 8;
 /// A newborn first seen on her own cell within this time of her delivery
 /// is hers too (a twin).
 const TWIN_SEEN: Tick = TICKS_PER_DAY;
@@ -688,12 +692,11 @@ impl Mind {
         }
         if let Some(c) = obs.carrying {
             let b = self.bonds.get(&c).copied();
-            let baby = b.is_none_or(|b| b.carry_age(t));
-            // The mother of a child it only helps with, if she is about.
-            let mother = b.and_then(|b| b.with).filter(|_| !obs.lactating);
-            let her = mother.and_then(|m| obs.others.iter().find(|o| o.id == m));
-            let her_arms_full = her.is_some_and(|m| arms_full(obs, m, c));
-            if baby {
+            // The mother of a child it only helps with: it cannot nurse it.
+            if let Some(m) = b.and_then(|b| b.with).filter(|_| !obs.lactating) {
+                return self.help_carry(obs, view, rng, action, c, m);
+            }
+            if b.is_none_or(|b| b.carry_age(t)) {
                 let long = match action {
                     Action::Eat => view.at(0, 0).is_some_and(|c| c.food >= MEAL_UNITS),
                     Action::Drink => obs.thirst >= THIRST_GOAL,
@@ -703,48 +706,12 @@ impl Mind {
                     self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
                     return Action::PutDown;
                 }
-            } else if !pressed && (mother.is_none() || her.is_some_and(|m| !her_arms_full && reach(m.dx, m.dy) <= 1)) {
-                // Of walking age: down it goes, to walk beside its mother.
+            } else if !pressed {
+                // Of walking age: down it goes, to walk beside her.
                 self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
                 return Action::PutDown;
             }
             self.care = Some(CareNow { kind: CareKind::Carrying, agent: c });
-            // It cannot nurse the child: beside the mother, who can.
-            if let Some(m) = mother
-                && !pressed
-                && free
-                && !unwell(obs)
-            {
-                match her {
-                    Some(o) if reach(o.dx, o.dy) > 1 => {
-                        return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
-                    }
-                    Some(o) => {
-                        if let Action::Move(d) = action {
-                            let (dx, dy) = d.delta();
-                            if chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > 1 {
-                                return Action::Rest;
-                            }
-                        }
-                        // It lies down when she does, unless worn out.
-                        if action == Action::Sleep && !o.asleep && obs.energy >= ENERGY_NAP {
-                            return Action::Rest;
-                        }
-                    }
-                    None => {
-                        // Back to where it last saw her: she comes back
-                        // there for the child too.
-                        if let Some(mb) = self.bonds.get(&m).copied()
-                            && !obs.asleep
-                            && obs.light >= NIGHT
-                            && t < mb.seen + BABY_LOOK_FOR
-                            && (mb.x, mb.y) != (obs.x, obs.y)
-                        {
-                            return self.step_towards(obs, view, (mb.x, mb.y), rng, false, super::Why::Spot);
-                        }
-                    }
-                }
-            }
         } else if let Some((c, b)) = babies.first().copied() {
             match obs.others.iter().find(|o| o.id == c) {
                 Some(o) if o.carried => {}
@@ -782,9 +749,10 @@ impl Mind {
                 return Action::Carry(o.id);
             }
         }
-        // Kin help, by day and when well: a young child of its kin (under
-        // the child stage) near it while its mother, in sight, has her arms
-        // full (a twin, or a toddler with a baby sibling) is picked up.
+        // Kin help, by day, when well and no need presses: a young child
+        // of its kin (under the child stage) near it while its mother, in
+        // sight, has her arms full (a twin, or a toddler with a baby
+        // sibling) is picked up (see `help_carry`).
         if obs.carrying.is_none()
             && obs.size >= HELP_SIZE
             && !pressed
@@ -901,6 +869,63 @@ impl Mind {
             }
         }
         action
+    }
+
+    /// Carrying a child it cannot nurse for its mother `m` (kin help): it
+    /// never takes the child away from her. Beside her it puts the child
+    /// down as soon as her arms are free, and before any trip of its own
+    /// (a need presses or it feels unwell); otherwise it keeps beside her
+    /// and follows her. Having lost her, it goes back to where it last saw
+    /// her, however long ago, and waits there: she comes back for the
+    /// child.
+    fn help_carry(
+        &mut self,
+        obs: &Observation,
+        view: &View<'_>,
+        rng: &mut Stream,
+        action: Action,
+        c: EntityId,
+        m: EntityId,
+    ) -> Action {
+        let go = self.pressed || unwell(obs);
+        let free = matches!(action, Action::Move(_) | Action::Rest | Action::Idle | Action::Sleep);
+        let worn_out = action == Action::Sleep && obs.energy < ENERGY_NAP;
+        let mut put_down = false;
+        let mut done = action;
+        if let Some(o) = obs.others.iter().find(|o| o.id == m) {
+            let d = reach(o.dx, o.dy);
+            if d <= 1 && (go || !arms_full(obs, o, c)) {
+                put_down = true;
+            } else if !worn_out && (d > STAY_NEAR || (d > 1 && free)) {
+                done = self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
+                // No way to her while it must go: the child stays in her sight.
+                put_down = go && done == Action::Rest;
+            } else if let Action::Move(dir) = action {
+                let (dx, dy) = dir.delta();
+                if chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > 1 {
+                    done = Action::Rest;
+                }
+            } else if action == Action::Sleep && !o.asleep && !worn_out {
+                // It lies down when she does.
+                done = Action::Rest;
+            }
+        } else {
+            let spot = self.bonds.get(&m).map(|b| (b.x, b.y)).filter(|p| *p != (obs.x, obs.y));
+            match spot {
+                // Too far to go there first while a need presses.
+                Some(p) if go && chebyshev(p.0, p.1, obs.x, obs.y) > HAND_BACK_RANGE => put_down = true,
+                Some(p) if free && !worn_out => {
+                    done = self.step_towards(obs, view, p, rng, false, super::Why::Spot);
+                }
+                Some(_) => {}
+                None if go => put_down = true,
+                None if matches!(action, Action::Move(_)) => done = Action::Rest,
+                None => {}
+            }
+        }
+        let kind = if put_down { CareKind::PuttingDown } else { CareKind::Carrying };
+        self.care = Some(CareNow { kind, agent: c });
+        if put_down { Action::PutDown } else { done }
     }
 
     /// A crying infant: kin (and any mother with milk) go to it, nurse it

@@ -626,4 +626,11 @@ fn golden_hash_is_stable_across_machines() {
 // their own scale (`nursing.extra_fails`, 40-80 %), no longer with the
 // milk (60-90 %). The value before was
 // 113ab35b24a73fd1b3040084a7542353cf5c76c067a01864c5dae65bbcb42511.
-const GOLDEN_DAY_ONE: &str = "fe6f683ebda66c2baa3f48b823297b9f52360d1336c8b0475803d83ddfd0447e";
+//
+// Changed on purpose by the part 3 rules fixes (still rules v4, brain
+// version 13): pregnancy and milk cost what they cost a woman (4, 13
+// and 21 % by trimester, milk 23 % of her needs for a child it feeds
+// wholly), a child in arms eats only once its carrier is not hungry, and
+// a helper gives a child back to its mother. The value before was
+// fe6f683ebda66c2baa3f48b823297b9f52360d1336c8b0475803d83ddfd0447e.
+const GOLDEN_DAY_ONE: &str = "7967eb02d2405ac096c5ebe2f37fb6d3036a0ee59d592796d1ad097d8cd36034";

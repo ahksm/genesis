@@ -390,10 +390,11 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 4: a child in arms takes no food while its carrier is hungry.
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        3
+        4
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -497,7 +498,7 @@ fn act(
             done.moved = true;
             done.descent = (-climb).clamp(0, i32::from(u16::MAX)) as u16;
         }
-        Action::Eat if !solid => {}
+        Action::Eat if !solid || carrier_eats_first(w, id) => {}
         Action::Eat => done.ate = eat(w, id, id, pos, ev),
         Action::Drink if !solid => {}
         Action::Drink => {
@@ -560,6 +561,14 @@ fn act(
         }
     }
     done
+}
+
+/// A child in arms eats from the cell only once its carrier is not hungry:
+/// the carrier eats first.
+fn carrier_eats_first(w: &WorldMut<'_>, id: EntityId) -> bool {
+    let carrier = w.state.reproduction.get(id).and_then(|r| r.carried_by);
+    let hunger = carrier.and_then(|c| w.state.body.get(c)).map_or(0, |b| b.hunger);
+    hunger >= w.env.config.catalog.life.carrier_first
 }
 
 /// Takes one bite at `pos` for `eater` (the agent itself, or a child it
@@ -732,11 +741,12 @@ impl RuleSystem for Metabolism {
         "genesis.metabolism"
     }
     fn version(&self) -> u32 {
+        // 4: lactation costs by the milk share of the children she nurses.
         // 3: needs and energy use scaled by body size, the metabolism gene,
         // pregnancy and lactation (less as the mother starves); health
         // recovers up to the body's maximum.
         // 2: no healing while ill or bleeding.
-        3
+        4
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let ids: Vec<EntityId> = w.state.body.ids().collect();
@@ -745,6 +755,9 @@ impl RuleSystem for Metabolism {
         }
     }
 }
+
+/// Milk for at most this many whole feeds at once, ‰ (twins).
+const MILK_MAX: u64 = 2000;
 
 /// How fast a body uses food, water and energy, ‰ of an average adult's:
 /// (hunger and thirst, energy). Body size, the metabolism gene, pregnancy
@@ -764,7 +777,12 @@ pub fn need_scale(w: &WorldMut<'_>, id: EntityId) -> (u64, u64) {
     let spare = w.state.body.get(id).map_or(1000, |b| u64::from(lh.extra_kept(b.hunger)));
     extra = extra * spare / 1000;
     if lactating {
-        extra += u64::from(lh.lactation_needs) * spare / 1000;
+        // Milk costs what it feeds: the more of the children's food it is
+        // (young ones, twins), the more it takes from her.
+        let milk = r.map_or(0, |r| {
+            r.nursing.iter().filter_map(|c| w.state.life.get(*c)).map(|l| u64::from(lh.milk_share(l.age(t)))).sum()
+        });
+        extra += u64::from(lh.lactation_needs) * milk.min(MILK_MAX) / 1000 * spare / 1000;
     }
     (size * metabolism / 1000 * (1000 + extra) / 1000, energy)
 }

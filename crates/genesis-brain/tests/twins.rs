@@ -6,9 +6,10 @@ use genesis_brain::v0::BrainV0;
 use genesis_core::{
     Action, EntityId, EventKind, GeneEffect, Preset, Sex, TICKS_PER_DAY, TickInputs, World, WorldConfig,
 };
+use std::collections::BTreeMap;
 
-fn config(seed: u64) -> WorldConfig {
-    let mut c = genesis_pack::mvp(seed).with_preset(Preset::Pair);
+fn config(seed: u64, preset: Preset) -> WorldConfig {
+    let mut c = genesis_pack::mvp(seed).with_preset(preset);
     let l = &mut c.catalog.life;
     l.twins = 1000;
     l.female_fertility = vec![1000; l.female_fertility.len()];
@@ -33,7 +34,7 @@ fn by_sex(w: &World, sex: Sex) -> EntityId {
 
 #[test]
 fn the_second_twin_is_nursed_and_kept_close() {
-    let (mut w, _) = World::genesis(config(6)).unwrap();
+    let (mut w, _) = World::genesis(config(6, Preset::Pair)).unwrap();
     let mut brain = BrainV0::new(6, 0);
     let (f, m) = (by_sex(&w, Sex::Female), by_sex(&w, Sex::Male));
     // Conceived at once, born two ticks later (a shortcut through time).
@@ -72,4 +73,68 @@ fn the_second_twin_is_nursed_and_kept_close() {
     // Nursed about as often as a single newborn (every few hours).
     assert!(nursed >= 10 * 6, "the second twin was nursed {nursed} ticks in ten days");
     assert!(close * 100 >= ticks * 80, "near its mother or carried {close} of {ticks} ticks");
+}
+
+/// «Группа» where every birth is twins: the fathers help with the second
+/// twin, yet never take it away from its mother, and the second twins
+/// live through their first months (helpers who carried them off let
+/// them die of thirst in their arms).
+#[test]
+fn second_twins_in_a_group_live_through_their_first_months() {
+    let seed = std::env::var("TWIN_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7);
+    let days: u64 = 60;
+    let mut c = config(seed, Preset::Group);
+    // Autumn: fruit and nuts ripen, the rains come back.
+    c.start.day_of_year = 273;
+    let (mut w, _) = World::genesis(c).unwrap();
+    let mut brain = BrainV0::new(seed, 0);
+    let women: Vec<EntityId> = w.state().life.iter().filter(|(_, l)| l.sex == Sex::Female).map(|(id, _)| id).collect();
+    // Mother -> her twins in the order of birth (the first is in her arms).
+    let mut twins: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+    let mut died = Vec::new();
+    let (mut hurried, mut helped) = (Vec::new(), 0u64);
+    let mut end = 30 * TICKS_PER_DAY;
+    while w.tick() < end {
+        let t = w.tick();
+        // A pregnancy is cut short to two hours (a shortcut through time).
+        let new: Vec<EntityId> = women
+            .iter()
+            .copied()
+            .filter(|f| !hurried.contains(f) && w.state().reproduction.get(*f).is_some_and(|r| r.pregnancy.is_some()))
+            .collect();
+        if !new.is_empty() {
+            let mut state = w.state().clone();
+            for f in new {
+                state.reproduction.get_mut(f).unwrap().pregnancy.as_mut().unwrap().due = t + 120;
+                hurried.push(f);
+            }
+            w = World::from_state(w.config().clone(), state).unwrap();
+        }
+        let decisions = brain.decide_batch(t, &w.observations());
+        for e in w.step(&TickInputs { tick: t, decisions, commands: vec![] }).unwrap() {
+            match e.kind {
+                EventKind::Born { mother, .. } => {
+                    twins.entry(mother).or_default().push(e.agent.unwrap());
+                    end = end.max(t + days * TICKS_PER_DAY);
+                }
+                EventKind::Died { cause, .. } => died.push((e.agent.unwrap(), cause, t / TICKS_PER_DAY)),
+                _ => {}
+            }
+        }
+        let s = w.state();
+        for (m, kids) in &twins {
+            let held = kids.get(1).and_then(|c| s.reproduction.get(*c)).and_then(|r| r.carried_by);
+            helped += u64::from(held.is_some_and(|k| k != *m));
+        }
+    }
+    assert_eq!(twins.len(), women.len(), "every woman gave birth to twins: {twins:?}");
+    assert!(helped > 0, "no one helped with a second twin");
+    // Mothers who live (some die of an infection or a wound): their
+    // second twins live too.
+    let living: Vec<EntityId> = twins.keys().copied().filter(|m| !died.iter().any(|d| d.0 == *m)).collect();
+    assert!(living.len() >= 3, "mothers alive {living:?}, deaths {died:?}");
+    for m in living {
+        let c = twins[&m][1];
+        assert!(!died.iter().any(|d| d.0 == c), "the second twin of a living mother died: {died:?}");
+    }
 }

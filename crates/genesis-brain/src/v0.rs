@@ -41,7 +41,10 @@ use std::collections::BTreeMap;
 mod kin;
 
 const NAME: &str = "genesis.brain.v0.associative";
-/// 12: after the part 3 review: a toddler is put down at two years to
+/// 13: one that carries a child it cannot nurse never takes it away from
+/// its mother: it gives the child back beside her when her arms are free
+/// or before a trip of its own, keeps beside her, and goes back to where
+/// it last saw her however long ago. 12: after the part 3 review: a toddler is put down at two years to
 /// walk, and its mother waits for it and goes back to it while a younger
 /// one is in her arms; a twin born beside her is hers too (nursed, kept
 /// beside her); kin pick up a young child of their kin near them while
@@ -90,7 +93,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -2809,6 +2812,58 @@ mod tests {
         // A step west would leave the toddler four cells behind: she waits.
         assert_eq!(mind.keep_young(&now, &View::new(&now), &mut rng, Action::Move(Dir::W)), Action::Rest);
         assert_eq!(mind.memory_care(), Some(crate::CareKind::Waiting));
+    }
+
+    /// A father helps with his toddler while the mother's arms are full,
+    /// but never takes it away from her.
+    #[test]
+    fn a_toddler_carried_by_a_helper_stays_near_its_mother() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 8, 0);
+        let mut mind = Mind::default();
+        let base = Observation { sex: Sex::Male, ..view_obs() };
+        let mother = |dx: i8| agent(2, dx, 0, Sex::Female, LifeStage::Adult);
+        let held = |id: u64, dx: i8| AgentObs { carried: true, ..agent(id, dx, 0, Sex::Female, LifeStage::Infant) };
+        let step = |mind: &mut Mind, rng: &mut Stream, o: &Observation, action: Action| {
+            mind.social(o);
+            mind.keep_young(o, &View::new(o), rng, action)
+        };
+        // He mates with her; nine months later he first sees her newborn
+        // (A5) in her arms: his own young, and she is its mother.
+        mind.courting = Some((EntityId(2), base.tick));
+        mind.social(&Observation { mated: true, ..at(&base, base.tick, vec![mother(1)]) });
+        let t = base.tick + 9 * 30 * TICKS_PER_DAY;
+        mind.social(&at(&base, t, vec![mother(1), held(5, 1)]));
+        // A baby in his arms goes back to her as soon as hers are free.
+        let o = Observation { carrying: Some(EntityId(5)), ..at(&base, t + 60, vec![held(5, 0), mother(1)]) };
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::PutDown);
+        // Two years on, a baby (A7) is in her arms and the toddler walks
+        // beside him: he picks it up.
+        let t = t + 2 * TICKS_PER_YEAR + 100 * TICKS_PER_DAY;
+        let toddler = agent(5, 1, 0, Sex::Female, LifeStage::Infant);
+        let o = at(&base, t, vec![mother(2), held(7, 2), toddler]);
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::Carry(EntityId(5)));
+        let carrying = |tick: Tick, others: Vec<AgentObs>| Observation {
+            carrying: Some(EntityId(5)),
+            ..at(&base, tick, [vec![held(5, 0)], others].concat())
+        };
+        // She walks on: he follows her instead of going his own way.
+        let o = carrying(t + 1, vec![mother(3), held(7, 3)]);
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::Move(Dir::E));
+        // Beside her, no step away from her.
+        let o = carrying(t + 2, vec![mother(1), held(7, 1)]);
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::Rest);
+        // Thirst presses: the child is put down beside her before he goes.
+        let o = Observation { thirst: 700_000, ..carrying(t + 3, vec![mother(1), held(7, 1)]) };
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::PutDown);
+        // Three cells from her when thirst presses: to her first.
+        let o = Observation { thirst: 700_000, ..carrying(t + 4, vec![mother(3), held(7, 3)]) };
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::Move(Dir::E));
+        // Lost from sight for three days: back to where he last saw her.
+        let o = carrying(t + 3 * TICKS_PER_DAY, vec![]);
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::Move(Dir::E));
+        // Beside her with her arms free: the child goes back to her.
+        let o = carrying(t + 3 * TICKS_PER_DAY + 1, vec![mother(1)]);
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::PutDown);
     }
 
     #[test]

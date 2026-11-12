@@ -455,6 +455,7 @@ struct CareJson {
     carry_step: u16,
     cry_radius: u8,
     distress: u32,
+    carrier_first: u32,
 }
 
 #[derive(Deserialize)]
@@ -605,6 +606,7 @@ fn life(l: LifeJson) -> Result<LifeHistory, String> {
         carry_step: c.carry_step,
         cry_radius: c.cry_radius,
         distress: c.distress,
+        carrier_first: c.carrier_first,
         genes,
     })
 }

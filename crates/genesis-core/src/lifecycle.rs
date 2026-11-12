@@ -234,6 +234,7 @@ mod tests {
             carry_step: 1000,
             cry_radius: 0,
             distress: 0,
+            carrier_first: 1_000_000,
             genes: Vec::new(),
         }
     }

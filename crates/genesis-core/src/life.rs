@@ -232,7 +232,9 @@ pub struct LifeHistory {
     /// Hunger and thirst of a newborn.
     pub newborn_hunger: u32,
     pub newborn_thirst: u32,
-    /// Extra hunger and thirst of a lactating mother, ‰ of normal.
+    /// Extra hunger and thirst of a lactating mother, ‰ of normal, for
+    /// milk that is a child's whole feed (scaled by the milk share of the
+    /// children she nurses, see [`LifeHistory::milk_share`]).
     pub lactation_needs: u16,
     /// Lactation stops when no child has been nursed for this many days.
     pub lactation_stop_days: u16,
@@ -270,6 +272,9 @@ pub struct LifeHistory {
     /// Hunger, thirst or cold (need scale) above which a child under
     /// `carry_below_years` is in distress.
     pub distress: u32,
+    /// The carrier eats first: a child in arms takes no food from the cell
+    /// while its carrier's hunger is at least this (need scale).
+    pub carrier_first: u32,
     pub genes: Vec<Gene>,
 }
 
@@ -410,6 +415,7 @@ impl LifeHistory {
             self.nurse_hunger,
             self.nurse_thirst,
             self.distress,
+            self.carrier_first,
         ];
         if need.iter().any(|v| *v > crate::NEED_MAX) {
             return Err(at("значения нужд не могут превышать шкалу 1 000 000"));
