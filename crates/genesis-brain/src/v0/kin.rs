@@ -1073,8 +1073,9 @@ impl Mind {
     /// crying) it puts the child down by water or beside others. With a
     /// baby that does not walk it stays where it lost her (she comes back
     /// to where she last saw the baby) and puts the baby down there before
-    /// a trip or sleep; one whose mother it does not know (or saw die) it
-    /// takes to the others.
+    /// a trip or sleep; a child that walks is put down before it sleeps.
+    /// One whose mother it does not know (or saw die) it takes to the
+    /// others.
     fn help_carry(
         &mut self,
         obs: &Observation,
@@ -1131,6 +1132,9 @@ impl Mind {
                 } else if matches!(action, Action::Move(_)) {
                     done = Action::Rest;
                 }
+            } else if walks && sleep {
+                // It never sleeps away from her with the child in its arms.
+                put_down = true;
             } else if (lost || crying) && walks && (view.water_near() || near_company) {
                 put_down = true;
             } else if (lost || crying)

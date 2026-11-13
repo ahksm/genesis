@@ -65,6 +65,9 @@ struct Acc {
     agent_ticks: u64,
     critical_ticks: u64,
     critical_by: [u64; 5],
+    /// The same for the founders only (generation 0).
+    founder_ticks: u64,
+    founder_critical: u64,
     /// Hunger, thirst, energy, health; core temperature in deci-°C.
     needs: [i64; 4],
     core: i64,
@@ -372,8 +375,11 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
                     acc.sick_ticks += u64::from(h.is_sick());
                     acc.wounded_ticks += u64::from(h.injury.is_some());
                 }
-                if body.critical.iter().any(Option::is_some) {
-                    acc.critical_ticks += 1;
+                let critical = body.critical.iter().any(Option::is_some);
+                acc.critical_ticks += u64::from(critical);
+                if state.life.get(id).is_some_and(|l| l.generation == 0) {
+                    acc.founder_ticks += 1;
+                    acc.founder_critical += u64::from(critical);
                 }
                 for (i, c) in body.critical.iter().enumerate() {
                     acc.critical_by[i] += u64::from(c.is_some());
@@ -914,8 +920,11 @@ struct Targets {
     water_ratio: f64,
     /// Fewest remembered water places seen dry, per agent and year.
     dried: f64,
-    /// Share of agent time with a critical need, whole run, %.
+    /// Share of agent time with a critical need, whole run, %: of all
+    /// agents and of the founders (the part 1 target: children carried
+    /// and fed by others do not show how hard the world is).
     critical: f64,
+    critical_founders: f64,
     /// Founders alive at the end of the first year.
     alive_year1: u32,
     deaths: u32,
@@ -971,6 +980,7 @@ fn targets(run: &Run, config: &WorldConfig) -> Targets {
             .map(|a| a.dried as f64 / (a.agent_ticks as f64 / TICKS_PER_YEAR as f64))
             .fold(f64::MAX, f64::min),
         critical: pct(sum(|a| a.critical_ticks), sum(|a| a.agent_ticks)),
+        critical_founders: pct(sum(|a| a.founder_critical), sum(|a| a.founder_ticks)),
         alive_year1: run.life.founders_alive(TICKS_PER_YEAR - 1),
         deaths: y.iter().map(|a| a.deaths.values().sum::<u32>()).sum(),
         out_of_band: y
@@ -1037,9 +1047,10 @@ fn targets_text(t: &Targets, plain: bool, group: bool, out: &mut String) {
             yes(t.dried >= 1.0)
         ),
         format!(
-            "время с критической нуждой 1–15 % — {} %: {}",
+            "время с критической нуждой 1–15 % (у основателей) — {} %, у всех {} %: {}",
+            dec(t.critical_founders, 1),
             dec(t.critical, 1),
-            yes_plain((1.0..=15.0).contains(&t.critical), plain)
+            yes_plain((1.0..=15.0).contains(&t.critical_founders), plain)
         ),
         format!(
             "основателей живых после 1-го года ≥ 5 — {}: {}; смертей за всё время {}",
@@ -1346,7 +1357,7 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
         (n > 0).then(|| (s / f64::from(n), n))
     };
     let years = |v: Option<(f64, u32)>, lo: f64, hi: f64| match v {
-        Some((m, n)) => format!("{} (случаев {n}): {}", dec(m, 1), yes((lo..=hi).contains(&m))),
+        Some((m, n)) => format!("{} (случаев {n}): {}", dec(m, 1), judged((lo..=hi).contains(&m), full)),
         None => format!("случаев нет: {}", judged(false, full)),
     };
     println!(
@@ -1384,7 +1395,7 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
             }
         }
         let line = match slope(s) {
-            Some(k) => format!("{} (детей {:.0}): {}", dec(k, 2), s[0], yes((0.3..=0.9).contains(&k))),
+            Some(k) => format!("{} (детей {:.0}): {}", dec(k, 2), s[0], judged((0.3..=0.9).contains(&k), full)),
             None => format!("мало данных: {}", judged(false, full)),
         };
         println!("  наследуемость {}: наклон «ребёнок от среднего родителей» 0,3–0,9 — {line}", e.id());
@@ -1416,7 +1427,7 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
             dec(b * 100.0, 0),
             care[1].1,
             care[1].0,
-            yes(a >= 2.0 * b)
+            judged(a >= 2.0 * b, full)
         ),
         (Some(a), None) => {
             format!("с матерью {} % ({} из {}), без матери случаев нет", dec(a * 100.0, 0), care[0].1, care[0].0)

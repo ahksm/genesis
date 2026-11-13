@@ -49,7 +49,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// 3 in a helper's arms, and looks for a lost child under 3 however long
 /// ago it was lost, until she sees its last place without it; a helper who
 /// has lost the mother for 3 hours (or holds a crying child) puts a
-/// walking child down by water or the others. On a trip with twins one is
+/// walking child down by water or the others, and before it sleeps. On a trip with twins one is
 /// taken and the other left lying, by turns (the one left last time is
 /// taken next), and a baby left behind is gone back to as soon as no need
 /// is urgent. A baby under half a year does not eat (the checkpoint layout
@@ -2936,6 +2936,10 @@ mod tests {
         // Three cells from her when thirst presses: to her first.
         let o = Observation { thirst: 700_000, ..carrying(t + 4, vec![mother(3), held(7, 3)]) };
         assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::Move(Dir::E));
+        // Out of sight at nightfall, worn out: the toddler is put down
+        // before he sleeps, not taken to sleep away from her.
+        let o = Observation { energy: 100_000, ..carrying(t + 60, vec![]) };
+        assert_eq!(step(&mut mind.clone(), &mut rng, &o, Action::Sleep), Action::PutDown);
         // Lost from sight for three days: back to where he last saw her.
         let o = carrying(t + 3 * TICKS_PER_DAY, vec![]);
         assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::Move(Dir::E));
