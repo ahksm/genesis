@@ -10,6 +10,7 @@ import type { PlantsMap, WaterDay } from '../worlddata';
 import type { Terrain } from '../terrain';
 import { buildAtlas, type Atlas } from './atlas';
 import { Beings, type MapAgent } from './beings';
+import { looks } from './kinlook';
 import { Camera, OVERVIEW_PX, type ViewRect } from './camera';
 import { Cells, CELL } from './cells';
 import { CHUNK, Chunks, type ChunkRank } from './chunks';
@@ -252,6 +253,10 @@ export class SceneView {
     this.beings = new Beings(this.actors, this.ghosts, this.marks, this.labels);
     this.beings.setSheets(this.sheets);
     this.beings.hidesAt = (x, y) => this.talls.hides(x, y);
+    // [персонажи] Родители пришли позже кадра (или мир на паузе): облик обновить сразу.
+    looks.onChange(() => {
+      if (this.beings.refreshLooks()) this.dirty = true;
+    });
     this.waterFx = new WaterFx(this.cells);
     this.overview = new Overview(this.cells);
   }

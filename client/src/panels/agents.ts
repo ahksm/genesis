@@ -14,6 +14,7 @@ import { DEATH_CAUSES, markAttrs, markPath } from '../palette';
 import { store } from '../state';
 import { moods } from '../scene/mood'; // [персонажи]
 import { lookKey } from '../scene/character'; // [персонажи]
+import { smallChildDoing } from '../kin';
 import { looks } from '../scene/kinlook'; // [персонажи]
 import { portraitCanvas } from '../scene/portrait'; // [персонажи]
 import { drawAgentFace, pageLook } from './faces'; // [персонажи]
@@ -52,6 +53,7 @@ function whoWord(a: FrameAgent): string {
 /** Возраст коротко: в годах, до двух лет — в месяцах, до месяца — в днях. */
 function ageShort(days: number | undefined): string {
   if (days === undefined) return '—';
+  if (days < 1) return `1-й${NO_BREAK}день`;
   if (days < 30) return `${formatInt(days)}${NO_BREAK}дн.`;
   if (days < 730) return `${formatInt(Math.floor(days / 30.4375))}${NO_BREAK}мес.`;
   return count(Math.floor(days / 365), ['год', 'года', 'лет']);
@@ -60,6 +62,7 @@ function ageShort(days: number | undefined): string {
 /** Возраст полностью — для подсказки и чтения с экрана. */
 function ageLong(days: number | undefined): string {
   if (days === undefined) return 'возраст неизвестен';
+  if (days < 1) return 'первый день жизни';
   if (days < 30) return count(days, ['день', 'дня', 'дней']);
   if (days < 730) return count(Math.floor(days / 30.4375), ['месяц', 'месяца', 'месяцев']);
   return count(Math.floor(days / 365), ['год', 'года', 'лет']);
@@ -107,6 +110,8 @@ type SortKey = 'id' | 'sex' | 'age' | 'action' | 'need' | BodyKey;
 const SORT_DESC_FIRST: Record<SortKey, boolean> = { id: false, sex: false, age: false, action: false, need: true, hunger: true, thirst: true, energy: false, health: false };
 
 function actionText(a: FrameAgent): string {
+  const small = smallChildDoing(a);
+  if (small) return small;
   const key = a.asleep ? 'sleep' : a.action;
   return ACTIONS[key] ?? String(key);
 }
@@ -238,6 +243,7 @@ export class AgentsPanel {
     this.setFilter('all');
     this.applySortUi();
     store.on('frame', () => this.schedule());
+    looks.onChange(() => this.schedule()); // [персонажи] родители пришли: портреты по ним
     store.on('events', () => this.scheduleDead());
     store.on('replay', () => this.renderNote());
     store.on('select', () => this.renderSelection());
@@ -468,6 +474,7 @@ export class AgentsPanel {
     const key = [
       a.action,
       a.asleep ? 1 : 0,
+      a.carried_by ?? '',
       marks,
       a.need ?? '',
       toPercent(a.hunger),
@@ -496,7 +503,9 @@ export class AgentsPanel {
     setText(row.age, ageShort(a.age_days));
     row.age.title = ageLong(a.age_days);
     row.age.setAttribute('aria-label', `возраст ${ageLong(a.age_days)}`);
-    setText(row.action, actionText(a));
+    const doing = actionText(a);
+    setText(row.action, doing);
+    row.action.title = doing;
     row.marker.className = `ag-marker need-${a.need ?? 'none'}${a.asleep ? ' asleep' : ''}${health < LOW_HEALTH ? ' danger' : ''}`;
     row.marker.title = `${mood ? `${mood.reason}; ` : ''}${a.need ? `самая острая потребность: ${NEED_WORDS[a.need] ?? a.need}` : 'острых потребностей нет'}`;
     const chips = healthChips(marks);

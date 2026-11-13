@@ -315,6 +315,11 @@ try {
       const r = composePortrait(lookOf({ id: 6, body }), 'cry');
       ok(r.w === 32 && r.h === 32, `портрет (${body}) собирается`);
     }
+    // У младенца на портрете — капюшон пелёнки: макушка одного цвета с пелёнкой, а не с волосами.
+    const at = (r, x, y) => Array.from(r.rgba.slice((y * r.w + x) * 4, (y * r.w + x) * 4 + 3)).join(',');
+    const babyP = composePortrait(lookOf({ id: 6, body: 'baby' }), 'calm');
+    const toddlerP = composePortrait(lookOf({ id: 6, body: 'toddler' }), 'calm');
+    ok(at(babyP, 15, 3) === at(babyP, 15, 27) && at(toddlerP, 15, 3) !== at(babyP, 15, 3), 'у младенца на портрете капюшон пелёнки, у малыша — волосы');
   }
 
   // ---- 4. Облики различаются ----

@@ -245,7 +245,7 @@ const MARK_HURT = ['.oooooo.', 'oLLiLLLo', 'oLiLLLLo', '.oooooo.'];
 /** Точка у жетона: что он делает (ест, пьёт, отдыхает). Белая, красится по делу. */
 const PIP = ['.ooo.', 'oPPPo', 'oPPPo', 'oPPPo', '.ooo.'];
 /** Беременность заметна: маленький светлый круг с точкой у пояса. */
-const PREGNANT = ['.ooo.', 'oLLLo', 'oLPLo', 'oLLLo', '.ooo.'];
+const PREGNANT = ['..ooo..', '.oLLLo.', 'oLLLLLo', 'oLLPLLo', 'oLLLLLo', '.oLLLo.', '..ooo..'];
 
 /**
  * Повязка раненого: какие пиксели кадра закрывает белая ткань. У фигурки она

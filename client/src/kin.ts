@@ -100,3 +100,19 @@ const STATE_WORDS = {
 export function stateWord(sex: Sex | string | null | undefined, key: keyof typeof STATE_WORDS): string {
   return bySex(sex, STATE_WORDS[key]);
 }
+
+/** Маленький — меньше 300 ‰ роста взрослого (младенец, ещё не ходит). */
+const SMALL_BABY = 300;
+
+/**
+ * Что делает маленький, если сервер говорит «стоит на месте» или «спит»: того,
+ * кого несут, — «на руках у A…», младенца на земле — «лежит». null — слово
+ * сервера верно.
+ */
+export function smallChildDoing(a: { action: string; asleep: boolean; carried_by?: number | null; size?: number }): string | null {
+  const still = a.asleep || a.action === 'idle' || a.action === 'rest' || a.action === 'sleep';
+  if (!still) return null;
+  if (a.carried_by !== undefined && a.carried_by !== null) return `${a.asleep ? 'спит ' : ''}на руках у ${agentName(a.carried_by)}`;
+  if (!a.asleep && a.action === 'idle' && a.size !== undefined && a.size < SMALL_BABY) return 'лежит';
+  return null;
+}

@@ -6,7 +6,7 @@
 // в небольшом кеше по сочетанию «облик + настроение + состояние».
 
 import { MOOD_COLOURS, MOOD_ICONS } from './art-faces';
-import { BUST_BANDAGE, BUST_BODY, BUST_BODY_Y, BUST_FACES, BUST_HAIR, BUST_HEAD, BUST_HEAD_Y, BUST_OVER, BUST_STILL, BUST_SWADDLE, BUST_TUFT, PORTRAIT, type FacePart } from './art-portrait';
+import { BUST_BANDAGE, BUST_BODY, BUST_BODY_Y, BUST_FACES, BUST_HAIR, BUST_HEAD, BUST_HEAD_Y, BUST_HOOD, BUST_OVER, BUST_STILL, BUST_SWADDLE, BUST_TUFT, PORTRAIT, type FacePart } from './art-portrait';
 import { garmentOf } from './art-garments';
 import { composeFigure, isSmall, lookKey, type CharacterLook, type FigureExtras, type FigureFrame } from './character';
 import type { Mood } from './mood';
@@ -113,21 +113,39 @@ function paintBody(dst: Raster, look: CharacterLook, skin: Ramp4): void {
   }
 }
 
-function paintHead(dst: Raster, skin: Ramp4): void {
+/** soft — у маленьких тень на щеке только у самого края: лицо мягче. */
+function paintHead(dst: Raster, skin: Ramp4, soft = false): void {
   for (let gy = 0; gy < BUST_HEAD.length; gy++) {
     const row = BUST_HEAD[gy] ?? '';
     for (let x = 0; x < row.length; x++) {
       const ch = row[x];
       if (ch === 'o') put(dst, x, BUST_HEAD_Y + gy, INK);
       else if (ch === 'S') put(dst, x, BUST_HEAD_Y + gy, skin[2]);
-      else if (ch === 's') put(dst, x, BUST_HEAD_Y + gy, skin[1]);
+      else if (ch === 's') put(dst, x, BUST_HEAD_Y + gy, skin[soft && row[x + 1] === 's' ? 2 : 1]);
       else if (ch === 'L') put(dst, x, BUST_HEAD_Y + gy, skin[3]);
     }
   }
 }
 
+/** Капюшон пелёнки младенца: та же ткань, свет слева, тень справа. */
+function paintHood(dst: Raster, look: CharacterLook): void {
+  const fibre = FIBRE_RAMPS[garmentOf(look.garment).fibre] as Ramp4;
+  for (let y = 0; y < BUST_HOOD.length; y++) {
+    const row = BUST_HOOD[y] ?? '';
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x];
+      if (ch === 'o') put(dst, x, y, INK);
+      else if (ch === 'C') put(dst, x, y, fibre[x < 11 ? 3 : x > 20 ? 1 : 2]);
+    }
+  }
+}
+
 function paintHair(dst: Raster, look: CharacterLook, hair: Ramp4): void {
-  // У младенца и малыша волосы ещё короткие.
+  if (look.body === 'baby') {
+    paintHood(dst, look);
+    return;
+  }
+  // У малыша волосы ещё короткие.
   const grid = isSmall(look.body) ? BUST_TUFT : BUST_HAIR[look.hairStyle];
   for (let y = 0; y < grid.length; y++) {
     const row = grid[y] ?? '';
@@ -225,9 +243,12 @@ export function composePortrait(look: CharacterLook, mood: Mood | null, state: P
   const skin = state.sick ? sickSkin(base) : base;
   const hair = HAIR_RAMPS[look.ageStage === 'elder' ? HAIR_GREY : ((look.hairColour % HAIR_GREY) + HAIR_GREY) % HAIR_GREY] as Ramp4;
   paintBody(out, look, skin);
-  paintHead(out, skin);
-  if (state.still) for (const p of BUST_STILL) paintPart(out, p, skin, hair);
-  else if (mood) for (const p of BUST_FACES[mood]) paintPart(out, p, skin, hair);
+  const small = isSmall(look.body);
+  paintHead(out, skin, small);
+  // Брови у маленьких — едва заметные, в тон кожи.
+  const brows = small ? skin : hair;
+  if (state.still) for (const p of BUST_STILL) paintPart(out, p, skin, brows);
+  else if (mood) for (const p of BUST_FACES[mood]) paintPart(out, p, skin, brows);
   paintHair(out, look, hair);
   if (state.bandage) paintPart(out, BUST_BANDAGE, skin, hair);
   if (mood && !state.still) for (const p of BUST_OVER[mood] ?? []) paintPart(out, p, skin, hair);

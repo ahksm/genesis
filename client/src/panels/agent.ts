@@ -8,7 +8,8 @@
 import { api, ApiError, type AgentDetail, type AgentMemory, type Command, type Condition, type Disease, type Family, type FrameAgent, type Need, type Partner, type Relative, type Story } from '../api';
 import { button, clear, el, setText } from '../dom';
 import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, healthShare, NO_BREAK, toPercent } from '../format';
-import { agentLink, bySex, descendantsText, linkify, sexMark, stateWord } from '../kin';
+import { looks } from '../scene/kinlook';
+import { agentLink, bySex, descendantsText, linkify, sexMark, smallChildDoing, stateWord } from '../kin';
 import { diseaseHex, speciesHex } from '../palette';
 import { store } from '../state';
 import { buildCardFace, pageLook, renderCardFace, type CardFace } from './faces'; // [персонажи]
@@ -207,6 +208,7 @@ export class AgentPanel {
     store.on('off', () => this.renderBody());
     store.on('select', ({ id }) => this.show(id));
     store.on('frame', () => this.renderBody());
+    looks.onChange(() => this.renderBody()); // [персонажи]
     store.on('auth', () => this.renderBody());
     store.on('offline', () => this.renderBody());
     store.on('tab', () => this.syncPolling());
@@ -426,7 +428,8 @@ export class AgentPanel {
     v.token.title = live?.need ? `самая острая потребность: ${NEED_WORDS[live.need]}` : 'острых потребностей нет';
     renderCardFace(v.face, v.id, alive, live); // [персонажи]
     const action = live?.action ?? d?.action ?? (src.asleep ? 'sleep' : null);
-    setText(v.action, !alive || action === null ? '—' : (ACTIONS[action] ?? action));
+    const small = alive && live ? smallChildDoing(live) : null;
+    setText(v.action, !alive || action === null ? '—' : (small ?? ACTIONS[action] ?? action));
     const hunger = live?.hunger ?? d?.hunger ?? null;
     const thirst = live?.thirst ?? d?.thirst ?? null;
     const energy = live?.energy ?? d?.energy ?? null;

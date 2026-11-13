@@ -228,15 +228,7 @@ export class Beings {
       if (!b) b = this.create(a);
       b.seen = gen;
       b.data = a;
-      // [персонажи] Облик из книги обликов: меняется, когда узнали родителей или агент подрос.
-      const look = looks.of(a.id);
-      if (look !== b.look) {
-        b.look = look;
-        b.lookId = lookKey(look);
-        b.colour = look.garmentColour;
-        b.frames.clear();
-        b.framesBody = '';
-      }
+      this.refreshLook(b);
       const jump = Math.hypot(a.x - b.toX, a.y - b.toY);
       if (snap || jump > 2 || interval <= 0) {
         b.fromX = b.toX = b.curX = a.x;
@@ -259,6 +251,25 @@ export class Beings {
       this.drop(b);
       this.map.delete(id);
     }
+  }
+
+  /** [персонажи] Облик из книги обликов: меняется, когда узнали родителей или агент подрос. */
+  private refreshLook(b: Being): boolean {
+    const look = looks.of(b.id);
+    if (look === b.look) return false;
+    b.look = look;
+    b.lookId = lookKey(look);
+    b.colour = look.garmentColour;
+    b.frames.clear();
+    b.framesBody = '';
+    return true;
+  }
+
+  /** Книга обликов узнала новых родителей: перерисовать изменившихся (и на паузе). */
+  refreshLooks(): boolean {
+    let changed = false;
+    for (const b of this.map.values()) if (this.refreshLook(b)) changed = true;
+    return changed;
   }
 
   private drop(b: Being): void {
@@ -526,7 +537,8 @@ export class Beings {
   private heldSpot(b: Being, c: Placed, w: number, h: number, frame: string): { left: number; top: number; mirror: boolean } {
     if (this.look === 'token') return { left: c.left - (w >> 1) + 1, top: c.top + c.h - h - 1, mirror: false };
     const baby = b.look.body === 'baby';
-    if (frame === 'fig_lie') return { left: c.left + c.w - 2, top: c.top + c.h - h, mirror: false };
+    // Взрослый лежит: ребёнок лежит перед ним, головой к его груди.
+    if (frame === 'fig_lie') return { left: c.left + 4, top: c.top + c.h - h + 4, mirror: false };
     const sitting = c.frame === 'fig_sit' || c.frame === 'fig_eat';
     const chest = c.top + (sitting ? 11 : 10);
     if (frame === 'fig_held_n') return baby ? { left: c.px + 2, top: c.top + 6, mirror: false } : { left: c.px - 1, top: c.top + 8, mirror: false };
@@ -749,9 +761,9 @@ export class Beings {
       }
       b.preg.texture = pregTex;
       b.preg.visible = true;
-      if (this.look === 'token') b.preg.position.set(px + 3, py - pregTex.height);
-      else if (lying) b.preg.position.set(left + w - 4, top - 2);
-      else b.preg.position.set(px + 5, top + (frame === 'fig_sit' ? 10 : 12));
+      if (this.look === 'token') b.preg.position.set(px + 2, py - pregTex.height);
+      else if (lying) b.preg.position.set(left + w - 5, top - 3);
+      else b.preg.position.set(px + 4, top + (frame === 'fig_sit' ? 9 : 11));
     } else if (b.preg) {
       b.preg.visible = false;
     }
