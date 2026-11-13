@@ -589,7 +589,7 @@ export class Layers {
       el(
         'span',
         { class: 'legend-items' },
-        this.icon(this.agentIcon(look), token ? 'агент; у каждого свой цвет' : this.map.agentLook === 'figure_face' ? 'агент: у каждого свой облик, на лице — его состояние (таблица — в карточке агента)' : 'агент: у каждого свой облик'),
+        this.agentItem(look, token),
         this.icon(this.agentIcon(token ? 'tok_lie' : 'fig_lie'), 'лежит — спит'),
         token
           ? this.icon(this.map.iconCanvas('m_pip', 2), 'точка сбоку — ест, пьёт или отдыхает')
@@ -607,6 +607,15 @@ export class Layers {
         ring('ring-ghost', 'за кроной — виден контуром'),
       ),
     );
+  }
+
+  /** Первый значок полосы «Агенты»; таблица выражений лица — в подсказке, чтобы полоса не росла. */
+  private agentItem(look: string, token: boolean): HTMLElement {
+    if (token) return this.icon(this.agentIcon(look), 'агент; у каждого свой цвет');
+    if (this.map.agentLook !== 'figure_face') return this.icon(this.agentIcon(look), 'агент: у каждого свой облик');
+    const e = this.icon(this.agentIcon(look), 'агент: у каждого свой облик, на лице — его состояние');
+    e.title = 'Таблица выражений лица — в карточке агента';
+    return e;
   }
 
   /** Часть 3 в легенде: пол, дети, ребёнок на руках, заметная беременность. Подробности — в подсказках. */
@@ -631,12 +640,20 @@ export class Layers {
       ];
     }
     const faces = this.map.agentLook === 'figure_face';
+    // Младенец и малыш на руках — одним значком из двух картинок.
+    const held = item(
+      heldCanvas(lookOf({ id: 3, sex: 'female' }), lookOf({ id: 12, body: 'baby' }), 2, faces),
+      'на руках',
+      'На руках: младенец лежит поперёк груди, малыш сидит на бедре того, кто его несёт',
+    );
+    const toddler = heldCanvas(lookOf({ id: 5, sex: 'female' }), lookOf({ id: 14, sex: 'male', body: 'toddler' }), 2, faces);
+    toddler.className = 'legend-pix';
+    held.insertBefore(toddler, held.lastChild);
     return [
       item(this.agentIcon('fig_s_stand', false, { id: 3, sex: 'female' }), 'женщина', 'Женщина: одежда до колен'),
       item(this.agentIcon('fig_s_stand', false, { id: 4, sex: 'male' }), 'мужчина', 'Мужчина: рубаха выше колен'),
       item(this.agentIcon('fig_s_stand', false, { id: 9, sex: 'female', body: 'child' }), 'ребёнок', 'Дети меньше взрослых и растут с годами'),
-      item(heldCanvas(lookOf({ id: 3, sex: 'female' }), lookOf({ id: 12, body: 'baby' }), 2, faces), 'на руках', 'Младенец на руках (лежит поперёк груди)'),
-      item(heldCanvas(lookOf({ id: 5, sex: 'female' }), lookOf({ id: 14, sex: 'male', body: 'toddler' }), 2, faces), 'малыш на руках', 'Малыш сидит на бедре того, кто его несёт'),
+      held,
       item(this.agentIcon('fig_lie', false, { id: 12, body: 'baby' }), 'младенец', 'Положенный младенец лежит рядом со взрослым'),
       preg,
     ];
