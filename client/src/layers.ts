@@ -609,27 +609,35 @@ export class Layers {
     );
   }
 
-  /** Часть 3 в легенде: пол, дети, ребёнок на руках, заметная беременность. */
+  /** Часть 3 в легенде: пол, дети, ребёнок на руках, заметная беременность. Подробности — в подсказках. */
   private lifeItems(token: boolean): HTMLElement[] {
-    const preg = this.icon(this.map.iconCanvas('m_pregnant', 2), 'круг с точкой — беременность уже заметна');
-    preg.title = 'Отметку видит только наблюдатель; сами агенты замечают беременность так же, со 120-го дня.';
+    const item = (canvas: HTMLCanvasElement | null, label: string, title: string): HTMLElement => {
+      const e = this.icon(canvas, label);
+      e.title = title;
+      return e;
+    };
+    const preg = item(
+      this.map.iconCanvas('m_pregnant', 2),
+      'беременность заметна',
+      'Круг с точкой у пояса: беременность уже заметна (со 120-го дня). Сами агенты замечают её так же.',
+    );
     if (token) {
       return [
-        this.icon(this.agentIcon('tok_stand'), 'круглая головка — женщина'),
-        this.icon(this.agentIcon('tok_m_stand'), 'квадратная — мужчина'),
-        this.icon(this.agentIcon('tok_c_stand'), 'ребёнок'),
-        this.icon(this.agentIcon('tok_b_stand'), 'малыш; на руках — у края жетона взрослого'),
+        item(this.agentIcon('tok_stand'), 'женщина', 'Круглая головка — женщина'),
+        item(this.agentIcon('tok_m_stand'), 'мужчина', 'Квадратная головка — мужчина'),
+        item(this.agentIcon('tok_c_stand'), 'ребёнок', 'Жетон ребёнка меньше'),
+        item(this.agentIcon('tok_b_stand'), 'малыш', 'Самый маленький жетон; ребёнок на руках — у края жетона взрослого'),
         preg,
       ];
     }
     const faces = this.map.agentLook === 'figure_face';
     return [
-      this.icon(this.agentIcon('fig_s_stand', false, { id: 3, sex: 'female' }), 'женщина: одежда до колен'),
-      this.icon(this.agentIcon('fig_s_stand', false, { id: 4, sex: 'male' }), 'мужчина: рубаха выше колен'),
-      this.icon(this.agentIcon('fig_s_stand', false, { id: 9, sex: 'female', body: 'child' }), 'дети меньше взрослых'),
-      this.icon(heldCanvas(lookOf({ id: 3, sex: 'female' }), lookOf({ id: 12, body: 'baby' }), 2, faces), 'младенец на руках'),
-      this.icon(heldCanvas(lookOf({ id: 5, sex: 'female' }), lookOf({ id: 14, sex: 'male', body: 'toddler' }), 2, faces), 'малыш на руках'),
-      this.icon(this.agentIcon('fig_lie', false, { id: 12, body: 'baby' }), 'младенец лежит рядом со взрослым'),
+      item(this.agentIcon('fig_s_stand', false, { id: 3, sex: 'female' }), 'женщина', 'Женщина: одежда до колен'),
+      item(this.agentIcon('fig_s_stand', false, { id: 4, sex: 'male' }), 'мужчина', 'Мужчина: рубаха выше колен'),
+      item(this.agentIcon('fig_s_stand', false, { id: 9, sex: 'female', body: 'child' }), 'ребёнок', 'Дети меньше взрослых и растут с годами'),
+      item(heldCanvas(lookOf({ id: 3, sex: 'female' }), lookOf({ id: 12, body: 'baby' }), 2, faces), 'на руках', 'Младенец на руках (лежит поперёк груди)'),
+      item(heldCanvas(lookOf({ id: 5, sex: 'female' }), lookOf({ id: 14, sex: 'male', body: 'toddler' }), 2, faces), 'малыш на руках', 'Малыш сидит на бедре того, кто его несёт'),
+      item(this.agentIcon('fig_lie', false, { id: 12, body: 'baby' }), 'младенец', 'Положенный младенец лежит рядом со взрослым'),
       preg,
     ];
   }
