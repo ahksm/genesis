@@ -495,6 +495,7 @@ async fn why_explains_a_death() {
     assert!(a["hunger"].is_null() && a["thirst"].is_null() && a["energy"].is_null(), "{a}");
     assert_eq!(a["health"], 0);
     assert_eq!(a["generation"], 0);
+    let sex = a["sex"].clone();
     let (_, s) = w.get("/v1/state").await;
     assert_eq!(s["alive"], 0);
     assert_eq!(s["dead"], 10);
@@ -505,7 +506,7 @@ async fn why_explains_a_death() {
     let w = reopen(guard, IdleBrain, Pace::Max);
     let a = w.wait_for("the dead agent", |v| v["alive"] == false, &format!("/v1/agents/{agent}")).await;
     // The world keeps the sex and the generation of the dead.
-    assert!(a["hunger"].is_null() && a["generation"] == 0 && a["sex"] == "female", "{a}");
+    assert!(a["hunger"].is_null() && a["generation"] == 0 && a["sex"] == sex, "{a}");
     assert_eq!(a["death"]["cause"], "dehydration");
     let (_, why) = w.get(&format!("/v1/events/{id}/why")).await;
     assert_eq!(why["chain"][0]["kind"], "need_critical");
