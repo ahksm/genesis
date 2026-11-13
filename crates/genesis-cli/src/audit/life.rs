@@ -265,6 +265,33 @@ impl LifeTrack {
         self.women.iter().filter(|n| **n == 0).count() as u32
     }
 
+    /// Runs of more than `limit` year-ends in a row with no adult woman:
+    /// (first such year, 1-based; length; a woman who died in that first
+    /// year died of starvation).
+    pub fn women_gaps(&self, limit: usize) -> Vec<(usize, usize, bool)> {
+        let mut gaps = Vec::new();
+        let mut i = 0;
+        while i < self.women.len() {
+            if self.women[i] != 0 {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < self.women.len() && self.women[i] == 0 {
+                i += 1;
+            }
+            if i - start > limit {
+                let (from, to) = (start as u64 * TICKS_PER_YEAR, (start as u64 + 1) * TICKS_PER_YEAR);
+                let starved = self.people.values().any(|p| {
+                    p.sex == Sex::Female
+                        && matches!(p.died, Some((d, DeathCause::Starvation)) if d > from && d <= to && p.age_at(d) >= ADULT)
+                });
+                gaps.push((start + 1, i - start, starved));
+            }
+        }
+        gaps
+    }
+
     /// At the end of the run: the spread of the living.
     pub fn finish(&mut self) {
         let end = self.end;

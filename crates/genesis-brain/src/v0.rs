@@ -41,7 +41,10 @@ use std::collections::BTreeMap;
 mod kin;
 
 const NAME: &str = "genesis.brain.v0.associative";
-/// 13: one that carries a child it cannot nurse never takes it away from
+/// 14: a carer whose hunger presses eats first: a crying child gets every
+/// fourth bite, not every other one; a mother on her way to water or food
+/// does not wait for a child of 3 or more who lags (it stays with the
+/// others, and she comes back for it). 13: one that carries a child it cannot nurse never takes it away from
 /// its mother: it gives the child back beside her when her arms are free
 /// or before a trip of its own, keeps beside her, and goes back to where
 /// it last saw her however long ago. 12: after the part 3 review: a toddler is put down at two years to
@@ -93,7 +96,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 13;
+const VERSION: u32 = 14;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -2753,6 +2756,28 @@ mod tests {
         assert!(kin.iter().any(|k| k.agent == EntityId(9) && k.cues.contains(&crate::KinCue::Nursed)), "{kin:?}");
     }
 
+    /// A carer eats first when starving: a crying child in its arms gets
+    /// every other bite while the carer is hungry, every fourth while its
+    /// hunger presses.
+    #[test]
+    fn a_starving_carer_gives_a_crying_child_fewer_bites() {
+        let mut base = view_obs();
+        let centre = base.cells.iter_mut().find(|c| c.dx == 0 && c.dy == 0).unwrap();
+        (centre.species, centre.food) = (0, 5);
+        let child = AgentObs { carried: true, distress: true, ..agent(5, 0, 0, Sex::Male, LifeStage::Infant) };
+        let bites = |hunger: u32| {
+            let mut mind = Mind::default();
+            (0..40)
+                .filter(|k| {
+                    let obs =
+                        Observation { hunger, carrying: Some(EntityId(5)), ..at(&base, base.tick + k, vec![child]) };
+                    mind.tend(&obs, &View::new(&obs)) == Some(Action::Feed(EntityId(5)))
+                })
+                .count()
+        };
+        assert_eq!((bites(100_000), bites(300_000), bites(700_000)), (40, 20, 10));
+    }
+
     #[test]
     fn a_mother_picks_up_her_infant_before_walking_off() {
         let mut rng = stream(1, 0, Subsystem::Brain, 5, 0);
@@ -2812,6 +2837,38 @@ mod tests {
         // A step west would leave the toddler four cells behind: she waits.
         assert_eq!(mind.keep_young(&now, &View::new(&now), &mut rng, Action::Move(Dir::W)), Action::Rest);
         assert_eq!(mind.memory_care(), Some(crate::CareKind::Waiting));
+    }
+
+    /// On the way to water a mother waits for a toddler under 3, but not
+    /// for an older child resting with the others: she comes back for it.
+    #[test]
+    fn a_mother_going_for_water_leaves_an_older_child_resting() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 6, 0);
+        let mut mind = Mind::default();
+        let base = view_obs();
+        let held = Observation {
+            carrying: Some(EntityId(5)),
+            others: vec![AgentObs { carried: true, ..agent(5, 0, 0, Sex::Female, LifeStage::Infant) }],
+            ..base.clone()
+        };
+        for k in 0..120 {
+            mind.social(&Observation { tick: base.tick + k, ..held.clone() });
+        }
+        // Four years on, the child rests three cells east.
+        let t = base.tick + 4 * TICKS_PER_YEAR;
+        let child = |stage| agent(5, 3, 0, Sex::Female, stage);
+        let resting =
+            |stage, k| Observation { tick: t + k, carrying: None, others: vec![child(stage)], ..base.clone() };
+        let step = |mind: &mut Mind, obs: &Observation, rng: &mut Stream| {
+            mind.social(obs);
+            mind.keep_young(obs, &View::new(obs), rng, Action::Move(Dir::W))
+        };
+        // Not thirsty: she waits for her.
+        assert_eq!(step(&mut mind, &resting(LifeStage::Child, 0), &mut rng), Action::Rest);
+        // Going for water: she sets off, unless the child is under 3.
+        mind.goal = Some(Goal::Drink);
+        assert_eq!(step(&mut mind, &resting(LifeStage::Child, 1), &mut rng), Action::Move(Dir::W));
+        assert_eq!(step(&mut mind, &resting(LifeStage::Infant, 2), &mut rng), Action::Rest);
     }
 
     /// A father helps with his toddler while the mother's arms are full,

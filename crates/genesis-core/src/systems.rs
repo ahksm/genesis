@@ -741,12 +741,13 @@ impl RuleSystem for Metabolism {
         "genesis.metabolism"
     }
     fn version(&self) -> u32 {
+        // 5: a woman's food and water needs are smaller than a man's.
         // 4: lactation costs by the milk share of the children she nurses.
         // 3: needs and energy use scaled by body size, the metabolism gene,
         // pregnancy and lactation (less as the mother starves); health
         // recovers up to the body's maximum.
         // 2: no healing while ill or bleeding.
-        4
+        5
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let ids: Vec<EntityId> = w.state.body.ids().collect();
@@ -760,13 +761,14 @@ impl RuleSystem for Metabolism {
 const MILK_MAX: u64 = 2000;
 
 /// How fast a body uses food, water and energy, ‰ of an average adult's:
-/// (hunger and thirst, energy). Body size, the metabolism gene, pregnancy
-/// (by trimester) and lactation change it.
+/// (hunger and thirst, energy). Body size, sex (food and water), the
+/// metabolism gene, pregnancy (by trimester) and lactation change it.
 pub fn need_scale(w: &WorldMut<'_>, id: EntityId) -> (u64, u64) {
     let t = w.state.tick;
     let lh = &w.env.config.catalog.life;
     let Some(l) = w.state.life.get(id) else { return (1000, 1000) };
     let size = u64::from(lh.size(l.age(t)));
+    let sex = u64::from(lh.sex_needs(l.sex, l.age(t)));
     let metabolism = (1000 + i64::from(l.genome.effect(lh, GeneEffect::Metabolism))).max(0) as u64;
     let r = w.state.reproduction.get(id);
     let mut extra = r.and_then(|r| r.pregnancy.as_ref()).map_or(0, |p| u64::from(lh.pregnancy_extra(p.day(t))));
@@ -784,7 +786,7 @@ pub fn need_scale(w: &WorldMut<'_>, id: EntityId) -> (u64, u64) {
         });
         extra += u64::from(lh.lactation_needs) * milk.min(MILK_MAX) / 1000 * spare / 1000;
     }
-    (size * metabolism / 1000 * (1000 + extra) / 1000, energy)
+    (size * sex / 1000 * metabolism / 1000 * (1000 + extra) / 1000, energy)
 }
 
 fn metabolize(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {

@@ -1180,7 +1180,20 @@ fn targets3_text(t: &Targets, preset: Preset, full: bool, out: &mut String) {
     lines.push(if none.is_empty() {
         "взрослая женщина была в конце каждого года".to_string()
     } else {
-        format!("лет без взрослой женщины в конце года — {} (годы {})", none.len(), none.join(", "))
+        let gaps: Vec<String> = l
+            .women_gaps(WOMEN_GAP)
+            .iter()
+            .map(|(from, n, starved)| {
+                let why = if *starved { "от голода" } else { "не от голода" };
+                format!("годы {from}–{}, последние женщины умерли {why}", from + n - 1)
+            })
+            .collect();
+        let gaps = if gaps.is_empty() {
+            String::new()
+        } else {
+            format!("; больше {WOMEN_GAP} лет подряд: {}", gaps.join("; "))
+        };
+        format!("лет без взрослой женщины в конце года — {} (годы {}){gaps}", none.len(), none.join(", "))
     });
     lines.push(format!(
         "дети, дожившие до года, — {}; из них умерли до 15 лет при живой матери — {}",
@@ -1205,6 +1218,17 @@ fn targets3_text(t: &Targets, preset: Preset, full: bool, out: &mut String) {
     for line in lines {
         let _ = writeln!(out, "    {line}");
     }
+}
+
+/// More year-ends in a row than this with no adult woman fail the part 3
+/// target, when the last women starved.
+const WOMEN_GAP: usize = 3;
+
+/// Starvation deaths per 100 years lived by adults of a class.
+fn starved_rate(lives: &[&LifeTrack], class: usize) -> Option<f64> {
+    let years = lives.iter().map(|l| l.adult_days[class]).sum::<u64>() as f64 / 365.0;
+    let starved: u32 = lives.iter().map(|l| l.adult_starved[class]).sum();
+    (years > 0.0).then(|| f64::from(starved) * 100.0 / years)
 }
 
 /// Deaths of adults by class, with the years lived in it: mothers with
@@ -1240,6 +1264,31 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
         "  лет без взрослой женщины в конце года, по зёрнам: {}",
         lives.iter().map(|l| l.years_without_women().to_string()).collect::<Vec<_>>().join(" / ")
     );
+    if preset == Preset::Group {
+        let (nursing, other) = (starved_rate(&lives, 0), starved_rate(&lives, 1));
+        let rate = |r: Option<f64>| r.map_or("—".to_string(), |r| dec(r, 1));
+        println!(
+            "  кормящие женщины умирают от голода не больше чем вдвое чаще остальных женщин — {} против {} на 100 чел.-лет: {}",
+            rate(nursing),
+            rate(other),
+            judged(nursing.unwrap_or(0.0) <= 2.0 * other.unwrap_or(0.0), full)
+        );
+        let starved_gaps: Vec<String> = summary
+            .iter()
+            .flat_map(|(seed, _, t)| {
+                t.life
+                    .women_gaps(WOMEN_GAP)
+                    .into_iter()
+                    .filter(|g| g.2)
+                    .map(move |(from, n, _)| format!("зерно {seed}, годы {from}–{}", from + n - 1))
+            })
+            .collect();
+        println!(
+            "  больше {WOMEN_GAP} лет подряд без взрослой женщины, когда последние умерли от голода, — {}: {}",
+            if starved_gaps.is_empty() { "нет".to_string() } else { starved_gaps.join("; ") },
+            judged(starved_gaps.is_empty(), full)
+        );
+    }
     println!(
         "  дети, дожившие до года, — {}; из них умерли до 15 лет при живой матери — {}",
         sum(&|l| l.past_infancy),

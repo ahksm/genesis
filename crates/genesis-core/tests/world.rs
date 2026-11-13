@@ -453,9 +453,10 @@ fn cold_nights_chill_and_huddling_warms() {
         .unwrap();
     spots.push(far);
     let first = w.state().next_entity;
+    // Men: a woman needs less food, and the check below is a man's.
     for (i, (sx, sy)) in spots.into_iter().enumerate() {
-        w.step(&with_command(&w, i as u64 + 1, WorldCommand::SpawnAgent { x: sx, y: sy, sex: None, age_years: None }))
-            .unwrap();
+        let spawn = WorldCommand::SpawnAgent { x: sx, y: sy, sex: Some(Sex::Male), age_years: None };
+        w.step(&with_command(&w, i as u64 + 1, spawn)).unwrap();
     }
     w.step(&idle(&w)).unwrap();
     let body = |w: &World, id: u64| w.state().body.get(EntityId(id)).unwrap().clone();
@@ -541,7 +542,7 @@ fn the_rule_systems_are_listed_in_order() {
             ("genesis.climate", 1),
             ("genesis.actions", 4),
             ("genesis.thermo", 3),
-            ("genesis.metabolism", 4),
+            ("genesis.metabolism", 5),
             ("genesis.health", 2),
             ("genesis.lifecycle", 2),
             ("genesis.flora", 1)

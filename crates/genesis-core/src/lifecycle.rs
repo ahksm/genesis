@@ -228,6 +228,7 @@ mod tests {
             solid_food_days: 0,
             feed_until_years: 0,
             size: vec![1000],
+            female_needs: Vec::new(),
             step: vec![1000],
             carry_below_years: 3,
             carry_min_years: 10,

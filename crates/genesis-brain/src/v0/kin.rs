@@ -112,6 +112,10 @@ const HELP_SIZE: u16 = 680;
 /// (this chance, ‰) goes to its own child beside it, aged [`SOLID_AGE`]
 /// up to [`FEED_UNTIL`]; to one under 3 only when it cries.
 const FEED_UNTIL: Tick = 12 * TICKS_PER_YEAR;
+/// A starving carer (hunger from [`NIGHT_HUNGER`]) eats first: a crying
+/// child gets only every this many bites (a small child needs about a
+/// third of an adult's food), not every other one.
+const FEED_EVERY_PRESSED: Tick = 4;
 const SHARE_PERMILLE: u32 = 125;
 /// The youngest is put down for a meal only where it will last: this
 /// many bites underfoot, or a long drink.
@@ -642,11 +646,17 @@ impl Mind {
 
     /// A bite for a crying child: food underfoot, a child old enough for
     /// it (as far as it knows), and not before its own meal when it is
-    /// hungry itself (every other tick then).
+    /// hungry itself: every other tick then, and only every
+    /// [`FEED_EVERY_PRESSED`] while its hunger presses.
     fn can_feed(&self, obs: &Observation, view: &View<'_>, child: EntityId) -> bool {
         let food = view.at(0, 0).is_some_and(|c| c.food > 0 && !self.avoids(c.species));
         let old_enough = self.bonds.get(&child).is_none_or(|b| b.age(obs.tick).is_none_or(|a| a >= SOLID_AGE));
-        food && old_enough && (obs.hunger < HUNGER_GOAL || obs.tick.is_multiple_of(2))
+        let every = match obs.hunger {
+            h if h >= NIGHT_HUNGER => FEED_EVERY_PRESSED,
+            h if h >= HUNGER_GOAL => 2,
+            _ => 1,
+        };
+        food && old_enough && obs.tick.is_multiple_of(every)
     }
 
     /// Care that overrides what the agent was about to do. A young one of
@@ -834,13 +844,17 @@ impl Mind {
             }
         }
         // A walking child is waited for unless a need presses right now.
+        // On the way to water or food one of 3 or more (it no longer
+        // follows by itself) is left with the others and come back for.
         let urgent = obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER;
+        let errand = self.goal.is_some();
         if let Action::Move(d) = action
             && !urgent
         {
             let (dx, dy) = d.delta();
             let lagging = obs.others.iter().find(|o| {
                 !o.carried
+                    && (o.life_stage == LifeStage::Infant || !errand)
                     && chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > STAY_NEAR.max(reach(o.dx, o.dy))
                     && self
                         .bonds

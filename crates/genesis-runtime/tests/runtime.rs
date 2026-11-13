@@ -633,4 +633,10 @@ fn golden_hash_is_stable_across_machines() {
 // wholly), a child in arms eats only once its carrier is not hungry, and
 // a helper gives a child back to its mother. The value before was
 // fe6f683ebda66c2baa3f48b823297b9f52360d1336c8b0475803d83ddfd0447e.
-const GOLDEN_DAY_ONE: &str = "7967eb02d2405ac096c5ebe2f37fb6d3036a0ee59d592796d1ad097d8cd36034";
+//
+// Changed on purpose by the second part 3 rules fix (still rules v4,
+// metabolism v5, brain version 14): a woman needs a fifth less food and
+// water than a man from 17 (`growth.female_needs`), and a carer whose
+// hunger presses gives a crying child every fourth bite. The value before
+// was 7967eb02d2405ac096c5ebe2f37fb6d3036a0ee59d592796d1ad097d8cd36034.
+const GOLDEN_DAY_ONE: &str = "dd54ce4641d6a5d2e5331a999298b0605cf235b23e3ed67d52e2c85435dcd0d9";

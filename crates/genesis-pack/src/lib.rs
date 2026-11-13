@@ -445,6 +445,9 @@ struct NursingJson {
 struct GrowthTablesJson {
     size: Vec<u16>,
     step: Vec<u16>,
+    /// [age, ‰ of a man's needs] points; none: no difference.
+    #[serde(default)]
+    female_needs: Vec<(u16, u16)>,
 }
 
 #[derive(Deserialize)]
@@ -600,6 +603,11 @@ fn life(l: LifeJson) -> Result<LifeHistory, String> {
         solid_food_days: months(n.solid_food_months),
         feed_until_years: n.feed_until_years,
         size: g.size,
+        female_needs: if g.female_needs.is_empty() {
+            Vec::new()
+        } else {
+            year_table("growth.female_needs", &g.female_needs)?
+        },
         step: g.step,
         carry_below_years: c.carry_below_years,
         carry_min_years: c.carry_min_years,
@@ -1172,6 +1180,14 @@ mod tests {
         assert_eq!((l.lactation_infertile_days, l.solid_food_days), (547, 182));
         assert_eq!(l.milk, [(0, 1000), (182, 1000), (730, 300), (1095, 0)]);
         assert_eq!(l.size.len(), 21);
+        // A woman needs a fifth less food and water than a man from 17.
+        assert_eq!(
+            (l.female_needs[5], l.female_needs[10], l.female_needs[17], l.female_needs[40]),
+            (1000, 1000, 800, 800)
+        );
+        let year = genesis_core::TICKS_PER_YEAR;
+        let sex = (genesis_core::Sex::Female, genesis_core::Sex::Male);
+        assert_eq!((l.sex_needs(sex.0, 30 * year), l.sex_needs(sex.1, 30 * year)), (800, 1000));
         let ids: Vec<&str> = l.genes.iter().map(|g| g.id.as_str()).collect();
         assert_eq!(
             ids,

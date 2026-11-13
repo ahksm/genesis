@@ -259,6 +259,9 @@ pub struct LifeHistory {
     /// Body size by age in whole years, ‰ of an adult (interpolated within
     /// the year); it scales needs, energy use and maximum health.
     pub size: Vec<u16>,
+    /// A woman's food and water needs by age in whole years, ‰ of a man's
+    /// of the same size (a smaller, lighter body); empty: no difference.
+    pub female_needs: Vec<u16>,
     /// Chance that a step succeeds by age in whole years, ‰.
     pub step: Vec<u16>,
     /// Agents younger than this (years) can be carried.
@@ -306,6 +309,14 @@ impl LifeHistory {
         let (a, b) = (i64::from(self.size[year]), i64::from(self.size[year + 1]));
         let within = (age % TICKS_PER_YEAR) as i64;
         (a + (b - a) * within / TICKS_PER_YEAR as i64) as u32
+    }
+
+    /// Food and water needs of this sex at this age, ‰ of a man's.
+    pub fn sex_needs(&self, sex: Sex, age: u64) -> u32 {
+        match sex {
+            Sex::Female if !self.female_needs.is_empty() => u32::from(by_year(&self.female_needs, age)),
+            _ => 1000,
+        }
     }
 
     /// Chance that a step succeeds at this age, ‰.
@@ -377,6 +388,9 @@ impl LifeHistory {
         let tables = [&self.female_fertility, &self.male_fertility, &self.size, &self.step];
         if tables.iter().any(|t| t.is_empty() || t.len() > TABLE_YEARS || t.iter().any(|v| *v > 1000)) {
             return Err(at("таблицы по годам — от 1 до 121 значения, каждое не больше 1000 промилле"));
+        }
+        if self.female_needs.contains(&0) {
+            return Err(at("нужды женщин в таблице female_needs должны быть больше нуля"));
         }
         if self.size.contains(&0) {
             return Err(at("размер тела в таблице size должен быть больше нуля"));
