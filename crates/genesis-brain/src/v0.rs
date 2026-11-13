@@ -41,7 +41,19 @@ use std::collections::BTreeMap;
 mod kin;
 
 const NAME: &str = "genesis.brain.v0.associative";
-/// 14: a carer whose hunger presses eats first: a crying child gets every
+/// 15: a woman with milk makes a child hers by nursing only when it has
+/// no mother (no other woman seen nursing or holding it for 3 days, or its
+/// mother seen to die); otherwise she helps like kin and gives it back.
+/// Whom a young one's mother is, is learned from who holds it or (seen at
+/// the breast) nurses it. A mother keeps near and looks for her child under
+/// 3 in a helper's arms, and looks for a lost child under 3 however long
+/// ago it was lost, until she sees its last place without it; a helper who
+/// has lost the mother for 3 hours (or holds a crying child) puts a
+/// walking child down by water or the others. On a trip with twins one is
+/// taken and the other left lying, by turns (the one left last time is
+/// taken next), and a baby left behind is gone back to as soon as no need
+/// is urgent. A baby under half a year does not eat (the checkpoint layout
+/// changed). 14: a carer whose hunger presses eats first: a crying child gets every
 /// fourth bite, not every other one; a mother on her way to water or food
 /// does not wait for a child of 3 or more who lags (it stays with the
 /// others, and she comes back for it). 13: one that carries a child it cannot nurse never takes it away from
@@ -96,7 +108,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 14;
+const VERSION: u32 = 15;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -456,6 +468,8 @@ struct Mind {
     /// Hunger or thirst pressed lately and is not yet met: until then the
     /// young are not waited for (see `Mind::keep_young`).
     pressed: bool,
+    /// The twin left lying on the last trip: it is the one taken next.
+    swap: Option<EntityId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2055,6 +2069,7 @@ mod tests {
             carried: false,
             distress: false,
             pregnant_visible: false,
+            nursed: false,
         });
         // It sets off at once or after a short pause.
         let first = (0..5).map(|_| mind.decide(&obs, &mut rng)).find(|a| *a != Action::Rest);
@@ -2144,6 +2159,7 @@ mod tests {
                         carried: false,
                         distress: false,
                         pregnant_visible: false,
+                        nursed: false,
                     });
                 }
             }
@@ -2439,6 +2455,7 @@ mod tests {
                 carried: false,
                 distress: false,
                 pregnant_visible: false,
+                nursed: false,
             },
             AgentObs {
                 id: EntityId(3),
@@ -2451,6 +2468,7 @@ mod tests {
                 carried: false,
                 distress: false,
                 pregnant_visible: false,
+                nursed: false,
             },
         ];
         let night = Observation {
@@ -2527,6 +2545,7 @@ mod tests {
             carried: false,
             distress: false,
             pregnant_visible: false,
+            nursed: false,
         };
         let well = Observation { others: vec![other], ..view_obs() };
         let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
@@ -2551,6 +2570,7 @@ mod tests {
             carried: false,
             distress: false,
             pregnant_visible: false,
+            nursed: false,
         };
         let steps_away = |visibly_ill: bool| {
             let mut mind = Mind::default();
@@ -2584,6 +2604,7 @@ mod tests {
             carried: false,
             distress: false,
             pregnant_visible: false,
+            nursed: false,
         }
     }
 
@@ -2918,9 +2939,184 @@ mod tests {
         // Lost from sight for three days: back to where he last saw her.
         let o = carrying(t + 3 * TICKS_PER_DAY, vec![]);
         assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::Move(Dir::E));
-        // Beside her with her arms free: the child goes back to her.
-        let o = carrying(t + 3 * TICKS_PER_DAY + 1, vec![mother(1)]);
+        // There at last, she long gone: the toddler is put down to walk.
+        let o = Observation { x: base.x + 3, ..carrying(t + 3 * TICKS_PER_DAY + 1, vec![]) };
         assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::PutDown);
+        // Beside her with her arms free: the child goes back to her.
+        let o = carrying(t + 3 * TICKS_PER_DAY + 2, vec![mother(1)]);
+        assert_eq!(step(&mut mind, &mut rng, &o, Action::Move(Dir::W)), Action::PutDown);
+    }
+
+    /// A woman with milk nurses a crying toddler whose mother is beside
+    /// it, yet it stays its mother's; an orphan (its mother seen to die)
+    /// becomes hers once she nurses it.
+    #[test]
+    fn a_mother_with_milk_does_not_take_a_living_mothers_child() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 9, 0);
+        let mut mind = Mind::default();
+        let base = Observation { lactating: true, ..view_obs() };
+        let mother = |dx: i8| agent(2, dx, 0, Sex::Female, LifeStage::Adult);
+        let toddler = |distress: bool| AgentObs { distress, ..agent(5, 1, 0, Sex::Male, LifeStage::Infant) };
+        // The neighbour's newborn (A5), first seen in its mother's arms.
+        let newborn = AgentObs { carried: true, ..agent(5, 2, 0, Sex::Male, LifeStage::Infant) };
+        mind.social(&at(&base, base.tick, vec![mother(2), newborn]));
+        assert_eq!(mind.bonds[&EntityId(5)].with, Some(EntityId(2)));
+        let nurse = |mind: &mut Mind, rng: &mut Stream, from: Tick, others: Vec<AgentObs>| {
+            (0..600)
+                .filter(|k| {
+                    let o = at(&base, from + k, others.clone());
+                    mind.social(&o);
+                    mind.answer_crying(&o, &View::new(&o), rng) == Some(Action::Nurse(EntityId(5)))
+                })
+                .count()
+        };
+        // Two and a half years on it cries beside her, its mother beside
+        // it: she nurses it, for more than an hour, yet it is not hers.
+        let t = base.tick + 5 * TICKS_PER_YEAR / 2;
+        assert!(nurse(&mut mind, &mut rng, t, vec![mother(2), toddler(true)]) >= 60);
+        let o = at(&base, t + 600, vec![mother(2), toddler(false)]);
+        mind.social(&o);
+        assert_eq!(mind.keep_young(&o, &View::new(&o), &mut rng, Action::Move(Dir::W)), Action::Move(Dir::W));
+        // Its mother vanishes from beside it (she died): an orphan now.
+        let o = at(&base, t + 601, vec![toddler(false)]);
+        mind.social(&o);
+        assert!(nurse(&mut mind, &mut rng, t + 602, vec![toddler(true)]) > 0);
+        let o = at(&base, t + 1300, vec![toddler(false)]);
+        mind.social(&o);
+        assert_eq!(mind.keep_young(&o, &View::new(&o), &mut rng, Action::Move(Dir::W)), Action::Carry(EntityId(5)));
+    }
+
+    /// Whom a young one's mother is, is learned from the one who nurses
+    /// it, and corrected only when she has not been seen with it for a day
+    /// in which it was in sight.
+    #[test]
+    fn a_childs_mother_is_learned_from_who_nurses_it() {
+        let mut mind = Mind::default();
+        let base = Observation { sex: Sex::Male, ..view_obs() };
+        let woman = |id: u64, dx: i8| agent(id, dx, 0, Sex::Female, LifeStage::Adult);
+        let baby =
+            |nursed: bool, carried: bool| AgentObs { nursed, carried, ..agent(5, 2, 0, Sex::Male, LifeStage::Infant) };
+        // Lying between two women: who its mother is, is not known yet.
+        mind.social(&at(&base, base.tick, vec![woman(3, 1), woman(4, 3), baby(false, false)]));
+        assert_eq!(mind.bonds[&EntityId(5)].with, None);
+        // At the breast with only A3 beside it.
+        mind.social(&at(&base, base.tick + 1, vec![woman(3, 1), woman(4, 4), baby(true, false)]));
+        assert_eq!(mind.bonds[&EntityId(5)].with, Some(EntityId(3)));
+        // A4 holds it for a while: A3 was with it lately, she stays its mother.
+        mind.social(&at(&base, base.tick + 60, vec![woman(4, 2), baby(false, true)]));
+        assert_eq!(mind.bonds[&EntityId(5)].with, Some(EntityId(3)));
+        // Away for days and back: A4 nurses it, but time out of sight does
+        // not count, so A3 stays its mother.
+        let t = base.tick + 3 * TICKS_PER_DAY;
+        mind.social(&at(&base, t, vec![woman(4, 3), baby(true, false)]));
+        assert_eq!(mind.bonds[&EntityId(5)].with, Some(EntityId(3)));
+        // A whole day in sight with A4 and never with A3: A4 now.
+        for k in 1..=TICKS_PER_DAY {
+            mind.social(&at(&base, t + k, vec![woman(4, 3), baby(k % 180 == 0, false)]));
+        }
+        assert_eq!(mind.bonds[&EntityId(5)].with, Some(EntityId(4)));
+    }
+
+    /// A mother keeps near her toddler in a helper's arms and goes back to
+    /// where she last saw it however long ago, until she finds the place
+    /// without it.
+    #[test]
+    fn a_mother_keeps_near_and_looks_for_her_toddler_in_a_helpers_arms() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 10, 0);
+        let mut mind = Mind::default();
+        let base = view_obs();
+        let held = Observation {
+            carrying: Some(EntityId(5)),
+            others: vec![AgentObs { carried: true, ..agent(5, 0, 0, Sex::Female, LifeStage::Infant) }],
+            ..base.clone()
+        };
+        for k in 0..120 {
+            mind.social(&Observation { tick: base.tick + k, ..held.clone() });
+        }
+        let step = |mind: &mut Mind, rng: &mut Stream, o: &Observation| {
+            mind.social(o);
+            mind.keep_young(o, &View::new(o), rng, Action::Move(Dir::W))
+        };
+        // At two and a half, in its father's arms three cells east: a step
+        // west would leave it four cells behind, she waits.
+        let t = base.tick + 5 * TICKS_PER_YEAR / 2;
+        let father = agent(3, 3, 0, Sex::Male, LifeStage::Adult);
+        let in_arms = AgentObs { carried: true, ..agent(5, 3, 0, Sex::Female, LifeStage::Infant) };
+        assert_eq!(step(&mut mind, &mut rng, &at(&base, t, vec![father, in_arms])), Action::Rest);
+        assert_eq!(mind.memory_care(), Some(crate::CareKind::Waiting));
+        // Lost from sight two days ago, eleven cells away: she goes back.
+        let away = |tick: Tick| Observation { x: base.x - 8, ..at(&base, tick, vec![]) };
+        assert_eq!(step(&mut mind, &mut rng, &away(t + 2 * TICKS_PER_DAY)), Action::Move(Dir::E));
+        // The place is in sight and it is not there: she gives up.
+        assert_eq!(step(&mut mind, &mut rng, &at(&base, t + 2 * TICKS_PER_DAY + 1, vec![])), Action::Move(Dir::W));
+        assert_eq!(step(&mut mind, &mut rng, &away(t + 2 * TICKS_PER_DAY + 2)), Action::Move(Dir::W));
+    }
+
+    /// Twins on a trip: the carried one is put down before the other is
+    /// left out of reach, and the other is fetched, thirst or not.
+    #[test]
+    fn twins_go_along_on_a_trip() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 11, 0);
+        let mut mind = Mind::default();
+        let base = view_obs();
+        let twin =
+            |id: u64, dx: i8, carried: bool| AgentObs { carried, ..agent(id, dx, 0, Sex::Female, LifeStage::Infant) };
+        // A5 born in her arms, A6 on her cell the same day.
+        let o = Observation {
+            carrying: Some(EntityId(5)),
+            ..at(&base, base.tick, vec![twin(5, 0, true), twin(6, 0, false)])
+        };
+        mind.social(&o);
+        let step = |mind: &mut Mind, rng: &mut Stream, o: &Observation| {
+            mind.social(o);
+            mind.keep_young(o, &View::new(o), rng, Action::Move(Dir::W))
+        };
+        let t = base.tick + 30 * TICKS_PER_DAY;
+        let thirsty = |tick: Tick, carrying: Option<u64>, others: Vec<AgentObs>| Observation {
+            thirst: 700_000,
+            carrying: carrying.map(EntityId),
+            ..at(&base, tick, others)
+        };
+        // A step west leaves A6 lying behind: she goes on with A5, and A6
+        // is the one taken next time.
+        let o = thirsty(t, Some(5), vec![twin(5, 0, true), twin(6, 1, false)]);
+        assert_eq!(step(&mut mind, &mut rng, &o), Action::Move(Dir::W));
+        // The next trip: A5 is put down beside A6, and A6 picked up.
+        let t = t + TICKS_PER_DAY;
+        let o = thirsty(t, Some(5), vec![twin(5, 0, true), twin(6, 1, false)]);
+        assert_eq!(step(&mut mind, &mut rng, &o), Action::PutDown);
+        let o = thirsty(t + 1, None, vec![twin(5, 0, false), twin(6, 1, false)]);
+        assert_eq!(step(&mut mind, &mut rng, &o), Action::Carry(EntityId(6)));
+        let o = thirsty(t + 2, Some(6), vec![twin(5, 1, false), twin(6, 0, true)]);
+        assert_eq!(step(&mut mind, &mut rng, &o), Action::Move(Dir::W));
+        // And on the trip after that A5 is taken again.
+        let t = t + TICKS_PER_DAY;
+        let o = thirsty(t, Some(6), vec![twin(5, 1, false), twin(6, 0, true)]);
+        assert_eq!(step(&mut mind, &mut rng, &o), Action::PutDown);
+        // Back from the trip, still a little thirsty (no longer urgent):
+        // the one left lying is gone back to.
+        let o = Observation { thirst: 500_000, ..thirsty(t + 60, Some(6), vec![twin(5, 3, false), twin(6, 0, true)]) };
+        mind.social(&o);
+        assert_eq!(mind.keep_young(&o, &View::new(&o), &mut rng, Action::Rest), Action::Move(Dir::E));
+    }
+
+    /// A baby too small for solid food does not eat: it cries for milk.
+    #[test]
+    fn a_baby_under_half_a_year_does_not_eat() {
+        let mut base = view_obs();
+        let centre = base.cells.iter_mut().find(|c| c.dx == 0 && c.dy == 0).unwrap();
+        (centre.species, centre.food) = (0, 5);
+        let baby = Observation {
+            life_stage: LifeStage::Infant,
+            size: 220,
+            hunger: 600_000,
+            carried_by: Some(EntityId(2)),
+            ..base.clone()
+        };
+        let mut mind = Mind::default();
+        assert_ne!(mind.young(&baby, &View::new(&baby)), Some(Action::Eat));
+        let older = Observation { size: 300, ..baby };
+        assert_eq!(mind.young(&older, &View::new(&older)), Some(Action::Eat));
     }
 
     #[test]

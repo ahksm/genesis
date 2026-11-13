@@ -1313,12 +1313,12 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
     println!(
         "  умерли до года 5–35 % — {}: {}",
         share_of(d1, n1),
-        if n1 == 0 { "НЕТ" } else { yes((5.0..=35.0).contains(&infant)) }
+        judged(n1 > 0 && (5.0..=35.0).contains(&infant), full)
     );
     println!(
         "  умерли до 15 лет 15–55 % — {}: {}",
         share_of(d15, n15),
-        if n15 == 0 { judged(false, full) } else { yes((15.0..=55.0).contains(&young)) }
+        judged(n15 > 0 && (15.0..=55.0).contains(&young), full)
     );
     let maternal = sum(&|l| l.maternal_deaths);
     let m = pct(maternal.into(), births.into());
@@ -1332,14 +1332,14 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
     println!(
         "  двойни ≤ 3 % родов — {}: {}",
         share_of(twins, deliveries),
-        yes(pct(twins.into(), deliveries.into()) <= 3.0)
+        judged(pct(twins.into(), deliveries.into()) <= 3.0, full)
     );
     let males = sum(&LifeTrack::males);
     let male = pct(males.into(), births.into());
     println!(
         "  мальчиков 40–60 % рождений — {}: {}",
         share_of(males, births),
-        if births == 0 { "НЕТ" } else { yes((40.0..=60.0).contains(&male)) }
+        judged(births > 0 && (40.0..=60.0).contains(&male), full)
     );
     let pooled = |f: &dyn Fn(&LifeTrack) -> (f64, u32)| {
         let (s, n) = lives.iter().map(|l| f(l)).fold((0.0, 0), |a, b| (a.0 + b.0, a.1 + b.1));

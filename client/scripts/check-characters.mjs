@@ -87,7 +87,9 @@ try {
   let state = { ...all };
   for (const [want, change] of steps) {
     state = { ...state, ...change };
-    const got = moodOf(state).mood;
+    // Еда засчитывается, когда голод с прошлого кадра убавился.
+    const prev = state.action === 'eat' ? { mood: 'calm', meal: null, levels: { hunger: state.hunger + P, thirst: state.thirst } } : null;
+    const got = moodOf(state, prev).mood;
     ok(got === want, `порядок: ожидалось «${want}», получено «${got}» при ${JSON.stringify(state)}`);
   }
   ok(same(DRAWN_MOODS, ['sleep', 'cry', 'suffer', 'pain', 'sick', 'cold', 'hot', 'worry', 'care', 'tired', 'content', 'calm']), 'порядок таблицы настроений');
@@ -185,6 +187,32 @@ try {
     ok(same(seen.map((s) => s[1]), ['calm', 'content', 'calm']), `после еды: спокоен → доволен → спокоен (${JSON.stringify(seen)})`);
     const held = (seen[2]?.[0] ?? 0) - 10;
     ok(held >= 110 && held <= 120, `«доволен» держался ${held} тактов: пока голод не подрос на 3 пункта`);
+  }
+  // Еда засчитывается, только если голод убавился: попытка есть без еды (голод растёт) — не «доволен».
+  {
+    let prev = null;
+    let hunger = 45 * P;
+    const moods = new Set();
+    for (let t = 0; t < 300; t++) {
+      hunger += 260;
+      prev = moodOf({ ...calm, hunger, action: 'eat' }, prev);
+      moods.add(prev.mood);
+    }
+    ok(!moods.has('content'), `ест, а голод растёт: не «доволен» (${JSON.stringify([...moods])})`);
+  }
+  // Долгая еда: запись о еде не обновляется в кадры, когда голод не убавился, и «доволен» уходит в срок.
+  {
+    let prev = null;
+    let hunger = 45 * P;
+    const seen = [];
+    for (let t = 0; t < 300; t++) {
+      // Сначала голод убавляется (ест), потом агент «ест» дальше, а голод растёт.
+      hunger += t < 5 ? -P : 260;
+      prev = moodOf({ ...calm, hunger, action: t < 200 ? 'eat' : 'idle' }, prev);
+      if (seen[seen.length - 1]?.[1] !== prev.mood) seen.push([t, prev.mood]);
+    }
+    const end = seen.find((s) => s[0] > 5 && s[1] !== 'content');
+    ok(seen[1]?.[1] === 'content' && end !== undefined && end[0] <= 125, `после еды «доволен» держится по прошлому уровню, а не до конца действия (${JSON.stringify(seen)})`);
   }
   // Спокойный агент на скорости 365×: две минуты ≈ 730 тактов, нужды растут ровно.
   {

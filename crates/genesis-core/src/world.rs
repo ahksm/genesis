@@ -671,6 +671,7 @@ impl World {
                     pregnant_visible: or
                         .and_then(|r| r.pregnancy.as_ref())
                         .is_some_and(|p| p.day(tick) >= visible_from),
+                    nursed: or.and_then(|r| r.nursed).is_some_and(|(at, _)| at + 1 == tick),
                 };
                 (*p, seen)
             })

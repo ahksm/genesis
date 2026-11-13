@@ -60,6 +60,8 @@ export interface MoodMemory {
   meal: { kind: 'eat' | 'drink'; level: number } | null;
   /** Последнее кормление ребёнка: каким был свой голод (забота держится, пока он не подрос на HOLD). */
   nursed?: number | null;
+  /** Голод и жажда в прошлый раз: еда и питьё засчитываются, только если нужда с тех пор убавилась. */
+  levels?: { hunger: number | null; thirst: number | null };
 }
 
 export interface MoodResult extends MoodMemory {
@@ -155,6 +157,12 @@ function healthShare(health: number | null, max: number | null | undefined): num
  * ничего): от него зависит только то, с какой стороны порога мы стоим.
  */
 export function moodOf(a: MoodInput, prev?: MoodMemory | null): MoodResult {
+  const r = pickMood(a, prev);
+  r.levels = { hunger: a.hunger ?? null, thirst: a.thirst ?? null };
+  return r;
+}
+
+function pickMood(a: MoodInput, prev?: MoodMemory | null): MoodResult {
   const was = prev?.mood ?? null;
   const hunger = a.hunger ?? null;
   const thirst = a.thirst ?? null;
@@ -167,10 +175,14 @@ export function moodOf(a: MoodInput, prev?: MoodMemory | null): MoodResult {
   /** Порог «меньше»: вошли ниже порога, держимся до порог + HOLD. */
   const under = (v: number | null, limit: number, held: boolean): boolean => v !== null && v < (held ? limit + HOLD : limit);
 
-  // Память о еде и питье: «доволен» держится, пока нужда не подросла на HOLD.
+  // Память о еде и питье: еда или питьё засчитываются, только если нужда с
+  // прошлого раза убавилась (попытка без еды — не еда); «доволен» держится,
+  // пока нужда не подросла на HOLD.
+  const fell = (now: number | null, before: number | null | undefined): now is number =>
+    now !== null && before !== null && before !== undefined && now < before;
   let meal = prev?.meal ?? null;
-  if (a.action === 'eat' && hunger !== null) meal = { kind: 'eat', level: hunger };
-  else if (a.action === 'drink' && thirst !== null) meal = { kind: 'drink', level: thirst };
+  if (a.action === 'eat' && fell(hunger, prev?.levels?.hunger)) meal = { kind: 'eat', level: hunger };
+  else if (a.action === 'drink' && fell(thirst, prev?.levels?.thirst)) meal = { kind: 'drink', level: thirst };
   else if (meal) {
     const now = meal.kind === 'eat' ? hunger : thirst;
     if (now === null || now >= meal.level + HOLD) meal = null;

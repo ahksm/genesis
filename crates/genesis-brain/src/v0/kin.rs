@@ -1,4 +1,4 @@
-//! Life cycle drives of brain v0 (version 13): the mating urge and the
+//! Life cycle drives of brain v0 (version 15): the mating urge and the
 //! choice of a partner, kin learned from care and from growing up
 //! together, the care of the young, and a child's attachment to the one
 //! who nursed and carried it. The drives and the ways of learning are
@@ -6,7 +6,7 @@
 
 use super::{
     CORE_CHILLED, CORE_HOT, ENERGY_NAP, FEEL_COLD, FEEL_HOT, HUNGER_GOAL, HUNGER_NIBBLE, Mind, NIGHT, NIGHT_HUNGER,
-    ROOST_RANGE, THIRST_DESPERATE, THIRST_GOAL, THIRST_SIP, THIRST_URGENT, View, chebyshev, reach, unwell,
+    ROOST_RANGE, THIRST_DESPERATE, THIRST_GOAL, THIRST_SIP, THIRST_URGENT, View, Why, chebyshev, reach, unwell,
 };
 use crate::{CareKind, CareNow, KinCue, KinMemory, PartnerPreference};
 use genesis_core::rng::{Stream, chance};
@@ -58,9 +58,15 @@ const FADE_AFTER: Tick = TICKS_PER_YEAR;
 const REARED_SIZE: u16 = 520;
 const REARED_MIN: u32 = 30 * 24 * 60;
 const REARED_SHARE: u32 = 250;
-/// An hour of care (nursing or carrying, ticks) makes a carer, or one's
-/// young.
+/// An hour of care (nursing or carrying, ticks) makes a carer; an orphan
+/// nursed this long becomes one's young.
 const CARE_MIN: u32 = 60;
+/// A young one no other woman was seen nursing or holding (nor its mother
+/// beside it) for this long while it was in sight has no mother.
+const ORPHAN_AFTER: Tick = 3 * TICKS_PER_DAY;
+/// The woman taken for a young one's mother is another one seen nursing
+/// or holding it only when she herself was not seen doing so this long.
+const MOTHER_LAPSE: Tick = TICKS_PER_DAY;
 /// An infant first seen with a partner it mated with this long before (a
 /// pregnancy ago, in months of 30 days) is taken for its own young.
 const MATE_YOUNG_MONTHS: (u32, u32) = (8, 10);
@@ -99,12 +105,19 @@ const STAY_NEAR: i32 = 3;
 /// presses: it takes the child back to where it last saw her only from
 /// this near; from farther it puts the child down where it is.
 const HAND_BACK_RANGE: i32 = 8;
+/// One that carries a child for its mother and has not seen her this long
+/// (or the child cries) puts a child that walks down by water or beside
+/// others; with one that does not walk it stays where it lost her.
+const HELP_LOST: Tick = 3 * 60;
+/// A young one walks from about this age (by its birth, as far as known).
+const WALK_AGE: Tick = TICKS_PER_YEAR;
+/// A child under this age is waited for and looked for in a helper's arms
+/// too, and looked for however long ago it was lost from sight (until its
+/// last place is seen without it).
+const TODDLER_AGE: Tick = 3 * TICKS_PER_YEAR;
 /// A newborn first seen on her own cell within this time of her delivery
 /// is hers too (a twin).
 const TWIN_SEEN: Tick = TICKS_PER_DAY;
-/// One too young to walk is gone back to this long after it was last
-/// seen, from any distance.
-const BABY_LOOK_FOR: Tick = 2 * TICKS_PER_DAY;
 /// Body size (‰ of an adult's, about 10 years) from which kin pick up a
 /// young child left on the ground.
 const HELP_SIZE: u16 = 680;
@@ -135,14 +148,20 @@ const CHILD_RANGE: i32 = 2;
 /// A small child naps below this energy and sleeps until this one.
 pub(super) const ENERGY_NAP_CHILD: u32 = 500_000;
 pub(super) const ENERGY_RESTED_CHILD: u32 = 850_000;
-/// One not in sight is looked for where it was last seen, this recently.
+/// One not in sight is looked for where it was last seen, this recently
+/// (a child under [`TODDLER_AGE`] of its own: however long ago).
 const LOOK_FOR: Tick = 12 * 60;
+/// A baby too young to walk: below this body size (‰ of an adult's, about
+/// half a year) it does not eat (only milk), it cries for the breast.
+const SOLID_SIZE: u16 = 250;
 
 /// Learned cues of kinship (bits). [`CUE_BORN`]: born to it (a newborn
-/// first seen in its arms, or on its cell at the delivery).
+/// first seen in its arms, or on its cell at the delivery);
+/// [`CUE_ADOPTED`]: an orphan it nursed for an hour.
 const CUE_CARER_INFANT: u8 = 1;
 const CUE_MATE_INFANT: u8 = 2;
 const CUE_BORN: u8 = 4;
+const CUE_ADOPTED: u8 = 8;
 
 /// What an agent learned about another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,16 +192,25 @@ pub(super) struct Bond {
     pub months_at: u32,
     /// Last seen looking ill.
     pub ill: Option<Tick>,
-    /// Kin cues ([`CUE_CARER_INFANT`], [`CUE_MATE_INFANT`]) and with whom
-    /// the other was first seen as an infant.
+    /// Kin cues ([`CUE_CARER_INFANT`], [`CUE_MATE_INFANT`], ...).
     pub cue: u8,
+    /// A young one's mother, as far as it knows: the woman seen nursing or
+    /// holding it, and when she was last seen doing so or beside it (time
+    /// out of sight not counted).
     pub with: Option<EntityId>,
+    pub with_at: Tick,
+    /// When some woman other than itself was last seen nursing or holding
+    /// it, or its mother beside it (no one for [`ORPHAN_AFTER`] while it
+    /// was in sight: an orphan; 0: its mother was seen to die).
+    pub mothered: Tick,
     /// Its birth, as far as the agent knows (first seen as a newborn).
     pub birth: Option<Tick>,
     /// Last courted without an answer.
     pub courted: Option<Tick>,
     /// Last seen in someone's arms.
     pub held: bool,
+    /// Its last place was seen without it (it is not there).
+    pub gone: bool,
 }
 
 impl Bond {
@@ -208,9 +236,12 @@ impl Bond {
             ill: None,
             cue: 0,
             with: None,
+            with_at: t,
+            mothered: t,
             birth: None,
             courted: None,
             held: false,
+            gone: false,
         }
     }
 
@@ -242,10 +273,15 @@ impl Bond {
         self.in_my_care() || self.cue & CUE_MATE_INFANT != 0
     }
 
-    /// A young one born to it (or one it nursed long). One it only
-    /// carried for its mother is not: that one stays hers.
+    /// A young one born to it, or an orphan it nursed for an hour. One it
+    /// only carried or nursed for its mother is not: that one stays hers.
     fn in_my_care(&self) -> bool {
-        self.nursed >= CARE_MIN || self.cue & CUE_BORN != 0
+        self.cue & (CUE_BORN | CUE_ADOPTED) != 0
+    }
+
+    /// Too young to walk, by its birth as far as known.
+    fn too_young_to_walk(&self, t: Tick) -> bool {
+        self.age(t).is_some_and(|a| a < WALK_AGE)
     }
 
     fn sibling(&self) -> bool {
@@ -263,9 +299,10 @@ impl Bond {
         self.birth.map(|b| t.saturating_sub(b))
     }
 
-    /// A partner never chosen: one who raised it, or its own young.
+    /// A partner never chosen: one who raised it, or its own young (and
+    /// one it nursed or carried for its mother).
     fn barred(&self) -> bool {
-        self.raised_me() || self.my_young() || self.carried >= CARE_MIN
+        self.raised_me() || self.my_young() || self.carried >= CARE_MIN || self.nursed >= CARE_MIN
     }
 
     /// Weight for keeping it in memory.
@@ -427,9 +464,17 @@ impl Mind {
             let unknown = o.life_stage == LifeStage::Infant && !self.bonds.contains_key(&o.id);
             let twin = delivered.filter(|_| unknown && !o.carried && d == 0);
             let new_infant = unknown && !obs.asleep && twin.is_none();
-            let (cue, with) = if new_infant { self.newborn_cue(obs, o, carer) } else { (0, None) };
+            let cue = if new_infant { self.newborn_cue(obs, o, carer) } else { 0 };
             let (x, y) = at(obs, o);
             let b = self.bond(o.id, t);
+            // Time without its mother counts only while it is in sight.
+            if b.seen + 1 < t {
+                let gap = t - b.seen - 1;
+                b.with_at = (b.with_at + gap).min(t);
+                if b.mothered > 0 {
+                    b.mothered = (b.mothered + gap).min(t);
+                }
+            }
             b.seen = t;
             (b.x, b.y) = (x, y);
             b.sex = Some(o.sex);
@@ -440,7 +485,6 @@ impl Mind {
             }
             if cue != 0 {
                 b.cue |= cue;
-                b.with = with;
                 b.birth = Some(t);
             }
             if let Some(at) = twin {
@@ -461,6 +505,10 @@ impl Mind {
         }
         self.reared_max = reared_max;
         self.cares |= twins;
+        if !obs.asleep {
+            self.learn_mothers(obs);
+            self.notice_gone(obs);
+        }
         if me_adult && !obs.asleep {
             let max_reared = self.max_reared();
             let eligible = obs
@@ -498,9 +546,11 @@ impl Mind {
     /// A newborn first seen: with its own carer (a younger sibling), or
     /// with a partner of the last years (its own young). In arms it is
     /// with the one on its cell; lying on the ground, with one beside it.
-    fn newborn_cue(&self, obs: &Observation, o: &AgentObs, carer: Option<EntityId>) -> (u8, Option<EntityId>) {
+    /// (Whom it takes for the newborn's mother is learned in
+    /// [`Mind::learn_mothers`].)
+    fn newborn_cue(&self, obs: &Observation, o: &AgentObs, carer: Option<EntityId>) -> u8 {
         let t = obs.tick;
-        let (mut cue, mut with) = (0, None);
+        let mut cue = 0;
         let near = if o.carried { 0 } else { 1 };
         let holders = obs.others.iter().filter(|c| {
             chebyshev(i32::from(c.dx), i32::from(c.dy), i32::from(o.dx), i32::from(o.dy)) <= near
@@ -511,15 +561,114 @@ impl Mind {
         for c in holders {
             if Some(c.id) == carer {
                 cue |= CUE_CARER_INFANT;
-                with = Some(c.id);
             }
             let (from, to) = if o.carried { MATE_YOUNG_IN_ARMS } else { MATE_YOUNG_MONTHS };
             if self.bonds.get(&c.id).is_some_and(|b| b.mated_months_ago(t, from, to)) {
                 cue |= CUE_MATE_INFANT;
-                with = with.or(Some(c.id));
             }
         }
-        (cue, with)
+        cue
+    }
+
+    /// Who mothers the young ones in sight (not its own): a grown woman
+    /// holding one, or the only woman beside one at the breast (not
+    /// itself). She is taken for its mother, unless the one taken for it
+    /// before was seen nursing or holding it within [`MOTHER_LAPSE`]. Its
+    /// mother beside it counts as mothering it too.
+    fn learn_mothers(&mut self, obs: &Observation) {
+        let t = obs.tick;
+        for o in obs.others.iter().filter(|o| o.life_stage == LifeStage::Infant) {
+            let Some(b) = self.bonds.get(&o.id) else { continue };
+            if b.in_my_care() {
+                continue;
+            }
+            let woman = |c: &AgentObs| {
+                c.id != o.id
+                    && !c.carried
+                    && c.sex == Sex::Female
+                    && !matches!(c.life_stage, LifeStage::Infant | LifeStage::Child)
+            };
+            let mut mother = None;
+            if o.carried && obs.carrying != Some(o.id) {
+                let mut on = obs.others.iter().filter(|c| c.dx == o.dx && c.dy == o.dy && c.id != o.id && !c.carried);
+                if let (Some(h), None) = (on.next(), on.next())
+                    && woman(h)
+                    && adult(h.life_stage)
+                {
+                    mother = Some(h.id);
+                }
+            }
+            if mother.is_none() && o.nursed && b.nursed_at + 1 != t {
+                let mut by = obs.others.iter().filter(|c| {
+                    woman(c) && chebyshev(i32::from(c.dx), i32::from(c.dy), i32::from(o.dx), i32::from(o.dy)) <= 1
+                });
+                if let (Some(n), None) = (by.next(), by.next()) {
+                    mother = Some(n.id);
+                }
+            }
+            let beside = b.with.and_then(|m| obs.others.iter().find(|c| c.id == m)).is_some_and(|m| {
+                !m.carried && chebyshev(i32::from(m.dx), i32::from(m.dy), i32::from(o.dx), i32::from(o.dy)) <= 1
+            });
+            let b = self.bond(o.id, t);
+            if let Some(m) = mother {
+                b.mothered = t;
+                if b.with == Some(m) || b.with.is_none() || t >= b.with_at + MOTHER_LAPSE {
+                    b.with = Some(m);
+                    b.with_at = t;
+                }
+            } else if beside {
+                (b.mothered, b.with_at) = (t, t);
+            }
+        }
+    }
+
+    /// Others lost from sight: one whose last place is in sight now is
+    /// not there (`gone`). One seen the tick before that vanished though
+    /// every cell around its last place is in sight has died: a young one
+    /// whose mother (as it knows her) died has no mother now.
+    fn notice_gone(&mut self, obs: &Observation) {
+        if obs.cells.is_empty() {
+            return;
+        }
+        let view = View::new(obs);
+        let t = obs.tick;
+        let mut died = Vec::new();
+        for (id, b) in self.bonds.iter_mut() {
+            if b.seen == t {
+                b.gone = false;
+                continue;
+            }
+            let (dx, dy) = (b.x - obs.x, b.y - obs.y);
+            if b.gone || view.at(dx, dy).is_none() {
+                continue;
+            }
+            b.gone = true;
+            if b.seen + 1 == t && (-1..=1).all(|i| (-1..=1).all(|j| view.at(dx + i, dy + j).is_some())) {
+                died.push(*id);
+            }
+        }
+        if died.is_empty() {
+            return;
+        }
+        for b in self.bonds.values_mut() {
+            if b.with.is_some_and(|m| died.contains(&m)) {
+                b.with = None;
+                b.mothered = 0;
+            }
+        }
+    }
+
+    /// One more tick of nursing `c`: an orphan (see [`ORPHAN_AFTER`])
+    /// nursed for [`CARE_MIN`] becomes one of its own.
+    fn note_nursing(&mut self, c: EntityId, t: Tick) {
+        let b = self.bond(c, t);
+        b.nursed += 1;
+        b.nursed_at = t;
+        if b.nursed >= CARE_MIN && t >= b.mothered + ORPHAN_AFTER {
+            b.cue |= CUE_ADOPTED;
+        }
+        let cares = b.in_my_care();
+        self.cares |= cares;
     }
 
     /// A step toward a place in sight, with no walk to remember: straight
@@ -621,11 +770,7 @@ impl Mind {
                     if !bout {
                         self.nurse_bout = Some((c, t + NURSE_TICKS));
                     }
-                    let b = self.bond(c, t);
-                    b.nursed += 1;
-                    b.nursed_at = t;
-                    let cares = b.in_my_care();
-                    self.cares |= cares;
+                    self.note_nursing(c, t);
                     self.care = Some(CareNow { kind: CareKind::Nursing, agent: c });
                     return Some(Action::Nurse(c));
                 }
@@ -663,12 +808,13 @@ impl Mind {
     /// its own under the walking age is carried: picked up before it walks
     /// off or lies down, put down to eat and drink, gone back to when left
     /// behind; with its arms full, it keeps beside another such one lying
-    /// on the ground. From the walking age the child is put down to walk
-    /// beside it, waited for and gone back to; while a need presses, it is
-    /// carried along if the arms are free. One that carries a child it
-    /// cannot nurse keeps beside the child's mother. Kin pick up a young
-    /// child left on the ground. At meals a bite now and then goes to a
-    /// child of its own.
+    /// on the ground, and on a trip takes one and leaves the other lying,
+    /// by turns (twins). From the walking age the child is put down to walk beside
+    /// it, waited for and gone back to; while a need presses, it is
+    /// carried along if the arms are free. One that carries another's
+    /// child keeps beside the child's mother. Kin pick up a young child
+    /// left on the ground. At meals a bite now and then goes to a child of
+    /// its own.
     pub(super) fn keep_young(
         &mut self,
         obs: &Observation,
@@ -689,22 +835,24 @@ impl Mind {
         let t = obs.tick;
         let pressed = self.pressed;
         let free = matches!(action, Action::Move(_) | Action::Rest | Action::Idle | Action::Sleep);
-        // Its own under the walking age, the youngest first.
+        let urgent = obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER;
+        // While a need presses but is not urgent right now, a baby too young
+        // to walk is still gone back to.
+        let back = |b: &Bond| b.too_young_to_walk(t) && !urgent;
+        // Its own under the walking age, the youngest first (not given up
+        // until its last place is seen without it).
         let mut babies: Vec<(EntityId, Bond)> = Vec::new();
         if self.cares {
             babies.extend(
-                self.bonds
-                    .iter()
-                    .filter(|(_, b)| b.in_my_care() && b.carry_age(t) && t < b.seen + BABY_LOOK_FOR)
-                    .map(|(id, b)| (*id, *b)),
+                self.bonds.iter().filter(|(_, b)| b.in_my_care() && b.carry_age(t) && !b.gone).map(|(id, b)| (*id, *b)),
             );
             babies.sort_by_key(|(id, b)| (core::cmp::Reverse(b.birth), *id));
         }
         if let Some(c) = obs.carrying {
             let b = self.bonds.get(&c).copied();
-            // The mother of a child it only helps with: it cannot nurse it.
-            if let Some(m) = b.and_then(|b| b.with).filter(|_| !obs.lactating) {
-                return self.help_carry(obs, view, rng, action, c, m);
+            // A child it only helps with: it stays its mother's.
+            if b.is_some_and(|b| !b.in_my_care()) {
+                return self.help_carry(obs, view, rng, action, c, b.and_then(|b| b.with));
             }
             if b.is_none_or(|b| b.carry_age(t)) {
                 let long = match action {
@@ -721,8 +869,25 @@ impl Mind {
                 self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
                 return Action::PutDown;
             }
+            // Twins: on a trip one is taken and the other (too young to
+            // walk) left lying where it is, by turns: the one left last
+            // time is taken now (this one is put down beside it first).
+            if pressed && let Action::Move(d) = action {
+                let (dx, dy) = d.delta();
+                let left = babies
+                    .iter()
+                    .filter(|(k, b)| *k != c && b.too_young_to_walk(t))
+                    .find_map(|(k, _)| obs.others.iter().find(|o| o.id == *k && !o.carried && reach(o.dx, o.dy) <= 1));
+                if let Some(o) = left.filter(|o| chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > 1) {
+                    if self.swap == Some(o.id) {
+                        self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
+                        return Action::PutDown;
+                    }
+                    self.swap = Some(o.id);
+                }
+            }
             self.care = Some(CareNow { kind: CareKind::Carrying, agent: c });
-        } else if let Some((c, b)) = babies.first().copied() {
+        } else if let Some((c, b)) = babies.iter().find(|(k, _)| Some(*k) == self.swap).or(babies.first()).copied() {
             match obs.others.iter().find(|o| o.id == c) {
                 Some(o) if o.carried => {}
                 Some(o) if reach(o.dx, o.dy) <= 1 => {
@@ -731,11 +896,13 @@ impl Mind {
                         return Action::Carry(c);
                     }
                 }
-                Some(o) if !pressed => {
+                // One too young to walk is gone back to as soon as no need
+                // is urgent right now.
+                Some(o) if !pressed || (free && back(&b)) => {
                     self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
                     return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
                 }
-                None if !pressed && !obs.asleep && (b.x, b.y) != (obs.x, obs.y) => {
+                None if (!pressed || (free && back(&b))) && !obs.asleep && (b.x, b.y) != (obs.x, obs.y) => {
                     self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
                     let (x, y) = (b.x, b.y);
                     return self.step_towards(obs, view, (x, y), rng, false, super::Why::Spot);
@@ -795,9 +962,15 @@ impl Mind {
         }
         // Another one too young to walk, on the ground (the arms are full)
         // or in the arms of one who helps: it keeps beside the one on the
-        // ground and near the one held, and goes back to it.
-        if !pressed && free {
+        // ground and near the one held, and goes back to it; while a need
+        // presses, too (not on the move: see the trip with twins above),
+        // so that it never lies down to sleep away from it.
+        if free {
             for (c, b) in babies.iter().filter(|(c, _)| obs.carrying != Some(*c)) {
+                // On the move while a need presses: one is taken, one left (above).
+                if pressed && (!back(b) || matches!(action, Action::Move(_))) {
+                    continue;
+                }
                 match obs.others.iter().find(|o| o.id == *c) {
                     Some(o) => {
                         let near = if o.carried { STAY_NEAR } else { 1 };
@@ -833,8 +1006,12 @@ impl Mind {
             let lost = self
                 .bonds
                 .iter()
-                .filter(|(_, b)| b.in_my_care() && !b.held && b.age(t).is_some_and(|a| a < STAY_NEAR_AGE))
-                .filter(|(_, b)| b.seen != t && t < b.seen + LOOK_FOR && (b.x, b.y) != (obs.x, obs.y))
+                .filter(|(_, b)| b.in_my_care() && !b.gone && b.age(t).is_some_and(|a| a < STAY_NEAR_AGE))
+                .filter(|(_, b)| {
+                    // Under 3 also in a helper's arms, however long ago.
+                    let toddler = b.age(t).is_some_and(|a| a < TODDLER_AGE);
+                    (toddler || (!b.held && t < b.seen + LOOK_FOR)) && b.seen != t && (b.x, b.y) != (obs.x, obs.y)
+                })
                 .filter(|(_, b)| chebyshev(b.x, b.y, obs.x, obs.y) <= ROOST_RANGE)
                 .max_by_key(|(id, b)| (b.birth, core::cmp::Reverse(**id)))
                 .map(|(id, b)| (*id, (b.x, b.y)));
@@ -843,17 +1020,18 @@ impl Mind {
                 return self.step_towards(obs, view, spot, rng, false, super::Why::Spot);
             }
         }
-        // A walking child is waited for unless a need presses right now.
-        // On the way to water or food one of 3 or more (it no longer
-        // follows by itself) is left with the others and come back for.
-        let urgent = obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER;
+        // A walking child is waited for unless a need presses right now
+        // (one under 3 in a helper's arms too). On the way to water or
+        // food one of 3 or more (it no longer follows by itself) is left
+        // with the others and come back for.
         let errand = self.goal.is_some();
         if let Action::Move(d) = action
             && !urgent
         {
             let (dx, dy) = d.delta();
             let lagging = obs.others.iter().find(|o| {
-                !o.carried
+                obs.carrying != Some(o.id)
+                    && (!o.carried || o.life_stage == LifeStage::Infant)
                     && (o.life_stage == LifeStage::Infant || !errand)
                     && chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > STAY_NEAR.max(reach(o.dx, o.dy))
                     && self
@@ -885,13 +1063,18 @@ impl Mind {
         action
     }
 
-    /// Carrying a child it cannot nurse for its mother `m` (kin help): it
-    /// never takes the child away from her. Beside her it puts the child
-    /// down as soon as her arms are free, and before any trip of its own
-    /// (a need presses or it feels unwell); otherwise it keeps beside her
-    /// and follows her. Having lost her, it goes back to where it last saw
-    /// her, however long ago, and waits there: she comes back for the
-    /// child.
+    /// Carrying a child for its mother `m` (kin help, or one it nursed for
+    /// her): it never takes the child away from her. Beside her it puts
+    /// the child down as soon as her arms are free, before any trip of its
+    /// own (a need presses or it feels unwell) and before it sleeps;
+    /// otherwise it keeps beside her and follows her. Having lost her with
+    /// a child that walks, it goes back to where it last saw her and waits
+    /// there; not having seen her for [`HELP_LOST`] (or with the child
+    /// crying) it puts the child down by water or beside others. With a
+    /// baby that does not walk it stays where it lost her (she comes back
+    /// to where she last saw the baby) and puts the baby down there before
+    /// a trip or sleep; one whose mother it does not know (or saw die) it
+    /// takes to the others.
     fn help_carry(
         &mut self,
         obs: &Observation,
@@ -899,16 +1082,19 @@ impl Mind {
         rng: &mut Stream,
         action: Action,
         c: EntityId,
-        m: EntityId,
+        m: Option<EntityId>,
     ) -> Action {
+        let t = obs.tick;
         let go = self.pressed || unwell(obs);
         let free = matches!(action, Action::Move(_) | Action::Rest | Action::Idle | Action::Sleep);
-        let worn_out = action == Action::Sleep && obs.energy < ENERGY_NAP;
+        let sleep = action == Action::Sleep;
+        let worn_out = sleep && obs.energy < ENERGY_NAP;
+        let walks = self.bonds.get(&c).is_none_or(|b| !b.too_young_to_walk(t));
         let mut put_down = false;
         let mut done = action;
-        if let Some(o) = obs.others.iter().find(|o| o.id == m) {
+        if let Some(o) = m.and_then(|m| obs.others.iter().find(|o| o.id == m)) {
             let d = reach(o.dx, o.dy);
-            if d <= 1 && (go || !arms_full(obs, o, c)) {
+            if d <= 1 && (go || !arms_full(obs, o, c) || (sleep && o.asleep)) {
                 put_down = true;
             } else if !worn_out && (d > STAY_NEAR || (d > 1 && free)) {
                 done = self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
@@ -919,22 +1105,61 @@ impl Mind {
                 if chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > 1 {
                     done = Action::Rest;
                 }
-            } else if action == Action::Sleep && !o.asleep && !worn_out {
+            } else if sleep && !o.asleep && !worn_out {
                 // It lies down when she does.
                 done = Action::Rest;
+            } else if sleep {
+                // Worn out a few cells from her: the child stays in her sight.
+                put_down = true;
             }
         } else {
-            let spot = self.bonds.get(&m).map(|b| (b.x, b.y)).filter(|p| *p != (obs.x, obs.y));
-            match spot {
-                // Too far to go there first while a need presses.
-                Some(p) if go && chebyshev(p.0, p.1, obs.x, obs.y) > HAND_BACK_RANGE => put_down = true,
-                Some(p) if free && !worn_out => {
-                    done = self.step_towards(obs, view, p, rng, false, super::Why::Spot);
+            let her = m.and_then(|m| self.bonds.get(&m)).copied();
+            let crying = obs.others.iter().any(|o| o.id == c && o.distress);
+            let lost = her.is_none_or(|b| t >= b.seen + HELP_LOST);
+            // The others in sight (awake, grown enough to help), the nearest first.
+            let company = obs
+                .others
+                .iter()
+                .filter(|o| o.id != c && !o.carried && !o.asleep && !young(o.life_stage))
+                .min_by_key(|o| (reach(o.dx, o.dy), o.id));
+            let near_company = company.is_some_and(|o| reach(o.dx, o.dy) <= 2);
+            let spot = her.map(|b| (b.x, b.y)).filter(|p| *p != (obs.x, obs.y));
+            if !walks && her.is_some() {
+                // A baby: it stays where she last saw it.
+                if go || sleep {
+                    put_down = true;
+                } else if matches!(action, Action::Move(_)) {
+                    done = Action::Rest;
                 }
-                Some(_) => {}
-                None if go => put_down = true,
-                None if matches!(action, Action::Move(_)) => done = Action::Rest,
-                None => {}
+            } else if (lost || crying) && walks && (view.water_near() || near_company) {
+                put_down = true;
+            } else if (lost || crying)
+                && free
+                && !worn_out
+                && let Some(o) = company.filter(|o| reach(o.dx, o.dy) > 2)
+            {
+                done = self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
+            } else if lost
+                && walks
+                && free
+                && !worn_out
+                && let Some(w) = self.nearest_in(&self.water, obs, |_| true).filter(|w| *w != (obs.x, obs.y))
+            {
+                // No one in sight: on to water it knows.
+                done = self.step_towards(obs, view, w, rng, false, Why::Water);
+            } else {
+                match spot {
+                    // Too far to go there first while a need presses.
+                    Some(p) if go && chebyshev(p.0, p.1, obs.x, obs.y) > HAND_BACK_RANGE => put_down = true,
+                    Some(p) if free && !worn_out => {
+                        done = self.step_towards(obs, view, p, rng, false, Why::Spot);
+                    }
+                    Some(_) => {}
+                    // At her last place long since: a child that walks goes down.
+                    None if go || (lost && walks) => put_down = true,
+                    None if matches!(action, Action::Move(_)) => done = Action::Rest,
+                    None => {}
+                }
             }
         }
         let kind = if put_down { CareKind::PuttingDown } else { CareKind::Carrying };
@@ -953,8 +1178,9 @@ impl Mind {
             .filter(|o| o.distress && obs.carrying != Some(o.id))
             .min_by_key(|o| (!self.is_kin(o.id, max_reared), reach(o.dx, o.dy), o.id))?;
         let d = reach(crier.dx, crier.dy);
-        // A mother with milk answers any crying infant: an orphan nursed
-        // for an hour becomes one of her own.
+        // A mother with milk answers any crying infant: an orphan (no other
+        // woman seen nursing or holding it for days, or its mother seen to
+        // die) nursed for an hour becomes one of her own.
         let nurse = obs.lactating && crier.life_stage == LifeStage::Infant;
         if nurse || self.is_kin(crier.id, max_reared) {
             if d <= 1 {
@@ -965,11 +1191,7 @@ impl Mind {
                     if !bout {
                         self.nurse_bout = Some((crier.id, t + NURSE_TICKS));
                     }
-                    let b = self.bond(crier.id, t);
-                    b.nursed += 1;
-                    b.nursed_at = t;
-                    let cares = b.in_my_care();
-                    self.cares |= cares;
+                    self.note_nursing(crier.id, t);
                     self.care = Some(CareNow { kind: CareKind::Nursing, agent: crier.id });
                     return Some(Action::Nurse(crier.id));
                 }
@@ -989,8 +1211,9 @@ impl Mind {
         None
     }
 
-    /// A young child: in arms it eats and drinks what is within reach and
-    /// otherwise rests; before it walks it stays put; a toddler follows
+    /// A young child: in arms it eats (from about half a year) and drinks
+    /// what is within reach and otherwise rests; before it walks it stays
+    /// put; a toddler follows
     /// the one it is attached to, unless thirst (from [`THIRST_GOAL`]) or
     /// hunger (from [`NIGHT_HUNGER`]) sends it to water or food. `None`:
     /// the rest of the brain decides.
@@ -1008,7 +1231,9 @@ impl Mind {
             self.note_drink(obs);
             return Some(Action::Drink);
         }
+        // Too small for solid food: it cries for the breast instead.
         if obs.hunger >= HUNGER_NIBBLE
+            && obs.size >= SOLID_SIZE
             && let Some(c) = view.at(0, 0).filter(|c| c.food > 0 && !self.avoids(c.species))
         {
             let shared = obs.others.iter().any(|o| o.dx == 0 && o.dy == 0);

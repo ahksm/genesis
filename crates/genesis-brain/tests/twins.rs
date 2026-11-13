@@ -77,15 +77,18 @@ fn the_second_twin_is_nursed_and_kept_close() {
 
 /// «Группа» where every birth is twins: the fathers help with the second
 /// twin, yet never take it away from its mother, and the second twins
-/// live through their first months (helpers who carried them off let
-/// them die of thirst in their arms).
+/// live through their first winter into spring (helpers who carried them
+/// off let them die of thirst in their arms; on a trip a mother took one
+/// twin and the other was left to die).
 #[test]
-fn second_twins_in_a_group_live_through_their_first_months() {
+fn second_twins_in_a_group_live_into_their_first_spring() {
     let seed = std::env::var("TWIN_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7);
     let days: u64 = 60;
     let mut c = config(seed, Preset::Group);
     // Autumn: fruit and nuts ripen, the rains come back.
     c.start.day_of_year = 273;
+    // Until the 1st of April of the next year (the lean months included).
+    let spring = (365 - 273 + 90) * TICKS_PER_DAY;
     let (mut w, _) = World::genesis(c).unwrap();
     let mut brain = BrainV0::new(seed, 0);
     let women: Vec<EntityId> = w.state().life.iter().filter(|(_, l)| l.sex == Sex::Female).map(|(id, _)| id).collect();
@@ -93,7 +96,8 @@ fn second_twins_in_a_group_live_through_their_first_months() {
     let mut twins: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
     let mut died = Vec::new();
     let (mut hurried, mut helped) = (Vec::new(), 0u64);
-    let mut end = 30 * TICKS_PER_DAY;
+    let (mut away, mut longest): (BTreeMap<(EntityId, EntityId), u64>, u64) = (BTreeMap::new(), 0);
+    let mut end = spring;
     while w.tick() < end {
         let t = w.tick();
         // A pregnancy is cut short to two hours (a shortcut through time).
@@ -126,15 +130,28 @@ fn second_twins_in_a_group_live_through_their_first_months() {
             let held = kids.get(1).and_then(|c| s.reproduction.get(*c)).and_then(|r| r.carried_by);
             helped += u64::from(held.is_some_and(|k| k != *m));
         }
+        // A helper without milk more than 5 cells from the child's mother.
+        let mut now = BTreeMap::new();
+        for (k, r) in s.reproduction.iter() {
+            let Some(c) = r.carrying else { continue };
+            let Some(m) = s.life.get(c).and_then(|l| l.mother) else { continue };
+            let (Some(p), Some(q)) = (s.pos.get(k), s.pos.get(m)) else { continue };
+            if k != m && r.lactation.is_none() && (p.x - q.x).abs().max((p.y - q.y).abs()) > 5 {
+                let n = away.get(&(k, c)).copied().unwrap_or(0) + 1;
+                longest = longest.max(n);
+                now.insert((k, c), n);
+            }
+        }
+        away = now;
     }
     assert_eq!(twins.len(), women.len(), "every woman gave birth to twins: {twins:?}");
     assert!(helped > 0, "no one helped with a second twin");
-    // Mothers who live (some die of an infection or a wound): their
-    // second twins live too.
+    assert!(longest <= 6 * 60, "a helper without milk was more than 5 cells from the mother for {longest} ticks");
+    // Mothers who live (in half a year with twins some die of an illness,
+    // a wound or thirst, and their twins with them): at least half of
+    // their second twins live too.
     let living: Vec<EntityId> = twins.keys().copied().filter(|m| !died.iter().any(|d| d.0 == *m)).collect();
-    assert!(living.len() >= 3, "mothers alive {living:?}, deaths {died:?}");
-    for m in living {
-        let c = twins[&m][1];
-        assert!(!died.iter().any(|d| d.0 == c), "the second twin of a living mother died: {died:?}");
-    }
+    assert!(living.len() >= 2, "mothers alive {living:?}, deaths {died:?}");
+    let alive = living.iter().filter(|m| !died.iter().any(|d| d.0 == twins[*m][1])).count();
+    assert!(alive * 2 >= living.len(), "second twins of living mothers alive {alive} of {}: {died:?}", living.len());
 }

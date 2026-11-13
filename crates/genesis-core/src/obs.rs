@@ -143,4 +143,7 @@ pub struct AgentObs {
     pub distress: bool,
     /// Visibly pregnant (from about day 120).
     pub pregnant_visible: bool,
+    /// A young one at the breast: nursed in the last tick (by whom is not
+    /// shown; the one nursing it is beside it).
+    pub nursed: bool,
 }
