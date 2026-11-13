@@ -3,14 +3,16 @@
 // лица») и маленький портрет в строке списка агентов.
 //
 // Лицо всюду одно и то же: его считает `moodOf` (scene/mood.ts) по состоянию
-// агента из кадра, а облик — `lookOf` (scene/character.ts). У жетонов (вид
+// агента из кадра, а облик — книга обликов `looks` (scene/kinlook.ts: номер,
+// родители, пол и рост; сборка — `lookOf` в scene/character.ts). У жетонов (вид
 // `token`, всегда при профиле публикации `public`) лиц и портретов нет:
 // настроение показано словом и значком.
 
 import { MARK_INJURED, MARK_SICK, type FrameAgent } from '../api';
 import { clear, el } from '../dom';
 import { NO_BREAK } from '../format';
-import { describeLook, lookOf } from '../scene/character';
+import { describeLook } from '../scene/character';
+import { looks } from '../scene/kinlook';
 import { resolveLook, type AgentLook } from '../scene/look';
 import { MOODS, moods, type Mood, type MoodResult } from '../scene/mood';
 import { drawPortrait, moodIconCanvas, portraitCanvas } from '../scene/portrait';
@@ -25,7 +27,7 @@ export function pageLook(): AgentLook {
 export function drawAgentFace(canvas: HTMLCanvasElement, a: FrameAgent, look: AgentLook): MoodResult | null {
   const mood = moods.of(a.id);
   const marks = a.marks ?? 0;
-  drawPortrait(canvas, lookOf({ id: a.id }), look === 'figure_face' ? (mood?.mood ?? null) : null, {
+  drawPortrait(canvas, looks.of(a.id), look === 'figure_face' ? (mood?.mood ?? null) : null, {
     bandage: (marks & MARK_INJURED) !== 0,
     sick: (marks & MARK_SICK) !== 0,
   });
@@ -41,6 +43,9 @@ export interface CardFace {
   /** Облик словами и справка о лицах. */
   more: HTMLElement;
   key: string;
+  /** Облик словами (меняется, когда узнали родителей или агент подрос). */
+  lookLine: HTMLElement;
+  lookKey: string;
 }
 
 export function buildCardFace(id: number): CardFace {
@@ -49,14 +54,28 @@ export function buildCardFace(id: number): CardFace {
   face.hidden = look === 'token';
   const line = el('div', { class: 'agent-mood', text: '—' });
   const more = el('div', { class: 'agent-looks' });
-  if (look !== 'token') {
-    const words = describeLook(lookOf({ id }))
-      .map((f) => `${f.name.toLowerCase()} — ${f.value}`)
-      .join('; ');
-    more.append(el('div', { class: 'agent-look-line' }, el('span', { class: 'muted', text: 'Облик: ' }), words));
-  }
+  const lookLine = el('div', { class: 'agent-look-line' });
+  if (look !== 'token') more.append(lookLine);
   more.append(moodHelp(id, look));
-  return { face, line, more, key: '' };
+  return { face, line, more, key: '', lookLine, lookKey: '' };
+}
+
+/** Облик словами и от кого он: «кожа — между матерью A3 и отцом A6». */
+function renderLookLine(c: CardFace, id: number): void {
+  const l = looks.of(id);
+  const p = looks.parents(id);
+  const key = `${looks.generation}|${l.body}|${l.ageStage}|${l.sex ?? '-'}`;
+  if (c.lookKey === key) return;
+  c.lookKey = key;
+  clear(c.lookLine);
+  const words = describeLook(l)
+    .map((f) => `${f.name.toLowerCase()} — ${f.value}`)
+    .join('; ');
+  c.lookLine.append(el('span', { class: 'muted', text: 'Облик: ' }), words);
+  const kin: string[] = [];
+  if (p && p.mother !== null && p.father !== null) kin.push(`кожа — между матерью A${p.mother} и отцом A${p.father}, цвет волос — от одного из них`);
+  else if (p && (p.mother !== null || p.father !== null)) kin.push(`кожа и цвет волос — от ${p.mother !== null ? `матери A${p.mother}` : `отца A${p.father}`}`);
+  if (kin.length) c.lookLine.append(el('div', { class: 'hint', text: `${kin.join('; ')}; причёска и одежда — свои.` }));
 }
 
 /** Обновляет портрет и строку настроения. `live` — агент из кадра (жив), иначе он умер или кадра ещё нет. */
@@ -64,8 +83,9 @@ export function renderCardFace(c: CardFace, id: number, alive: boolean, live: Fr
   const look = pageLook();
   const faces = look === 'figure_face';
   c.face.classList.toggle('dead', !alive);
+  if (look !== 'token') renderLookLine(c, id);
   if (!alive) {
-    if (look !== 'token') drawPortrait(c.face, lookOf({ id }), null, { still: faces });
+    if (look !== 'token') drawPortrait(c.face, looks.of(id), null, { still: faces });
     c.face.title = 'умер';
     setLine(c, 'dead', () => []);
     c.line.hidden = true;
@@ -106,7 +126,7 @@ function moodHelp(id: number, look: AgentLook): HTMLDetailsElement {
     if (!box.open || built) return;
     built = true;
     const table = el('div', { class: 'mood-table' });
-    const self = lookOf({ id });
+    const self = looks.of(id);
     for (const row of MOODS) {
       if (!row.drawn) continue;
       let pic: HTMLCanvasElement;
@@ -141,7 +161,7 @@ function moodHelp(id: number, look: AgentLook): HTMLDetailsElement {
       }),
       table,
     );
-    if (later.length) box.append(el('div', { class: 'hint', text: `Позже появятся ещё: ${later.join(' и ')}.` }));
+    if (later.length) box.append(el('div', { class: 'hint', text: `Позже появится ещё: ${later.join(' и ')}.` }));
   });
   return box;
 }

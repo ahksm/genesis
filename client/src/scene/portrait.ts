@@ -6,12 +6,12 @@
 // в небольшом кеше по сочетанию «облик + настроение + состояние».
 
 import { MOOD_COLOURS, MOOD_ICONS } from './art-faces';
-import { BUST_BANDAGE, BUST_BODY, BUST_BODY_Y, BUST_FACES, BUST_HAIR, BUST_HEAD, BUST_HEAD_Y, BUST_OVER, BUST_STILL, PORTRAIT, type FacePart } from './art-portrait';
+import { BUST_BANDAGE, BUST_BODY, BUST_BODY_Y, BUST_FACES, BUST_HAIR, BUST_HEAD, BUST_HEAD_Y, BUST_OVER, BUST_STILL, BUST_SWADDLE, BUST_TUFT, PORTRAIT, type FacePart } from './art-portrait';
 import { garmentOf } from './art-garments';
-import { composeFigure, lookKey, type CharacterLook, type FigureExtras, type FigureFrame } from './character';
+import { composeFigure, isSmall, lookKey, type CharacterLook, type FigureExtras, type FigureFrame } from './character';
 import type { Mood } from './mood';
 import { accentRamp, FACE, FIBRE_RAMPS, HAIR_GREY, HAIR_RAMPS, PAL, sickSkin, SKIN_RAMPS, type Ramp4, type RGB } from './palette';
-import { emptyRaster, type Raster } from './pixels';
+import { blit, emptyRaster, type Raster } from './pixels';
 
 export { PORTRAIT };
 
@@ -51,6 +51,8 @@ type ClothKind = 'fibre' | 'accent' | 'skin';
  */
 function clothAt(garment: string, x: number, y: number): ClothKind {
   const r = y - 23;
+  // Пелёнка: край своего цвета под подбородком.
+  if (garment === 'swaddle') return y <= 22 ? 'accent' : 'fibre';
   if (garment === 'wrap') {
     // Край накидки идёт от левого плеча к правой подмышке.
     const edge = 12 + r * 3;
@@ -73,7 +75,10 @@ function paintBody(dst: Raster, look: CharacterLook, skin: Ramp4): void {
   const g = garmentOf(look.garment);
   const fibre = FIBRE_RAMPS[g.fibre] as Ramp4;
   const accent = accentRamp(look.garmentColour);
-  const grid = BUST_BODY[look.build];
+  // Младенец — в пелёнке; дети худенькие, сложение видно с подростков.
+  const baby = look.body === 'baby';
+  const grid = baby ? BUST_SWADDLE : BUST_BODY[look.body === 'adult' || look.body === 'youth' ? look.build : 'slim'];
+  const id = baby ? 'swaddle' : g.id;
   for (let gy = 0; gy < grid.length; gy++) {
     const row = grid[gy] ?? '';
     const y = BUST_BODY_Y + gy;
@@ -94,14 +99,14 @@ function paintBody(dst: Raster, look: CharacterLook, skin: Ramp4): void {
         const i = x - first;
         // Слева свет, справа тень; под подбородком ткань темнее.
         let shade = i < Math.round(n * 0.22) ? 3 : i >= n - Math.round(n * 0.3) ? 1 : 2;
-        const kind = clothAt(g.id, x, y);
+        const kind = clothAt(id, x, y);
         if (kind === 'skin') {
           put(dst, x, y, skin[shade === 1 || y === 23 ? 1 : 2]);
           continue;
         }
         if (y === 23 && shade > 1) shade -= 1;
         // Тонкая тень у края выреза рубахи: вырез читается и на светлой коже.
-        if (kind === 'fibre' && g.id !== 'wrap' && g.id !== 'robe' && clothAt(g.id, x - 1, y) === 'skin') shade = 1;
+        if (kind === 'fibre' && id !== 'wrap' && id !== 'robe' && id !== 'swaddle' && clothAt(id, x - 1, y) === 'skin') shade = 1;
         put(dst, x, y, (kind === 'accent' ? accent : fibre)[shade as 1 | 2 | 3]);
       }
     }
@@ -122,7 +127,8 @@ function paintHead(dst: Raster, skin: Ramp4): void {
 }
 
 function paintHair(dst: Raster, look: CharacterLook, hair: Ramp4): void {
-  const grid = BUST_HAIR[look.hairStyle];
+  // У младенца и малыша волосы ещё короткие.
+  const grid = isSmall(look.body) ? BUST_TUFT : BUST_HAIR[look.hairStyle];
   for (let y = 0; y < grid.length; y++) {
     const row = grid[y] ?? '';
     for (let x = 0; x < row.length; x++) {
@@ -293,6 +299,22 @@ function rasterCanvas(r: Raster, scale: number, cls: string): HTMLCanvasElement 
 /** Фигурка с карты (с лицом и повязкой) картинкой для легенды. */
 export function figureCanvas(look: CharacterLook, frame: FigureFrame, scale: number, extras: FigureExtras = {}): HTMLCanvasElement {
   return rasterCanvas(composeFigure(look, frame, extras), scale, 'legend-pix');
+}
+
+/**
+ * Взрослый с ребёнком на руках (для легенды): та же сборка, что на карте —
+ * свёрток у груди, малыш на бедре.
+ */
+export function heldCanvas(adult: CharacterLook, child: CharacterLook, scale: number, faces: boolean): HTMLCanvasElement {
+  const big = composeFigure(adult, 'fig_s_stand', { mood: faces ? 'care' : null });
+  const small = composeFigure(child, 'fig_held_s', { mood: faces ? 'calm' : null });
+  const baby = child.body === 'baby';
+  const left = baby ? (big.w >> 1) - (small.w >> 1) : (big.w >> 1) - 2;
+  const top = baby ? 10 : 8;
+  const out = emptyRaster(Math.max(big.w, left + small.w), Math.max(big.h, top + small.h));
+  blit(out, big, 0, 0);
+  blit(out, small, left, top);
+  return rasterCanvas(out, scale, 'legend-pix');
 }
 
 /** Значок настроения 7×7 (для жетонов, у которых лиц нет): отвлечённый знак в цвете настроения. */

@@ -8,9 +8,9 @@
 import { api, MARK_INCUBATING, MARK_INFECTIOUS, MARK_SICK, type DiseaseLayer, type Frame, type Plant, type WorldInfo } from './api';
 import { button, clear, el } from './dom';
 import { count, formatInt, formatTemp, plural } from './format';
-import { isFigureFrame, lookOf } from './scene/character'; // [персонажи]
+import { isFigureFrame, lookOf, type LookSource } from './scene/character'; // [персонажи]
 import { agentColour, hairColour } from './scene/look';
-import { figureCanvas } from './scene/portrait'; // [персонажи]
+import { figureCanvas, heldCanvas } from './scene/portrait'; // [персонажи]
 import type { DiseaseDraw, OverlayKind, SceneView } from './scene/view';
 import { diseaseHex, foodSpecies, hexToRgb, OPERATOR_FOOD_HEX, OTHER_HEX, rgbCss, speciesHex, type RGB } from './palette';
 import { store } from './state';
@@ -563,11 +563,11 @@ export class Layers {
   }
 
   /** Агент из атласа для легенды: тело, рубаха и волосы своим цветом, по желанию повязка. */
-  private agentIcon(frame: string, bandage = false): HTMLCanvasElement | null {
+  private agentIcon(frame: string, bandage = false, source: LookSource = { id: 3, sex: 'female' }): HTMLCanvasElement | null {
     // [персонажи] Человечек в легенде — собранная фигурка агента №3, как на карте.
     if (isFigureFrame(frame)) {
       const mood = this.map.agentLook === 'figure_face' ? (bandage ? 'pain' : 'calm') : null;
-      return figureCanvas(lookOf({ id: 3 }), frame, 2, { mood, bandage });
+      return figureCanvas(lookOf(source), frame, 2, { mood, bandage });
     }
     const overs = [
       { frame: `t_${frame}`, tint: agentColour(3) },
@@ -601,11 +601,37 @@ export class Layers {
         this.icon(this.map.iconCanvas('u_heat', 2), 'перегрелся'),
         this.icon(this.map.iconCanvas('m_mark_sick', 2), 'болен'),
         this.icon(this.agentIcon(look, true), 'ранен: с повязкой'),
+        ...this.lifeItems(token),
         ring('ring-chosen', 'выбран'),
         ring('ring-danger', 'здоровье < 30 %'),
         ring('ring-ghost', 'за кроной — виден контуром'),
       ),
     );
+  }
+
+  /** Часть 3 в легенде: пол, дети, ребёнок на руках, заметная беременность. */
+  private lifeItems(token: boolean): HTMLElement[] {
+    const preg = this.icon(this.map.iconCanvas('m_pregnant', 2), 'круг с точкой — беременность уже заметна');
+    preg.title = 'Отметку видит только наблюдатель; сами агенты замечают беременность так же, со 120-го дня.';
+    if (token) {
+      return [
+        this.icon(this.agentIcon('tok_stand'), 'круглая головка — женщина'),
+        this.icon(this.agentIcon('tok_m_stand'), 'квадратная — мужчина'),
+        this.icon(this.agentIcon('tok_c_stand'), 'ребёнок'),
+        this.icon(this.agentIcon('tok_b_stand'), 'малыш; на руках — у края жетона взрослого'),
+        preg,
+      ];
+    }
+    const faces = this.map.agentLook === 'figure_face';
+    return [
+      this.icon(this.agentIcon('fig_s_stand', false, { id: 3, sex: 'female' }), 'женщина: одежда до колен'),
+      this.icon(this.agentIcon('fig_s_stand', false, { id: 4, sex: 'male' }), 'мужчина: рубаха выше колен'),
+      this.icon(this.agentIcon('fig_s_stand', false, { id: 9, sex: 'female', body: 'child' }), 'дети меньше взрослых'),
+      this.icon(heldCanvas(lookOf({ id: 3, sex: 'female' }), lookOf({ id: 12, body: 'baby' }), 2, faces), 'младенец на руках'),
+      this.icon(heldCanvas(lookOf({ id: 5, sex: 'female' }), lookOf({ id: 14, sex: 'male', body: 'toddler' }), 2, faces), 'малыш на руках'),
+      this.icon(this.agentIcon('fig_lie', false, { id: 12, body: 'baby' }), 'младенец лежит рядом со взрослым'),
+      preg,
+    ];
   }
 
   /** Картинка из сцены в легенде (увеличенные пиксели, без сглаживания). */

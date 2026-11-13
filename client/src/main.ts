@@ -27,6 +27,7 @@ import { Layers } from './layers';
 import { Minimap } from './scene/minimap';
 // [персонажи] настроения агентов: одно на карту, список, карточку и подсказку
 import { moodOf, moods } from './scene/mood';
+import { looks } from './scene/kinlook';
 import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
 import { AgentsPanel } from './panels/agents';
@@ -151,7 +152,8 @@ function frameAgents(f: Frame): MapAgent[] {
       male,
       size,
       carriedBy: a.carried_by ?? null,
-      pregnant: a.pregnant === true,
+      // Отметка — только когда беременность видна со стороны.
+      pregnant: a.pregnancy_visible === true,
       mother,
     };
   });
@@ -202,7 +204,11 @@ async function main(): Promise<void> {
   if (!world) return;
   store.world = world;
   // [персонажи] Настроения считаются первыми на каждом кадре: остальные их только читают.
-  store.on('frame', (f) => moods.update(f.agents));
+  // [персонажи] Облик (книга обликов) — раньше настроений и карты: им нужен готовый облик.
+  store.on('frame', (f) => {
+    looks.update(f.agents);
+    moods.update(f.agents);
+  });
   const calendar = new WorldCalendar(world.calendar);
   topbar.setWorld(world, calendar);
   const data = new WorldData(world);

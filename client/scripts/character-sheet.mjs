@@ -44,6 +44,7 @@ try {
     faces: () => m.faceSheet(),
     zoom: () => m.portraitZoomSheet(ids ?? undefined),
     special: () => m.specialSheet(),
+    family: () => m.familySheet(),
   };
   for (const name of only) {
     const make = sheets[name];
