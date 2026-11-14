@@ -102,9 +102,19 @@ fn dated(day_of_year: u16, hour: u8, climate: &str) -> WorldConfig {
 
 /// Opens a world again, as after a restart of the program.
 fn reopen<B: Brain + Send + 'static>(dir: tempfile::TempDir, brain: B, pace: Pace) -> World<B> {
+    reopen_until(dir, brain, pace, None)
+}
+
+/// Opens a world again and runs it up to `until`.
+fn reopen_until<B: Brain + Send + 'static>(
+    dir: tempfile::TempDir,
+    brain: B,
+    pace: Pace,
+    until: Option<Tick>,
+) -> World<B> {
     let opts = Options { durability: Durability::Hour, ..Options::default() };
     let (rt, _) = Runtime::open(dir.path(), brain, opts).unwrap();
-    serve(dir, rt, pace, None)
+    serve(dir, rt, pace, until)
 }
 
 fn serve<B: Brain + Send + 'static>(
@@ -1833,8 +1843,11 @@ impl Brain for PairBrain {
                 let partner = o.others.iter().find(|a| {
                     a.sex != o.sex && adult(a.life_stage) && a.dx.abs() <= 1 && a.dy.abs() <= 1 && !a.carried
                 });
-                let action = match partner {
-                    Some(p) if adult(o.life_stage) => Action::Mate(p.id),
+                // A mother nurses the child she holds, so the nursing list does
+                // not depend on how many days pass before the test pauses.
+                let action = match (o.carrying, partner) {
+                    (Some(child), _) => Action::Nurse(child),
+                    (None, Some(p)) if adult(o.life_stage) => Action::Mate(p.id),
                     _ => Action::Idle,
                 };
                 Decision { agent: o.agent, action }
@@ -1913,6 +1926,7 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     assert_eq!(card["sex"], "female");
     assert!(card["life_text"].as_str().unwrap().starts_with("женщина, "), "{}", card["life_text"]);
     let p = &card["reproduction"]["pregnancy"];
+    let due = p["due_tick"].as_u64().unwrap();
     let day = p["day"].as_u64().unwrap();
     assert!((10..=12).contains(&day), "{day}");
     assert_eq!(
@@ -1936,7 +1950,9 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     let (_, guard) = w.finish();
 
     // After a restart the pairing is still known; the birth comes on day 30.
-    let w = reopen(guard, PairBrain, Pace::Max);
+    // The world stops an hour after it, so the checks below do not depend on
+    // how fast the test could pause a world running at full speed.
+    let w = reopen_until(guard, PairBrain, Pace::Max, Some(due + 60));
     let ev = w
         .wait_for(
             "a birth",
@@ -1944,7 +1960,7 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
             "/v1/events?min_importance=3",
         )
         .await;
-    w.pause().await;
+    w.wait_for("the stop an hour after the birth", |v| v["tick"].as_u64() == Some(due + 60), "/v1/state").await;
     let born = ev["events"].as_array().unwrap().iter().find(|e| e["kind"] == "born").unwrap().clone();
     let child = born["agent"].as_u64().unwrap();
     assert_eq!(born["related"], serde_json::json!([mother, father]));
