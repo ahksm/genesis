@@ -17,6 +17,7 @@ use genesis_core::catalog::{
     Catalog, ClimatePreset, CurvePoint, Disease, DiseaseKind, FoodProps, FoodSource, Fruiting, Growth, Habitat,
     PackRef, Placement, PlantSpecies, RainNeed, Range, Symptoms, Vegetative,
 };
+use genesis_core::life::{Gene, GeneEffect, LifeHistory, LifeStages, TABLE_YEARS};
 use genesis_core::time::day_of_year;
 use serde::Deserialize;
 use std::sync::OnceLock;
@@ -30,6 +31,7 @@ const BASE_PACK: &str = include_str!("../../../packs/base/pack.json");
 const BASE_PLANTS: &str = include_str!("../../../packs/base/plants.json");
 const BASE_CLIMATES: &str = include_str!("../../../packs/base/climates.json");
 const BASE_DISEASES: &str = include_str!("../../../packs/base/diseases.json");
+const BASE_LIFE: &str = include_str!("../../../packs/base/life.json");
 
 /// Why a pack cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +71,8 @@ struct Tables {
     /// A pack without diseases leaves its worlds free of them.
     #[serde(default)]
     diseases: Option<String>,
+    /// Life history and genes of the agents' species.
+    life: String,
 }
 
 #[derive(Deserialize)]
@@ -312,6 +316,307 @@ impl Default for SymptomsJson {
 
 fn normal_season() -> [u16; 12] {
     [1000; 12]
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LifeJson {
+    species: String,
+    name: String,
+    sex_ratio_male: u16,
+    twins: u16,
+    stages: StagesJson,
+    pair_age: (u16, u16),
+    fertility: FertilityJson,
+    mating: MatingJson,
+    pregnancy: PregnancyJson,
+    birth: BirthJson,
+    nursing: NursingJson,
+    growth: GrowthTablesJson,
+    care: CareJson,
+    genes: Vec<GeneJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StagesJson {
+    child: u16,
+    adolescent: u16,
+    adult: u16,
+    elder: u16,
+}
+
+/// `{above|below, factor}`: a threshold and the factor (‰) beyond it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Above {
+    above: u32,
+    factor: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Below {
+    below: u32,
+    factor: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FertilityJson {
+    female: Vec<(u16, u16)>,
+    male: Vec<(u16, u16)>,
+    conception: u16,
+    hungry: Above,
+    weak: Below,
+    sick_factor: u16,
+    lactation_infertile_months: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatingJson {
+    window_ticks: u16,
+    rest_hours: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PregnancyJson {
+    gestation_days: u16,
+    gestation_spread: u16,
+    felt_day: u16,
+    noticed_day: u16,
+    visible_day: u16,
+    extra_needs: [u16; 3],
+    miscarriage_ppm_per_day: u32,
+    miscarriage_frailty: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StarvingJson {
+    hunger: u32,
+    factor: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExhaustionJson {
+    energy: u32,
+    health: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeedsJson {
+    hunger: u32,
+    thirst: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BirthJson {
+    maternal_death: u16,
+    young: Below,
+    old: Above,
+    sick_factor: u16,
+    starving: StarvingJson,
+    twins_factor: u16,
+    exhaustion: ExhaustionJson,
+    newborn: NeedsJson,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NursingJson {
+    extra_needs: u16,
+    stop_days: u16,
+    milk_fails: (u32, u32),
+    extra_fails: (u32, u32),
+    relief: NeedsJson,
+    milk: Vec<(u16, u16)>,
+    solid_food_months: u16,
+    feed_until_years: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrowthTablesJson {
+    size: Vec<u16>,
+    step: Vec<u16>,
+    /// [age, ‰ of a man's needs] points; none: no difference.
+    #[serde(default)]
+    female_needs: Vec<(u16, u16)>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CareJson {
+    carry_below_years: u16,
+    carry_min_years: u16,
+    carry_step: u16,
+    cry_radius: u8,
+    distress: u32,
+    carrier_first: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GeneJson {
+    id: String,
+    name: String,
+    effect: String,
+    strength: i32,
+    founder_mean: u16,
+    founder_spread: u16,
+    mutation_permille: u16,
+    mutation_step: u16,
+    #[serde(default)]
+    noise: u16,
+}
+
+/// Months of age in days (a month is 365/12 days).
+fn months(m: u16) -> u16 {
+    (u32::from(m) * 365 / 12) as u16
+}
+
+/// Points `[age in years, ‰]` → a table by whole years 0..=120, linear
+/// between points, 0 before the first and the last value after the last.
+fn year_table(name: &str, points: &[(u16, u16)]) -> Result<Vec<u16>, String> {
+    if points.is_empty() {
+        return Err(format!("таблица {name}: нужна хотя бы одна точка [возраст, промилле]"));
+    }
+    if points.windows(2).any(|w| w[0].0 >= w[1].0) || points.iter().any(|p| p.0 as usize >= TABLE_YEARS) {
+        return Err(format!("таблица {name}: возрасты должны расти и быть меньше {TABLE_YEARS} лет"));
+    }
+    if points.iter().any(|p| p.1 > 1000) {
+        return Err(format!("таблица {name}: значения не больше 1000 промилле"));
+    }
+    let at = |y: u16| -> u16 {
+        if y < points[0].0 {
+            return 0;
+        }
+        for w in points.windows(2) {
+            let ((a, va), (b, vb)) = (w[0], w[1]);
+            if y <= b {
+                let v = i32::from(va) + (i32::from(vb) - i32::from(va)) * i32::from(y - a) / i32::from(b - a);
+                return v as u16;
+            }
+        }
+        points[points.len() - 1].1
+    };
+    Ok((0..TABLE_YEARS as u16).map(at).collect())
+}
+
+fn gene(g: GeneJson) -> Result<Gene, String> {
+    if g.id.is_empty() || !g.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+        return Err(format!("id гена «{}» должен состоять из маленьких латинских букв, цифр и _", g.id));
+    }
+    let Some(effect) = GeneEffect::ALL.into_iter().find(|e| e.id() == g.effect) else {
+        let known: Vec<&str> = GeneEffect::ALL.iter().map(|e| e.id()).collect();
+        return Err(format!("ген {}: действие «{}» неизвестно; есть: {}", g.id, g.effect, known.join(", ")));
+    };
+    if g.name.trim().is_empty() {
+        return Err(format!("ген {}: нужно название (name)", g.id));
+    }
+    if !(-100_000..=100_000).contains(&g.strength) {
+        return Err(format!("ген {}: сила (strength) — от −100 000 до 100 000", g.id));
+    }
+    Ok(Gene {
+        id: g.id,
+        name: g.name,
+        effect,
+        strength: g.strength,
+        founder_mean: g.founder_mean,
+        founder_spread: g.founder_spread,
+        mutation_permille: g.mutation_permille,
+        mutation_step: g.mutation_step,
+        noise: g.noise,
+    })
+}
+
+fn life(l: LifeJson) -> Result<LifeHistory, String> {
+    if l.species != "human" {
+        return Err(format!("вид «{}» не поддерживается: агенты пока только люди (human)", l.species));
+    }
+    if l.name.trim().is_empty() {
+        return Err("нужно название вида (name)".into());
+    }
+    let (f, p, b, n, g, c) = (l.fertility, l.pregnancy, l.birth, l.nursing, l.growth, l.care);
+    if g.size.len() > TABLE_YEARS || g.step.len() > TABLE_YEARS {
+        return Err(format!("таблицы size и step — не длиннее {TABLE_YEARS} значений (по годам от 0)"));
+    }
+    if n.milk.windows(2).any(|w| w[0].0 >= w[1].0) {
+        return Err("молоко (milk): месяцы должны расти".into());
+    }
+    let genes = l.genes.into_iter().map(gene).collect::<Result<Vec<_>, _>>()?;
+    Ok(LifeHistory {
+        sex_ratio_male: l.sex_ratio_male,
+        twins: l.twins,
+        stages: LifeStages {
+            child: l.stages.child,
+            adolescent: l.stages.adolescent,
+            adult: l.stages.adult,
+            elder: l.stages.elder,
+        },
+        pair_age: l.pair_age,
+        female_fertility: year_table("fertility.female", &f.female)?,
+        male_fertility: year_table("fertility.male", &f.male)?,
+        mate_window: l.mating.window_ticks,
+        mate_rest: u32::from(l.mating.rest_hours) * 60,
+        conception: f.conception,
+        conception_hunger: f.hungry.above,
+        conception_hungry_factor: f.hungry.factor,
+        conception_health: f.weak.below,
+        conception_weak_factor: f.weak.factor,
+        conception_sick_factor: f.sick_factor,
+        lactation_infertile_days: months(f.lactation_infertile_months),
+        gestation_days: p.gestation_days,
+        gestation_spread: p.gestation_spread,
+        pregnancy_felt_days: p.felt_day,
+        pregnancy_noticed_days: p.noticed_day,
+        pregnancy_visible_days: p.visible_day,
+        pregnancy_needs: p.extra_needs,
+        miscarriage_ppm: p.miscarriage_ppm_per_day,
+        miscarriage_frailty: p.miscarriage_frailty,
+        maternal_death: b.maternal_death,
+        maternal_young_years: b.young.below.min(200) as u16,
+        maternal_young_factor: b.young.factor,
+        maternal_old_years: b.old.above.min(200) as u16,
+        maternal_old_factor: b.old.factor,
+        maternal_sick_factor: b.sick_factor,
+        maternal_starving_factor: b.starving.factor,
+        maternal_twins_factor: b.twins_factor,
+        maternal_starving_hunger: b.starving.hunger,
+        birth_energy: b.exhaustion.energy,
+        birth_health: b.exhaustion.health,
+        newborn_hunger: b.newborn.hunger,
+        newborn_thirst: b.newborn.thirst,
+        lactation_needs: n.extra_needs,
+        lactation_stop_days: n.stop_days,
+        milk_fails: n.milk_fails,
+        extra_fails: n.extra_fails,
+        nurse_hunger: n.relief.hunger,
+        nurse_thirst: n.relief.thirst,
+        milk: n.milk.iter().map(|(m, v)| (months(*m), *v)).collect(),
+        solid_food_days: months(n.solid_food_months),
+        feed_until_years: n.feed_until_years,
+        size: g.size,
+        female_needs: if g.female_needs.is_empty() {
+            Vec::new()
+        } else {
+            year_table("growth.female_needs", &g.female_needs)?
+        },
+        step: g.step,
+        carry_below_years: c.carry_below_years,
+        carry_min_years: c.carry_min_years,
+        carry_step: c.carry_step,
+        cry_radius: c.cry_radius,
+        distress: c.distress,
+        carrier_first: c.carrier_first,
+        genes,
+    })
 }
 
 fn parse_json<'a, T: Deserialize<'a>>(file: &str, text: &'a str) -> Result<T, PackError> {
@@ -603,13 +908,24 @@ pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<C
         }
     }
 
-    let catalog =
-        Catalog { packs: vec![PackRef { id: pack.id, version: pack.version }], plants: species, climates, diseases };
+    let life_file = pack.tables.life;
+    let text = load(&life_file)?;
+    let life_json: LifeJson = parse_json(&life_file, &text)?;
+    let life = life(life_json).map_err(|m| err(&life_file, m))?;
+
+    let catalog = Catalog {
+        packs: vec![PackRef { id: pack.id, version: pack.version }],
+        plants: species,
+        climates,
+        diseases,
+        life,
+    };
     // The core's own checks (unique ids, ranges it divides by), each
     // reported in the file of its table.
     catalog.validate_plants().map_err(|m| err(&plants_file, m))?;
     catalog.validate_climates().map_err(|m| err(&climates_file, m))?;
     catalog.validate_diseases().map_err(|m| err(&diseases_file, m))?;
+    catalog.life.validate().map_err(|m| err(&life_file, m))?;
     Ok(catalog)
 }
 
@@ -619,6 +935,7 @@ pub fn try_base() -> Result<Catalog, PackError> {
         "plants.json" => Some(BASE_PLANTS.to_string()),
         "climates.json" => Some(BASE_CLIMATES.to_string()),
         "diseases.json" => Some(BASE_DISEASES.to_string()),
+        "life.json" => Some(BASE_LIFE.to_string()),
         _ => None,
     })
 }
@@ -652,7 +969,7 @@ mod tests {
     #[test]
     fn the_base_pack_parses() {
         let c = try_base().unwrap();
-        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 2 }]);
+        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 3 }]);
         let plants = [
             "grass",
             "berry_bush",
@@ -708,6 +1025,7 @@ mod tests {
             "plants.json" => Some(plants.clone()),
             "climates.json" => Some(BASE_CLIMATES.to_string()),
             "diseases.json" => Some(r#"{"diseases": []}"#.to_string()),
+            "life.json" => Some(BASE_LIFE.to_string()),
             _ => None,
         })
     }
@@ -718,6 +1036,7 @@ mod tests {
             "plants.json" => Some(BASE_PLANTS.to_string()),
             "climates.json" => Some(BASE_CLIMATES.to_string()),
             "diseases.json" => Some(diseases.clone()),
+            "life.json" => Some(BASE_LIFE.to_string()),
             _ => None,
         })
     }
@@ -768,6 +1087,7 @@ mod tests {
         let e = parse(BASE_PACK, |name| match name {
             "plants.json" => Some(BASE_PLANTS.to_string()),
             "climates.json" => Some(BASE_CLIMATES.to_string()),
+            "life.json" => Some(BASE_LIFE.to_string()),
             _ => None,
         })
         .unwrap_err();
@@ -824,6 +1144,7 @@ mod tests {
             "plants.json" => Some(BASE_PLANTS.to_string()),
             "climates.json" => Some(climates.clone()),
             "diseases.json" => Some(BASE_DISEASES.to_string()),
+            "life.json" => Some(BASE_LIFE.to_string()),
             _ => None,
         })
         .unwrap_err();
@@ -831,5 +1152,93 @@ mod tests {
         assert!(e.message.contains("дождь задаётся в мм"), "{e}");
         let e = parse(BASE_PACK, |_| None).unwrap_err();
         assert_eq!(e.to_string(), "набор данных, файл plants.json: файл не найден");
+    }
+
+    fn with_life(life: &str) -> Result<Catalog, PackError> {
+        let life = life.to_string();
+        parse(BASE_PACK, move |name| match name {
+            "plants.json" => Some(BASE_PLANTS.to_string()),
+            "climates.json" => Some(BASE_CLIMATES.to_string()),
+            "diseases.json" => Some(BASE_DISEASES.to_string()),
+            "life.json" => Some(life.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_life_history_parses_and_is_hashed() {
+        let c = try_base().unwrap();
+        let l = &c.life;
+        assert_eq!((l.sex_ratio_male, l.twins, l.gestation_days, l.mate_window), (500, 12, 270, 10));
+        assert_eq!(l.stages, LifeStages { child: 3, adolescent: 12, adult: 16, elder: 45 });
+        // Tables by whole years: female fertility peaks 22–30 and is 0 from 45.
+        assert_eq!(l.female_fertility.len(), TABLE_YEARS);
+        assert_eq!((l.female_fertility[15], l.female_fertility[16], l.female_fertility[25]), (0, 300, 1000));
+        assert_eq!((l.female_fertility[44], l.female_fertility[45], l.female_fertility[60]), (100, 0, 0));
+        assert_eq!((l.male_fertility[30], l.male_fertility[90]), (1000, 200));
+        assert_eq!(l.male_fertility[55], 850);
+        assert_eq!((l.lactation_infertile_days, l.solid_food_days), (547, 182));
+        assert_eq!(l.milk, [(0, 1000), (182, 1000), (730, 300), (1095, 0)]);
+        assert_eq!(l.size.len(), 21);
+        // A woman needs a fifth less food and water than a man from 17.
+        assert_eq!(
+            (l.female_needs[5], l.female_needs[10], l.female_needs[17], l.female_needs[40]),
+            (1000, 1000, 800, 800)
+        );
+        let year = genesis_core::TICKS_PER_YEAR;
+        let sex = (genesis_core::Sex::Female, genesis_core::Sex::Male);
+        assert_eq!((l.sex_needs(sex.0, 30 * year), l.sex_needs(sex.1, 30 * year)), (800, 1000));
+        let ids: Vec<&str> = l.genes.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "metabolism",
+                "size",
+                "sight",
+                "immunity",
+                "cold_tolerance",
+                "fertility",
+                "longevity",
+                "curiosity",
+                "sociability",
+                "fearfulness"
+            ]
+        );
+        assert!(GeneEffect::ALL.iter().all(|e| l.gene(*e).is_some()));
+        // The life history is part of the catalog digest.
+        let mut other = c.clone();
+        other.life.twins += 1;
+        assert_ne!(other.digest(), c.digest());
+    }
+
+    #[test]
+    fn life_mistakes_are_explained_in_russian() {
+        let e = with_life(&BASE_LIFE.replace("\"effect\": \"sight\"", "\"effect\": \"telepathy\"")).unwrap_err();
+        assert_eq!(e.file, "life.json");
+        assert!(e.message.starts_with("ген sight: действие «telepathy» неизвестно"), "{e}");
+        let e = with_life(&BASE_LIFE.replace("[[15, 0], [16, 300]", "[[16, 0], [15, 300]")).unwrap_err();
+        assert!(e.message.contains("таблица fertility.female: возрасты должны расти"), "{e}");
+        let e = with_life(&BASE_LIFE.replace("\"adult\": 16", "\"adult\": 50")).unwrap_err();
+        assert!(e.message.starts_with("жизненный цикл: возрасты стадий должны расти"), "{e}");
+        let e = with_life(&BASE_LIFE.replace("\"twins\": 12", "\"twins\": 1200")).unwrap_err();
+        assert!(e.message.contains("доли задаются в промилле"), "{e}");
+        let e = with_life(&BASE_LIFE.replace("\"twins\": 12", "\"twinz\": 12")).unwrap_err();
+        assert!(e.message.starts_with("не читается как JSON"), "{e}");
+        let e = with_life(&BASE_LIFE.replace("\"milk_fails\": [600000, 900000]", "\"milk_fails\": [900000, 600000]"))
+            .unwrap_err();
+        assert!(e.message.contains("молоко пропадает от голода и жажды: сначала меньший порог"), "{e}");
+        let e = with_life(&BASE_LIFE.replace("\"extra_fails\": [400000, 800000]", "\"extra_fails\": [800000, 400000]"))
+            .unwrap_err();
+        assert!(e.message.contains("прибавки беременности и кормления убывают с голодом"), "{e}");
+        let e = with_life(&BASE_LIFE.replace("\"id\": \"size\"", "\"id\": \"metabolism\"")).unwrap_err();
+        assert_eq!(e.message, "ген metabolism: id повторяется");
+        let e = parse(BASE_PACK, |name| match name {
+            "plants.json" => Some(BASE_PLANTS.to_string()),
+            "climates.json" => Some(BASE_CLIMATES.to_string()),
+            "diseases.json" => Some(BASE_DISEASES.to_string()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert_eq!(e.to_string(), "набор данных, файл life.json: файл не найден");
     }
 }

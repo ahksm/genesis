@@ -11,6 +11,7 @@
 use crate::catalog::{Catalog, Disease, DiseaseKind};
 use crate::event::{DeathCause, EventKind, Transmission};
 use crate::ids::{EntityId, EventId};
+use crate::life::{GeneEffect, LifeHistory};
 use crate::lifecycle::age_frailty;
 use crate::params::{CORE_NORMAL, NEED_MAX, Physiology, WorldConfig};
 use crate::rng::{Stream, Subsystem, below, between, chance, chance_ppm, stream};
@@ -235,24 +236,46 @@ pub struct DayCounts {
     pub recoveries: Vec<u32>,
     /// New injuries.
     pub injuries: u32,
+    /// Children born, by sex; deliveries of twins.
+    pub births_female: u32,
+    pub births_male: u32,
+    pub twin_births: u32,
+    pub miscarriages: u32,
+    /// Mothers who died giving birth.
+    pub maternal_deaths: u32,
+    /// Deliveries of mothers giving birth for the first time, and the sum
+    /// of their ages, days.
+    pub first_births: u32,
+    pub first_birth_age_days: u64,
+    /// Deliveries after an earlier one of the same mother, and the sum of
+    /// the intervals, days.
+    pub birth_intervals: u32,
+    pub birth_interval_days: u64,
 }
 
 impl DayCounts {
     pub fn new(diseases: usize) -> Self {
-        Self { infections: vec![0; diseases], recoveries: vec![0; diseases], injuries: 0 }
+        Self { infections: vec![0; diseases], recoveries: vec![0; diseases], ..Self::default() }
     }
 
     pub(crate) fn clear(&mut self) {
-        self.infections.iter_mut().for_each(|n| *n = 0);
-        self.recoveries.iter_mut().for_each(|n| *n = 0);
-        self.injuries = 0;
+        let diseases = self.infections.len();
+        *self = Self::new(diseases);
     }
 }
 
 /// How frail a body is, ‰: age past 45, hunger above 60 %, a cooling core,
 /// another illness and an injury make illness worse.
-pub fn frailty(body: &Body, age: u64, health: &Health, except: Option<u16>, phys: &Physiology, t: Tick) -> u32 {
-    let mut f = age_frailty(age, phys);
+pub fn frailty(
+    body: &Body,
+    age: u64,
+    health: &Health,
+    except: Option<u16>,
+    phys: &Physiology,
+    life: &LifeHistory,
+    t: Tick,
+) -> u32 {
+    let mut f = age_frailty(age, phys, life);
     if body.hunger > HUNGRY {
         f += (body.hunger - HUNGRY) / 1000;
     }
@@ -366,12 +389,14 @@ impl Patient<'_> {
     }
 }
 
-/// Severity of a case at onset, ‰.
-fn onset_severity(d: &Disease, frailty: u32, dose: u16, r: &mut Stream) -> u16 {
+/// Severity of a case at onset, ‰; the immunity gene lowers it (by its
+/// effect in ‰).
+fn onset_severity(d: &Disease, frailty: u32, dose: u16, r: &mut Stream, immunity: i32) -> u16 {
     let base = between(r, u32::from(d.severity.0), u32::from(d.severity.1));
     let s = (base + u32::from(dose.saturating_sub(1)) * u32::from(d.dose)).min(1000);
     let frail = (1000 - s) * frailty / 1000 * u32::from(d.frailty) / 1000;
-    (s + frail).clamp(1, 1000) as u16
+    let severity = i64::from(s + frail) * (1000 - i64::from(immunity)).clamp(0, 2000) / 1000;
+    severity.clamp(1, 1000) as u16
 }
 
 /// Days an injury of `severity` takes to heal, in ticks.
@@ -473,7 +498,7 @@ pub(crate) fn operator_heal(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<
     let state = &mut *w.state;
     let age = state.life.get(id).map_or(0, |l| l.age(t));
     let (Some(health), Some(body)) = (state.health.get_mut(id), state.body.get(id)) else { return };
-    let frail = frailty(body, age, health, None, &c.physiology, t);
+    let frail = frailty(body, age, health, None, &c.physiology, &c.catalog.life, t);
     let mut p = Patient { id, health, counts: &mut state.day_counts };
     let open: Vec<u16> =
         p.health.illnesses.iter().filter(|i| !matches!(i.stage, Stage::Immune { .. })).map(|i| i.disease).collect();
@@ -495,7 +520,8 @@ impl RuleSystem for HealthRules {
         "genesis.health"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: the immunity gene, frailty from the catalog's elder age.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let ids: Vec<EntityId> = w.state.health.ids().collect();
@@ -522,6 +548,7 @@ fn own_course(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
     let day_end = w.env.calendar.is_day_end(t);
     let state = &mut *w.state;
     let age = state.life.get(id).map_or(0, |l| l.age(t));
+    let state_immunity = state.life.get(id).map_or(0, |l| l.genome.effect(&catalog.life, GeneEffect::Immunity));
     let (Some(health), Some(body)) = (state.health.get_mut(id), state.body.get(id)) else { return };
     let mut r: Option<Stream> = None;
     let mut draw = || rng(c, Subsystem::Health, id.0, KEY_TICK, t);
@@ -534,8 +561,9 @@ fn own_course(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
             Stage::Incubating { onset_at, dose, .. } if t >= onset_at => {
                 let Some(d) = catalog.disease(ill.disease) else { continue };
                 let r = r.get_or_insert_with(&mut draw);
-                let frail = frailty(body, age, p.health, Some(ill.disease), phys, t);
-                let severity = onset_severity(d, frail, dose, r);
+                let frail = frailty(body, age, p.health, Some(ill.disease), phys, &c.catalog.life, t);
+                let immunity = state_immunity;
+                let severity = onset_severity(d, frail, dose, r, immunity);
                 let until =
                     if d.kind == DiseaseKind::WoundInfection { Tick::MAX } else { t + draw_days(r, d.sick_days) };
                 let event =
@@ -547,7 +575,7 @@ fn own_course(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
             }
             Stage::Sick { until, .. } if t >= until => {
                 let r = r.get_or_insert_with(&mut draw);
-                let frail = frailty(body, age, p.health, Some(ill.disease), phys, t);
+                let frail = frailty(body, age, p.health, Some(ill.disease), phys, &c.catalog.life, t);
                 p.recover(catalog, ill.disease, frail, r, ev);
             }
             _ => {}
@@ -571,7 +599,7 @@ fn own_course(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
         }
         if t >= inj.heals_at {
             let r = r.get_or_insert_with(&mut draw);
-            let frail = frailty(body, age, p.health, None, phys, t);
+            let frail = frailty(body, age, p.health, None, phys, &c.catalog.life, t);
             heal_wound(catalog, &mut p, frail, r, ev);
         } else if day_end {
             let (walked, infected, cause) = (inj.walked, inj.infected, inj.event);

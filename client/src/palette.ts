@@ -84,9 +84,10 @@ export const DEATH_CAUSES: ReadonlyArray<{ id: DeathCause; name: string; from: s
   { id: 'old_age', name: 'старость', from: 'от старости', hex: '#d55181', shape: 'ring' },
   { id: 'illness', name: 'болезнь', from: 'от болезни', hex: '#008300', shape: 'pill' },
   { id: 'injury', name: 'рана', from: 'от раны', hex: '#e66767', shape: 'cross' },
+  { id: 'childbirth', name: 'роды', from: 'при родах', hex: '#a3824f', shape: 'hex' },
 ];
 
-export type MarkShape = 'circle' | 'square' | 'diamond' | 'down' | 'up' | 'pill' | 'ring' | 'cross';
+export type MarkShape = 'circle' | 'square' | 'diamond' | 'down' | 'up' | 'pill' | 'ring' | 'cross' | 'hex';
 
 /**
  * Болезни по id: заразные — синий, оранжевый, бирюзовый; отравление —
@@ -151,6 +152,12 @@ export function markPath(shape: MarkShape, x: number, y: number, r: number): str
     case 'cross': {
       const q = r * 0.8;
       return `M${x - q},${y - q}L${x + q},${y + q}M${x + q},${y - q}L${x - q},${y + q}`;
+    }
+    case 'hex': {
+      // Шестиугольник: вершины слева и справа.
+      const q = r * 1.1;
+      const h = q * 0.87;
+      return `M${x - q},${y}L${x - q / 2},${y - h}H${x + q / 2}L${x + q},${y}L${x + q / 2},${y + h}H${x - q / 2}Z`;
     }
   }
 }

@@ -44,6 +44,92 @@ pub struct MemorySummary {
     pub bad_water: Vec<BadWater>,
     /// Others who look ill that it kept away from in the last hour.
     pub avoiding: Vec<EntityId>,
+    /// Possible partners it prefers now, the most preferred first (at
+    /// most three), with what the preference was learned from.
+    pub partners: Vec<PartnerPreference>,
+    /// Others it learned to treat as kin, and how (learned, never told).
+    pub kin: Vec<KinMemory>,
+    /// What it is doing for a child now (or, as a child, whom it follows).
+    pub care: Option<CareNow>,
+    /// As a child: the one who nursed and carried it most, if anyone.
+    pub attached_to: Option<EntityId>,
+}
+
+/// A possible partner and why the agent prefers it (learned).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartnerPreference {
+    pub agent: EntityId,
+    /// How much it is preferred: higher is better.
+    pub appeal: i32,
+    /// Hours spent near each other as adults.
+    pub familiar_hours: u32,
+    /// Times they mated.
+    pub mated: u32,
+    /// Seen looking ill in the last days (less preferred).
+    pub looked_ill: bool,
+    /// They grew up near each other (much less preferred until no one
+    /// else has been met for a long time).
+    pub reared_together: bool,
+}
+
+/// How an agent learned that another is kin. Only append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum KinCue {
+    /// The other nursed it.
+    NursedMe,
+    /// The other carried it as a young child.
+    CarriedMe,
+    /// It nursed the other.
+    Nursed,
+    /// It carried the other as a young child.
+    Carried,
+    /// It first saw the other as an infant with the one who nursed or
+    /// carried it (a younger sibling, most likely).
+    CarerInfant,
+    /// It first saw the other as an infant with someone it had mated with
+    /// (its own child, most likely).
+    MateInfant,
+    /// They grew up near each other (time close while it was small).
+    RearedTogether,
+}
+
+/// Another agent remembered as kin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KinMemory {
+    pub agent: EntityId,
+    pub cues: Vec<KinCue>,
+    /// When it first saw the other.
+    pub since: Tick,
+    /// The other one, when it was first seen as an infant with someone
+    /// (for [`KinCue::CarerInfant`] and [`KinCue::MateInfant`]).
+    pub with: Option<EntityId>,
+}
+
+/// What an agent is doing for a child now. Only append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CareKind {
+    /// Carries it.
+    Carrying,
+    /// Nurses it.
+    Nursing,
+    /// Gives it a bite.
+    Feeding,
+    /// Goes to it (it cries, or it was left behind).
+    GoingTo,
+    /// Waits for it to keep up.
+    Waiting,
+    /// Picks it up.
+    PickingUp,
+    /// Puts it down (to eat or drink beside it).
+    PuttingDown,
+    /// As a child: keeps near the one it is attached to.
+    Following,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CareNow {
+    pub kind: CareKind,
+    pub agent: EntityId,
 }
 
 /// A food avoided after nausea (learned, not innate).

@@ -1,0 +1,77 @@
+{
+  "species": "human",
+  "name": "люди",
+  "sex_ratio_male": 500,
+  "twins": 12,
+  "stages": { "child": 3, "adolescent": 12, "adult": 16, "elder": 45 },
+  "pair_age": [18, 25],
+  "fertility": {
+    "female": [[15, 0], [16, 300], [18, 650], [20, 900], [22, 1000], [30, 1000], [35, 800], [40, 400], [44, 100], [45, 0]],
+    "male": [[15, 0], [16, 500], [20, 1000], [50, 1000], [60, 700], [70, 400], [80, 200]],
+    "conception": 40,
+    "hungry": { "above": 600000, "factor": 150 },
+    "weak": { "below": 500000, "factor": 150 },
+    "sick_factor": 300,
+    "lactation_infertile_months": 18
+  },
+  "mating": { "window_ticks": 10, "rest_hours": 12 },
+  "pregnancy": {
+    "gestation_days": 270,
+    "gestation_spread": 10,
+    "felt_day": 60,
+    "noticed_day": 90,
+    "visible_day": 120,
+    "extra_needs": [40, 130, 210],
+    "miscarriage_ppm_per_day": 150,
+    "miscarriage_frailty": 15000
+  },
+  "birth": {
+    "maternal_death": 8,
+    "young": { "below": 18, "factor": 2000 },
+    "old": { "above": 40, "factor": 2500 },
+    "sick_factor": 3000,
+    "starving": { "hunger": 700000, "factor": 3000 },
+    "twins_factor": 2000,
+    "exhaustion": { "energy": 300000, "health": 150000 },
+    "newborn": { "hunger": 150000, "thirst": 150000 }
+  },
+  "nursing": {
+    "extra_needs": 230,
+    "stop_days": 5,
+    "milk_fails": [600000, 900000],
+    "extra_fails": [400000, 800000],
+    "relief": { "hunger": 15000, "thirst": 30000 },
+    "milk": [[0, 1000], [6, 1000], [24, 300], [36, 0]],
+    "solid_food_months": 6,
+    "feed_until_years": 12
+  },
+  "growth": {
+    "size": [200, 300, 360, 400, 440, 480, 520, 560, 600, 640, 680, 720, 760, 810, 860, 910, 950, 975, 990, 1000, 1000],
+    "step": [0, 300, 600, 800, 850, 900, 930, 950, 970, 980, 990, 1000],
+    "female_needs": [[0, 1000], [10, 1000], [17, 800]]
+  },
+  "care": { "carry_below_years": 3, "carry_min_years": 10, "carry_step": 950, "cry_radius": 6, "distress": 500000,
+    "carrier_first": 250000 },
+  "genes": [
+    { "id": "metabolism", "name": "обмен веществ", "effect": "metabolism", "strength": 150,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "size", "name": "размер тела", "effect": "size", "strength": 100,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "sight", "name": "острота зрения", "effect": "sight", "strength": 1,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "immunity", "name": "иммунитет", "effect": "immunity", "strength": 200,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "cold_tolerance", "name": "стойкость к холоду", "effect": "cold_tolerance", "strength": 15,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "fertility", "name": "плодовитость", "effect": "fertility", "strength": 300,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "longevity", "name": "долголетие", "effect": "longevity", "strength": 6,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "curiosity", "name": "любопытство", "effect": "curiosity", "strength": 1000,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "sociability", "name": "общительность", "effect": "sociability", "strength": 1000,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 },
+    { "id": "fearfulness", "name": "пугливость", "effect": "fearfulness", "strength": 1000,
+      "founder_mean": 500, "founder_spread": 150, "mutation_permille": 10, "mutation_step": 60, "noise": 100 }
+  ]
+}

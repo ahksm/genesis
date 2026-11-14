@@ -32,6 +32,10 @@ pub enum Subsystem {
     Injury = 7,
     /// Ages of new agents, old-age deaths.
     Lifecycle = 8,
+    /// Sex and genes of new agents, conception, miscarriage, births.
+    Reproduction = 9,
+    /// Steps of the young and of those carrying a child.
+    Growth = 10,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }

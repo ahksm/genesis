@@ -81,7 +81,7 @@ fn founders_are_adults_of_different_ages() {
     assert_eq!(ages, b.state().life.iter().map(|(_, l)| l.age(0)).collect::<Vec<_>>());
     assert!(ages.iter().all(|a| (16..=35).contains(&(a / TICKS_PER_YEAR))), "{ages:?}");
     assert!(ages.windows(2).any(|w| w[0] / TICKS_PER_YEAR != w[1] / TICKS_PER_YEAR), "{ages:?}");
-    assert!(a.state().life.iter().all(|(_, l)| l.stage(0) == LifeStage::Adult));
+    assert!(a.state().life.iter().all(|(_, l)| l.stage(0, &a.config().catalog.life.stages) == LifeStage::Adult));
     assert_eq!(a.state().health.len(), 10);
     // Ages come from their own stream: the founders stand where they did.
     let (c, _) = World::genesis(calm(42)).unwrap();
@@ -209,7 +209,7 @@ fn toxic_food_poisons_and_more_of_it_poisons_worse() {
     let poisoning = disease(&config, "poisoning");
     let (mut w, _) = World::genesis(config).unwrap();
     let (x, y) = cell_with(&w, "toxic_berries", 5);
-    w.step(&command(&w, 1, WorldCommand::SpawnAgent { x, y })).unwrap();
+    w.step(&command(&w, 1, WorldCommand::SpawnAgent { x, y, sex: None, age_years: None })).unwrap();
     let a = EntityId(w.state().next_entity - 1);
     let events = w.step(&decide(&w, a, Action::Eat)).unwrap();
     let infected = event_of(&events, a, |k| matches!(k, EventKind::Infected { .. })).unwrap();
@@ -280,7 +280,7 @@ fn stagnant_water_gives_a_gut_infection() {
             deepest.is_some_and(|(_, idx)| env.stagnant(&now, idx))
         })
         .expect("shallow warm water in July");
-    w.step(&command(&w, 1, WorldCommand::SpawnAgent { x, y })).unwrap();
+    w.step(&command(&w, 1, WorldCommand::SpawnAgent { x, y, sex: None, age_years: None })).unwrap();
     let a = EntityId(w.state().next_entity - 1);
     let events = w.step(&decide(&w, a, Action::Drink)).unwrap();
     assert!(events.iter().any(|e| e.kind == EventKind::Drank));
@@ -596,9 +596,12 @@ fn the_old_lose_health_and_die_of_old_age() {
     let mut w = World::from_state(config.clone(), state).unwrap();
     let elder = until(&mut w, 20, |_, ev| event_of(ev, EntityId(1), |k| *k == EventKind::BecameElder));
     assert_eq!(elder.tick, 10);
-    assert_eq!(w.state().life.get(EntityId(1)).unwrap().stage(w.tick()), LifeStage::Elder);
+    assert_eq!(w.state().life.get(EntityId(1)).unwrap().stage(w.tick(), &config.catalog.life.stages), LifeStage::Elder);
     let old = w.state().body.get(EntityId(2)).unwrap().health;
-    assert_eq!(old, max_health(110 * TICKS_PER_YEAR, &config.physiology));
+    // Senescence lowers it, and a small body (size gene) more.
+    let life = w.state().life.get(EntityId(2)).unwrap();
+    assert_eq!(old, genesis_core::reproduction::max_health(&config, life, w.tick()));
+    assert!(old <= max_health(110 * TICKS_PER_YEAR, &config.physiology, &config.catalog.life));
     assert!(old < NEED_MAX);
     let mut deaths = Vec::new();
     for _ in 0..20 * TICKS_PER_DAY {

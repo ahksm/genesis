@@ -2,8 +2,8 @@
 
 /** cold — тело остыло, heat — перегрелось. */
 export type Need = 'hunger' | 'thirst' | 'energy' | 'cold' | 'heat';
-/** rest — лежит, не засыпая. */
-export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest';
+/** rest — лежит, не засыпая; mate — выбирает пару, nurse — кормит грудью, feed — даёт ребёнку еду, carry и put_down — берёт ребёнка на руки и опускает. */
+export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest' | 'mate' | 'nurse' | 'feed' | 'carry' | 'put_down';
 export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
 export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'fog' | 'heat';
 /** fruiting — урожай за сезон, vegetative — отрастает, none — еды не даёт. */
@@ -17,12 +17,14 @@ export type DeathCause =
   | 'heatstroke'
   | 'illness'
   | 'old_age'
-  | 'injury';
+  | 'injury'
+  | 'childbirth';
 /** infection — заразная болезнь, poisoning — отравление едой, wound_infection — воспаление раны. */
 export type DiseaseKind = 'infection' | 'poisoning' | 'wound_infection';
 /** Как заражаются: от больного рядом, от стоячей воды, едой, через рану, сам (не от другого агента), по команде оператора. */
 export type Transmission = 'contact' | 'water' | 'food' | 'wound' | 'environment' | 'operator';
 export type LifeStageId = 'infant' | 'child' | 'adolescent' | 'adult' | 'elder';
+export type Sex = 'female' | 'male';
 
 /** Машинное имя и слово по-русски: погода, время года. */
 export interface Kind {
@@ -220,9 +222,26 @@ export interface FrameAgent {
   thirst: number;
   energy: number;
   health: number;
+  /** Наибольшее здоровье тела сейчас: у ребёнка меньше по размеру тела, в старости ниже. */
+  health_max: number;
   need: Need | null;
   /** Отметки здоровья: биты MARK_*; 0 — здоров. */
   marks: number;
+  sex: Sex | string;
+  stage: LifeStageId | string;
+  /** Размер тела, ‰ взрослого: 200 у новорождённого … 1000. */
+  size: number;
+  /** Кто несёт его сейчас; кого несёт он. */
+  carried_by: number | null;
+  carrying: number | null;
+  /** Беременна (наблюдатель знает с зачатия). */
+  pregnant: boolean;
+  /** У ребёнка младше 12 лет — мать (жива или нет), иначе null. */
+  mother: number | null;
+  /** Беременность видна со стороны (с дня `visible_day` набора данных): только тогда на карте отметка. */
+  pregnancy_visible?: boolean;
+  /** Возраст в полных днях. */
+  age_days?: number;
 }
 
 /** Биты FrameAgent.marks. */
@@ -271,7 +290,14 @@ export type EventKind =
   | 'recovered'
   | 'injured'
   | 'wound_healed'
-  | 'became_elder';
+  | 'became_elder'
+  | 'mated'
+  | 'conceived'
+  | 'pregnancy_noticed'
+  | 'born'
+  | 'miscarried'
+  | 'weaned'
+  | 'became_adult';
 
 export interface WorldEvent {
   id: number;
@@ -284,6 +310,8 @@ export interface WorldEvent {
   cause: number | null;
   /** Номер команды у command_applied и command_rejected, иначе null. */
   command_id: number | null;
+  /** Другие агенты события: партнёр у mated, отец у conceived, мать и отец у born. */
+  related: number[];
 }
 
 export interface WhyResponse {
@@ -303,6 +331,8 @@ export interface AgentDetail {
   thirst: number | null;
   energy: number | null;
   health: number;
+  /** Как в кадре; у умершего — каким его видели последним. */
+  health_max: number;
   /** Ниже — null у умершего. */
   action: AgentAction | string | null;
   action_text: string | null;
@@ -323,15 +353,205 @@ export interface AgentDetail {
   life_stage: LifeStageId | string;
   /** «взрослый» */
   life_stage_text: string;
-  /** «взрослый, 27 лет» */
+  /** По полу и возрасту: «женщина, 27 лет», «девочка, 4 года», «младенец, 3 месяца». */
   life_text: string;
-  /** null у агента, умершего до этого запуска программы. */
+  sex: Sex | string;
   generation: number | null;
+  /** «Семья» по записям мира. */
+  family: Family | null;
+  /** Беременность, молоко, на руках; null у умершего. */
+  reproduction: Reproduction | null;
   /** Здоровье глазами наблюдателя; null у умершего. */
   condition: Condition | null;
   memory: AgentMemory | null;
   recent_events: WorldEvent[];
   death: { tick: number; cause: DeathCause | string; text: string } | null;
+}
+
+export type RelativeKind =
+  | 'mother'
+  | 'father'
+  | 'partner'
+  | 'child'
+  | 'sibling'
+  | 'twin'
+  | 'half_sibling_maternal'
+  | 'half_sibling_paternal';
+
+/** Родственник в «Семье». */
+export interface Relative {
+  agent: number;
+  sex: Sex | string;
+  alive: boolean;
+  kind: RelativeKind | string;
+  /** «мать», «сын», «единокровная сестра», «брат-близнец», «партнёрша» */
+  relation: string;
+  /** Сейчас или в день смерти: «женщина, 45 лет». */
+  life_text: string;
+  died_tick: number | null;
+  death_cause: DeathCause | string | null;
+  /** «умерла в возрасте 52 лет (от болезни)» */
+  death_text: string | null;
+  /** «мать — A3, женщина, 45 лет»; у ребёнка в конце второй родитель: «…; отец — A6». */
+  text: string;
+  /** У ребёнка — второй родитель (не сам агент), если известен; у остальных null. */
+  other_parent: number | null;
+}
+
+/** С кем агент образовывал пару или растил общих детей. */
+export interface Partner extends Relative {
+  mated: number;
+  first_tick: number;
+  last_tick: number;
+  children: number;
+}
+
+export interface Family {
+  generation: number;
+  /** Из первых агентов мира. */
+  founder: boolean;
+  /** Родился в мире (есть родители). */
+  born_here: boolean;
+  /** «поколение 2», «поколение 0, из первых агентов мира» */
+  generation_text: string;
+  mother: Relative | null;
+  father: Relative | null;
+  /** Ранние первыми. */
+  partners: Partner[];
+  /** Старшие первыми. */
+  children: Relative[];
+  /** Родные, потом единоутробные и единокровные; старшие первыми. */
+  siblings: Relative[];
+  descendants: number;
+  living_descendants: number;
+}
+
+export interface Pregnancy {
+  conceived_tick: number;
+  /** Полных дней с зачатия. */
+  day: number;
+  due_tick: number;
+  father: number;
+  twins: boolean;
+  /** Чувствует ли сама; видно ли другим. */
+  felt: boolean;
+  visible: boolean;
+  /** Событие conceived. */
+  event: number;
+  /** «беременна, срок примерно 5 месяцев» */
+  text: string;
+}
+
+export interface Reproduction {
+  pregnancy: Pregnancy | null;
+  lactating: boolean;
+  /** Кого кормит грудью сейчас. */
+  nursing: number[];
+  carrying: number | null;
+  carried_by: number | null;
+  /** У ребёнка: кто и когда кормил грудью последним. */
+  nursed_by: number | null;
+  nursed_tick: number | null;
+  weaned: boolean;
+  births: number;
+  last_birth_tick: number | null;
+  /** «беременна, срок примерно 5 месяцев», «кормит грудью A14», «на руках у A3» */
+  texts: string[];
+}
+
+export type StoryKind =
+  | 'born'
+  | 'appeared'
+  | 'paired'
+  | 'child_born'
+  | 'miscarried'
+  | 'weaned'
+  | 'became_adult'
+  | 'became_elder'
+  | 'fell_ill'
+  | 'injured'
+  | 'relative_died'
+  | 'died';
+
+export interface StoryEntry {
+  tick: number;
+  /** «3 мая, 2-й год» */
+  date_text: string;
+  /** Возраст тогда: «4 года», «3 месяца». */
+  age_text: string;
+  kind: StoryKind | string;
+  text: string;
+  /** Событие для «Почему?». */
+  event: number | null;
+  /** Другой агент записи: партнёр, ребёнок, родитель. */
+  agent: number | null;
+}
+
+/** /v1/agents/{id}/story: главное в жизни агента, старое первым. */
+export interface Story {
+  agent: number;
+  alive: boolean;
+  entries: StoryEntry[];
+  /** Сколько старых записей уже не хранится (первая, рождение или появление, хранится всегда). */
+  omitted: number;
+  max_entries: number;
+}
+
+export interface TreePerson {
+  id: number;
+  sex: Sex | string;
+  alive: boolean;
+  generation: number;
+  mother: number | null;
+  father: number | null;
+  founder: boolean;
+  born_here: boolean;
+  born_tick: number;
+  died_tick: number | null;
+  death_cause: DeathCause | string | null;
+  from_year: number;
+  to_year: number | null;
+  /** «с 3-го года», «годы 3–34», «3-й год» */
+  years_text: string;
+  life_text: string;
+  /** Всех детей, не только показанных. */
+  children: number;
+}
+
+export interface TreeNode extends TreePerson {
+  /** Поколений от агента: −2 бабушки и дедушки … 3 правнуки; партнёры — 0. */
+  depth: number;
+  /** «мать», «бабушка», «внук», «партнёр»; null у самого агента. */
+  relation: string | null;
+}
+
+/** /v1/agents/{id}/tree: предки до 2 поколений вверх, потомки до 3 вниз. */
+export interface Tree {
+  agent: number;
+  people: TreeNode[];
+  truncated: boolean;
+  max_people: number;
+}
+
+export interface Lineage {
+  agent: number;
+  sex: Sex | string;
+  alive: boolean;
+  founder: boolean;
+  descendants: number;
+  living_descendants: number;
+  generations: number;
+  /** «A1: 23 потомка, из них живы 8, до 3-го поколения» */
+  text: string;
+}
+
+/** /v1/lineages: родоначальники и, если людей немного, все, кто жил. */
+export interface Lineages {
+  founders: Lineage[];
+  people: TreePerson[];
+  complete: boolean;
+  total: number;
+  max_people: number;
 }
 
 export interface Illness {
@@ -449,6 +669,46 @@ export interface AgentMemory {
   bad_water: BadWater[];
   /** Больные на вид агенты, от которых он отходил за последний час. */
   avoiding: number[];
+  /** Кого он предпочёл бы в пару (выучено): до трёх, самые предпочитаемые первыми. */
+  partners: PartnerPreference[];
+  /** Кого он выучил считать родными. */
+  kin: KinMemory[];
+  /** Что он сейчас делает для ребёнка. */
+  care: CareNow | null;
+  /** У ребёнка: к кому привязан. */
+  attached_to: number | null;
+}
+
+/** Возможный партнёр и почему. */
+export interface PartnerPreference {
+  agent: number;
+  /** Незнакомый — 100; ниже 50 пару не выбирает. */
+  appeal: number;
+  familiar_hours: number;
+  mated: number;
+  looked_ill: boolean;
+  reared_together: boolean;
+  text: string;
+}
+
+export type KinCue = 'nursed_me' | 'carried_me' | 'nursed' | 'carried' | 'carer_infant' | 'mate_infant' | 'reared_together';
+
+/** Агент, которого он считает родным, и по чему. */
+export interface KinMemory {
+  agent: number;
+  cues: KinCue[];
+  since_tick: number;
+  with: number | null;
+  text: string;
+}
+
+export type CareKind = 'carrying' | 'nursing' | 'feeding' | 'going_to' | 'waiting' | 'picking_up' | 'putting_down' | 'following';
+
+/** Что агент сейчас делает для ребёнка. */
+export interface CareNow {
+  kind: CareKind;
+  agent: number;
+  text: string;
 }
 
 /** Среднее, наименьшее и наибольшее по дням. */
@@ -520,6 +780,34 @@ export interface Stats {
   age_days: Spread;
   /** Живых от 45 лет. */
   elders: number[];
+  /** Жизненный цикл: родилось за день девочек и мальчиков, родов двойней, выкидышей, матерей, умерших при родах. */
+  births_female: number[];
+  births_male: number[];
+  twin_births: number[];
+  miscarriages: number[];
+  maternal_deaths: number[];
+  /** Беременных и кормящих грудью в конце дня. */
+  pregnant: number[];
+  nursing_mothers: number[];
+  /** Стадии жизни по порядку; stage_female[стадия][день]. */
+  stages: Array<{ id: LifeStageId; name: string }>;
+  stage_female: number[][];
+  stage_male: number[][];
+  /** Пирамида: подписи полос по 5 лет, pyramid_female[полоса][день]. */
+  pyramid_bands: string[];
+  pyramid_female: number[][];
+  pyramid_male: number[][];
+  /** Старшее поколение среди живых (основатели — 0). */
+  max_generation: number[];
+  /** Смерти по возрасту: подписи полос, deaths_by_age[полоса][день], по дням — по причине и полосе. */
+  death_bands: string[];
+  deaths_by_age: number[][];
+  death_ages: Array<Array<{ cause: DeathCause; band: number; count: number }>>;
+  /** Первые роды за день и сумма возрастов матерей (дни); повторные роды и сумма промежутков (дни). */
+  first_births: number[];
+  first_birth_age_days: number[];
+  birth_intervals: number[];
+  birth_interval_days: number[];
 }
 
 /** /v1/layers/disease: кто болен сейчас и кто от кого заразился. */
@@ -558,7 +846,16 @@ export type ChronicleKind =
   | 'heat_wave'
   | 'frost'
   | 'drought_start'
-  | 'drought_end';
+  | 'drought_end'
+  | 'maternal_death'
+  | 'last_founder_died'
+  | 'first_birth'
+  | 'first_twins'
+  | 'first_grandchild'
+  | 'world_born_parents'
+  | 'population_record'
+  | 'population_halved'
+  | 'extinct';
 
 export interface ChronicleEntry {
   /** Растёт со временем; по нему листают (before). */
@@ -613,6 +910,8 @@ export const TRACK_ASLEEP = 1;
 export const TRACK_ABSENT = 2;
 export const TRACK_SICK = 4;
 export const TRACK_INJURED = 8;
+/** Его несут на руках. */
+export const TRACK_CARRIED = 16;
 
 export interface Track {
   from: number;
@@ -625,7 +924,7 @@ export type Command =
   | { type: 'add_food'; x: number; y: number; radius: number; units: number }
   | { type: 'set_regrowth'; percent: number }
   | { type: 'clear_food'; x: number; y: number; radius: number }
-  | { type: 'spawn_agent'; x: number; y: number }
+  | { type: 'spawn_agent'; x: number; y: number; sex?: 'female' | 'male'; age_years?: number }
   | { type: 'tend_agent'; agent: number; need: Need }
   /** disease — id болезни из WorldInfo.diseases. В профиле public выключено. */
   | { type: 'infect_agent'; agent: number; disease: string }
@@ -847,6 +1146,9 @@ export const api = {
   },
   why: (eventId: number) => getJson<WhyResponse>(`/v1/events/${eventId}/why`),
   agent: (id: number, signal?: AbortSignal) => getJson<AgentDetail>(`/v1/agents/${id}`, signal),
+  story: (id: number, signal?: AbortSignal) => getJson<Story>(`/v1/agents/${id}/story`, signal),
+  tree: (id: number, signal?: AbortSignal) => getJson<Tree>(`/v1/agents/${id}/tree`, signal),
+  lineages: (signal?: AbortSignal) => getJson<Lineages>('/v1/lineages', signal),
   track: (from: number, to: number) => getJson<Track>(`/v1/track?from=${from}&to=${to}`),
   /** Календарные дни, включительно; без них — последние stats_max_days дней. */
   stats: (q: { from_day?: number; to_day?: number } = {}, signal?: AbortSignal) => {

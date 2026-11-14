@@ -1,11 +1,15 @@
-// Вкладка «Агент»: что делает и почему, тело и тепло, потребности, помощь
-// через консоль, здоровье (возраст, болезни, рана, иммунитет, самочувствие,
-// чему научился, «Заразить» и «Вылечить»), память (вода, еда, дом, что любит
-// есть), последние события.
+// Вкладка «Агент»: кто он (пол и возраст), что делает и почему, беременность
+// и дети на руках, тело и тепло, потребности, помощь через консоль, «Семья»
+// (родные по записям мира, «Семейное древо»), «История жизни», здоровье
+// (болезни, рана, иммунитет, самочувствие, чему научился, «Заразить» и
+// «Вылечить»), память (вода, еда, дом, кого выбрал бы в пару, кого считает
+// родными), что любит есть, последние события.
 
-import { api, ApiError, type AgentDetail, type Command, type Condition, type Disease, type FrameAgent, type Need } from '../api';
+import { api, ApiError, type AgentDetail, type AgentMemory, type Command, type Condition, type Disease, type Family, type FrameAgent, type Need, type Partner, type Relative, type Story } from '../api';
 import { button, clear, el, setText } from '../dom';
-import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, NO_BREAK, toPercent } from '../format';
+import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, healthShare, NO_BREAK, toPercent } from '../format';
+import { looks } from '../scene/kinlook';
+import { agentLink, bySex, descendantsText, linkify, sexMark, smallChildDoing, stateWord } from '../kin';
 import { diseaseHex, speciesHex } from '../palette';
 import { store } from '../state';
 import { buildCardFace, pageLook, renderCardFace, type CardFace } from './faces'; // [персонажи]
@@ -40,7 +44,7 @@ export type Propose = (command: Command) => Promise<string | null>;
 
 /** Самочувствие на карточке: 0–1000 с сервера. */
 const FEEL: Array<{ key: 'malaise' | 'pain' | 'nausea'; label: string; hint: string; cls: string; always: boolean }> = [
-  { key: 'malaise', label: 'Недомогание', hint: 'насколько ему плохо', cls: 'bar-malaise', always: true },
+  { key: 'malaise', label: 'Недомогание', hint: 'насколько плохо себя чувствует', cls: 'bar-malaise', always: true },
   { key: 'pain', label: 'Боль', hint: 'от раны', cls: 'bar-pain', always: true },
   { key: 'nausea', label: 'Тошнота', hint: 'после еды или воды', cls: 'bar-nausea', always: false },
 ];
@@ -73,6 +77,11 @@ const ACTIONS: Record<string, string> = {
   drink: 'пьёт',
   sleep: 'спит',
   rest: 'отдыхает',
+  mate: 'выбирает пару',
+  nurse: 'кормит грудью',
+  feed: 'кормит ребёнка',
+  carry: 'берёт ребёнка на руки',
+  put_down: 'опускает ребёнка',
 };
 
 /** Шкала ощущаемой температуры на карточке, десятые °C. */
@@ -88,9 +97,14 @@ interface View {
   face: CardFace;
   title: HTMLElement;
   stateChip: HTMLElement;
+  who: HTMLElement;
   pos: HTMLElement;
-  gen: HTMLElement;
   action: HTMLElement;
+  /** Беременность, молоко, ребёнок на руках — строками сервера. */
+  lifeLines: HTMLElement;
+  family: HTMLElement;
+  story: HTMLElement;
+  others: HTMLElement;
   why: HTMLElement;
   heat: HTMLElement;
   core: HTMLElement;
@@ -111,18 +125,33 @@ interface View {
   error: HTMLElement;
   eventsKey: string;
   memoryKey: string;
+  lifeKey: string;
+  familyKey: string;
+  othersKey: string;
+  storyKey: string;
+  /** Вся история или только начало и последние записи. */
+  storyAll: boolean;
+  story_: Story | null;
+  storyAt: number;
+  storyBusy: boolean;
 }
 
+/** Сколько последних записей «Истории жизни» видно, пока она свёрнута (плюс первая). */
+const STORY_SHORT = 10;
+/** «История жизни» обновляется не чаще, мс. */
+const STORY_GAP_MS = 5000;
+
 /** Что сильнее всего движет агентом сейчас — по телу и ощущениям, без догадок о целях. */
-/** Слово и цвет значка здоровья: «болен», «ранен», «заражён», «здоров». */
-function healthChip(c: Condition): [string, string] {
+/** Слово (по полу) и цвет значка здоровья: «болен», «ранена», «заражён», «здорова». */
+function healthChip(c: Condition, sex: string): [string, string] {
   const ill = c.illnesses.some((x) => x.stage === 'sick');
   const hidden = c.illnesses.some((x) => x.stage === 'incubating');
-  if (ill && c.injury) return ['болен и ранен', 'chip-sick'];
-  if (ill) return [c.infectious ? 'болен, заразен' : 'болен', 'chip-sick'];
-  if (c.injury) return ['ранен', 'chip-hurt'];
-  if (hidden) return [c.infectious ? 'заражён, заразен' : 'заражён', 'chip-incubating'];
-  return ['здоров', 'chip-awake'];
+  const w = (key: Parameters<typeof stateWord>[1]): string => stateWord(sex, key);
+  if (ill && c.injury) return [`${w('sick')} и ${w('hurt')}`, 'chip-sick'];
+  if (ill) return [c.infectious ? `${w('sick')}, ${w('infectious')}` : w('sick'), 'chip-sick'];
+  if (c.injury) return [w('hurt'), 'chip-hurt'];
+  if (hidden) return [c.infectious ? `${w('infected')}, ${w('infectious')}` : w('infected'), 'chip-incubating'];
+  return [w('healthy'), 'chip-awake'];
 }
 
 function motive(action: string, asleep: boolean, hunger: number, thirst: number, energy: number, d: AgentDetail | null): string {
@@ -167,15 +196,19 @@ export class AgentPanel {
   private timer: number | null = null;
   private abort: AbortController | null = null;
 
-  constructor(root: HTMLElement, centerOn: (id: number) => void, propose: Propose, showCell: (x: number, y: number) => void) {
+  private readonly openTree: (id: number) => void;
+
+  constructor(root: HTMLElement, centerOn: (id: number) => void, propose: Propose, showCell: (x: number, y: number) => void, openTree: (id: number) => void) {
     this.root = root;
     this.centerOn = centerOn;
     this.propose = propose;
     this.showCell = showCell;
+    this.openTree = openTree;
     this.diseases = [...(store.world?.diseases ?? [])].sort((a, b) => a.index - b.index);
     store.on('off', () => this.renderBody());
     store.on('select', ({ id }) => this.show(id));
     store.on('frame', () => this.renderBody());
+    looks.onChange(() => this.renderBody()); // [персонажи]
     store.on('auth', () => this.renderBody());
     store.on('offline', () => this.renderBody());
     store.on('tab', () => this.syncPolling());
@@ -188,6 +221,7 @@ export class AgentPanel {
     this.abort?.abort();
     this.abort = null;
     clear(this.root);
+    this.root.scrollTop = 0;
     if (id === null) {
       this.view = null;
       this.root.append(el('div', { class: 'empty-hint', text: 'Нажмите на агента на карте' }));
@@ -256,9 +290,13 @@ export class AgentPanel {
       face: buildCardFace(id),
       title: el('span', { class: 'agent-id', text: agentName(id) }),
       stateChip: el('span', { class: 'chip', text: '…' }),
+      who: el('span', { text: '—' }),
       pos: el('span', { text: '—' }),
-      gen: el('span', { text: '—' }),
       action: el('span', { text: '—' }),
+      lifeLines: el('ul', { class: 'life-lines', hidden: true }),
+      family: el('div', { class: 'family', text: '…' }),
+      story: el('div', { class: 'story-box', text: '…' }),
+      others: el('div', { class: 'others' }),
       why: el('span', { class: 'why-line', text: '—' }),
       heat,
       felt,
@@ -279,6 +317,14 @@ export class AgentPanel {
       health: this.buildHealth(id),
       eventsKey: '',
       memoryKey: '',
+      lifeKey: '',
+      familyKey: '',
+      othersKey: '',
+      storyKey: '',
+      storyAll: false,
+      story_: null,
+      storyAt: 0,
+      storyBusy: false,
     };
     this.view = v;
     const showBtn = button('Показать на карте', () => this.centerOn(id), 'btn btn-small');
@@ -298,23 +344,29 @@ export class AgentPanel {
       el(
         'dl',
         { class: 'facts' },
+        el('dt', { text: 'Кто' }),
+        el('dd', { class: 'who-line' }, v.who),
         el('dt', { text: 'Сейчас' }),
         el('dd', { class: 'now-line' }, v.action),
         el('dt', { text: 'Почему' }),
         el('dd', null, v.why),
         el('dt', { text: 'Где' }),
         el('dd', null, v.pos),
-        el('dt', { text: 'Поколение' }),
-        el('dd', null, v.gen),
       ),
+      v.lifeLines,
       v.death,
       heat,
       barsBox,
       care,
+      el('h3', { class: 'section-title', text: 'Семья' }),
+      v.family,
+      el('h3', { class: 'section-title', text: 'История жизни' }),
+      v.story,
       el('h3', { class: 'section-title', text: 'Здоровье' }),
       v.health.box,
       el('h3', { class: 'section-title', text: 'Память' }),
       v.memory,
+      v.others,
       el('h3', { class: 'section-title', text: 'Что любит есть' }),
       v.foods,
       el('h3', { class: 'section-title', text: 'Последние события' }),
@@ -368,14 +420,16 @@ export class AgentPanel {
     if (!src) return;
     const alive = live ? true : d ? d.alive : true;
     setText(v.pos, `(${src.x}, ${src.y})`);
-    const state = !alive ? 'умер' : src.asleep ? 'спит' : 'бодрствует';
+    const sex = live?.sex ?? d?.sex ?? '';
+    const state = !alive ? stateWord(sex, 'dead') : src.asleep ? 'спит' : 'бодрствует';
     setText(v.stateChip, state);
     v.stateChip.className = `chip ${!alive ? 'chip-dead' : src.asleep ? 'chip-sleep' : 'chip-awake'}`;
-    v.token.className = `agent-token need-${live?.need ?? 'none'}${!alive ? ' dead' : src.asleep ? ' asleep' : ''}`;
+    v.token.className = `agent-token need-${live?.need ?? 'none'}${sex === 'male' ? ' male' : ''}${!alive ? ' dead' : src.asleep ? ' asleep' : ''}`;
     v.token.title = live?.need ? `самая острая потребность: ${NEED_WORDS[live.need]}` : 'острых потребностей нет';
     renderCardFace(v.face, v.id, alive, live); // [персонажи]
     const action = live?.action ?? d?.action ?? (src.asleep ? 'sleep' : null);
-    setText(v.action, !alive || action === null ? '—' : (ACTIONS[action] ?? action));
+    const small = alive && live ? smallChildDoing(live) : null;
+    setText(v.action, !alive || action === null ? '—' : (small ?? ACTIONS[action] ?? action));
     const hunger = live?.hunger ?? d?.hunger ?? null;
     const thirst = live?.thirst ?? d?.thirst ?? null;
     const energy = live?.energy ?? d?.energy ?? null;
@@ -390,8 +444,10 @@ export class AgentPanel {
     this.renderHealthTools(v, alive);
     if (!alive) return;
     for (const b of BARS) {
-      const value = src[b.key];
-      if (value === null) continue;
+      const raw = src[b.key];
+      if (raw === null) continue;
+      // Здоровье — от наибольшего для этого тела: у здорового младенца оно полное.
+      const value = b.key === 'health' ? healthShare(raw, src.health_max) : raw;
       const bar = v.bars[b.key];
       bar.fill.style.width = `${toPercent(value)}%`;
       setText(bar.value, formatPercent(value));
@@ -446,9 +502,9 @@ export class AgentPanel {
     const home = el('dd', null);
     if (m.home) {
       const { x, y } = m.home;
-      home.append(`(${x}, ${y}), где последний раз заснул `, button('на карте', () => this.showCell(x, y), 'btn btn-link'));
+      home.append(`(${x}, ${y}), где последний раз ${bySex(d.sex, ['заснул', 'заснула'])} `, button('на карте', () => this.showCell(x, y), 'btn btn-link'));
     } else {
-      home.append(el('span', { class: 'muted', text: 'пока не спал' }));
+      home.append(el('span', { class: 'muted', text: bySex(d.sex, ['пока не спал', 'пока не спала']) }));
     }
     v.memory.append(
       el(
@@ -458,7 +514,7 @@ export class AgentPanel {
         el('dd', { text: `помнит ${count(m.water_places, ['место', 'места', 'мест'])}` }),
         el('dt', { text: 'Пересохло' }),
         // Счёт с рождения: высохшее место агент забывает, а наполнившееся и снова высохшее считается ещё раз.
-        el('dd', { text: m.water_dried > 0 ? `${count(m.water_dried, ['раз', 'раза', 'раз'])} с рождения находил знакомое место с водой сухим` : 'ни разу' }),
+        el('dd', { text: m.water_dried > 0 ? `${count(m.water_dried, ['раз', 'раза', 'раз'])} с рождения ${bySex(d.sex, ['находил', 'находила'])} знакомое место с водой сухим` : 'ни разу' }),
         el('dt', { text: 'Еда' }),
         el('dd', { text: `помнит ${count(m.food_places, ['место', 'места', 'мест'])}` }),
         el('dt', { text: 'Дом' }),
@@ -466,14 +522,14 @@ export class AgentPanel {
       ),
     );
     if (m.foods.length === 0) {
-      v.foods.append(el('span', { class: 'muted', text: 'Пока ничего не пробовал. Что съедобно, агент узнаёт сам.' }));
+      v.foods.append(el('span', { class: 'muted', text: `Пока ничего не ${bySex(d.sex, ['пробовал', 'пробовала'])}. Что съедобно, агент узнаёт сам.` }));
       return;
     }
     // То, что агент сейчас не ест (см. «Чему научился»), он не любит.
     const refused = new Set((m.aversions ?? []).map((a) => a.species));
     const liked = m.foods.filter((f) => !refused.has(f.species));
     if (liked.length === 0) {
-      v.foods.append(el('span', { class: 'muted', text: 'Всё, что пробовал, сейчас не ест.' }));
+      v.foods.append(el('span', { class: 'muted', text: `Всё, что ${bySex(d.sex, ['пробовал', 'пробовала'])}, сейчас не ест.` }));
       return;
     }
     const top = liked.slice(0, 5);
@@ -490,7 +546,7 @@ export class AgentPanel {
           el('span', { class: 'food-name', text: f.name }),
           el('span', { class: 'food-value', text: `−${formatDecimal(pct, pct < 10 ? 1 : 0)} % голода за кусок` }),
           el('span', { class: 'food-track' }, bar),
-          el('span', { class: 'food-hint', text: `узнал по ${count(f.bites, ['куску', 'кускам', 'кускам'])}` }),
+          el('span', { class: 'food-hint', text: `${bySex(d.sex, ['узнал', 'узнала'])} по ${count(f.bites, ['куску', 'кускам', 'кускам'])}` }),
         ),
       );
     }
@@ -568,8 +624,9 @@ export class AgentPanel {
   private renderHealth(v: View, d: AgentDetail): void {
     const h = v.health;
     const c = d.condition;
-    setText(h.life, d.alive ? d.life_text : `${d.life_text} — в день смерти`);
-    const chip = !d.alive ? ['умер', 'chip-dead'] : !c ? ['—', ''] : healthChip(c);
+    setText(h.life, d.alive ? `Возраст ${d.age_text}` : `Возраст в день смерти ${d.age_text}`);
+    const chip = !d.alive ? [stateWord(d.sex, 'dead'), 'chip-dead'] : !c ? ['—', ''] : healthChip(c, d.sex);
+    setText(h.learnedTitle, bySex(d.sex, ['Чему научился', 'Чему научилась']));
     setText(h.chip, chip[0] ?? '');
     h.chip.className = `chip ${chip[1] ?? ''}`;
     h.chip.hidden = !d.alive || !c;
@@ -590,12 +647,12 @@ export class AgentPanel {
       h.key = key;
       clear(h.list);
       h.list.hidden = !c;
-      if (c) this.renderIllnesses(h.list, c);
+      if (c) this.renderIllnesses(h.list, c, d.sex);
     }
     this.renderLearned(v, d);
   }
 
-  private renderIllnesses(list: HTMLElement, c: Condition): void {
+  private renderIllnesses(list: HTMLElement, c: Condition, sex: string): void {
     for (const ill of c.illnesses) {
       const dot = el('span', { class: 'ill-dot' });
       dot.style.background = diseaseHex(ill.id);
@@ -635,7 +692,7 @@ export class AgentPanel {
         ),
       );
     }
-    if (c.illnesses.length === 0 && !inj) list.append(el('li', { class: 'ill-none muted', text: 'Не болеет и не ранен.' }));
+    if (c.illnesses.length === 0 && !inj) list.append(el('li', { class: 'ill-none muted', text: `Не болеет и не ${stateWord(sex, 'hurt')}.` }));
     for (const im of c.immunities) {
       list.append(
         el(
@@ -688,7 +745,7 @@ export class AgentPanel {
       h.learned.append(el('li', { class: 'learn' }, el('span', { class: 'learn-dot learn-avoid' }), names));
     }
     if (h.learned.childElementCount === 0) {
-      h.learned.append(el('li', { class: 'muted', text: 'Пока ничего: после еды или воды ему ни разу не становилось плохо.' }));
+      h.learned.append(el('li', { class: 'muted', text: `Пока ничего: после еды или воды ${bySex(d.sex, ['ему', 'ей'])} ни разу не становилось плохо.` }));
     }
     h.learned.append(
       el('li', { class: 'hint', text: 'Что ядовито, агенту не сказано: тошноту он связывает с тем, что ел и пил незадолго до неё, и иногда избегает безвредной еды.' }),
@@ -699,6 +756,7 @@ export class AgentPanel {
   private renderHealthTools(v: View, alive: boolean): void {
     const h = v.health;
     const c = this.detail?.condition ?? null;
+    const sex = this.detail?.sex ?? '';
     h.tools.hidden = !alive;
     if (!alive) return;
     const off = store.off.get('infect_agent') ?? null;
@@ -711,7 +769,7 @@ export class AgentPanel {
       if (!c) return null;
       if (c.immunities.some((im) => im.disease === dz.index)) return 'иммунитет';
       const ill = c.illnesses.find((x) => x.disease === dz.index);
-      if (ill) return ill.stage === 'incubating' ? 'уже заражён' : 'уже болен';
+      if (ill) return ill.stage === 'incubating' ? `уже ${stateWord(sex, 'infected')}` : `уже ${stateWord(sex, 'sick')}`;
       if (dz.kind === 'wound_infection' && !c.injury) return 'нет раны';
       return null;
     };
@@ -733,7 +791,7 @@ export class AgentPanel {
     const on = store.controlsEnabled && !this.careBusy;
     h.disease.disabled = !on || off !== null || !canInfect;
     h.infectBtn.disabled = !on || off !== null || !canInfect;
-    h.infectBtn.title = off ?? (canInfect ? 'Заразить агента выбранной болезнью. Сначала появится предложение в консоли оператора.' : 'Заразить нечем: ко всем болезням иммунитет или он уже заражён ими или болен.');
+    h.infectBtn.title = off ?? (canInfect ? 'Заразить агента выбранной болезнью. Сначала появится предложение в консоли оператора.' : 'Заразить нечем: к каждой болезни есть иммунитет, или она уже идёт, или для неё нет раны.');
     const nothing = c !== null && c.illnesses.length === 0 && c.injury === null;
     h.healBtn.disabled = !on || nothing || offHeal !== null;
     h.healBtn.title =
@@ -762,11 +820,170 @@ export class AgentPanel {
     }
   }
 
+  // ---- жизненный цикл ----
+
+  /** Беременность, молоко, ребёнок на руках: строки сервера, номера агентов — ссылки. */
+  private renderLifeLines(v: View, d: AgentDetail): void {
+    const texts = d.reproduction?.texts ?? [];
+    const key = texts.join('\n');
+    if (key === v.lifeKey) return;
+    v.lifeKey = key;
+    clear(v.lifeLines);
+    v.lifeLines.hidden = texts.length === 0;
+    for (const t of texts) v.lifeLines.append(el('li', null, linkify(t)));
+  }
+
+  /** «Семья»: поколение, родители, партнёры, дети, братья и сёстры, потомки, «Семейное древо». */
+  private renderFamily(v: View, d: AgentDetail): void {
+    const f = d.family;
+    const key = JSON.stringify(f);
+    if (key === v.familyKey) return;
+    v.familyKey = key;
+    clear(v.family);
+    if (!f) {
+      v.family.append(el('span', { class: 'muted', text: 'нет данных' }));
+      return;
+    }
+    const gen = el('div', { class: 'family-gen' }, el('span', { text: capital(f.generation_text) }));
+    if (f.descendants > 0) gen.append(el('span', { class: 'muted', text: descendantsText(f.descendants, f.living_descendants) }));
+    v.family.append(gen);
+    const parents = [f.mother, f.father].filter((r): r is Relative => r !== null);
+    const groups: Array<{ title: string; rows: HTMLElement[] }> = [
+      { title: 'Родители', rows: parents.map((r) => this.kinRow(r)) },
+      { title: f.partners.length === 1 ? 'Пара' : 'Пары', rows: f.partners.map((p) => this.kinRow(p, partnerMeta(p))) },
+      { title: 'Дети', rows: f.children.map((r) => this.kinRow(r, r.other_parent != null ? `${bySex(d.sex, ['мать', 'отец'])} — ${agentName(r.other_parent)}` : '')) },
+      { title: 'Братья и сёстры', rows: f.siblings.map((r) => this.kinRow(r)) },
+    ];
+    let any = false;
+    for (const g of groups) {
+      if (g.rows.length === 0) continue;
+      any = true;
+      v.family.append(el('h4', { class: 'sub-title', text: g.title }), el('ul', { class: 'kin-list' }, ...g.rows));
+    }
+    if (!any) v.family.append(el('div', { class: 'muted kin-none', text: noKinText(f, d.sex) }));
+    const id = d.id;
+    const treeBtn = button('Семейное древо', () => this.openTree(id), 'btn btn-small');
+    treeBtn.title = 'Предки до бабушек и дедушек, потомки до правнуков; нажатие на человека открывает его';
+    v.family.append(el('div', { class: 'family-tools' }, treeBtn));
+  }
+
+  /** Строка родственника: значок пола, ссылка, кем приходится, пол и возраст или «умер(ла) …» серым. */
+  private kinRow(r: Relative, meta = ''): HTMLElement {
+    const dead = !r.alive;
+    const life = dead ? (r.death_text ?? bySex(r.sex, ['умер', 'умерла'])) : r.life_text;
+    const row = el(
+      'li',
+      { class: `kin${dead ? ' dead' : ''}` },
+      sexMark(r.sex, 13, dead),
+      el('span', { class: 'kin-line' }, agentLink(r.agent, dead), el('span', { class: 'kin-rel', text: `${r.relation},` }), el('span', { class: 'kin-life', text: life })),
+    );
+    if (meta) row.append(el('span', { class: 'kin-meta', text: meta }));
+    return row;
+  }
+
+  private async loadStory(v: View, key: string): Promise<void> {
+    if (v.storyBusy) return;
+    const wait = v.storyAt + STORY_GAP_MS - performance.now();
+    if (wait > 0 && v.story_ !== null) return;
+    v.storyBusy = true;
+    v.storyAt = performance.now();
+    try {
+      const s = await api.story(v.id);
+      if (this.view !== v) return;
+      v.storyKey = key;
+      v.story_ = s;
+      this.renderStory(v);
+    } catch (e) {
+      if (this.view !== v) return;
+      v.storyKey = key;
+      clear(v.story);
+      v.story.append(el('div', { class: 'error-box', text: e instanceof ApiError ? e.message : 'Не удалось загрузить историю жизни.' }));
+    } finally {
+      v.storyBusy = false;
+    }
+  }
+
+  /** «История жизни»: вертикальная лента, старое сверху; свёрнутая — первая запись и последние. */
+  private renderStory(v: View): void {
+    const s = v.story_;
+    clear(v.story);
+    if (!s) return;
+    const all = s.entries;
+    if (all.length === 0) {
+      v.story.append(el('div', { class: 'muted', text: 'Пока ничего.' }));
+      return;
+    }
+    const short = !v.storyAll && all.length > STORY_SHORT + 2;
+    const shown = short ? [all[0], ...all.slice(all.length - STORY_SHORT)] : all;
+    const list = el('ol', { class: 'story' });
+    shown.forEach((e, k) => {
+      if (!e) return;
+      if (short && k === 1) {
+        const hidden = all.length - shown.length;
+        list.append(el('li', { class: 'story-gap' }, button(`показать ещё ${count(hidden, ['запись', 'записи', 'записей'])}`, () => this.toggleStory(v, true), 'btn btn-link')));
+      }
+      const item = el(
+        'li',
+        { class: `story-item story-${e.kind}` },
+        el('span', { class: 'story-dot' }),
+        // У записи о рождении возраст («0 дней») лишний.
+        el('div', { class: 'story-when' }, el('span', { class: 'story-date', text: e.date_text }), e.kind === 'born' ? '' : el('span', { class: 'story-age', text: e.age_text })),
+        linkify(e.text, 'story-text'),
+      );
+      list.append(item);
+    });
+    v.story.append(list);
+    if (s.omitted > 0) {
+      v.story.append(el('div', { class: 'hint', text: `Ещё ${count(s.omitted, ['запись', 'записи', 'записей'])} из середины жизни не хранится: хранятся первая и последние ${formatInt(s.max_entries - 1)}.` }));
+    }
+    if (v.storyAll && all.length > STORY_SHORT + 2) {
+      v.story.append(el('div', { class: 'story-tools' }, button('Свернуть', () => this.toggleStory(v, false), 'btn btn-link')));
+    }
+  }
+
+  private toggleStory(v: View, all: boolean): void {
+    v.storyAll = all;
+    this.renderStory(v);
+  }
+
+  /** Память о других (сообщает мозг): кого выбрал бы в пару, кого считает родными, что делает для ребёнка. */
+  private renderOthers(v: View, d: AgentDetail): void {
+    const m: AgentMemory | null = d.memory;
+    const key = m ? JSON.stringify([m.partners, m.kin, m.care, m.attached_to, d.sex]) : 'none';
+    if (key === v.othersKey) return;
+    v.othersKey = key;
+    clear(v.others);
+    if (!m) return;
+    const rows: HTMLElement[] = [];
+    const line = (title: string, ...items: HTMLElement[]): void => {
+      rows.push(el('div', { class: 'other-row' }, el('span', { class: 'other-title', text: title }), el('span', { class: 'other-items' }, ...items)));
+    };
+    if (m.care) line('Сейчас', linkify(m.care.text));
+    if (m.attached_to !== null) line(bySex(d.sex, ['Привязан к', 'Привязана к']), agentLink(m.attached_to));
+    if ((m.partners ?? []).length > 0) line(bySex(d.sex, ['В пару выбрал бы', 'В пару выбрала бы']), ...m.partners.map((p) => linkify(p.text, 'other-item')));
+    if ((m.kin ?? []).length > 0) line('Считает родными', ...m.kin.map((k) => linkify(k.text, 'other-item')));
+    if (rows.length === 0) return;
+    v.others.append(
+      el('h4', { class: 'sub-title', text: 'О других' }),
+      ...rows,
+      el('div', {
+        class: 'hint',
+        text: bySex(d.sex, [
+          'Это его собственная память: кто его родные, ему не сказано, он узнаёт их по тому, кто его кормил и носил и с кем он рос.',
+          'Это её собственная память: кто её родные, ей не сказано, она узнаёт их по тому, кто её кормил и носил и с кем она росла.',
+        ]),
+      }),
+    );
+  }
+
   private renderDetail(v: View, d: AgentDetail): void {
+    setText(v.who, d.alive ? d.life_text : `${d.life_text} (в день смерти)`);
+    this.renderLifeLines(v, d);
+    this.renderFamily(v, d);
     this.renderHealth(v, d);
-    setText(v.gen, d.generation === null ? '—' : formatInt(d.generation));
     this.renderHeat(v, d);
     this.renderMemory(v, d);
+    this.renderOthers(v, d);
     if (d.death) {
       v.death.hidden = false;
       setText(v.death, d.death.text);
@@ -775,6 +992,8 @@ export class AgentPanel {
     }
     const evs = [...d.recent_events].sort((a, b) => b.id - a.id);
     const key = evs.map((e) => e.id).join(',');
+    // «История жизни»: при открытии и когда у агента появились новые события.
+    if (key !== v.storyKey) void this.loadStory(v, key);
     if (key !== v.eventsKey) {
       v.eventsKey = key;
       clear(v.events);
@@ -785,4 +1004,23 @@ export class AgentPanel {
     }
     this.renderBody();
   }
+}
+
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** «образовывали пару 12 раз · общих детей 2». */
+function partnerMeta(p: Partner): string {
+  const parts: string[] = [];
+  if (p.mated > 0) parts.push(`образовывали пару ${count(p.mated, ['раз', 'раза', 'раз'])}`);
+  parts.push(p.children > 0 ? `общих детей ${formatInt(p.children)}` : 'общих детей нет');
+  return parts.join(' · ');
+}
+
+function noKinText(f: Family, sex: string): string {
+  const his = bySex(sex, ['у него', 'у неё']);
+  if (f.founder) return `Из первых агентов мира: родных в мире ${his} пока нет.`;
+  if (!f.born_here) return `${bySex(sex, ['Добавлен', 'Добавлена'])} оператором: родных в мире ${his} пока нет.`;
+  return 'Родных в записях мира нет.';
 }

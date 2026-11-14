@@ -14,8 +14,8 @@ use genesis_brain::Brain;
 use genesis_core::env::{FREEZE_DEPTH_DM, STAGNANT_DEPTH_DM, STAGNANT_TEMP, WADE_DEPTH_DM};
 use genesis_core::{
     Activity, Calendar, Catalog, DayStats, DeathCause, DiseaseKind, EntityId, Event, EventKind, Health, LifeStage,
-    NEED_MAX, NO_SPECIES, Need, Now, Season, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Terrain,
-    Tick, Transmission, World, WorldCommand,
+    NEED_MAX, NO_SPECIES, Need, Now, Season, Sex, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
+    Terrain, Tick, Transmission, World, WorldCommand,
 };
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Pace, Pacer, RunStats, Runtime};
@@ -29,10 +29,11 @@ use tokio::sync::{oneshot, watch};
 pub const TRACK_TICKS: usize = TICKS_PER_DAY as usize;
 /// Events kept for the feed and «Почему?».
 pub const EVENTS_KEPT: usize = 5000;
-/// Kinds that other events or chronicle entries point to (epidemic ends
-/// and the first elder). They are kept apart from the feed so that a busy
+/// Kinds that other events or chronicle entries point to (epidemic ends,
+/// the first elder, births and what led to them). They are kept apart from the feed so that a busy
 /// feed cannot push them out of memory before «Почему?» is asked.
-const CAUSE_KINDS: [&str; 6] = ["need_critical", "infected", "fell_ill", "injured", "recovered", "became_elder"];
+const CAUSE_KINDS: [&str; 8] =
+    ["need_critical", "infected", "fell_ill", "injured", "recovered", "became_elder", "born", "conceived"];
 const CAUSES_KEPT: usize = 20_000;
 const AGENT_EVENTS_KEPT: usize = 20;
 pub const PROPOSALS_KEPT: usize = 50;
@@ -61,7 +62,7 @@ pub struct Control {
 }
 
 /// One tick of the display track: where every living agent stood, and
-/// its flags as in `/v1/track` (asleep, sick, injured).
+/// its flags as in `/v1/track` (asleep, sick, injured, carried).
 #[derive(Clone, Debug)]
 pub struct TrackTick {
     pub tick: Tick,
@@ -73,6 +74,7 @@ pub const TRACK_ASLEEP: u8 = 1;
 pub const TRACK_ABSENT: u8 = 2;
 pub const TRACK_SICK: u8 = 4;
 pub const TRACK_INJURED: u8 = 8;
+pub const TRACK_CARRIED: u8 = 16;
 
 /// A confirmed command waiting for the simulation thread.
 pub struct Confirmed {
@@ -126,18 +128,23 @@ impl Live {
         {
             p.result = Some(ResultOut { applied: e.kind == "command_applied", text: e.text.clone(), event: e.id });
         }
-        if let Some(a) = e.agent {
-            let list = self.by_agent.entry(a).or_default();
+        // A birth is also in the feeds of the mother and the father.
+        let parents = if e.kind == "born" { e.related.as_slice() } else { &[] };
+        for a in e.agent.iter().chain(parents) {
+            let list = self.by_agent.entry(*a).or_default();
             list.push_back(e.clone());
             while list.len() > AGENT_EVENTS_KEPT {
                 list.pop_front();
             }
         }
         if CAUSE_KINDS.contains(&e.kind) {
-            self.causes.insert(e.id, e.clone());
-            while self.causes.len() > CAUSES_KEPT {
-                self.causes.pop_first();
+            // The pairing a pregnancy began with is kept with it.
+            if e.kind == "conceived"
+                && let Some(m) = e.cause.and_then(|c| self.event(c)).cloned()
+            {
+                self.keep_cause(m);
             }
+            self.keep_cause(e.clone());
         }
         if e.kind == "died" {
             self.keep_death(e.clone());
@@ -145,6 +152,13 @@ impl Live {
         self.events.push_back(e);
         while self.events.len() > EVENTS_KEPT {
             self.events.pop_front();
+        }
+    }
+
+    fn keep_cause(&mut self, e: EventOut) {
+        self.causes.insert(e.id, e);
+        while self.causes.len() > CAUSES_KEPT {
+            self.causes.pop_first();
         }
     }
 
@@ -268,7 +282,7 @@ impl Shared {
                 .iter()
                 .map(|s| {
                     let (id, name) = text::life_stage(*s);
-                    let from_years = (0..200).find(|y| LifeStage::of_age(y * TICKS_PER_YEAR) == *s).unwrap_or(0);
+                    let from_years = u64::from(cfg.catalog.life.stages.first_year(*s));
                     LifeStageOut { id, name, from_years }
                 })
                 .collect(),
@@ -329,21 +343,34 @@ impl Shared {
         // The history of the whole world, from the event and stats logs.
         let old = genesis_runtime::read_events(rt.dir().root(), 1).unwrap_or_default();
         let unflushed = rt.unflushed_events().iter().filter(|e| e.kind.importance() >= 1);
+        // Everyone who ever lived first: the events name them.
+        live.history.families.sync(world.state());
         live.history.feed(old.iter().chain(unflushed), rt.day_stats());
         // Earlier events from disk, so the feed is not empty after a restart.
         {
             let skip = old.len().saturating_sub(EVENTS_KEPT);
             // Causes reach further back than the feed, as during a run, and
             // deaths are kept for the whole run.
+            let mut mated: VecDeque<&Event> = VecDeque::new();
             for e in &old[..skip] {
                 let kind = text::event_kind(&e.kind);
-                if CAUSE_KINDS.contains(&kind) {
-                    live.causes.insert(e.id.0, event_out(&cal, &cfg.catalog, e));
-                    if live.causes.len() > CAUSES_KEPT {
-                        live.causes.pop_first();
+                let sex = e.agent.and_then(|a| live.history.families.sex(a.0));
+                if kind == "mated" {
+                    // A pregnancy follows its pairing within the same tick.
+                    mated.push_back(e);
+                    if mated.len() > 16 {
+                        mated.pop_front();
                     }
+                } else if CAUSE_KINDS.contains(&kind) {
+                    if kind == "conceived"
+                        && let Some(m) = mated.iter().find(|m| Some(m.id) == e.cause)
+                    {
+                        let msex = m.agent.and_then(|a| live.history.families.sex(a.0));
+                        live.keep_cause(event_out(&cal, &cfg.catalog, m, msex));
+                    }
+                    live.keep_cause(event_out(&cal, &cfg.catalog, e, sex));
                 } else if kind == "died" {
-                    let out = event_out(&cal, &cfg.catalog, e);
+                    let out = event_out(&cal, &cfg.catalog, e, sex);
                     if let Some(a) = out.agent {
                         live.by_agent.entry(a).or_default().push_back(out.clone());
                     }
@@ -351,12 +378,14 @@ impl Shared {
                 }
             }
             for e in &old[skip..] {
-                live.push_event(event_out(&cal, &cfg.catalog, e));
+                let sex = e.agent.and_then(|a| live.history.families.sex(a.0));
+                live.push_event(event_out(&cal, &cfg.catalog, e, sex));
             }
         }
         // The unfinished hour is not on disk yet.
         for e in rt.unflushed_events().iter().filter(|e| e.kind.importance() >= 1) {
-            live.push_event(event_out(&cal, &cfg.catalog, e));
+            let sex = e.agent.and_then(|a| live.history.families.sex(a.0));
+            live.push_event(event_out(&cal, &cfg.catalog, e, sex));
         }
         let (notify, _) = watch::channel(0);
         Self {
@@ -583,7 +612,8 @@ fn plants_layer(t: &Terrain) -> Vec<u8> {
     species.chain((0..n).map(|i| t.richness_at(i))).collect()
 }
 
-pub fn event_out(cal: &Calendar, catalog: &genesis_core::Catalog, e: &Event) -> EventOut {
+/// An event as the API shows it; `sex` — of its agent, for the text.
+pub fn event_out(cal: &Calendar, catalog: &genesis_core::Catalog, e: &Event, sex: Option<Sex>) -> EventOut {
     EventOut {
         id: e.id.0,
         tick: e.tick,
@@ -591,7 +621,7 @@ pub fn event_out(cal: &Calendar, catalog: &genesis_core::Catalog, e: &Event) -> 
         agent: e.agent.map(|a| a.0),
         kind: text::event_kind(&e.kind),
         importance: e.kind.importance(),
-        text: text::event_text(e, catalog),
+        text: text::event_text(e, catalog, sex),
         cause: e.cause.map(|c| c.0),
         command_id: match e.kind {
             EventKind::CommandApplied { command_id, .. } | EventKind::CommandRejected { command_id, .. } => {
@@ -599,7 +629,19 @@ pub fn event_out(cal: &Calendar, catalog: &genesis_core::Catalog, e: &Event) -> 
             }
             _ => None,
         },
+        related: match e.kind {
+            EventKind::Mated { partner } => vec![partner.0],
+            EventKind::Conceived { father } => vec![father.0],
+            EventKind::Born { mother, father, .. } => vec![mother.0, father.0],
+            _ => Vec::new(),
+        },
     }
+}
+
+/// The sex of an agent, living or dead.
+pub fn sex_in(world: &World, id: EntityId) -> Option<Sex> {
+    let s = world.state();
+    s.life.get(id).map(|l| l.sex).or_else(|| s.dead.iter().rev().find(|d| d.id == id).map(|d| d.sex))
 }
 
 fn action_name(a: genesis_core::Action) -> &'static str {
@@ -610,6 +652,11 @@ fn action_name(a: genesis_core::Action) -> &'static str {
         genesis_core::Action::Drink => "drink",
         genesis_core::Action::Sleep => "sleep",
         genesis_core::Action::Rest => "rest",
+        genesis_core::Action::Mate(_) => "mate",
+        genesis_core::Action::Nurse(_) => "nurse",
+        genesis_core::Action::Feed(_) => "feed",
+        genesis_core::Action::Carry(_) => "carry",
+        genesis_core::Action::PutDown => "put_down",
     }
 }
 
@@ -622,6 +669,22 @@ struct BodyNote {
     wet: u16,
     hunger: u32,
     thirst: u32,
+    /// As a child: when and by whom it was last nursed.
+    nursed: Option<(Tick, EntityId)>,
+}
+
+/// A pregnant agent as she was at the end of the last tick: a birth (and
+/// a death giving birth) is explained by it.
+#[derive(Clone, Debug)]
+struct PregnancyNote {
+    conceived: Tick,
+    twins: bool,
+    hunger: u32,
+    health: u32,
+    /// Diseases with symptoms.
+    sick: Vec<u16>,
+    last_birth: Option<Tick>,
+    births: u16,
 }
 
 /// What the simulation thread remembers between publishes.
@@ -644,6 +707,8 @@ struct LoopState {
     critical_since: BTreeMap<(u64, Need), Tick>,
     /// Bodies of agents with a critical need, after the last tick.
     notes: BTreeMap<u64, BodyNote>,
+    /// Pregnant agents, after the last tick.
+    pregnant: BTreeMap<u64, PregnancyNote>,
     water_key: WaterKey,
     water_version: u64,
     pending_events: Vec<EventOut>,
@@ -683,7 +748,13 @@ fn nearest(t: &Terrain, x: i32, y: i32, max: i32, mut hit: impl FnMut(i32, i32) 
     })
 }
 
-fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: DeathCause) -> Vec<String> {
+fn death_facts<B: Brain>(
+    rt: &Runtime<B>,
+    st: &LoopState,
+    e: &Event,
+    cause: DeathCause,
+    events: &[Event],
+) -> Vec<String> {
     let Some(agent) = e.agent else { return Vec::new() };
     let world = rt.world();
     let t = world.terrain();
@@ -696,6 +767,7 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
     let Some(dead) = world.state().dead.iter().rev().find(|d| d.id == agent) else { return facts };
     let (x, y) = (dead.pos.x, dead.pos.y);
     let idx = t.idx(x, y);
+    let v = |male: &'static str, female: &'static str| text::by_sex(Some(dead.sex), male, female);
     let memory = rt.brain().memory_summary(agent);
     // Born while watched: its whole life was seen.
     let since = if dead.born >= st.started_tick {
@@ -724,13 +796,41 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
             None => "В 64 клетках вокруг воды не было.".to_string(),
         }
     };
+    // A young child lives on its mother's milk and care.
+    let young = dead.age < u64::from(world.config().catalog.life.carry_below_years) * TICKS_PER_YEAR;
+    let mother_fact = || -> Option<String> {
+        let mother = dead.mother?;
+        let s = world.state();
+        if let Some(m) = s.dead.iter().rev().find(|d| d.id == mother) {
+            return Some(format!("Мать (агент {mother}) умерла {} ({}).", text::died_of(m.cause), when(m.died)));
+        }
+        let p = s.pos.get(mother)?;
+        let d = (p.x - x).abs().max((p.y - y).abs()) as u64;
+        Some(match d {
+            0 => format!("Мать (агент {mother}) была рядом."),
+            _ => format!("Мать (агент {mother}) была в {d} {}.", text::plural(d, "клетке", "клетках", "клетках")),
+        })
+    };
+    if young && matches!(cause, DeathCause::Dehydration | DeathCause::Starvation) {
+        facts.extend(mother_fact());
+        let fed = text::by_sex(Some(dead.sex), "кормился", "кормилась");
+        facts.push(match st.notes.get(&agent.0).and_then(|n| n.nursed) {
+            Some((at, by)) => format!(
+                "Последний раз {fed} грудью: {}, у агента {by}, за {} до смерти.",
+                when(at),
+                text::span(e.tick.saturating_sub(at))
+            ),
+            None => format!("Не {fed} грудью ни разу {since}."),
+        });
+    }
     match cause {
+        DeathCause::Childbirth => facts.extend(childbirth_facts(world, st, agent, events)),
         DeathCause::Dehydration => {
             facts.push(to_water());
             if let Some(m) = &memory {
                 facts.push(format!("Агент помнил мест с водой: {}.", m.water_places));
             }
-            facts.push(last(&st.last_drank, "пил"));
+            facts.push(last(&st.last_drank, v("пил", "пила")));
             facts.extend(tended(Need::Thirst, "напоил агента"));
         }
         DeathCause::Starvation => {
@@ -746,11 +846,11 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
             if let Some(m) = &memory {
                 facts.push(format!("Агент помнил мест с едой: {}.", m.food_places));
             }
-            facts.push(last(&st.last_ate, "ел"));
+            facts.push(last(&st.last_ate, v("ел", "ела")));
             facts.extend(tended(Need::Hunger, "накормил агента"));
         }
         DeathCause::Exhaustion => {
-            facts.push(last(&st.last_woke, "просыпался"));
+            facts.push(last(&st.last_woke, v("просыпался", "просыпалась")));
             facts.extend(tended(Need::Energy, "дал агенту отдохнуть"));
         }
         DeathCause::Hypothermia | DeathCause::Heatstroke => {
@@ -818,7 +918,7 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
         }
         DeathCause::Illness | DeathCause::Injury => {
             let health = st.health_notes.get(&agent.0);
-            facts.extend(health_facts(world, &st.infections, health, e.tick));
+            facts.extend(health_facts(world, &st.infections, health, e.tick, dead.sex));
             if cause == DeathCause::Injury && health.and_then(|h| h.injury).is_some() {
                 facts.push(
                     "Свежая тяжёлая рана (тяжелее 50\u{a0}%) кровоточит: здоровье уходит, пока она не подживёт; \
@@ -837,16 +937,17 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
                     facts.push(format!("Жажда перед смертью: {}.", text::need_percent(b.thirst)));
                 }
             }
-            if dead.age >= genesis_core::ELDER_YEARS * TICKS_PER_YEAR {
+            if dead.age >= world.config().catalog.life.stages.elder_ticks() {
                 facts.push("С 45 лет болезни тяжелее, а иммунитет после них короче.".to_string());
             }
-            facts.push(last(&st.last_ate, "ел"));
-            facts.push(last(&st.last_drank, "пил"));
+            facts.push(last(&st.last_ate, v("ел", "ела")));
+            facts.push(last(&st.last_drank, v("пил", "пила")));
         }
         DeathCause::OldAge => {
             facts.push("Смерть от старости: с 45 лет шанс умереть растёт с каждым годом.".to_string());
             // Daily hazard (ppm) as a yearly chance.
-            let daily = f64::from(genesis_core::lifecycle::old_age_hazard(dead.age)) / 1e6;
+            let life = &world.config().catalog.life;
+            let daily = f64::from(genesis_core::lifecycle::old_age_hazard(dead.age, life)) / 1e6;
             let yearly = (1.0 - (1.0 - daily).powi(365)) * 100.0;
             let yearly = match yearly {
                 y if y < 1.0 => "меньше 1\u{a0}%".to_string(),
@@ -854,19 +955,160 @@ fn death_facts<B: Brain>(rt: &Runtime<B>, st: &LoopState, e: &Event, cause: Deat
                 y => format!("около {}\u{a0}%", y.round()),
             };
             facts.push(format!("В {} шанс умереть от старости — {yearly} в год.", text::age(dead.age)));
-            let max = genesis_core::lifecycle::max_health(dead.age, phys);
+            let max = genesis_core::lifecycle::max_health(dead.age, phys, life);
             facts.push(format!("Наибольшее здоровье в этом возрасте: {}.", text::need_percent(max)));
-            facts.extend(health_facts(world, &st.infections, st.health_notes.get(&agent.0), e.tick));
+            facts.extend(health_facts(world, &st.infections, st.health_notes.get(&agent.0), e.tick, dead.sex));
         }
     }
     facts.push(format!("Возраст: {}.", text::age(dead.age)));
     facts
 }
 
+/// «сын — агент A14»: the children born to `mother` among `events`.
+fn born_to(mother: EntityId, events: &[Event]) -> Vec<(EntityId, Sex)> {
+    events
+        .iter()
+        .filter_map(|x| match x.kind {
+            EventKind::Born { mother: m, sex, .. } if m == mother => Some((x.agent?, sex)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// «около 2,1 %», «около 35 %»: a chance in ppm.
+fn chance_text(ppm: u64) -> String {
+    match ppm {
+        0 => "0\u{a0}%".to_string(),
+        p if p < 1000 => "меньше 0,1\u{a0}%".to_string(),
+        p if p < 100_000 => format!("около {},{}\u{a0}%", p / 10_000, p / 1000 % 10),
+        p => format!("около {}\u{a0}%", (p + 5000) / 10_000),
+    }
+}
+
+/// Why a mother died giving birth: the children, and what made the birth
+/// harder, as she was just before it.
+fn childbirth_facts(world: &World, st: &LoopState, mother: EntityId, events: &[Event]) -> Vec<String> {
+    let life = &world.config().catalog.life;
+    let mut facts = Vec::new();
+    let children: Vec<String> = born_to(mother, events)
+        .iter()
+        .map(|(c, sex)| format!("{} — агент {c}", text::by_sex(Some(*sex), "сын", "дочь")))
+        .collect();
+    match children.len() {
+        0 => {}
+        1 => facts.push(format!("Роды: {}.", children[0])),
+        _ => facts.push(format!("Роды двойней: {}.", children.join(", "))),
+    }
+    facts.push(
+        "Смерть при родах: роды тяжелее у очень молодых и немолодых матерей, у больных, голодных и при двойне."
+            .to_string(),
+    );
+    let Some(n) = st.pregnant.get(&mother.0) else { return facts };
+    let age = world.state().dead.iter().rev().find(|d| d.id == mother).map_or(0, |d| d.age);
+    let years = age / TICKS_PER_YEAR;
+    if years < u64::from(life.maternal_young_years) {
+        let y = life.maternal_young_years;
+        facts.push(format!("Возраст матери — {}: моложе {y} лет роды опаснее.", text::age(age)));
+    }
+    if years > u64::from(life.maternal_old_years) {
+        let y = life.maternal_old_years;
+        facts.push(format!("Возраст матери — {}: после {y} лет роды опаснее.", text::age(age)));
+    }
+    let catalog = &world.config().catalog;
+    if !n.sick.is_empty() {
+        let names: Vec<&str> = n.sick.iter().map(|d| text::disease_name(catalog, *d)).collect();
+        facts.push(format!("Мать была больна: {}; больной роды опаснее.", names.join(", ")));
+    }
+    let starving = n.hunger >= life.maternal_starving_hunger;
+    if starving {
+        facts.push(format!("Голод матери: {}; голодной роды опаснее.", text::need_percent(n.hunger)));
+    }
+    if n.twins {
+        facts.push("Двойня: роды двойней опаснее.".to_string());
+    }
+    let ppm = genesis_core::reproduction::maternal_death_ppm(life, years, !n.sick.is_empty(), n.hunger, n.twins);
+    facts.push(format!("Шанс умереть при таких родах — {}.", chance_text(ppm)));
+    if n.health <= life.birth_health {
+        facts.push(format!(
+            "Роды отняли у матери последние силы: здоровья было {}, а роды забирают {}.",
+            text::need_percent(n.health),
+            text::need_percent(life.birth_health)
+        ));
+    }
+    facts
+}
+
+/// Facts of a birth (the child's `born` event): the parents, the
+/// pregnancy, twins, the mother's earlier births and her state.
+fn birth_facts(world: &World, st: &LoopState, e: &Event, events: &[Event]) -> Vec<String> {
+    let EventKind::Born { mother, father, sex, .. } = e.kind else { return Vec::new() };
+    let (Some(child), s) = (e.agent, world.state()) else { return Vec::new() };
+    let cal = world.calendar();
+    let when = |tick: Tick| text::when(&cal, tick);
+    let life = &world.config().catalog.life;
+    let catalog = &world.config().catalog;
+    let who = |id: EntityId| -> String {
+        if let Some(l) = s.life.get(id) {
+            return format!("агент {id}, {}", text::age(l.age(e.tick)));
+        }
+        match s.dead.iter().rev().find(|d| d.id == id) {
+            Some(d) if d.died < e.tick => format!(
+                "агент {id} ({} {}, за {} до родов)",
+                text::by_sex(Some(d.sex), "умер", "умерла"),
+                when(d.died),
+                text::span(e.tick - d.died)
+            ),
+            Some(d) => format!("агент {id}, {}", text::age(d.age)),
+            None => format!("агент {id}"),
+        }
+    };
+    let mut facts = vec![format!("Мать — {}; отец — {}.", who(mother), who(father))];
+    let note = st.pregnant.get(&mother.0);
+    if let Some(n) = note {
+        let days = (e.tick - n.conceived) / TICKS_PER_DAY;
+        facts.push(format!("Беременность длилась {}: зачатие — {}.", text::days(days), when(n.conceived)));
+    }
+    let with = text::by_sex(Some(sex), "вместе с ним", "вместе с ней");
+    for (other, osex) in born_to(mother, events).into_iter().filter(|(c, _)| *c != child) {
+        let word = text::by_sex(Some(osex), "родился брат", "родилась сестра");
+        facts.push(format!("Двойня: {with} {word} — агент {other}."));
+    }
+    if let Some(n) = note {
+        facts.push(match n.last_birth {
+            None => "Это первые роды матери.".to_string(),
+            Some(b) => format!(
+                "Это {}-е роды матери; прошлые были {}, {} назад.",
+                n.births + 1,
+                text::day(&cal.time(b)),
+                text::age_long(e.tick - b)
+            ),
+        });
+        if n.hunger >= life.maternal_starving_hunger {
+            facts.push(format!("Мать при родах голодала: голод {}.", text::need_percent(n.hunger)));
+        }
+        if !n.sick.is_empty() {
+            let names: Vec<&str> = n.sick.iter().map(|d| text::disease_name(catalog, *d)).collect();
+            facts.push(format!("Мать при родах болела: {}.", names.join(", ")));
+        }
+    }
+    let died = events
+        .iter()
+        .any(|x| x.agent == Some(mother) && matches!(x.kind, EventKind::Died { cause: DeathCause::Childbirth, .. }));
+    if died {
+        facts.push("Мать умерла при родах.".to_string());
+    }
+    if let Some(l) = s.life.get(child) {
+        facts.push(format!("Поколение: {} (у первых агентов мира — 0).", l.generation));
+    }
+    facts
+}
+
 /// Facts about the illnesses and the injury of an agent that just died.
-fn health_facts(world: &World, infections: &Infections, health: Option<&Health>, died: Tick) -> Vec<String> {
+fn health_facts(world: &World, infections: &Infections, health: Option<&Health>, died: Tick, sex: Sex) -> Vec<String> {
     let mut facts = Vec::new();
     let Some(h) = health else { return facts };
+    let v = |male: &'static str, female: &'static str| text::by_sex(Some(sex), male, female);
+    let caught = v("Заразился", "Заразилась");
     let catalog = &world.config().catalog;
     let cal = world.calendar();
     let when = |tick: Tick| text::when(&cal, tick);
@@ -874,38 +1116,44 @@ fn health_facts(world: &World, infections: &Infections, health: Option<&Health>,
         let name = text::disease_name(catalog, ill.disease);
         match ill.stage {
             Stage::Sick { since, severity, .. } => facts.push(format!(
-                "Болезнь: {name}, тяжесть {}; заболел {}, за {} до смерти.",
+                "Болезнь: {name}, тяжесть {}; {} {}, за {} до смерти.",
                 text::permille(severity),
+                v("заболел", "заболела"),
                 when(since),
                 text::span(died - since)
             )),
-            Stage::Incubating { .. } => facts.push(format!("Заражён: {name}, признаков ещё не было.")),
+            Stage::Incubating { .. } => {
+                facts.push(format!("{}: {name}, признаков ещё не было.", v("Заражён", "Заражена")))
+            }
             Stage::Immune { .. } => continue,
         }
         if let Some(i) = infections.get(ill.infected.0) {
             let at = when(i.tick);
             facts.push(match i.via {
                 Transmission::Contact => match i.from {
-                    Some(from) => format!("Заразился {at}: от агента A{from}."),
-                    None => format!("Заразился {at}: от другого агента."),
+                    Some(from) => format!("{caught} {at}: от агента A{from}."),
+                    None => format!("{caught} {at}: от другого агента."),
                 },
-                Transmission::Water => format!("Заразился {at}: от стоячей воды."),
+                Transmission::Water => format!("{caught} {at}: от стоячей воды."),
                 Transmission::Food { species } => {
                     let plant = catalog.plant(species).map_or("растение", |p| p.name.as_str());
-                    format!("Отравился {at}: съел {plant}.")
+                    format!("{} {at}: {} {plant}.", v("Отравился", "Отравилась"), v("съел", "съела"))
                 }
                 Transmission::Wound => format!("Зараза попала в рану {at}."),
-                Transmission::Environment => format!("Заразился {at}: не от другого агента, подхватил сам."),
-                Transmission::Operator => format!("Заразился {at}: по команде оператора."),
+                Transmission::Environment => {
+                    format!("{caught} {at}: не от другого агента, {}.", v("подхватил сам", "подхватила сама"))
+                }
+                Transmission::Operator => format!("{caught} {at}: по команде оператора."),
             });
         }
     }
     if let Some(inj) = h.injury {
         let now = inj.severity_at(died);
         facts.push(format!(
-            "Рана: тяжесть {} (перед смертью {}); поранился {}, за {} до смерти.",
+            "Рана: тяжесть {} (перед смертью {}); {} {}, за {} до смерти.",
             text::permille(inj.severity),
             text::permille(now),
+            v("поранился", "поранилась"),
             when(inj.since),
             text::span(died - inj.since)
         ));
@@ -943,14 +1191,20 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
             }
             (EventKind::Infected { .. }, _) => st.infections.push(e),
             (EventKind::Died { cause, .. }, Some(a)) => {
-                let facts = death_facts(rt, st, e, *cause);
+                let facts = death_facts(rt, st, e, *cause, events);
                 st.pending_facts.push((e.id.0, facts));
                 st.critical_since.retain(|(id, _), _| *id != a);
+            }
+            (EventKind::Born { .. }, Some(_)) => {
+                let facts = birth_facts(rt.world(), st, e, events);
+                st.pending_facts.push((e.id.0, facts));
             }
             _ => {}
         }
         if e.kind.importance() >= 1 {
-            st.pending_events.push(event_out(&rt.world().calendar(), &rt.world().config().catalog, e));
+            let world = rt.world();
+            let sex = e.agent.and_then(|a| sex_in(world, a));
+            st.pending_events.push(event_out(&world.calendar(), &world.config().catalog, e, sex));
         }
         if crate::history::wanted(e) {
             st.pending_history.push(e.clone());
@@ -964,8 +1218,9 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
     for (id, b) in state.body.iter() {
         let health = state.health.get(id).filter(|h| h.needs_healing());
         if b.critical.iter().any(Option::is_some) || health.is_some() {
-            st.notes
-                .insert(id.0, BodyNote { core: b.core, felt: b.felt, wet: b.wet, hunger: b.hunger, thirst: b.thirst });
+            let nursed = state.reproduction.get(id).and_then(|r| r.nursed);
+            let note = BodyNote { core: b.core, felt: b.felt, wet: b.wet, hunger: b.hunger, thirst: b.thirst, nursed };
+            st.notes.insert(id.0, note);
         } else {
             st.notes.remove(&id.0);
         }
@@ -980,7 +1235,30 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
             }
         }
     }
+    st.pregnant = pregnancy_notes(state);
     st.pending_track.push(track_tick(rt));
+}
+
+/// Every pregnant agent as she is now.
+fn pregnancy_notes(state: &genesis_core::WorldState) -> BTreeMap<u64, PregnancyNote> {
+    let mut out = BTreeMap::new();
+    for (id, r) in state.reproduction.iter() {
+        let (Some(p), Some(b)) = (&r.pregnancy, state.body.get(id)) else { continue };
+        let sick = state.health.get(id).map_or_else(Vec::new, |h| {
+            h.illnesses.iter().filter(|i| matches!(i.stage, Stage::Sick { .. })).map(|i| i.disease).collect()
+        });
+        let note = PregnancyNote {
+            conceived: p.conceived,
+            twins: p.twins,
+            hunger: b.hunger,
+            health: b.health,
+            sick,
+            last_birth: r.last_birth,
+            births: r.births,
+        };
+        out.insert(id.0, note);
+    }
+    out
 }
 
 /// Where every living agent stands now, labelled like the frame: with
@@ -993,9 +1271,11 @@ fn track_tick<B: Brain>(rt: &Runtime<B>) -> TrackTick {
         .map(|(id, p)| {
             let asleep = matches!(state.activity.get(id), Some(Activity::Asleep { .. }));
             let h = state.health.get(id);
+            let carried = state.reproduction.get(id).is_some_and(|r| r.carried_by.is_some());
             let flags = (u8::from(asleep) * TRACK_ASLEEP)
                 | (u8::from(h.is_some_and(Health::is_sick)) * TRACK_SICK)
-                | (u8::from(h.is_some_and(|h| h.injury.is_some())) * TRACK_INJURED);
+                | (u8::from(h.is_some_and(|h| h.injury.is_some())) * TRACK_INJURED)
+                | (u8::from(carried) * TRACK_CARRIED);
             (id.0, p.x, p.y, flags)
         })
         .collect();
@@ -1011,6 +1291,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     let cal = world.calendar();
     let sim = cal.time(tick);
     let catalog = &world.config().catalog;
+    let lh = &catalog.life;
     let agents: Vec<AgentFrame> = state
         .body
         .iter()
@@ -1027,6 +1308,10 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             let need = levels.iter().filter(|(_, v)| *v >= NEED_MAX / 2).max_by_key(|(_, v)| *v).map(|(n, _)| *n);
             // Before the first tick of a launch there are no decisions yet.
             let fallback = if asleep { "sleep" } else { "idle" };
+            let life = state.life.get(id);
+            let repro = state.reproduction.get(id);
+            let age = life.map_or(0, |l| l.age(tick));
+            let young = age < u64::from(lh.stages.adolescent) * TICKS_PER_YEAR;
             Some(AgentFrame {
                 id: id.0,
                 x: p.x,
@@ -1037,8 +1322,20 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
                 thirst: b.thirst,
                 energy: b.energy,
                 health: b.health,
+                health_max: life.map_or(NEED_MAX, |l| genesis_core::reproduction::max_health(world.config(), l, tick)),
                 need,
                 marks: state.health.get(id).map_or(0, |h| marks(h, catalog, tick)),
+                sex: text::sex_id(life.map_or(Sex::Male, |l| l.sex)),
+                stage: text::life_stage(lh.stages.of_age(age)).0,
+                size: lh.size(age).min(1000) as u16,
+                carried_by: repro.and_then(|r| r.carried_by).map(|c| c.0),
+                carrying: repro.and_then(|r| r.carrying).map(|c| c.0),
+                pregnant: repro.is_some_and(|r| r.pregnancy.is_some()),
+                mother: life.filter(|_| young).and_then(|l| l.mother).map(|m| m.0),
+                pregnancy_visible: repro
+                    .and_then(|r| r.pregnancy.as_ref())
+                    .is_some_and(|p| p.day(tick) >= u64::from(lh.pregnancy_visible_days)),
+                age_days: age / TICKS_PER_DAY,
             })
         })
         .collect();
@@ -1109,6 +1406,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     let kept = live.stats.len();
     let new_days = rt.day_stats().get(kept..).unwrap_or_default();
     live.stats.extend_from_slice(new_days);
+    live.history.families.sync(state);
     live.history.feed(&st.pending_history, new_days);
     st.pending_history.clear();
     live.health = state
@@ -1119,6 +1417,10 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         .collect();
     // Agent details: living ones fresh, the dead marked once.
     let phys = &world.config().physiology;
+    let sex_of = |id: u64| {
+        let id = EntityId(id);
+        state.life.get(id).map(|l| l.sex).or_else(|| state.dead.iter().rev().find(|d| d.id == id).map(|d| d.sex))
+    };
     for a in &frame.agents {
         let id = EntityId(a.id);
         let life = state.life.get(id);
@@ -1128,7 +1430,8 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         let fever = health.map_or(0, |h| h.fever(&world.config().catalog));
         let feels = body.map(|b| text::feels(b.core, b.felt, fever, phys));
         let age = life.map_or(0, |l| l.age(tick));
-        let (stage, stage_text) = text::life_stage(LifeStage::of_age(age));
+        let (stage, stage_text) = text::life_stage(LifeStage::of_age(age, &lh.stages));
+        let sex = life.map_or(Sex::Male, |l| l.sex);
         let detail = AgentDetail {
             id: a.id,
             alive: true,
@@ -1139,6 +1442,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             thirst: Some(a.thirst),
             energy: Some(a.energy),
             health: a.health,
+            health_max: a.health_max,
             action: Some(a.action),
             action_text: Some(text::action_text(a.action)),
             core_temp: body.map(|b| b.core_temp()),
@@ -1152,13 +1456,16 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             age_years: age / TICKS_PER_YEAR,
             life_stage: stage,
             life_stage_text: stage_text,
-            life_text: format!("{stage_text}, {}", text::age(age)),
+            life_text: text::person(sex, age, &lh.stages),
+            sex: text::sex_id(sex),
             generation: life.map(|l| l.generation),
+            family: None,
+            reproduction: state.reproduction.get(id).map(|r| reproduction_out(r, lh, tick)),
             condition: Some(condition_out(health.unwrap_or(&Health::default()), catalog, &cal, tick)),
             memory: rt
                 .brain()
                 .memory_summary(id)
-                .map(|m| memory_out(&shared.info.plants, catalog, &cal, &live.history, a.id, m)),
+                .map(|m| memory_out(&shared.info.plants, catalog, &cal, &live.history, a.id, m, &sex_of)),
             recent_events: Vec::new(),
             death: None,
         };
@@ -1187,6 +1494,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             thirst: None,
             energy: None,
             health: 0,
+            health_max: NEED_MAX,
             action: None,
             action_text: None,
             core_temp: None,
@@ -1201,7 +1509,10 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             life_stage: "adult",
             life_stage_text: "взрослый",
             life_text: String::new(),
-            generation: None,
+            sex: text::sex_id(d.sex),
+            generation: Some(d.generation),
+            family: None,
+            reproduction: None,
             condition: None,
             memory: None,
             recent_events: Vec::new(),
@@ -1225,12 +1536,15 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         entry.feels = None;
         entry.feels_text = None;
         entry.age_text = text::age(d.age);
-        let (stage, stage_text) = text::life_stage(LifeStage::of_age(d.age));
+        let (stage, stage_text) = text::life_stage(LifeStage::of_age(d.age, &lh.stages));
         entry.age_days = d.age / TICKS_PER_DAY;
         entry.age_years = d.age / TICKS_PER_YEAR;
         entry.life_stage = stage;
         entry.life_stage_text = stage_text;
-        entry.life_text = format!("{stage_text}, {}", text::age(d.age));
+        entry.life_text = text::person(d.sex, d.age, &lh.stages);
+        entry.sex = text::sex_id(d.sex);
+        entry.generation = Some(d.generation);
+        entry.reproduction = None;
         entry.condition = None;
         entry.death = Some(DeathOut { tick: d.died, cause: code, text });
     }
@@ -1239,6 +1553,79 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     drop(live);
     st.last_publish = Instant::now();
     shared.notify.send_modify(|v| *v += 1);
+}
+
+/// «A14», «A14 и A15», «A14, A15 и A16».
+fn names(ids: &[EntityId]) -> String {
+    let all: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+    match all.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} и {last}", rest.join(", ")),
+    }
+}
+
+/// Pregnancy, milk and carrying of a living agent, in neutral words.
+pub fn reproduction_out(r: &genesis_core::Reproduction, lh: &genesis_core::LifeHistory, tick: Tick) -> ReproductionOut {
+    let mut texts = Vec::new();
+    let pregnancy = r.pregnancy.as_ref().map(|p| {
+        let day = p.day(tick);
+        let felt = day >= u64::from(lh.pregnancy_felt_days);
+        let visible = day >= u64::from(lh.pregnancy_visible_days);
+        let months = (day + 15) / 30;
+        let mut text = match (day, months) {
+            (0, _) => "беременна, срок меньше суток".to_string(),
+            (d, 0) => format!("беременна, срок {}", text::days(d)),
+            (_, m) => format!("беременна, срок примерно {m} {}", text::plural(m, "месяц", "месяца", "месяцев")),
+        };
+        if p.twins {
+            text.push_str(", двойня");
+        }
+        if !felt {
+            text.push_str("; сама ещё не чувствует");
+        } else if !visible {
+            text.push_str("; другим пока не видно");
+        }
+        texts.push(text.clone());
+        PregnancyOut {
+            conceived_tick: p.conceived,
+            day,
+            due_tick: p.due,
+            father: p.father.0,
+            twins: p.twins,
+            felt,
+            visible,
+            event: p.event.0,
+            text,
+        }
+    });
+    let lactating = r.is_lactating();
+    if lactating && !r.nursing.is_empty() {
+        texts.push(format!("кормит грудью {}", names(&r.nursing)));
+    }
+    if let Some(c) = r.carrying {
+        texts.push(format!("несёт на руках {c}"));
+    }
+    if let Some(c) = r.carried_by {
+        texts.push(format!("на руках у {c}"));
+    }
+    let recent = r.nursed.filter(|(at, _)| !r.weaned && tick.saturating_sub(*at) <= TICKS_PER_DAY);
+    if let Some((_, by)) = recent {
+        texts.push(format!("кормится грудью у {by}"));
+    }
+    ReproductionOut {
+        pregnancy,
+        lactating,
+        nursing: if lactating { r.nursing.iter().map(|c| c.0).collect() } else { Vec::new() },
+        carrying: r.carrying.map(|c| c.0),
+        carried_by: r.carried_by.map(|c| c.0),
+        nursed_by: r.nursed.map(|n| n.1.0),
+        nursed_tick: r.nursed.map(|n| n.0),
+        weaned: r.weaned,
+        births: u32::from(r.births),
+        last_birth_tick: r.last_birth,
+        texts,
+    }
 }
 
 /// Health marks of a frame entry (see [`MARK_SICK`]).
@@ -1411,6 +1798,7 @@ pub fn memory_out(
     history: &History,
     agent: u64,
     m: genesis_brain::MemorySummary,
+    sex_of: &dyn Fn(u64) -> Option<Sex>,
 ) -> MemoryOut {
     let sick_with = |tick: Tick| {
         history
@@ -1467,6 +1855,7 @@ pub fn memory_out(
             }
         })
         .collect();
+    let own = sex_of(agent);
     MemoryOut {
         water_places: m.water_places,
         food_places: m.food_places,
@@ -1476,6 +1865,36 @@ pub fn memory_out(
         aversions,
         bad_water,
         avoiding: m.avoiding.iter().map(|a| a.0).collect(),
+        partners: m
+            .partners
+            .iter()
+            .map(|p| PartnerOut {
+                agent: p.agent.0,
+                appeal: p.appeal,
+                familiar_hours: p.familiar_hours,
+                mated: p.mated,
+                looked_ill: p.looked_ill,
+                reared_together: p.reared_together,
+                text: text::partner(p, sex_of(p.agent.0)),
+            })
+            .collect(),
+        kin: m
+            .kin
+            .iter()
+            .map(|k| KinOut {
+                agent: k.agent.0,
+                cues: k.cues.iter().map(|c| text::kin_cue_id(*c)).collect(),
+                since_tick: k.since,
+                with: k.with.map(|w| w.0),
+                text: text::kin(k, own, sex_of),
+            })
+            .collect(),
+        care: m.care.map(|c| CareOut {
+            kind: text::care_id(c.kind),
+            agent: c.agent.0,
+            text: text::care(c.kind, c.agent),
+        }),
+        attached_to: m.attached_to.map(|a| a.0),
     }
 }
 
@@ -1530,6 +1949,7 @@ pub fn run_loop<B: Brain>(
         last_tended: BTreeMap::new(),
         critical_since: BTreeMap::new(),
         notes: BTreeMap::new(),
+        pregnant: pregnancy_notes(rt.world().state()),
         water_key,
         water_version,
         pending_events: Vec::new(),

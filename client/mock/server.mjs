@@ -22,6 +22,12 @@
 // (GENESIS_PAST_DAYS) уже была эпидемия простуды, отравления ядовитыми
 // ягодами, рана; агент A7 — пожилой; всё это видно в /v1/stats и
 // /v1/chronicle.
+// GENESIS_HISTORY_YEARS — сколько лет мир прожил до сводки (50, от 0 до 60):
+// за эти годы у первых агентов A1–A12 рождаются дети, внуки и правнуки
+// (пары, двойня, смерть при родах, смерти детей); сводки по этим дням нет,
+// но события, летопись, «Семья», история жизни, древо и роды — есть. Одна
+// беременность кончится родами через несколько дней наблюдения, другая
+// (двойня) только началась.
 
 import http from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -80,16 +86,21 @@ function parseStart(raw) {
 }
 
 /** Календарный день такта 0 (дней с 1 января 1-го года) и его час. */
-const START_DAY = parseStart(process.env.GENESIS_START);
+const DAY0 = parseStart(process.env.GENESIS_START);
 const START_HOUR = 6;
 const PAST_DAYS = Math.min(1000, Math.max(0, Number.parseInt(process.env.GENESIS_PAST_DAYS ?? '100', 10) || 0));
+// Годы мира до сводки: в них живут и сменяются поколения (без сводки по дням).
+const HISTORY_YEARS = Math.min(60, Math.max(0, Number.parseInt(process.env.GENESIS_HISTORY_YEARS ?? '50', 10) || 0));
+const HISTORY_DAYS = HISTORY_YEARS * 365;
+/** Первый день сводки /v1/stats. */
+const START_DAY = DAY0 + HISTORY_DAYS;
 
 const monthOf = (doy0) => {
   let m = 11;
   while (MONTH_START[m] > doy0) m--;
   return m;
 };
-const dayOfTick = (t) => START_DAY + Math.floor((t + START_HOUR * TPH) / TPD);
+const dayOfTick = (t) => DAY0 + Math.floor((t + START_HOUR * TPH) / TPD);
 const minuteOfTick = (t) => (t + START_HOUR * TPH) % TPD;
 
 function dateOfDay(cd) {
@@ -741,7 +752,7 @@ const PROFILE = {
 };
 // Учебный сервер считает хеши через SHA-256, а не BLAKE3 канонического JSON, как genesis.
 const fakeHash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const BRAIN = { name: 'genesis.brain.v0.associative', version: 9 };
+const BRAIN = { name: 'genesis.brain.v0.associative', version: 12 };
 const MANIFEST = {
   format: 'genesis.manifest.v1',
   world: 'first',
@@ -781,7 +792,7 @@ const WORLD = {
   profile: { id: PROFILE.profile_id, class: PROFILE.class, version: PROFILE.version },
   manifest_hash: fakeHash(MANIFEST),
   calendar: {
-    start: { calendar_day: START_DAY, hour: START_HOUR, text: timeText(0) },
+    start: { calendar_day: DAY0, hour: START_HOUR, text: timeText(0) },
     days_per_year: 365,
     months: MONTH_NAMES.map((name, m) => ({ name, genitive: MONTH_GEN[m], days: MONTH_DAYS[m], season: SEASON_OF_MONTH[m] })),
     seasons: SEASONS,
@@ -823,7 +834,9 @@ function deniedByProfile(action, commandType) {
 // ---------------------------------------------------------------- состояние
 
 /** С этого такта страница «наблюдает» мир: раньше — только сводка по дням. */
-const WATCH_START = PAST_DAYS * TPD;
+const WATCH_START = (HISTORY_DAYS + PAST_DAYS) * TPD;
+/** Начало первого дня сводки: до него — годы без сводки. */
+const HISTORY_END = HISTORY_DAYS * TPD - START_HOUR * TPH;
 let tick = WATCH_START;
 let now = nowAt(tick);
 let paused = false;
@@ -922,9 +935,10 @@ const commandQueue = [];
 // meta — что знает о событии сервер (болезнь, как заразился, причина смерти);
 // в JSON событий не уходит, см. publicEvent.
 function emit(agent, kind, importance, text, cause = null, extra = {}, meta = null) {
-  const ev = { id: nextEventId++, tick, time_text: timeText(tick), agent: agent ? agent.id : null, kind, importance, text, cause, command_id: null, ...extra };
+  const ev = { id: nextEventId++, tick, time_text: timeText(tick), agent: agent ? agent.id : null, kind, importance, text, cause, command_id: null, related: [], ...extra };
   if (meta) ev.meta = meta;
   chronEvent(ev);
+  storyFrom(ev);
   allEvents.set(ev.id, ev);
   if (allEvents.size > 20000) allEvents.delete(allEvents.keys().next().value);
   if (kind === 'died') {
@@ -993,8 +1007,25 @@ function makeAgent(id, x, y, body) {
     lost: null,
     healthLoss: 1500,
     spawnEvent: null,
-    // Возраст: первые агенты — взрослые 16–35 лет.
-    ageAtSpawn: (16 + randInt(20)) * TPY + randInt(365) * TPD,
+    // Возраст: первые агенты — взрослые 16–35 лет (если мир старый — 16–24).
+    ageAtSpawn: (16 + randInt(HISTORY_YEARS > 0 ? 9 : 20)) * TPY + randInt(365) * TPD,
+    // Семья: родители, дети, партнёры (id -> { first, last, times, children }).
+    mother: null,
+    father: null,
+    children: [],
+    partners: new Map(),
+    twin: false,
+    births: 0,
+    lastBirth: null,
+    pregnancy: null, // { conceived, due, father, twins, event, noticed }
+    weanAt: null,
+    weanedDone: false,
+    adultDone: false,
+    nursedAt: null,
+    nursedBy: null,
+    story: [],
+    storyOmitted: 0,
+    storyOpen: new Map(), // событие -> запись истории, которую дополнит выздоровление
     elder: false,
     ills: [], // { d, stage: incubating | sick | immune, … }
     injury: null,
@@ -1056,6 +1087,8 @@ const isInfectious = (a) => a.ills.some(infectiousWith);
 const healTicks = (sev) => Math.max(TPH, Math.floor(((3 * 1000 + 25 * sev) * TPD) / 1000));
 /** Наибольшее здоровье в этом возрасте: с 45 лет −0,8 % в год, не ниже половины. */
 const maxHealth = (age) => NEED_MAX - Math.min(NEED_MAX / 2, Math.max(0, Math.floor(age / TPY) - ELDER_YEARS) * 8000);
+/** Наибольшее здоровье тела: ещё и по его размеру (у новорождённого — пятая часть). */
+const bodyMaxHealth = (age) => Math.floor((maxHealth(age) * sizeAt(age)) / 1000);
 
 function injuryNow(inj, t = tick) {
   if (t >= inj.healsAt) return 0;
@@ -1098,15 +1131,17 @@ function frailtyOf(a, except) {
   return Math.min(1000, f);
 }
 
-const viaText = (via, species) => (via === 'food' ? `съел: ${PLANTS[species].name}` : VIA_WORD[via]);
+/** Как заразился — в роде агента: «съела», «подхватила сама». */
+const viaText = (a, via, species) =>
+  via === 'food' ? `${bySex(a, 'съел', 'съела')}: ${PLANTS[species].name}` : via === 'environment' ? `не от другого агента — ${bySex(a, 'подхватил сам', 'подхватила сама')}` : VIA_WORD[via];
 
 function infectedText(a, d, via, species) {
-  const how = viaText(via, species);
-  if (DISEASES[d].kind === 'poisoning') return `агент A${a.id} отравился (${how})`;
+  const how = viaText(a, via, species);
+  if (DISEASES[d].kind === 'poisoning') return `агент A${a.id} ${bySex(a, 'отравился', 'отравилась')} (${how})`;
   if (DISEASES[d].kind === 'wound_infection') {
     return via === 'wound' ? `в рану агента A${a.id} попала зараза` : `в рану агента A${a.id} попала зараза (${how})`;
   }
-  return `агент A${a.id} заразился: ${DISEASES[d].name} (${how})`;
+  return `агент A${a.id} ${bySex(a, 'заразился', 'заразилась')}: ${DISEASES[d].name} (${how})`;
 }
 
 /** Заражение: скрытый период, потом болезнь. cause — событие, от которого оно. */
@@ -1129,7 +1164,7 @@ function fallIll(a, x) {
   x.stage = 'sick';
   x.since = tick;
   x.until = dis.kind === 'wound_infection' ? Infinity : tick + between(dis.sick[0] * TPD, dis.sick[1] * TPD);
-  x.fellIll = emit(a, 'fell_ill', 2, `агент A${a.id} заболел: ${dis.name}, тяжесть ${percentText(x.severity)}`, x.infected, {}, { disease: x.d }).id;
+  x.fellIll = emit(a, 'fell_ill', 2, `агент A${a.id} ${bySex(a, 'заболел', 'заболела')}: ${dis.name}, тяжесть ${percentText(x.severity)}`, x.infected, {}, { disease: x.d, severity: x.severity }).id;
   if (dis.symptoms.nausea) learnAversion(a, x);
 }
 
@@ -1159,7 +1194,7 @@ function aversionUntil(a, s) {
 /** Выздоровление: иммунитет, если он у болезни есть (у слабого короче). */
 function recover(a, x) {
   const dis = DISEASES[x.d];
-  emit(a, 'recovered', 1, `агент A${a.id} выздоровел: ${dis.name}`, x.fellIll, {}, { disease: x.d });
+  emit(a, 'recovered', 1, `агент A${a.id} ${bySex(a, 'выздоровел', 'выздоровела')}: ${dis.name}`, x.fellIll, {}, { disease: x.d });
   if (today) today.recoveries[x.d]++;
   if (dis.immunity[1] === 0) {
     a.ills = a.ills.filter((y) => y !== x);
@@ -1174,7 +1209,7 @@ function recover(a, x) {
 }
 
 function injure(a, severity) {
-  const ev = emit(a, 'injured', 2, `агент A${a.id} поранился, тяжесть ${percentText(severity)}`, null, {}, {});
+  const ev = emit(a, 'injured', 2, `агент A${a.id} ${bySex(a, 'поранился', 'поранилась')}, тяжесть ${percentText(severity)}`, null, {}, { severity });
   if (a.injury) {
     // Новая рана поверх открытой складывается с ней.
     const sev = Math.min(1000, injuryNow(a.injury) + severity);
@@ -1401,20 +1436,21 @@ function healthFacts(a) {
   const facts = [];
   for (const x of a.ills) {
     const dis = DISEASES[x.d];
-    if (x.stage === 'sick') facts.push(`Болезнь: ${dis.name}, тяжесть ${percentText(x.severity)}; заболел ${timeText(x.since)}, за ${spanText(tick - x.since)} до смерти.`);
-    else if (x.stage === 'incubating') facts.push(`Заражён: ${dis.name}, признаков ещё не было.`);
+    if (x.stage === 'sick') facts.push(`Болезнь: ${dis.name}, тяжесть ${percentText(x.severity)}; ${bySex(a, 'заболел', 'заболела')} ${timeText(x.since)}, за ${spanText(tick - x.since)} до смерти.`);
+    else if (x.stage === 'incubating') facts.push(`${bySex(a, 'Заражён', 'Заражена')}: ${dis.name}, признаков ещё не было.`);
     else continue;
     const i = infections.get(x.infected);
     if (!i) continue;
     const at = timeText(i.tick);
-    if (i.via === 'contact') facts.push(i.from !== null ? `Заразился ${at}: от агента A${i.from}.` : `Заразился ${at}: от другого агента.`);
-    else if (i.via === 'food') facts.push(`Отравился ${at}: съел ${PLANTS[i.species].name}.`);
+    const caught = bySex(a, 'Заразился', 'Заразилась');
+    if (i.via === 'contact') facts.push(i.from !== null ? `${caught} ${at}: от агента A${i.from}.` : `${caught} ${at}: от другого агента.`);
+    else if (i.via === 'food') facts.push(`${bySex(a, 'Отравился', 'Отравилась')} ${at}: ${bySex(a, 'съел', 'съела')} ${PLANTS[i.species].name}.`);
     else if (i.via === 'wound') facts.push(`Зараза попала в рану ${at}.`);
-    else facts.push(`Заразился ${at}: ${VIA_WORD[i.via]}.`);
+    else facts.push(`${caught} ${at}: ${viaText(a, i.via, i.species)}.`);
   }
   if (a.injury) {
     const i = a.injury;
-    facts.push(`Рана: тяжесть ${percentText(i.severity)} (перед смертью ${percentText(injuryNow(i))}); поранился ${timeText(i.since)}, за ${spanText(tick - i.since)} до смерти.`);
+    facts.push(`Рана: тяжесть ${percentText(i.severity)} (перед смертью ${percentText(injuryNow(i))}); ${bySex(a, 'поранился', 'поранилась')} ${timeText(i.since)}, за ${spanText(tick - i.since)} до смерти.`);
   }
   return facts;
 }
@@ -1450,9 +1486,10 @@ const chron = {
   frost: null,
   drought: null,
   lastDay: null,
+  life: { firstBirth: false, firstTwins: false, twinsEntry: null, firstGrandchild: false, worldBorn: false, peak: null, recordWritten: 0, halved: false, lastAlive: 0, foundersDead: 0 },
 };
 /** Последний такт календарного дня. */
-const dayEndTick = (cd) => (cd - START_DAY + 1) * TPD - START_HOUR * TPH - 1;
+const dayEndTick = (cd) => (cd - DAY0 + 1) * TPD - START_HOUR * TPH - 1;
 
 function chronAdd(t, kind, text, agent = null, event = null, disease = null) {
   const day = dayOfTick(t);
@@ -1495,8 +1532,8 @@ function chronEvent(ev) {
     chron.caught.delete(ev.cause);
     if (!chron.seen.has(d)) {
       chron.seen.add(d);
-      const how = c ? ` (${viaText(c.via, c.species)})` : '';
-      chronAdd(ev.tick, 'first_case', `Впервые в мире: ${DISEASES[d].name}. Заболел агент A${a}${how}.`, a, ev.id, d);
+      const how = c ? ` (${viaText(byId(a), c.via, c.species)})` : '';
+      chronAdd(ev.tick, 'first_case', `Впервые в мире: ${DISEASES[d].name}. ${bySex(byId(a), 'Заболел', 'Заболела')} агент A${a}${how}.`, a, ev.id, d);
     }
     chron.open.set(ev.id, { a, d });
     const sick = chron.sick.get(d) ?? new Set();
@@ -1528,7 +1565,21 @@ function chronEvent(ev) {
     chron.hungry.delete(a);
     if (m.cause === 'starvation' && chron.famine) chron.famine.deaths++;
     const what = illness !== null ? ` (${DISEASES[illness].name})` : '';
-    chronAdd(ev.tick, 'death', `Агент A${a} умер ${DEATH_WORD[m.cause]}${what} в возрасте ${ageOfText(m.age)}.`, a, ev.id, illness);
+    m.disease = illness;
+    const who = byId(a);
+    let text = `Агент A${a} ${bySex(who, 'умер', 'умерла')} ${DEATH_WORD[m.cause]}${what} в возрасте ${ageOfText(m.age)}`;
+    const kids = m.children ?? [];
+    if (m.cause === 'childbirth' && kids.length) text += kids.length === 1 ? `; ребёнок — A${kids[0]}` : `; дети — ${names(kids)}`;
+    chronAdd(ev.tick, m.cause === 'childbirth' ? 'maternal_death' : 'death', `${text}.`, a, ev.id, illness);
+    if (who && founderOf(who)) {
+      chron.life.foundersDead++;
+      if (chron.life.foundersDead === agents.filter(founderOf).length) {
+        chronAdd(ev.tick, 'last_founder_died', `Из первых агентов мира не осталось никого: ${bySex(who, 'последним умер', 'последней умерла')} A${a}, в возрасте ${ageOfText(m.age)}.`, a, ev.id);
+      }
+    }
+    chronPopulation(ev.tick);
+  } else if (ev.kind === 'born') {
+    chronBorn(ev);
   } else if (ev.kind === 'became_elder' && !chron.elderSeen) {
     chron.elderSeen = true;
     chronAdd(ev.tick, 'first_elder', `Впервые агент дожил до старости: агенту A${a} исполнилось 45 лет.`, a, ev.id);
@@ -1668,7 +1719,894 @@ function healthRecord(t, counts) {
     injuries: counts.injuries,
     age_days: spreadOf(living.map((a) => Math.floor(ageAt(a, t) / TPD))),
     elders: living.filter((a) => ageAt(a, t) >= ELDER_YEARS * TPY).length,
+    ...lifeRecord(living, t, counts),
   };
+}
+
+// Жизненный цикл (часть 3): пол первых агентов — по чётности номера (как в
+// мире: женщины и мужчины поровну), у родившихся в мире — какой выпал.
+const STAGES = [
+  { id: 'infant', name: 'младенец', from: 0 },
+  { id: 'child', name: 'ребёнок', from: 3 },
+  { id: 'adolescent', name: 'подросток', from: 12 },
+  { id: 'adult', name: 'взрослый', from: 16 },
+  { id: 'elder', name: 'пожилой', from: ELDER_YEARS },
+];
+const PYRAMID_BANDS = 21;
+const DEATH_BANDS = 22;
+const PYRAMID_LABELS = Array.from({ length: PYRAMID_BANDS }, (_, b) => (b === PYRAMID_BANDS - 1 ? `${b * 5}+` : `${b * 5}–${b * 5 + 4}`));
+const DEATH_LABELS = Array.from({ length: DEATH_BANDS }, (_, b) =>
+  b === 0 ? 'до 1' : b === 1 ? '1–4' : b === DEATH_BANDS - 1 ? `${(b - 1) * 5}+` : `${(b - 1) * 5}–${(b - 1) * 5 + 4}`,
+);
+const sexOf = (a) => a.sex ?? (a.id % 2 === 1 ? 'female' : 'male');
+/** Слово по полу агента: «уснул» / «уснула». */
+const bySex = (a, male, female) => (a && sexOf(a) === 'female' ? female : male);
+const byId = (id) => (id != null && agents[id - 1]?.id === id ? agents[id - 1] : agents.find((a) => a.id === id));
+const sexIndex = (a) => (sexOf(a) === 'female' ? 0 : 1);
+const yearsOf = (a, t) => Math.floor(ageAt(a, t) / TPY);
+const deathBand = (years) => (years === 0 ? 0 : years < 5 ? 1 : Math.min(DEATH_BANDS - 1, 1 + Math.floor(years / 5)));
+/** Смерть в сводке дня: по причине и по полосе возраста. */
+function noteDeath(cause, ageTicks) {
+  today.deaths[cause]++;
+  const band = deathBand(Math.floor(ageTicks / TPY));
+  const row = today.death_ages.find((x) => x.cause === cause && x.band === band);
+  if (row) row.count++;
+  else today.death_ages.push({ cause, band, count: 1 });
+}
+
+/** Население в конце дня по стадиям и полосам возраста; роды за день — в counts. */
+function lifeRecord(living, t, counts = {}) {
+  const stages = STAGES.map(() => [0, 0]);
+  const pyramid = Array.from({ length: PYRAMID_BANDS }, () => [0, 0]);
+  for (const a of living) {
+    const y = yearsOf(a, t);
+    let s = 0;
+    while (s + 1 < STAGES.length && y >= STAGES[s + 1].from) s++;
+    stages[s][sexIndex(a)]++;
+    pyramid[Math.min(PYRAMID_BANDS - 1, Math.floor(y / 5))][sexIndex(a)]++;
+  }
+  const nursing = new Set(living.filter((c) => c.mother !== null && c.born <= t && c.weanAt !== null && c.weanAt > t).map((c) => c.mother));
+  return {
+    births_by_sex: [...(counts.births_by_sex ?? [0, 0])],
+    twin_births: counts.twin_births ?? 0,
+    miscarriages: counts.miscarriages ?? 0,
+    maternal_deaths: counts.maternal_deaths ?? 0,
+    pregnant: living.filter((a) => a.pregnancy && a.pregnancy.conceived <= t).length,
+    nursing_mothers: living.filter((a) => nursing.has(a.id)).length,
+    stages,
+    pyramid,
+    max_generation: living.reduce((m, a) => Math.max(m, a.generation ?? 0), 0),
+    death_ages: (counts.death_ages ?? []).map((x) => ({ ...x })),
+    first_births: counts.first_births ?? 0,
+    first_birth_age_days: counts.first_birth_age_days ?? 0,
+    birth_intervals: counts.birth_intervals ?? 0,
+    birth_interval_days: counts.birth_interval_days ?? 0,
+  };
+}
+
+// ---------------------------------------------------------------- семьи
+
+// Первые агенты мира — A1–A12; в макете они доживают до наблюдения (на них
+// держатся болезни и смерти прошлого), а в годах до сводки у них рождаются
+// дети, внуки и правнуки: пары, беременности, двойни, смерти при родах.
+const FOUNDERS = 12;
+/** Такты, которые макет проживает сразу после прошлого (последние сутки мира). */
+const STARTUP_STEPS = 2200;
+const STORY_KEPT = 150;
+const TREE_MAX = 200;
+const LINEAGE_MAX = 300;
+const PARTNERS_SHOWN = 20;
+const GESTATION_DAYS = 270;
+const CARRY_YEARS = 3;
+const PREGNANCY_FELT = 60;
+const PREGNANCY_NOTICED = 90;
+const PREGNANCY_VISIBLE = 120;
+/** Размер тела по годам, ‰ взрослого (growth.size в life.json). */
+const SIZE = [200, 300, 360, 400, 440, 480, 520, 560, 600, 640, 680, 720, 760, 810, 860, 910, 950, 975, 990, 1000, 1000];
+const FERTILITY_F = [[15, 0], [16, 300], [18, 650], [20, 900], [22, 1000], [30, 1000], [35, 800], [40, 400], [44, 100], [45, 0]];
+const FERTILITY_M = [[15, 0], [16, 500], [20, 1000], [50, 1000], [60, 700], [70, 400], [80, 200]];
+
+const bornHere = (a) => a.mother !== null;
+const founderOf = (a) => a.born === 0 && a.mother === null;
+
+/** Размер тела, ‰ взрослого: внутри года — по прямой. */
+function sizeAt(age) {
+  const y = Math.floor(age / TPY);
+  if (y + 1 >= SIZE.length) return SIZE[SIZE.length - 1];
+  return Math.floor(SIZE[y] + ((SIZE[y + 1] - SIZE[y]) * (age % TPY)) / TPY);
+}
+
+function byYears(points, years) {
+  if (years <= points[0][0]) return points[0][1];
+  for (let k = 1; k < points.length; k++) {
+    const [y1, v1] = points[k];
+    const [y0, v0] = points[k - 1];
+    if (years <= y1) return v0 + ((v1 - v0) * (years - y0)) / (y1 - y0);
+  }
+  return points[points.length - 1][1];
+}
+
+/** «женщина, 27 лет», «девочка, 4 года», «младенец, 3 месяца». */
+function lifeText(a, age) {
+  const f = sexOf(a) === 'female';
+  const y = Math.floor(age / TPY);
+  if (y === 0) {
+    const d = Math.floor(age / TPD);
+    const months = Math.floor((d * 12) / 365);
+    if (months > 0) return `младенец, ${months} ${plural(months, 'месяц', 'месяца', 'месяцев')}`;
+    if (d === 0) return f ? 'новорождённая девочка' : 'новорождённый мальчик';
+    return `младенец, ${daysWord(d)}`;
+  }
+  const word = y < 12 ? (f ? 'девочка' : 'мальчик') : y < 16 ? (f ? 'девушка' : 'юноша') : y < ELDER_YEARS ? (f ? 'женщина' : 'мужчина') : f ? 'пожилая женщина' : 'пожилой мужчина';
+  return `${word}, ${y} ${plural(y, 'год', 'года', 'лет')}`;
+}
+
+/** Возраст с месяцами в первый год: «4 года», «3 месяца», «5 дней». */
+function ageLong(ticks) {
+  const y = Math.floor(ticks / TPY);
+  if (y > 0) return `${y} ${plural(y, 'год', 'года', 'лет')}`;
+  const d = Math.floor(ticks / TPD);
+  const m = Math.floor((d * 12) / 365);
+  return m > 0 ? `${m} ${plural(m, 'месяц', 'месяца', 'месяцев')}` : daysWord(d);
+}
+
+/** «A14», «A14 и A15», «A14, A15 и A16». */
+function names(ids) {
+  const all = ids.map((id) => `A${id}`);
+  return all.length <= 1 ? all.join('') : `${all.slice(0, -1).join(', ')} и ${all[all.length - 1]}`;
+}
+
+const ageAtDeathOrNow = (a) => ageAt(a, a.death ? a.death.tick : tick);
+
+// ---- годы до сводки
+
+/**
+ * Годы мира до сводки, по дням, своим генератором случайных чисел: пары,
+ * зачатия, роды, смерти. Дети становятся агентами (пока не родились — не
+ * живые); план — события в свои такты, их проигрывает прошлое мира.
+ */
+function genealogy(end) {
+  const r = mulberry32(2024);
+  const ri = (n) => Math.floor(r() * n);
+  const plan = [];
+  const st = new Map(); // агент -> { died, mate, preg, lastBirth }
+  for (const a of agents) st.set(a, { died: null, mate: null, preg: null, lastBirth: null });
+  const parents = (p) => [p.mother, p.father].filter((x) => x !== null);
+  const ancestors = (p) => {
+    const s = new Set(parents(p));
+    for (const x of parents(p)) for (const y of parents(byId(x))) s.add(y);
+    return s;
+  };
+  const kin = (a, b) => {
+    const [up, vp] = [ancestors(a), ancestors(b)];
+    return up.has(b.id) || vp.has(a.id) || [...up].some((x) => vp.has(x));
+  };
+  const release = (s) => {
+    if (s.mate !== null) st.get(byId(s.mate)).mate = null;
+    s.mate = null;
+  };
+  let conceptions = 0;
+  let forcedDeath = false;
+  for (let day = 0; day * TPD < end; day++) {
+    const t0 = day * TPD;
+    const now = agents.filter((p) => p.born <= t0 && st.get(p).died === null);
+    const room = Math.max(0, 1 - now.length / 55);
+    for (const p of now) {
+      const s = st.get(p);
+      const age = ageAt(p, t0);
+      const y = Math.floor(age / TPY);
+      if (p.id > FOUNDERS) {
+        const ppm = y < 1 ? 150 : y < 5 ? 50 : y < ELDER_YEARS ? 25 : 25 + OLD_AGE_HAZARD_PPM[Math.min(OLD_AGE_HAZARD_PPM.length - 1, y - ELDER_YEARS)];
+        const t = t0 + ri(TPD);
+        if (r() * 1e6 < ppm && t < end) {
+          const causes = y < 5 ? ['illness', 'illness', 'hypothermia', 'starvation', 'dehydration'] : y < ELDER_YEARS ? ['illness', 'illness', 'injury', 'dehydration', 'hypothermia'] : ['old_age', 'old_age', 'old_age', 'illness'];
+          const cause = causes[ri(causes.length)];
+          s.died = t;
+          s.preg = null;
+          release(s);
+          plan.push({ t, fn: () => diePast(p, cause, null) });
+          continue;
+        }
+      }
+      if (sexOf(p) !== 'female') continue;
+      if (s.preg) {
+        const g = s.preg;
+        if (g.miscarryAt !== null && g.miscarryAt < t0 + TPD) {
+          plan.push({ t: g.miscarryAt, fn: () => miscarry(p) });
+          s.preg = null;
+        } else if (g.due < t0 + TPD) {
+          const kids = [];
+          for (let k = 0; k < (g.twins ? 2 : 1); k++) {
+            const c = makeAgent(agents.length + 1, 0, 0, { hunger: 150000, thirst: 150000, energy: 900000 });
+            Object.assign(c, { alive: false, born: g.due, ageAtSpawn: 0, sex: r() < 0.5 ? 'female' : 'male', mother: p.id, father: g.father, twin: g.twins });
+            c.generation = Math.max(p.generation, byId(g.father).generation) + 1;
+            c.weanAt = g.due + (540 + ri(365)) * TPD;
+            agents.push(c);
+            st.set(c, { died: null, mate: null, preg: null, lastBirth: null });
+            kids.push(c);
+          }
+          // Смерть при родах редка; первая же после 18-го года у матери, родившейся в мире, — одна из них.
+          const risk = 8 * (y < 18 ? 2 : y > 40 ? 2.5 : 1) * (g.twins ? 2 : 1);
+          const dies = p.id > FOUNDERS && ((!forcedDeath && g.due > 18 * TPY) || r() * 1000 < risk);
+          forcedDeath ||= dies;
+          plan.push({ t: g.due, fn: () => deliver(p, kids, dies) });
+          s.preg = null;
+          s.lastBirth = g.due;
+          if (dies) {
+            s.died = g.due;
+            release(s);
+          }
+        }
+        continue;
+      }
+      if (s.mate === null && y >= 16 && y < 45 && day % 30 === p.id % 30) {
+        const men = now.filter((m) => sexOf(m) === 'male' && ageAt(m, t0) >= 16 * TPY && st.get(m).mate === null && !kin(p, m));
+        men.sort((u, v) => Math.abs(ageAt(u, t0) - age) - Math.abs(ageAt(v, t0) - age) || u.id - v.id);
+        if (men.length) {
+          const m = men[0];
+          s.mate = m.id;
+          st.get(m).mate = p.id;
+          const t = t0 + ri(TPD);
+          if (!p.partners.has(m.id)) {
+            p.partners.set(m.id, { first: t, last: t, times: 0, children: 0 });
+            m.partners.set(p.id, { first: t, last: t, times: 0, children: 0 });
+            plan.push({ t, fn: () => firstPair(p, m) });
+          }
+        }
+      }
+      if (s.mate === null) continue;
+      const m = byId(s.mate);
+      if ((day + p.id) % 45 === 0) {
+        for (const [x, o] of [[p, m], [m, p]]) {
+          const pr = x.partners.get(o.id);
+          pr.times++;
+          pr.last = t0;
+        }
+      }
+      if (s.lastBirth !== null && t0 - s.lastBirth < 540 * TPD) continue;
+      const chance = 0.004 * (byYears(FERTILITY_F, age / TPY) / 1000) * (byYears(FERTILITY_M, ageAt(m, t0) / TPY) / 1000) * room;
+      if (r() >= chance) continue;
+      const t = t0 + ri(TPD);
+      const due = t + (GESTATION_DAYS - 10 + ri(21)) * TPD;
+      if (due >= end) continue;
+      conceptions++;
+      const twins = conceptions === 3 || r() < 0.025;
+      const miscarryAt = conceptions !== 3 && r() < 0.04 ? t + (20 + ri(70)) * TPD : null;
+      s.preg = { due, father: m.id, twins, miscarryAt };
+      s.busyUntil = miscarryAt ?? due;
+      plan.push({ t, fn: () => conceive(p, m, due, twins) });
+      if (miscarryAt === null) plan.push({ t: t + PREGNANCY_NOTICED * TPD, fn: () => p.pregnancy && noticePregnancy(p) });
+    }
+  }
+  return { plan, st };
+}
+
+/** Две беременности на виду: одна кончится родами в первые минуты показа, другая — двойня, совсем ранняя. */
+function showcasePregnancies(st) {
+  const plan = [];
+  const soon = WATCH_START + STARTUP_STEPS + 3 * TPH;
+  const wants = [
+    { t: soon - (GESTATION_DAYS - 2) * TPD, due: soon, twins: false },
+    { t: WATCH_START - 40 * TPD - 7 * TPH, due: WATCH_START - 40 * TPD + (GESTATION_DAYS - 2) * TPD, twins: true },
+  ];
+  const used = new Set();
+  for (const w of wants) {
+    const t = w.t;
+    if (t < 0) continue;
+    const ok = (p) => {
+      const s = st.get(p);
+      const y = ageAt(p, WATCH_START) / TPY;
+      const free = (s.busyUntil ?? -1) < t && (s.lastBirth === null || t - s.lastBirth > 540 * TPD);
+      return sexOf(p) === 'female' && p.born <= t && s.died === null && !used.has(p.id) && y >= 20 && y <= 36 && free && !(p.id >= 11 && p.id <= 12);
+    };
+    const women = agents.filter(ok).sort((p, q) => q.generation - p.generation || q.id - p.id);
+    const p = women[0];
+    if (!p) continue;
+    let m = st.get(p).mate !== null ? byId(st.get(p).mate) : null;
+    if (!m) {
+      m = agents.find((x) => sexOf(x) === 'male' && x.born <= t && st.get(x).died === null && st.get(x).mate === null && ageAt(x, t) >= 18 * TPY && (x.mother === null || x.mother !== p.mother)) ?? null;
+      if (!m) continue;
+      st.get(p).mate = m.id;
+      st.get(m).mate = p.id;
+      p.partners.set(m.id, { first: t, last: t, times: 1, children: 0 });
+      m.partners.set(p.id, { first: t, last: t, times: 1, children: 0 });
+      plan.push({ t: t - 1, fn: () => firstPair(p, m) });
+    }
+    used.add(p.id);
+    plan.push({ t, fn: () => conceive(p, m, w.due, w.twins) });
+    if (t + PREGNANCY_NOTICED * TPD < WATCH_START) plan.push({ t: t + PREGNANCY_NOTICED * TPD, fn: () => p.pregnancy && noticePregnancy(p) });
+  }
+  return plan;
+}
+
+/** Отлучение и взросление родившихся в мире — до такта limit. */
+function milestones(limit) {
+  const plan = [];
+  for (const c of agents.filter(bornHere)) {
+    if (c.weanAt !== null && c.weanAt < limit) plan.push({ t: c.weanAt, fn: () => wean(c) });
+    const adult = c.born + 16 * TPY;
+    if (adult < limit) plan.push({ t: adult, fn: () => growUp(c) });
+  }
+  return plan;
+}
+
+// ---- события жизни (и в прошлом, и при наблюдении)
+
+const counting = () => today && today.cd === dayOfTick(tick);
+
+function firstPair(a, b) {
+  for (const [x, y] of [[a, b], [b, a]]) {
+    emit(x, 'mated', 1, `агент A${x.id} и агент A${y.id} образовали пару`, null, { related: [y.id] }, { partner: y.id, first: true });
+  }
+}
+
+function conceive(m, f, due, twins) {
+  if (!m.alive || !f.alive) return;
+  const mated = emit(m, 'mated', 1, `агент A${m.id} и агент A${f.id} образовали пару`, null, { related: [f.id] }, { partner: f.id, first: false });
+  const ev = emit(m, 'conceived', 1, `у агента A${m.id} началась беременность (отец — агент A${f.id})`, mated.id, { related: [f.id] }, {});
+  m.pregnancy = { conceived: tick, due, father: f.id, twins, event: ev.id, noticed: false };
+}
+
+function noticePregnancy(m) {
+  m.pregnancy.noticed = true;
+  emit(m, 'pregnancy_noticed', 1, `у агента A${m.id} заметна беременность`, m.pregnancy.event, {}, {});
+}
+
+function miscarry(m) {
+  if (!m.pregnancy) return;
+  emit(m, 'miscarried', 2, `у агента A${m.id} прервалась беременность`, m.pregnancy.event, {}, {});
+  m.pregnancy = null;
+  if (counting()) today.miscarriages++;
+}
+
+function wean(c) {
+  if (!c.alive || c.weanedDone) return;
+  c.weanedDone = true;
+  emit(c, 'weaned', 1, `агент A${c.id} больше не кормится грудью`, null, {}, {});
+}
+
+function growUp(c) {
+  if (!c.alive || c.adultDone) return;
+  c.adultDone = true;
+  emit(c, 'became_adult', 1, `агент A${c.id}: исполнилось 16 лет, теперь ${bySex(c, 'взрослый', 'взрослая')}`, null, {}, {});
+}
+
+/** Почему родился: родители, беременность, двойня, прошлые роды. */
+function birthFacts(m, f, c, p, other, dies) {
+  const facts = [
+    `Мать — агент A${m.id}, ${ageText(ageAt(m, tick))}; отец — агент A${f.id}, ${ageText(ageAt(f, tick))}.`,
+    `Беременность длилась ${daysWord(Math.floor((tick - p.conceived) / TPD))}: зачатие — ${timeText(p.conceived)}.`,
+  ];
+  if (other) facts.push(`Двойня: ${bySex(c, 'вместе с ним', 'вместе с ней')} ${bySex(other, 'родился брат', 'родилась сестра')} — агент A${other.id}.`);
+  facts.push(m.births === 0 ? 'Это первые роды матери.' : `Это ${m.births + 1}-е роды матери; прошлые были ${dayText(dayOfTick(m.lastBirth))}, ${ageLong(tick - m.lastBirth)} назад.`);
+  if (dies) facts.push('Мать умерла при родах.');
+  facts.push(`Поколение: ${c.generation} (у первых агентов мира — 0).`);
+  return facts;
+}
+
+/** Почему мать умерла при родах. */
+function childbirthFacts(m, kids, twins) {
+  const age = ageAt(m, tick);
+  const y = Math.floor(age / TPY);
+  const list = kids.map((c) => `${bySex(c, 'сын', 'дочь')} — агент A${c.id}`);
+  const facts = [list.length === 1 ? `Роды: ${list[0]}.` : `Роды двойней: ${list.join(', ')}.`];
+  facts.push('Смерть при родах: роды тяжелее у очень молодых и немолодых матерей, у больных, голодных и при двойне.');
+  if (y < 18) facts.push(`Возраст матери — ${ageText(age)}: моложе 18 лет роды опаснее.`);
+  if (y > 40) facts.push(`Возраст матери — ${ageText(age)}: после 40 лет роды опаснее.`);
+  if (twins) facts.push('Двойня: роды двойней опаснее.');
+  const permille = 8 * (y < 18 ? 2 : y > 40 ? 2.5 : 1) * (twins ? 2 : 1);
+  facts.push(`Шанс умереть при таких родах — около ${String(permille / 10).replace('.', ',')} %.`);
+  return facts;
+}
+
+/** Роды: дети (уже агенты) рождаются, у родителей — дети, у пары — общие дети. */
+function deliver(m, kids, dies) {
+  const p = m.pregnancy;
+  if (!p) return;
+  const f = byId(p.father);
+  const count = counting();
+  const born = [];
+  for (const c of kids) {
+    Object.assign(c, { alive: true, born: tick });
+    const twin = kids.length > 1;
+    const other = kids.find((k) => k !== c) ?? null;
+    const what = `${bySex(c, 'родился сын', 'родилась дочь')} — агент A${c.id}${twin ? ` (${bySex(c, 'он', 'она')} из двойни)` : ''}`;
+    const ev = emit(c, 'born', 3, `у агента A${m.id} ${what}; отец — агент A${f.id}`, p.event, { related: [m.id, f.id] }, { mother: m.id, father: f.id, twin, sex: sexOf(c) });
+    ev.facts = birthFacts(m, f, c, p, other, dies);
+    for (const parent of [m, f]) {
+      parent.recent.push(ev);
+      if (parent.recent.length > 12) parent.recent.shift();
+      parent.children.push(c.id);
+    }
+    for (const [x, y] of [[m, f], [f, m]]) {
+      const pr = x.partners.get(y.id) ?? { first: tick, last: tick, times: 0, children: 0 };
+      pr.children++;
+      x.partners.set(y.id, pr);
+    }
+    c.nursedBy = m.id;
+    c.nursedAt = tick;
+    born.push(ev);
+    if (count) today.births_by_sex[sexIndex(c)]++;
+  }
+  if (count) {
+    if (kids.length > 1) today.twin_births++;
+    if (m.births === 0) {
+      today.first_births++;
+      today.first_birth_age_days += Math.floor(ageAt(m, tick) / TPD);
+    } else {
+      today.birth_intervals++;
+      today.birth_interval_days += Math.floor((tick - m.lastBirth) / TPD);
+    }
+  }
+  m.births++;
+  m.lastBirth = tick;
+  m.pregnancy = null;
+  if (dies) {
+    diePast(m, 'childbirth', born[0].id, childbirthFacts(m, kids, kids.length > 1), { children: kids.map((c) => c.id) });
+    if (count) today.maternal_deaths++;
+  }
+}
+
+/** Смерть без подробностей тела: в годах до сводки и при родах. */
+function diePast(a, cause, why, facts = [], meta = {}) {
+  if (!a.alive) return;
+  const age = ageAt(a, tick);
+  const text = `агент A${a.id} ${bySex(a, 'умер', 'умерла')} ${DEATH_WORD[cause]} в возрасте ${ageOfText(age)}`;
+  Object.assign(a, { alive: false, asleep: false, health: 0, ills: [], injury: null, pregnancy: null, facts });
+  if (tick < WATCH_START) a.noMemory = true;
+  a.death = { tick, cause, text };
+  const ev = emit(a, 'died', 3, text, why, {}, { cause, age, ...meta });
+  ev.facts = facts;
+  if (counting()) noteDeath(cause, age);
+}
+
+/** Во время наблюдения: беременность становится заметна, приходят роды. */
+function pregnancyStep(m) {
+  const p = m.pregnancy;
+  if (!p.noticed && tick >= p.conceived + PREGNANCY_NOTICED * TPD) noticePregnancy(m);
+  if (tick < p.due) return;
+  const f = byId(p.father);
+  const kids = [];
+  for (let k = 0; k < (p.twins ? 2 : 1); k++) {
+    const c = makeAgent(agents.length + 1, m.x, m.y, { hunger: 150000, thirst: 150000, energy: 900000 });
+    Object.assign(c, { born: tick, ageAtSpawn: 0, sex: rand() < 0.5 ? 'female' : 'male', mother: m.id, father: f.id, twin: p.twins });
+    c.generation = Math.max(m.generation, f.generation) + 1;
+    c.weanAt = tick + (540 + randInt(365)) * TPD;
+    agents.push(c);
+    kids.push(c);
+  }
+  deliver(m, kids, false);
+}
+
+/** Раз в сутки: отлучение и взросление. */
+function dayMilestones() {
+  for (const c of agents) {
+    if (!c.alive || !bornHere(c)) continue;
+    if (c.weanAt !== null && tick >= c.weanAt) wean(c);
+    if (ageAt(c, tick) >= 16 * TPY) growUp(c);
+  }
+}
+
+/** Кто держит малыша: мать, без неё — отец. */
+function carerOf(a) {
+  if (!a.alive || a.mother === null || ageAt(a, tick) >= CARRY_YEARS * TPY) return null;
+  const m = byId(a.mother);
+  if (m && m.alive) return m;
+  const f = byId(a.father);
+  return f && f.alive ? f : null;
+}
+
+/** Малыш у взрослого: там же, где он, сыт его молоком и едой. */
+function careFor(a) {
+  const c = carerOf(a);
+  if (!c) return false;
+  settleAll(tick, [a]);
+  a.x = c.x;
+  a.y = c.y;
+  a.asleep = c.asleep;
+  a.action = a.asleep ? 'sleep' : 'idle';
+  a.hunger = Math.min(250000, a.hunger + 200);
+  a.thirst = Math.min(250000, a.thirst + 300);
+  a.energy = a.asleep ? Math.min(NEED_MAX, a.energy + 1500) : Math.max(600000, a.energy - 300);
+  if (c.id === a.mother && !a.weanedDone && minuteOfTick(tick) % 180 === 0) {
+    a.nursedAt = tick;
+    a.nursedBy = c.id;
+  }
+  return true;
+}
+
+/** Кого кто несёт: у каждого взрослого — самый младший из его малышей. */
+function careNow() {
+  const youngest = new Map();
+  for (const a of agents) {
+    const c = carerOf(a);
+    if (!c) continue;
+    const prev = youngest.get(c.id);
+    if (!prev || a.born > prev.born || (a.born === prev.born && a.id < prev.id)) youngest.set(c.id, a);
+  }
+  const carrying = new Map();
+  const carriedBy = new Map();
+  for (const [cid, a] of youngest) {
+    carrying.set(cid, a.id);
+    carriedBy.set(a.id, cid);
+  }
+  return { carrying, carriedBy };
+}
+
+/** Кого мать кормит грудью сейчас. */
+const nursingOf = (m) => m.children.map(byId).filter((c) => c && c.alive && c.mother === m.id && !c.weanedDone).map((c) => c.id);
+
+// ---- история жизни
+
+function tell(a, kind, text, ev, other = null) {
+  if (!a) return null;
+  const item = { tick: ev.tick, kind, text, event: ev.id, agent: other };
+  a.story.push(item);
+  // Запись «появился» (у не рождённых в мире) тоже в счёт; первыми уходят болезни и раны.
+  const kept = bornHere(a) ? STORY_KEPT : STORY_KEPT - 1;
+  while (a.story.length > kept) {
+    let at = a.story.findIndex((i) => i.kind === 'fell_ill' || i.kind === 'injured');
+    if (at < 0) at = a.story.findIndex((i) => i.kind !== 'born');
+    a.story.splice(Math.max(0, at), 1);
+    a.storyOmitted++;
+  }
+  return item;
+}
+
+/** Событие — в историю жизни агента (и его родных). */
+function storyFrom(ev) {
+  const a = byId(ev.agent);
+  if (!a) return;
+  const m = ev.meta ?? {};
+  const v = (male, female) => bySex(a, male, female);
+  switch (ev.kind) {
+    case 'born': {
+      const one = m.twin ? v(' (один из двойни)', ' (одна из двойни)') : '';
+      tell(a, 'born', `${v('Родился', 'Родилась')}${one}; мать — A${m.mother}, отец — A${m.father}`, ev, m.mother);
+      const what = `${v('Родился сын', 'Родилась дочь')} A${a.id}${m.twin ? ' (двойня)' : ''}`;
+      for (const p of [m.mother, m.father]) tell(byId(p), 'child_born', what, ev, a.id);
+      break;
+    }
+    case 'mated':
+      if (m.first) tell(a, 'paired', `${v('Впервые образовал', 'Впервые образовала')} пару с A${m.partner}`, ev, m.partner);
+      break;
+    case 'miscarried':
+      tell(a, 'miscarried', 'Беременность прервалась', ev);
+      break;
+    case 'weaned':
+      tell(a, 'weaned', v('Перестал кормиться грудью', 'Перестала кормиться грудью'), ev);
+      break;
+    case 'became_adult':
+      tell(a, 'became_adult', `Исполнилось 16 лет: ${v('стал взрослым', 'стала взрослой')}`, ev);
+      break;
+    case 'became_elder':
+      tell(a, 'became_elder', 'Исполнилось 45 лет: началась старость', ev);
+      break;
+    case 'fell_ill':
+      a.storyOpen.set(ev.id, tell(a, 'fell_ill', `${v('Заболел', 'Заболела')}: ${DISEASES[m.disease].name}, тяжесть ${percentText(m.severity ?? 0)}`, ev));
+      break;
+    case 'injured':
+      a.storyOpen.set(ev.id, tell(a, 'injured', `${v('Поранился', 'Поранилась')}, тяжесть ${percentText(m.severity ?? 0)}`, ev));
+      break;
+    case 'recovered':
+    case 'wound_healed': {
+      const item = a.storyOpen.get(ev.cause);
+      if (!item) break;
+      a.storyOpen.delete(ev.cause);
+      const days = daysWord(Math.max(1, Math.ceil((ev.tick - item.tick) / TPD)));
+      item.text += ev.kind === 'recovered' ? `; ${v('выздоровел', 'выздоровела')} через ${days}` : `; рана зажила через ${days}`;
+      break;
+    }
+    case 'died': {
+      const of = DEATH_WORD[m.cause];
+      const what = m.disease != null ? ` (${DISEASES[m.disease].name})` : '';
+      tell(a, 'died', `${v('Умер', 'Умерла')} ${of}${what} в возрасте ${ageOfText(m.age)}`, ev);
+      const f = sexOf(a) === 'female';
+      const kin = [];
+      for (const p of [a.mother, a.father]) if (p !== null) kin.push([p, f ? 'Умерла дочь' : 'Умер сын']);
+      for (const c of a.children) kin.push([c, f ? 'Умерла мать' : 'Умер отец']);
+      for (const [o, pr] of a.partners) if (pr.children > 0) kin.push([o, f ? 'Умерла партнёрша' : 'Умер партнёр']);
+      for (const [o, words] of kin) {
+        const b = byId(o);
+        if (b && b.alive) tell(b, 'relative_died', `${words} — A${a.id} (${of})`, ev, a.id);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// ---- летопись: рождения и население
+
+function chronBorn(ev) {
+  const L = chron.life;
+  const c = ev.agent;
+  const m = ev.meta;
+  const born = m.sex === 'female' ? 'родилась дочь' : 'родился сын';
+  if (!L.firstBirth) {
+    L.firstBirth = true;
+    chronAdd(ev.tick, 'first_birth', `Впервые в мире родился ребёнок: у A${m.mother} ${born} A${c}, отец — A${m.father}.`, c, ev.id);
+  }
+  if (m.twin) {
+    const child = m.sex === 'female' ? 'дочь' : 'сын';
+    if (!L.firstTwins) {
+      L.firstTwins = true;
+      L.twinsEntry = { entry: chron.nextId, mother: m.mother, tick: ev.tick };
+      chronAdd(ev.tick, 'first_twins', `Впервые родилась двойня: у A${m.mother} — ${child} A${c}, отец — A${m.father}.`, m.mother, ev.id);
+    } else if (L.twinsEntry && L.twinsEntry.mother === m.mother && L.twinsEntry.tick === ev.tick) {
+      const en = chron.entries.find((e) => e.id === L.twinsEntry.entry);
+      if (en) en.text = en.text.replace(', отец', ` и ${child} A${c}, отец`);
+      L.twinsEntry = null;
+    }
+  }
+  if ((byId(c)?.generation ?? 0) >= 2 && !L.firstGrandchild) {
+    L.firstGrandchild = true;
+    const text =
+      m.sex === 'female'
+        ? `Родилась первая внучка — A${c}, дочь A${m.mother} и A${m.father}: в мире третье поколение.`
+        : `Родился первый внук — A${c}, сын A${m.mother} и A${m.father}: в мире третье поколение.`;
+    chronAdd(ev.tick, 'first_grandchild', text, c, ev.id);
+  }
+  const here = (id) => byId(id)?.mother != null;
+  if (here(m.mother) && here(m.father) && !L.worldBorn) {
+    L.worldBorn = true;
+    chronAdd(ev.tick, 'world_born_parents', `Впервые у ребёнка оба родителя родились в мире: у A${m.mother} и A${m.father} ${born} A${c}.`, c, ev.id);
+  }
+  chronPopulation(ev.tick);
+}
+
+/** Рекорд населения (на 20 % выше прошлого), вдвое меньше пика, никого. */
+function chronPopulation(t) {
+  const L = chron.life;
+  const alive = agents.filter((a) => a.alive).length;
+  const last = L.lastAlive;
+  L.lastAlive = alive;
+  if (L.peak === null) {
+    L.peak = { n: alive, day: dayOfTick(t) };
+    L.recordWritten = alive;
+    return;
+  }
+  if (alive > L.peak.n) {
+    L.peak = { n: alive, day: dayOfTick(t) };
+    L.halved = false;
+    const step = Math.max(1, Math.ceil((L.recordWritten * 200) / 1000));
+    if (alive >= L.recordWritten + step) {
+      L.recordWritten = alive;
+      chronAdd(t, 'population_record', `Население мира — ${agentsWord(alive)}: больше, чем когда-либо раньше.`);
+    }
+  } else if (!L.halved && L.peak.n >= 4 && alive * 2 <= L.peak.n && alive > 0) {
+    L.halved = true;
+    chronAdd(t, 'population_halved', `Население сократилось вдвое: ${plural(alive, 'жив', 'живы', 'живы')} ${agentsWord(alive)}, а больше всего было ${L.peak.n} (${dayText(L.peak.day)}).`);
+  }
+  if (alive === 0 && last > 0) chronAdd(t, 'extinct', 'В мире не осталось ни одного живого агента.');
+}
+
+// ---- ответы
+
+function relativeOut(o, kind, relation, parent = null) {
+  const age = ageAtDeathOrNow(o);
+  // У ребёнка — второй родитель, кроме самого агента.
+  const other = parent === null ? null : o.mother === parent.id ? o.father : o.mother;
+  const role = parent !== null && o.mother === parent.id ? 'отец' : 'мать';
+  const life = lifeText(o, age);
+  const deathText = o.death ? `${bySex(o, 'умер', 'умерла')} ${DEATH_WORD[o.death.cause]} в возрасте ${ageOfText(age)}` : null;
+  return {
+    agent: o.id,
+    sex: sexOf(o),
+    alive: o.alive,
+    kind,
+    relation,
+    life_text: life,
+    died_tick: o.death ? o.death.tick : null,
+    death_cause: o.death ? o.death.cause : null,
+    death_text: deathText,
+    text: `${relation} — A${o.id}, ${deathText ?? life}${other != null ? `; ${role} — A${other}` : ''}`,
+    other_parent: other ?? null,
+  };
+}
+
+function descendantsOf(a) {
+  const seen = new Set();
+  const next = [...a.children];
+  while (next.length) {
+    const c = next.pop();
+    if (seen.has(c)) continue;
+    seen.add(c);
+    next.push(...(byId(c)?.children ?? []));
+  }
+  return [...seen].map(byId).filter(Boolean);
+}
+
+function siblingsOf(a) {
+  const of = (id) => new Set(id !== null ? byId(id)?.children ?? [] : []);
+  const [bm, bf] = [of(a.mother), of(a.father)];
+  const full = [];
+  const half = [];
+  for (const id of [...new Set([...bm, ...bf])].sort((p, q) => p - q)) {
+    if (id === a.id) continue;
+    const s = byId(id);
+    if (bm.has(id) && bf.has(id)) full.push([s, s.born === a.born && bornHere(a) ? 'twin' : 'sibling']);
+    else half.push([s, bm.has(id) ? 'half_sibling_maternal' : 'half_sibling_paternal']);
+  }
+  const word = {
+    twin: ['брат-близнец', 'сестра-близнец'],
+    sibling: ['брат', 'сестра'],
+    half_sibling_maternal: ['единоутробный брат', 'единоутробная сестра'],
+    half_sibling_paternal: ['единокровный брат', 'единокровная сестра'],
+  };
+  return [...full, ...half].map(([s, kind]) => relativeOut(s, kind, bySex(s, ...word[kind])));
+}
+
+function familyOut(a) {
+  const rel = (id, kind, word) => {
+    const o = id !== null ? byId(id) : null;
+    return o ? relativeOut(o, kind, word) : null;
+  };
+  const partners = [...a.partners.entries()]
+    .sort((p, q) => q[1].last - p[1].last)
+    .slice(0, PARTNERS_SHOWN)
+    .sort((p, q) => p[1].first - q[1].first || p[0] - q[0])
+    .map(([id, pr]) => {
+      const o = byId(id);
+      const r = relativeOut(o, 'partner', bySex(o, 'партнёр', 'партнёрша'));
+      const more = [];
+      if (pr.times > 0) more.push(`образовывали пару ${pr.times} ${plural(pr.times, 'раз', 'раза', 'раз')}`);
+      if (pr.children > 0) more.push(`общих детей: ${pr.children}`);
+      if (more.length) r.text += `; ${more.join(', ')}`;
+      return { ...r, mated: pr.times, first_tick: pr.first, last_tick: pr.last, children: pr.children };
+    });
+  const desc = descendantsOf(a);
+  const founder = founderOf(a);
+  return {
+    generation: a.generation,
+    founder,
+    born_here: bornHere(a),
+    generation_text:
+      a.generation > 0 ? `поколение ${a.generation}` : founder ? 'поколение 0, из первых агентов мира' : `поколение 0, ${bySex(a, 'добавлен', 'добавлена')} оператором`,
+    mother: rel(a.mother, 'mother', 'мать'),
+    father: rel(a.father, 'father', 'отец'),
+    partners,
+    children: a.children.map(byId).map((c) => relativeOut(c, 'child', bySex(c, 'сын', 'дочь'), a)),
+    siblings: siblingsOf(a),
+    descendants: desc.length,
+    living_descendants: desc.filter((d) => d.alive).length,
+  };
+}
+
+function reproductionOut(a) {
+  const texts = [];
+  const p = a.pregnancy;
+  let pregnancy = null;
+  if (p) {
+    const day = Math.floor((tick - p.conceived) / TPD);
+    const felt = day >= PREGNANCY_FELT;
+    const visible = day >= PREGNANCY_VISIBLE;
+    const months = Math.floor((day + 15) / 30);
+    let text = day === 0 ? 'беременна, срок меньше суток' : months === 0 ? `беременна, срок ${daysWord(day)}` : `беременна, срок примерно ${months} ${plural(months, 'месяц', 'месяца', 'месяцев')}`;
+    if (p.twins) text += ', двойня';
+    if (!felt) text += '; сама ещё не чувствует';
+    else if (!visible) text += '; другим пока не видно';
+    texts.push(text);
+    pregnancy = { conceived_tick: p.conceived, day, due_tick: p.due, father: p.father, twins: p.twins, felt, visible, event: p.event, text };
+  }
+  const nursing = nursingOf(a);
+  if (nursing.length) texts.push(`кормит грудью ${names(nursing)}`);
+  const care = careNow();
+  const carrying = care.carrying.get(a.id) ?? null;
+  const carriedBy = care.carriedBy.get(a.id) ?? null;
+  if (carrying !== null) texts.push(`несёт на руках A${carrying}`);
+  if (carriedBy !== null) texts.push(`на руках у A${carriedBy}`);
+  const weaned = !bornHere(a) || a.weanedDone;
+  if (!weaned && a.nursedAt !== null && tick - a.nursedAt <= TPD) texts.push(`кормится грудью у A${a.nursedBy}`);
+  return {
+    pregnancy,
+    lactating: nursing.length > 0,
+    nursing,
+    carrying,
+    carried_by: carriedBy,
+    nursed_by: a.nursedBy,
+    nursed_tick: a.nursedAt,
+    weaned,
+    births: a.births,
+    last_birth_tick: a.lastBirth,
+    texts,
+  };
+}
+
+function storyOut(a) {
+  const entry = (i) => ({ tick: i.tick, date_text: dayText(dayOfTick(i.tick)), age_text: ageLong(ageAt(a, i.tick)), kind: i.kind, text: i.text, event: i.event, agent: i.agent });
+  const entries = [];
+  if (!bornHere(a)) {
+    const how = founderOf(a) ? 'вместе с первыми агентами' : 'по команде оператора';
+    const age = a.ageAtSpawn === 0 ? bySex(a, 'новорождённым', 'новорождённой') : `в возрасте ${ageOfText(a.ageAtSpawn)}`;
+    entries.push(entry({ tick: a.born, kind: 'appeared', text: `${bySex(a, 'Появился в мире', 'Появилась в мире')} ${how}, ${age}`, event: null, agent: null }));
+  }
+  entries.push(...a.story.map(entry));
+  return { agent: a.id, alive: a.alive, entries, omitted: a.storyOmitted, max_entries: STORY_KEPT };
+}
+
+function personOut(o) {
+  const from = dateOfDay(dayOfTick(o.born)).year;
+  const to = o.death ? dateOfDay(dayOfTick(o.death.tick)).year : null;
+  const yearsText =
+    to === null ? `${from === 2 || (from >= 101 && from <= 199) ? 'со' : 'с'} ${from}-го года` : to === from ? `${to}-й год` : `годы ${from}–${to}`;
+  return {
+    id: o.id,
+    sex: sexOf(o),
+    alive: o.alive,
+    generation: o.generation,
+    mother: o.mother,
+    father: o.father,
+    founder: founderOf(o),
+    born_here: bornHere(o),
+    born_tick: o.born,
+    died_tick: o.death ? o.death.tick : null,
+    death_cause: o.death ? o.death.cause : null,
+    from_year: from,
+    to_year: to,
+    years_text: yearsText,
+    life_text: lifeText(o, ageAtDeathOrNow(o)),
+    children: o.children.length,
+  };
+}
+
+function treeOut(a) {
+  const seen = new Set([a.id]);
+  const people = [{ ...personOut(a), depth: 0, relation: null }];
+  let truncated = false;
+  const add = (id, depth, male, female) => {
+    const o = id !== null ? byId(id) : null;
+    if (!o || seen.has(id)) return false;
+    seen.add(id);
+    if (people.length >= TREE_MAX) {
+      truncated = true;
+      return false;
+    }
+    people.push({ ...personOut(o), depth, relation: bySex(o, male, female) });
+    return true;
+  };
+  for (const parent of [a.mother, a.father]) {
+    if (add(parent, -1, 'отец', 'мать')) {
+      const pp = byId(parent);
+      for (const gp of [pp.mother, pp.father]) add(gp, -2, 'дедушка', 'бабушка');
+    }
+  }
+  for (const c of a.children) {
+    const cp = byId(c);
+    for (const other of [cp.mother, cp.father]) if (other !== a.id) add(other, 0, 'партнёр', 'партнёрша');
+  }
+  const words = [
+    ['сын', 'дочь'],
+    ['внук', 'внучка'],
+    ['правнук', 'правнучка'],
+  ];
+  let level = [a.id];
+  for (let depth = 1; depth <= 3; depth++) {
+    const next = [];
+    for (const id of level) for (const c of byId(id).children) if (add(c, depth, ...words[depth - 1])) next.push(c);
+    level = next;
+  }
+  return { agent: a.id, people, truncated, max_people: TREE_MAX };
+}
+
+function lineagesOut() {
+  const seen = agents.filter((a) => a.born <= tick);
+  const founders = seen
+    .filter((a) => !bornHere(a))
+    .map((a) => {
+      const desc = descendantsOf(a);
+      const living = desc.filter((d) => d.alive).length;
+      const generations = desc.reduce((g, d) => Math.max(g, d.generation), 0);
+      const n = desc.length;
+      const text =
+        n === 0
+          ? `A${a.id}: потомков нет`
+          : `A${a.id}: ${n} ${plural(n, 'потомок', 'потомка', 'потомков')}, из них ${plural(living, 'жив', 'живы', 'живы')} ${living}, до ${generations}-го поколения`;
+      return { agent: a.id, sex: sexOf(a), alive: a.alive, founder: founderOf(a), descendants: n, living_descendants: living, generations, text };
+    });
+  const complete = seen.length <= LINEAGE_MAX;
+  return { founders, people: complete ? seen.map(personOut) : [], complete, total: seen.length, max_people: LINEAGE_MAX };
 }
 
 // ---------------------------------------------------------------- прошлое мира: сводка по дням
@@ -1682,7 +2620,7 @@ function pastDay(cd, alive, deaths) {
   const r = mulberry32(cd * 977 + 3);
   // Агенты кормятся: за день голод вырастает на 374 400, столько и съедают.
   const eaten = PLANTS.map(() => 0);
-  const firstDay = cd === START_DAY;
+  const firstDay = cd === DAY0;
   const hunger = alive * 374_400 * (firstDay ? 0.75 : 1) * (0.85 + r() * 0.3);
   const avail = PLANTS.map((p, s) => cellsOf[s].reduce((sum, i) => sum + plant[i], 0) * p.hunger);
   const total = avail.reduce((s, v) => s + v, 0);
@@ -1760,19 +2698,34 @@ const DEATH_WORD = {
   illness: 'от болезни',
   old_age: 'от старости',
   injury: 'от раны',
+  childbirth: 'при родах',
 };
-const DEATH_CAUSES = ['dehydration', 'exhaustion', 'heatstroke', 'hypothermia', 'illness', 'injury', 'old_age', 'starvation'];
+const DEATH_CAUSES = ['dehydration', 'exhaustion', 'heatstroke', 'hypothermia', 'illness', 'injury', 'old_age', 'starvation', 'childbirth'];
 /** Какая потребность убивает при каждой причине смерти. */
 const LETHAL_NEED = { dehydration: 'thirst', starvation: 'hunger', hypothermia: 'cold', heatstroke: 'heat', exhaustion: 'energy' };
 const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'критическая жажда', energy: 'критическая усталость', cold: 'переохлаждение', heat: 'перегрев' };
 
+/** План семей: события годов до сводки в свои такты (их проигрывает прошлое мира). */
+let familyPlan = [];
 {
   updateWater();
-  // Растения проживают прошлое вместе с едоками: так сводка и слой еды согласованы.
   const dead = pastDeaths();
-  let alive = 12;
+  // Первые агенты мира: A1–A12 (A11 и A12 умрут в днях сводки).
+  for (let id = 1; id <= FOUNDERS; id++) {
+    const [x, y] = landCellNear(16 + randInt(W - 32), 16 + randInt(H - 32));
+    const body = { hunger: 100000 + randInt(300000), thirst: 100000 + randInt(300000), energy: 600000 + randInt(400000) };
+    agents.push(makeAgent(id, x, y, body));
+  }
+  // A7 — старше всех; в молодом мире ему исполняется 45 лет за 35 дней до открытия страницы.
+  agents[6].ageAtSpawn = HISTORY_YEARS > 0 ? 26 * TPY + 100 * TPD : ELDER_YEARS * TPY - Math.max(5, PAST_DAYS - 35) * TPD;
+  const history = genealogy(HISTORY_END);
+  familyPlan = [...history.plan, ...showcasePregnancies(history.st), ...milestones(WATCH_START)];
+  const diedBy = (a, t) => history.st.get(a).died !== null && history.st.get(a).died <= t;
+
+  // Растения проживают прошлое вместе с едоками: так сводка и слой еды согласованы.
+  let alive = agents.filter((a) => a.born <= HISTORY_END && !diedBy(a, HISTORY_END)).length;
   for (let cd = START_DAY; cd < START_DAY + PAST_DAYS; cd++) {
-    now = nowAt(Math.max(0, (cd - START_DAY) * TPD));
+    now = nowAt(Math.max(0, (cd - DAY0) * TPD));
     newSeason(cd);
     updatePlants(cd, 24);
     const today = dead.filter((x) => x.cd === cd);
@@ -1785,10 +2738,24 @@ const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'к
   updatePlants(dayOfTick(tick), 6);
   updateWater();
 
-  for (let id = 1; id <= 10; id++) {
-    const [x, y] = landCellNear(16 + randInt(W - 32), 16 + randInt(H - 32));
-    const body = { hunger: 100000 + randInt(300000), thirst: 100000 + randInt(300000), energy: 600000 + randInt(400000) };
-    const a = makeAgent(id, x, y, body);
+  // Родившиеся в мире живут неподалёку от матери (или отца); малыши — у неё на руках.
+  for (const a of agents.filter(bornHere)) {
+    const near = [byId(a.mother), byId(a.father)].find((p) => p && !diedBy(p, WATCH_START));
+    a.hunger = 100000 + randInt(300000);
+    a.thirst = 100000 + randInt(300000);
+    a.energy = 600000 + randInt(400000);
+    if (near && ageAt(a, WATCH_START) < CARRY_YEARS * TPY) {
+      [a.x, a.y] = [near.x, near.y];
+      if (a.mother === near.id && !(a.weanAt <= WATCH_START)) [a.nursedBy, a.nursedAt] = [near.id, WATCH_START - 60];
+      continue;
+    }
+    const [cx, cy] = near ? [clamp(near.x + randInt(13) - 6, 16, W - 17), clamp(near.y + randInt(13) - 6, 16, H - 17)] : [16 + randInt(W - 32), 16 + randInt(H - 32)];
+    [a.x, a.y] = landCellNear(cx, cy);
+  }
+  const deadIds = new Set(dead.map((d) => d.id));
+  for (const a of agents) {
+    if (diedBy(a, WATCH_START) || deadIds.has(a.id) || ageAt(a, WATCH_START) < CARRY_YEARS * TPY) continue;
+    const { x, y } = a;
     // Прожитое прошлое: где пил (часть мест уже высохла), что ел, где спал.
     if (PAST_DAYS > 0) {
       for (let k = 0; k < 60 && a.waterMem.size < 6; k++) {
@@ -1806,20 +2773,13 @@ const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'к
       }
       a.home = { x: clamp(x + randInt(9) - 4, 0, W - 1), y: clamp(y + randInt(9) - 4, 0, H - 1) };
     }
-    agents.push(a);
   }
-  // A7 — старше всех: ему исполняется 45 лет за 35 дней до открытия страницы.
-  agents[6].ageAtSpawn = ELDER_YEARS * TPY - Math.max(5, PAST_DAYS - 35) * TPD;
+  // Умершие в днях сводки: до смерти живы (см. план прошлого).
   for (const d of dead) {
-    const [x, y] = landCellNear(16 + randInt(W - 32), 16 + randInt(H - 32));
-    const a = makeAgent(d.id, x, y, { hunger: 0, thirst: 0, energy: 0 });
-    a.alive = false;
-    a.health = 0;
-    a.generation = null;
+    const a = byId(d.id);
     a.noMemory = true;
-    const at = (d.cd - START_DAY) * TPD + 600 + randInt(300);
-    a.death = { tick: at, cause: d.cause, text: `агент A${a.id} умер ${DEATH_WORD[d.cause]} в возрасте ${ageOfText(ageAt(a, at))}` };
-    agents.push(a);
+    const at = (d.cd - DAY0) * TPD + 600 + randInt(300);
+    a.death = { tick: at, cause: d.cause, text: `агент A${a.id} ${bySex(a, 'умер', 'умерла')} ${DEATH_WORD[d.cause]} в возрасте ${ageOfText(ageAt(a, at))}` };
   }
 }
 
@@ -1841,11 +2801,20 @@ function startDay(cd) {
   today = {
     cd,
     deaths: Object.fromEntries(DEATH_CAUSES.map((c) => [c, 0])),
+    death_ages: [],
     eaten: PLANTS.map(() => 0),
     eatenOp: 0,
     infections: DISEASES.map(() => 0),
     recoveries: DISEASES.map(() => 0),
     injuries: 0,
+    births_by_sex: [0, 0],
+    twin_births: 0,
+    miscarriages: 0,
+    maternal_deaths: 0,
+    first_births: 0,
+    first_birth_age_days: 0,
+    birth_intervals: 0,
+    birth_interval_days: 0,
   };
 }
 // Прошлое мира по дням: события в свои такты (появление, болезни, раны,
@@ -1855,7 +2824,7 @@ function startDay(cd) {
   const A = (id) => agents.find((a) => a.id === id);
   const plan = [];
   const add = (day, hour, minute, fn) => {
-    const t = day * TPD + (hour - START_HOUR) * TPH + minute;
+    const t = (HISTORY_DAYS + day) * TPD + (hour - START_HOUR) * TPH + minute;
     if (t >= 0 && t < watch) plan.push({ t, fn });
   };
   const from = (b, src, d) => () => {
@@ -1891,19 +2860,33 @@ function startDay(cd) {
   add(PAST_DAYS - 2, 13, 0, () => infect(A(7), COLD, 'environment'));
   add(PAST_DAYS - 1, 23, 40, () => injure(A(2), 560));
   // Умершие до запуска: критическая потребность и смерть в свои такты.
-  for (const a of agents.filter((b) => !b.alive)) {
+  for (const a of agents.filter((b) => b.death)) {
     const need = LETHAL_NEED[a.death.cause];
     plan.push({ t: a.death.tick - (need === 'cold' || need === 'heat' ? 180 : 900), fn: () => (a.pastCritical = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`, null, {}, { need }).id) });
-    plan.push({ t: a.death.tick, fn: () => emit(a, 'died', 3, a.death.text, a.pastCritical, {}, { cause: a.death.cause, age: ageAt(a, a.death.tick) }) });
+    plan.push({
+      t: a.death.tick,
+      fn: () => {
+        Object.assign(a, { alive: false, asleep: false, health: 0, hunger: 0, thirst: 0, energy: 0, ills: [], injury: null });
+        emit(a, 'died', 3, a.death.text, a.pastCritical, {}, { cause: a.death.cause, age: ageAt(a, a.death.tick) });
+      },
+    });
   }
+  plan.push(...familyPlan);
   plan.sort((p, q) => p.t - q.t);
 
   tick = 0;
-  // Появились все в такт 0, когда мир создали.
-  for (const a of agents) a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} появился в клетке (${a.x}, ${a.y})`).id;
-  // До смерти умершие считаются живыми: их болезни мир не придумывает.
+  // Первые агенты появились в такт 0, когда мир создали; остальные родятся по плану.
+  for (const a of agents.filter(founderOf)) a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} ${bySex(a, 'появился', 'появилась')} в клетке (${a.x}, ${a.y})`).id;
+  chronPopulation(0);
   const living = () => agents.filter((a) => a.alive);
   let k = 0;
+  // Годы до сводки (если сводки нет — всё прошлое).
+  while (k < plan.length && (stats.length === 0 || plan[k].t < HISTORY_END)) {
+    settleAll(plan[k].t, living());
+    tick = plan[k].t;
+    plan[k].fn();
+    k++;
+  }
   for (const rec of stats) {
     startDay(rec.day);
     const end = dayEndTick(rec.day);
@@ -1916,7 +2899,21 @@ function startDay(cd) {
     settleAll(end, living());
     tick = end;
     Object.assign(rec, healthRecord(end, today));
+    // Смерти прошлых дней по возрасту — по самим умершим в этот день.
+    rec.death_ages = [];
+    for (const a of agents) {
+      if (!a.death || dayOfTick(a.death.tick) !== rec.day) continue;
+      const band = deathBand(Math.floor(ageAt(a, a.death.tick) / TPY));
+      const row = rec.death_ages.find((x) => x.cause === a.death.cause && x.band === band);
+      if (row) row.count++;
+      else rec.death_ages.push({ cause: a.death.cause, band, count: 1 });
+    }
     chronDay(rec);
+  }
+  for (; k < plan.length && plan[k].t < watch; k++) {
+    settleAll(plan[k].t, living());
+    tick = plan[k].t;
+    plan[k].fn();
   }
   settleAll(watch, living());
   tick = watch;
@@ -1934,7 +2931,7 @@ function finishDay() {
   stats.push({
     day: today.cd,
     alive: alive.length,
-    births: 0,
+    births: today.births_by_sex[0] + today.births_by_sex[1],
     deaths: today.deaths,
     critical: alive.filter((a) => NEEDS.some((n) => levelOf(a, n) >= CRITICAL)).length,
     hunger: spreadOf(alive.map((a) => a.hunger)),
@@ -1964,7 +2961,12 @@ const track = []; // { tick, entries }
 const trailCount = new Uint32Array(N);
 
 function recordTrack() {
-  const entries = agents.map((a) => [a.x, a.y, (a.asleep ? 1 : 0) | (a.alive ? 0 : 2) | (a.alive && isSick(a) ? 4 : 0) | (a.alive && a.injury ? 8 : 0)]);
+  const carried = careNow().carriedBy;
+  const entries = agents.map((a) => [
+    a.x,
+    a.y,
+    (a.asleep ? 1 : 0) | (a.alive ? 0 : 2) | (a.alive && isSick(a) ? 4 : 0) | (a.alive && a.injury ? 8 : 0) | (carried.has(a.id) ? 16 : 0),
+  ]);
   track.push({ tick, entries });
   for (const e of entries) if (!(e[2] & 2)) trailCount[idx(e[0], e[1])]++;
   while (track.length > TRACK) {
@@ -1997,6 +2999,7 @@ function randomStep(a, prefer) {
 }
 
 const RELIEVED_WORD = { hunger: 'утолил голод', thirst: 'утолил жажду', energy: 'отдохнул', cold: 'согрелся', heat: 'остыл' };
+const RELIEVED_WORD_F = { hunger: 'утолила голод', thirst: 'утолила жажду', energy: 'отдохнула', cold: 'согрелась', heat: 'остыла' };
 
 function checkCritical(a, need) {
   const level = levelOf(a, need);
@@ -2005,7 +3008,7 @@ function checkCritical(a, need) {
     a.critical[need] = emit(a, 'need_critical', 2, `агент A${a.id}: ${CRITICAL_WORD[need]}`, null, {}, { need }).id;
     a.criticalSince[need] = tick;
   } else if (level < 500000 && a.critical[need] !== null) {
-    emit(a, 'need_relieved', 1, `агент A${a.id} ${RELIEVED_WORD[need]}`, a.critical[need], {}, { need });
+    emit(a, 'need_relieved', 1, `агент A${a.id} ${bySex(a, RELIEVED_WORD, RELIEVED_WORD_F)[need]}`, a.critical[need], {}, { need });
     a.critical[need] = null;
     delete a.criticalSince[need];
   }
@@ -2030,7 +3033,7 @@ function die(a, cause) {
   const i = idx(a.x, a.y);
   const age = ageAt(a, tick);
   const lethal = LETHAL_NEED[cause];
-  const text = `агент A${a.id} умер ${DEATH_WORD[cause]} в возрасте ${ageOfText(age)}`;
+  const text = `агент A${a.id} ${bySex(a, 'умер', 'умерла')} ${DEATH_WORD[cause]} в возрасте ${ageOfText(age)}`;
   const facts = [];
   // Как у genesis: что было до запуска сервера, неизвестно.
   const since = a.born >= WATCH_START ? 'за всю жизнь' : `с начала наблюдения (${timeText(WATCH_START)})`;
@@ -2114,7 +3117,7 @@ function die(a, cause) {
   a.injury = null;
   a.facts = facts;
   ev.facts = facts; // не уходит в JSON событий, см. publicEvent
-  today.deaths[cause]++;
+  noteDeath(cause, age);
 }
 
 const shadeAt = (i) => (species[i] === NO_PLANT ? 0 : PLANTS[species[i]].shade);
@@ -2191,7 +3194,7 @@ function eat(a, i) {
   }
   food[i] = Math.min(MAX_CELL_FOOD, plant[i] + opFood[i]);
   a.lastAte = tick;
-  emit(a, 'ate', 0, `агент A${a.id} поел`);
+  emit(a, 'ate', 0, `агент A${a.id} ${bySex(a, 'поел', 'поела')}`);
   if (a.foodMem.size < 400) a.foodMem.add(i);
 }
 
@@ -2323,6 +3326,7 @@ function pinMood(a) {
 function stepAgent(a) {
   if (!a.alive) return;
   if (MOOD_SHOW && pinMood(a)) return; // [персонажи] только для снимков
+  if (careFor(a)) return;
   settleAll(tick, [a]);
   suffer(a);
   a.hunger = Math.min(NEED_MAX, a.hunger + 260);
@@ -2339,19 +3343,19 @@ function stepAgent(a) {
     if (a.energy >= 950000 || (a.thirst > 900000 && a.lost !== 'thirst') || (now.light >= 300 && a.energy >= 750000)) {
       a.asleep = false;
       a.action = 'idle';
-      emit(a, 'woke_up', 1, `агент A${a.id} проснулся, спал ${spanText(tick - a.sleepSince)}`);
+      emit(a, 'woke_up', 1, `агент A${a.id} ${bySex(a, 'проснулся, спал', 'проснулась, спала')} ${spanText(tick - a.sleepSince)}`);
     }
   } else if (a.energy <= 0) {
     a.asleep = true;
     a.sleepSince = tick;
     a.action = 'sleep';
-    emit(a, 'collapsed', 2, `агент A${a.id} обессилел и уснул на месте`, a.critical.energy);
+    emit(a, 'collapsed', 2, `агент A${a.id} ${bySex(a, 'обессилел и уснул', 'обессилела и уснула')} на месте`, a.critical.energy);
   } else if ((a.energy < 160000 || (now.light < 100 && a.energy < 600000)) && a.thirst < 850000 && a.hunger < 850000) {
     a.asleep = true;
     a.sleepSince = tick;
     a.action = 'sleep';
     updateHome(a);
-    emit(a, 'fell_asleep', 1, `агент A${a.id} уснул`);
+    emit(a, 'fell_asleep', 1, `агент A${a.id} ${bySex(a, 'уснул', 'уснула')}`);
   } else if (a.lost === 'thirst') {
     randomStep(a, (x, y) => (inBounds(x, y) ? distWater[idx(x, y)] + rand() * 3 : -1));
   } else if (a.thirst > 600000) {
@@ -2359,7 +3363,7 @@ function stepAgent(a) {
       a.thirst = Math.max(0, a.thirst - 220000);
       a.action = 'drink';
       a.lastDrank = tick;
-      emit(a, 'drank', 0, `агент A${a.id} попил`);
+      emit(a, 'drank', 0, `агент A${a.id} ${bySex(a, 'попил', 'попила')}`);
       let w = drinkable(i) ? i : -1;
       for (const [dx, dy] of DIRS()) {
         if (w >= 0) break;
@@ -2411,9 +3415,10 @@ function stepAgent(a) {
   for (const n of NEEDS) checkCritical(a, n);
 
   const lethal = a.thirst >= NEED_MAX || a.hunger >= NEED_MAX || coldOf(a) >= NEED_MAX || heatOf(a) >= NEED_MAX;
+  a.health = Math.min(a.health, bodyMaxHealth(ageAt(a, tick)));
   if (lethal) a.health = Math.max(0, a.health - a.healthLoss);
   // Пока болен или кровоточит рана, здоровье само не восстанавливается; с 45 лет его предел ниже.
-  else if (a.hunger < 500000 && a.thirst < 500000 && !isSick(a) && !(a.injury && injuryNow(a.injury) > 500)) a.health = Math.min(maxHealth(ageAt(a, tick)), a.health + 300);
+  else if (a.hunger < 500000 && a.thirst < 500000 && !isSick(a) && !(a.injury && injuryNow(a.injury) > 500)) a.health = Math.min(bodyMaxHealth(ageAt(a, tick)), a.health + 300);
   if (a.health <= 0) {
     const cause =
       a.thirst >= NEED_MAX ? 'dehydration'
@@ -2469,9 +3474,11 @@ function applyCommand(cmd) {
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return reject(`агентов уже слишком много (не больше ${MAX_AGENTS})`);
     const a = makeAgent(agents.length + 1, c.x, c.y, { hunger: 200000, thirst: 200000, energy: 900000 });
     a.born = tick;
+    if (c.sex != null) a.sex = c.sex;
+    if (c.age_years != null) a.ageAtSpawn = c.age_years * TPY;
     a.elder = a.ageAtSpawn >= ELDER_YEARS * TPY;
     agents.push(a);
-    a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} появился в клетке (${a.x}, ${a.y})`).id;
+    a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} ${bySex(a, 'появился', 'появилась')} в клетке (${a.x}, ${a.y})`).id;
     done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
   } else if (c.type === 'tend_agent') {
     const a = agents.find((x) => x.id === c.agent && x.alive);
@@ -2482,7 +3489,7 @@ function applyCommand(cmd) {
     else a.core = 37000;
     a.lastTended[c.need] = tick;
     if (a.critical[c.need] !== null) {
-      emit(a, 'need_relieved', 1, `агент A${a.id} ${RELIEVED_WORD[c.need]}`, a.critical[c.need], {}, { need: c.need });
+      emit(a, 'need_relieved', 1, `агент A${a.id} ${bySex(a, RELIEVED_WORD, RELIEVED_WORD_F)[c.need]}`, a.critical[c.need], {}, { need: c.need });
       a.critical[c.need] = null;
       delete a.criticalSince[c.need];
     }
@@ -2520,8 +3527,10 @@ function step() {
     startDay(cd);
     newSeason(cd);
     updateWater();
+    dayMilestones();
   }
   while (commandQueue.length) applyCommand(commandQueue.shift());
+  for (const a of agents) if (a.alive && a.pregnancy) pregnancyStep(a);
   if (minuteOfTick(tick) === 12 * TPH) introduce();
   for (const a of agents) stepAgent(a);
   spreadContact();
@@ -2532,7 +3541,7 @@ function step() {
 
 recordTrack();
 // Последние сутки мира: чтобы сразу были дорожка для перемотки и смерть с причинами.
-for (let k = 0; k < 2200; k++) step();
+for (let k = 0; k < STARTUP_STEPS; k++) step();
 outbox = [];
 
 // ---------------------------------------------------------------- кадры
@@ -2551,6 +3560,7 @@ function actualSpeed() {
 
 function frame() {
   const alive = agents.filter((a) => a.alive);
+  const care = careNow();
   const d = now.day;
   return {
     instance: INSTANCE,
@@ -2564,19 +3574,32 @@ function frame() {
     speed: { requested: speed.requested, max: speed.max, actual: actualSpeed() },
     alive: alive.length,
     dead: agents.length - alive.length,
-    agents: alive.map((a) => ({
-      id: a.id,
-      x: a.x,
-      y: a.y,
-      asleep: a.asleep,
-      action: a.action,
-      hunger: a.hunger,
-      thirst: a.thirst,
-      energy: a.energy,
-      health: a.health,
-      need: needOf(a),
-      marks: marksOf(a),
-    })),
+    agents: alive.map((a) => {
+      const age = ageAt(a, tick);
+      return {
+        id: a.id,
+        x: a.x,
+        y: a.y,
+        asleep: a.asleep,
+        action: a.action,
+        hunger: a.hunger,
+        thirst: a.thirst,
+        energy: a.energy,
+        health: Math.min(a.health, bodyMaxHealth(age)),
+        health_max: bodyMaxHealth(age),
+        need: needOf(a),
+        marks: marksOf(a),
+        sex: sexOf(a),
+        stage: stageOf(age).id,
+        size: sizeAt(age),
+        carried_by: care.carriedBy.get(a.id) ?? null,
+        carrying: care.carrying.get(a.id) ?? null,
+        pregnant: a.pregnancy !== null,
+        mother: age < 12 * TPY ? a.mother : null,
+        pregnancy_visible: a.pregnancy !== null && tick - a.pregnancy.conceived >= PREGNANCY_VISIBLE * TPD,
+        age_days: Math.floor(age / TPD),
+      };
+    }),
     last_link: tick >= TPH ? { segment: Math.floor(tick / TPH), hash: hashHex(Math.floor(tick / TPH)) } : null,
   };
 }
@@ -2700,6 +3723,7 @@ const GET_PATHS = new Set([
   '/v1/events',
   '/v1/track',
   '/v1/stats',
+  '/v1/lineages',
 ]);
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -2820,6 +3844,27 @@ function statsOut(q) {
     injuries: col((d) => d.injuries),
     age_days: spread('age_days'),
     elders: col((d) => d.elders),
+    births_female: col((d) => d.births_by_sex[0]),
+    births_male: col((d) => d.births_by_sex[1]),
+    twin_births: col((d) => d.twin_births),
+    miscarriages: col((d) => d.miscarriages),
+    maternal_deaths: col((d) => d.maternal_deaths),
+    pregnant: col((d) => d.pregnant),
+    nursing_mothers: col((d) => d.nursing_mothers),
+    stages: STAGES.map(({ id, name }) => ({ id, name })),
+    stage_female: STAGES.map((_, i) => col((d) => d.stages[i][0])),
+    stage_male: STAGES.map((_, i) => col((d) => d.stages[i][1])),
+    pyramid_bands: PYRAMID_LABELS,
+    pyramid_female: PYRAMID_LABELS.map((_, i) => col((d) => d.pyramid[i][0])),
+    pyramid_male: PYRAMID_LABELS.map((_, i) => col((d) => d.pyramid[i][1])),
+    max_generation: col((d) => d.max_generation),
+    death_bands: DEATH_LABELS,
+    deaths_by_age: DEATH_LABELS.map((_, b) => col((d) => (d.death_ages ?? []).filter((x) => x.band === b).reduce((n, x) => n + x.count, 0))),
+    death_ages: col((d) => d.death_ages ?? []),
+    first_births: col((d) => d.first_births),
+    first_birth_age_days: col((d) => d.first_birth_age_days),
+    birth_intervals: col((d) => d.birth_intervals),
+    birth_interval_days: col((d) => d.birth_interval_days),
   };
 }
 
@@ -2840,6 +3885,10 @@ const NOT_CONTRACT = 'запрос не по договору: проверьт�
 function commandShapeError(c) {
   if (!c || typeof c !== 'object' || !Object.hasOwn(COMMAND_FIELDS, c.type)) return NOT_CONTRACT;
   if (!COMMAND_FIELDS[c.type].every((f) => Number.isInteger(c[f]))) return NOT_CONTRACT;
+  if (c.type === 'spawn_agent') {
+    if (c.sex != null && c.sex !== 'female' && c.sex !== 'male') return NOT_CONTRACT;
+    if (c.age_years != null && !Number.isInteger(c.age_years)) return NOT_CONTRACT;
+  }
   if (c.type === 'tend_agent' && !NEEDS.includes(c.need)) return NOT_CONTRACT;
   if (c.type === 'infect_agent' && typeof c.disease !== 'string') return NOT_CONTRACT;
   return null;
@@ -2874,13 +3923,29 @@ function validateCommand(c) {
     if (bad) return bad;
     if (depth[idx(c.x, c.y)] > 0) return 'на этом месте вода';
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return `агентов уже слишком много (не больше ${MAX_AGENTS})`;
-    return { type: 'spawn_agent', x: c.x, y: c.y };
+    if (c.age_years != null && (c.age_years < 0 || c.age_years > 100)) return 'возраст — от 0 до 100 лет';
+    const out = { type: 'spawn_agent', x: c.x, y: c.y };
+    if (c.sex != null) out.sex = c.sex;
+    if (c.age_years != null) out.age_years = c.age_years;
+    return out;
   }
   const a = agents.find((x) => x.id === c.agent && x.alive);
   if (!a) return 'такого живого агента нет';
   if (c.type === 'infect_agent') return infectCheck(a, c.disease) ?? { type: 'infect_agent', agent: c.agent, disease: c.disease };
   if (c.type === 'heal_agent') return needsHealing(a) ? { type: 'heal_agent', agent: c.agent } : 'агент здоров: лечить нечего';
   return { type: 'tend_agent', agent: c.agent, need: c.need };
+}
+
+/** Как сервер genesis: «: женщина, 27 лет», «: мальчик, 4 года», «: новорождённая девочка». */
+function spawnWho(sex, years) {
+  if (sex == null && years == null) return '';
+  if (years === 0) return sex === 'female' ? ': новорождённая девочка' : sex === 'male' ? ': новорождённый мальчик' : ': новорождённый';
+  if (years == null) return sex === 'female' ? ': женщина' : ': мужчина';
+  const age = `${years} ${plural(years, 'год', 'года', 'лет')}`;
+  if (sex == null) return `: возраст ${age}`;
+  const word =
+    years < 12 ? (sex === 'female' ? 'девочка' : 'мальчик') : years < 16 ? (sex === 'female' ? 'девушка' : 'юноша') : sex === 'female' ? 'женщина' : 'мужчина';
+  return `: ${word}, ${age}`;
 }
 
 const TEND_SUMMARY = {
@@ -2902,7 +3967,7 @@ function summaryOf(c) {
     const n = landCells(c.x, c.y, c.radius).length;
     return `Убрать еду с ${n} ${plural(n, 'клетки', 'клеток', 'клеток')} суши вокруг (${c.x}, ${c.y})`;
   }
-  if (c.type === 'spawn_agent') return `Новый агент в клетке (${c.x}, ${c.y})`;
+  if (c.type === 'spawn_agent') return `Новый агент в клетке (${c.x}, ${c.y})${spawnWho(c.sex, c.age_years)}`;
   if (c.type === 'tend_agent') return TEND_SUMMARY[c.need](c.agent);
   if (c.type === 'infect_agent') return `Заразить агента A${c.agent}: ${DISEASES.find((d) => d.id === c.disease).name}`;
   if (c.type === 'heal_agent') {
@@ -2913,6 +3978,26 @@ function summaryOf(c) {
   }
   const drought = c.percent === 0 ? ' (засуха: съеденные растения не отрастают)' : '';
   return `Рост растений: ${c.percent}\u00a0% от обычного, сейчас ${regrowth}\u00a0%${drought}`;
+}
+
+// Кого агент предпочёл бы в пару: в макете — до трёх ближайших живых
+// взрослых другого пола, все «мало знакомы».
+function partnersOut(a) {
+  if (!a.alive || ageAt(a, tick) < 16 * TPY) return [];
+  return agents
+    .filter((o) => o.alive && o.id !== a.id && sexOf(o) !== sexOf(a) && ageAt(o, tick) >= 16 * TPY)
+    .map((o) => [Math.max(Math.abs(o.x - a.x), Math.abs(o.y - a.y)), o])
+    .sort((p, q) => p[0] - q[0] || p[1].id - q[1].id)
+    .slice(0, 3)
+    .map(([, o]) => ({
+      agent: o.id,
+      appeal: 100,
+      familiar_hours: 0,
+      mated: 0,
+      looked_ill: false,
+      reared_together: false,
+      text: `A${o.id} — мало знакомы`,
+    }));
 }
 
 function agentOut(a) {
@@ -2933,7 +4018,8 @@ function agentOut(a) {
     hunger: body ? a.hunger : null,
     thirst: body ? a.thirst : null,
     energy: body ? a.energy : null,
-    health: body ? a.health : 0,
+    health: body ? Math.min(a.health, bodyMaxHealth(age)) : 0,
+    health_max: bodyMaxHealth(age),
     action: body ? a.action : null,
     action_text: body ? ACTION_TEXT[a.action] ?? 'стоит на месте' : null,
     core_temp: body ? Math.round(a.core / 100) : null,
@@ -2947,8 +4033,11 @@ function agentOut(a) {
     age_years: Math.floor(age / TPY),
     life_stage: stage.id,
     life_stage_text: stage.name,
-    life_text: `${stage.name}, ${ageText(age)}`,
+    life_text: lifeText(a, age),
+    sex: sexOf(a),
     generation: a.generation,
+    family: familyOut(a),
+    reproduction: a.alive ? reproductionOut(a) : null,
     condition: a.alive ? conditionOut(a) : null,
     memory: a.noMemory
       ? null
@@ -2975,6 +4064,10 @@ function agentOut(a) {
             .filter((w) => w.until > tick)
             .map((w) => ({ x: w.x, y: w.y, since_tick: w.since, until_tick: w.until, text: `не пьёт воду у (${w.x}, ${w.y}) — ${afterSick(w.illness, w.since)}` })),
           avoiding: [...a.avoiding.entries()].filter(([, t]) => tick - t <= TPH).map(([id]) => id).sort((p, q) => p - q),
+          partners: partnersOut(a),
+          kin: [],
+          care: null,
+          attached_to: null,
         },
     recent_events: a.recent.slice(-10).map(publicEvent),
     death: a.death,
@@ -2992,7 +4085,7 @@ async function handle(req, res) {
 
   // Как у сервера genesis: известный адрес с чужим методом — 405, неизвестный — 404.
   const postOnly = path === '/v1/control' || /^\/v1\/proposals\/\d+\/(confirm|reject)$/.test(path);
-  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+)$/.test(path);
+  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+(\/story|\/tree)?)$/.test(path);
   const known = postOnly || getOnly || path === '/v1/proposals';
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     if (req.method !== 'POST' || getOnly) return fail(res, known ? 405 : 404, known ? NOT_ALLOWED : 'Нет такого адреса.');
@@ -3141,7 +4234,9 @@ async function handle(req, res) {
       from = Math.min(Math.max(from, first), last);
       const to = Math.min(Math.max(to0, from), last, from + TRACK - 1);
       const frames = [];
-      for (let t = from; t <= to; t++) frames.push(track[t - first].entries);
+      // Кого ещё не было в старом кадре — «нет» (родился или появился позже).
+      const pad = (e) => (e.length < agents.length ? [...e, ...agents.slice(e.length).map((a) => [a.x, a.y, 2])] : e);
+      for (let t = from; t <= to; t++) frames.push(pad(track[t - first].entries));
       return send(res, 200, { from, to: frames.length ? to : from - 1, agents: agents.map((a) => a.id), frames });
     }
     case '/v1/stats': {
@@ -3151,6 +4246,8 @@ async function handle(req, res) {
     }
     case '/v1/proposals':
       return send(res, 200, { proposals });
+    case '/v1/lineages':
+      return send(res, 200, lineagesOut());
     case '/v1/layers/disease': {
       const raw = q.get('days');
       if (raw !== null && !/^\d+$/.test(raw)) return fail(res, 400, 'неверный параметр days');
@@ -3184,10 +4281,12 @@ async function handle(req, res) {
     }
     return send(res, 200, { event: publicEvent(ev), chain, facts: ev.facts || [] });
   }
-  m = /^\/v1\/agents\/(\d+)$/.exec(path);
+  m = /^\/v1\/agents\/(\d+)(\/story|\/tree)?$/.exec(path);
   if (m) {
-    const a = agents.find((x) => x.id === Number(m[1]));
+    const a = agents.find((x) => x.id === Number(m[1]) && x.born <= tick);
     if (!a) return fail(res, 404, 'Такого агента не было.');
+    if (m[2] === '/story') return send(res, 200, storyOut(a));
+    if (m[2] === '/tree') return send(res, 200, treeOut(a));
     return send(res, 200, agentOut(a));
   }
   return fail(res, 404, 'Нет такого адреса.');

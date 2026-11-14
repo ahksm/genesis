@@ -5,6 +5,12 @@
 // болен (розовый шарик над головой), ранен (повязка), здоровье на исходе;
 // над головой — пузырёк с тем, чего ему не хватает. Кого заслонила крона,
 // того видно светлым контуром с заливкой его цвета.
+//
+// Часть 3: рост по размеру тела (младенец — свёрток, малыш, ребёнок,
+// подросток, взрослый), пол по силуэту, ребёнок на руках — у груди того, кто
+// его несёт (или на плече, если тот идёт от зрителя), и движется вместе с
+// ним; младенец, которого положили, лежит рядом со взрослым, а не под ним;
+// у женщины, чья беременность уже заметна, — маленький круг с точкой у пояса.
 
 import { MARK_INJURED, MARK_SICK, type AgentAction, type Need } from '../api';
 import { Container, Sprite, Texture } from 'pixi.js';
@@ -12,8 +18,9 @@ import type { ViewRect } from './camera';
 import { CELL } from './cells';
 // [персонажи] Облик и настроение приходят из `lookOf` и `moodOf`; фигурка
 // собирается из слоёв в кеше `CharacterSheets`.
-import { frameMeta, isFigureFrame, lookKey, lookOf, type CharacterLook, type FigureFrame } from './character';
-import { agentColour, hairColour } from './look';
+import { frameMeta, isFigureFrame, isSmall, lookKey, type CharacterLook, type FigureFrame } from './character';
+import { looks } from './kinlook';
+import { hairColour } from './look';
 import type { Mood } from './mood';
 import type { CharacterSheets } from './sheets';
 import { GROUND_Y } from './talls';
@@ -32,6 +39,33 @@ export interface MapAgent {
   action?: AgentAction | string | null;
   /** [персонажи] Настроение из `moodOf`: лицо, опущенная голова, дрожь, пот. */
   mood?: Mood | null;
+  /** Пол. */
+  male?: boolean;
+  /** Размер тела, ‰ взрослого. */
+  size?: number;
+  /** Кто несёт его на руках. */
+  carriedBy?: number | null;
+  /** Беременность уже видна со стороны (`pregnancy_visible`). */
+  pregnant?: boolean;
+  /** Мать ребёнка младше 12 лет (для слоя «Семьи»). */
+  mother?: number | null;
+}
+
+/** Где фигурка стоит на экране в пикселях рисунка (после `place`). */
+interface Placed {
+  px: number;
+  py: number;
+  left: number;
+  top: number;
+  w: number;
+  h: number;
+  mirror: boolean;
+  /** Кадр рисунка. */
+  frame: string;
+  /** Глубина (zIndex) тела. */
+  z: number;
+  /** Номер такта сцены, в который поставлена. */
+  gen: number;
 }
 
 /** [персонажи] Шаг дрожи замёрзшего и шаг капли пота, мс. */
@@ -76,8 +110,12 @@ interface Being {
   lookId: string;
   frames: Map<string, Texture>;
   /** Для какого состояния тела и какого поколения кеша собраны `frames`. */
-  framesBody: number;
+  framesBody: string;
   framesGen: number;
+  /** Где поставлен в последний раз (ребёнку на руках нужно место того, кто несёт). */
+  at: Placed | null;
+  /** Отметка «беременность заметна». */
+  preg: Sprite | null;
   sweat: Sprite | null;
   facing: Facing;
   fromX: number;
@@ -113,6 +151,8 @@ export class Beings {
   private gen = 0;
   private lastFrameAt = 0;
   private far = false;
+  /** Номер прохода `tick`: по нему видно, что место того, кто несёт, уже посчитано в этом кадре. */
+  private pass = 0;
   /** [персонажи] Кеш собранных фигурок (ставит сцена). */
   private sheets: CharacterSheets | null = null;
   /** Проверка, заслонена ли клетка кроной (ставит сцена). */
@@ -188,6 +228,7 @@ export class Beings {
       if (!b) b = this.create(a);
       b.seen = gen;
       b.data = a;
+      this.refreshLook(b);
       const jump = Math.hypot(a.x - b.toX, a.y - b.toY);
       if (snap || jump > 2 || interval <= 0) {
         b.fromX = b.toX = b.curX = a.x;
@@ -212,12 +253,32 @@ export class Beings {
     }
   }
 
+  /** [персонажи] Облик из книги обликов: меняется, когда узнали родителей или агент подрос. */
+  private refreshLook(b: Being): boolean {
+    const look = looks.of(b.id);
+    if (look === b.look) return false;
+    b.look = look;
+    b.lookId = lookKey(look);
+    b.colour = look.garmentColour;
+    b.frames.clear();
+    b.framesBody = '';
+    return true;
+  }
+
+  /** Книга обликов узнала новых родителей: перерисовать изменившихся (и на паузе). */
+  refreshLooks(): boolean {
+    let changed = false;
+    for (const b of this.map.values()) if (this.refreshLook(b)) changed = true;
+    return changed;
+  }
+
   private drop(b: Being): void {
     b.box.destroy({ children: true });
     b.top.destroy({ children: true });
     b.ghostFill.destroy();
     b.ghostLine.destroy();
     b.label?.destroy({ children: true });
+    b.preg?.destroy();
   }
 
   private create(a: MapAgent): Being {
@@ -241,10 +302,8 @@ export class Beings {
     }
     ghostFill.alpha = 0.35;
     ghostLine.alpha = 0.9;
-    // Здесь же найдётся место размеру и варианту рисунка (ребёнок, пол):
-    // кадр выбирает `frameOf`, а всё остальное от кадра не зависит.
-    // [персонажи] Облик — из `lookOf`: сюда части 3 и 5 подадут гены и одежду.
-    const look = lookOf({ id: a.id });
+    // [персонажи] Облик — из книги обликов (`kinlook.ts`): номер, родители, пол и рост.
+    const look = looks.of(a.id);
     const b: Being = {
       id: a.id,
       data: a,
@@ -264,13 +323,15 @@ export class Beings {
       ghostFill,
       ghostLine,
       label: null,
-      colour: agentColour(a.id),
+      colour: look.garmentColour,
       hairColour: hairColour(a.id),
       look,
       lookId: lookKey(look),
       frames: new Map(),
-      framesBody: -1,
+      framesBody: '',
       framesGen: -1,
+      at: null,
+      preg: null,
       sweat: null,
       facing: 's',
       fromX: a.x,
@@ -288,11 +349,36 @@ export class Beings {
     return b;
   }
 
+  /** Кто несёт этого агента на руках (если тот на карте). */
+  private carrierOf(b: Being): Being | null {
+    const by = b.data.carriedBy;
+    if (by === null || by === undefined) return null;
+    const c = this.map.get(by);
+    return c && !c.data.hidden ? c : null;
+  }
+
   /** Кадр рисунка по тому, что агент делает. */
   private frameOf(b: Being, now: number): string {
     const a = b.data;
-    if (this.look === 'token') return a.asleep ? 'tok_lie' : 'tok_stand';
-    if (a.asleep) return 'fig_lie';
+    const body = b.look.body;
+    if (this.look === 'token') {
+      // Пол — формой головки, дети — жетоном меньше.
+      const male = b.look.sex === 'male';
+      if (isSmall(body)) return male ? 'tok_bm_stand' : 'tok_b_stand';
+      if (body === 'child') return male ? 'tok_cm_stand' : 'tok_c_stand';
+      if (a.asleep) return male ? 'tok_m_lie' : 'tok_lie';
+      return male ? 'tok_m_stand' : 'tok_stand';
+    }
+    // На руках: у груди, а если тот, кто несёт, идёт от зрителя, — на плече.
+    const carrier = isSmall(body) ? this.carrierOf(b) : null;
+    if (carrier) {
+      const cf = carrier.at?.frame ?? 'fig_s_stand';
+      if (cf === 'fig_lie') return 'fig_lie';
+      if (cf.startsWith('fig_n_')) return 'fig_held_n';
+      if (cf.startsWith('fig_e_') || cf === 'fig_drink') return 'fig_held_e';
+      return 'fig_held_s';
+    }
+    if (a.asleep || body === 'baby') return 'fig_lie';
     const moving = b.dur > 0;
     if (!moving) {
       if (a.action === 'rest') return 'fig_sit';
@@ -312,9 +398,14 @@ export class Beings {
    * кадра: фигурка пока остаётся с прежним рисунком.
    */
   private figureTexture(b: Being, sheets: CharacterSheets, frame: FigureFrame, ghost: '' | 'line' | 'fill' = ''): Texture | null {
-    const sick = ((b.data.marks ?? 0) & MARK_SICK) !== 0;
+    const marks = b.data.marks ?? 0;
+    const sick = (marks & MARK_SICK) !== 0;
     const slump = b.data.mood === 'tired';
-    const bodyKey = (sick ? 2 : 0) | (slump ? 1 : 0);
+    // Лицо и повязка маленьких — в самом рисунке: от них зависит и ключ.
+    const small = isSmall(b.look.body);
+    const mood = small && this.faces ? (b.data.mood ?? 'calm') : null;
+    const bandage = small && (marks & MARK_INJURED) !== 0;
+    const bodyKey = `${sick ? 1 : 0}${slump ? 1 : 0}${mood ?? '-'}${bandage ? 1 : 0}`;
     if (b.framesBody !== bodyKey || b.framesGen !== sheets.generation) {
       b.framesBody = bodyKey;
       b.framesGen = sheets.generation;
@@ -324,8 +415,8 @@ export class Beings {
     const hit = b.frames.get(id);
     if (hit) return hit;
     // Сюда доходим только за новым рисунком: строка-ключ на каждом кадре не собирается.
-    const key = `${b.lookId}|${sick ? 1 : 0}${slump ? 1 : 0}`;
-    const body = { sick, slump };
+    const key = `${b.lookId}|${bodyKey}`;
+    const body = small ? { sick, slump, mood, bandage } : { sick, slump };
     if (ghost) {
       const g = sheets.ghost(key, b.look, body, frame);
       if (!g) return null;
@@ -379,7 +470,37 @@ export class Beings {
     const generation = this.sheets?.generation ?? 0;
     // [персонажи] Если в прошлом кадре в кеше фигурок кончилось место, он начинается заново здесь, до расстановки.
     this.sheets?.beginFrame();
+    this.pass++;
+    // Ребёнка на руках ставим после того, кто его несёт: ему нужно его место.
+    const held: Being[] = [];
     for (const b of this.map.values()) {
+      if (this.carrierOf(b)) {
+        held.push(b);
+        continue;
+      }
+      if (this.step(b, now, rect, detail, beat, pulse, raised)) animating = true;
+    }
+    for (const b of held) if (this.step(b, now, rect, detail, beat, pulse, raised)) animating = true;
+    // [персонажи] Новые рисунки — в видеопамять; если кеш начался заново или ждёт этого, нужен ещё кадр.
+    if (this.sheets) {
+      if (this.sheets.generation !== generation || this.sheets.pending) animating = true;
+      this.sheets.flush();
+    }
+    return animating;
+  }
+
+  /** Один агент за кадр: шаг, рисунок, место. true — он ещё движется или его отметки сменились. */
+  private step(b: Being, now: number, rect: ViewRect, detail: boolean, beat: number, pulse: number, raised: boolean): boolean {
+    let animating = false;
+    const carrier = this.carrierOf(b);
+    if (carrier) {
+      // На руках — там же, где тот, кто несёт, и смотрит туда же.
+      b.fromX = b.toX = b.curX = carrier.curX;
+      b.fromY = b.toY = b.curY = carrier.curY;
+      b.dur = 0;
+      b.facing = carrier.facing;
+    }
+    {
       if (b.dur > 0) {
         const k = Math.min(1, (now - b.start) / b.dur);
         const e = k * (2 - k);
@@ -398,18 +519,47 @@ export class Beings {
       b.ghostFill.visible = false;
       b.ghostLine.visible = false;
       if (b.label) b.label.visible = false;
-      if (!inView) continue;
+      if (b.preg) b.preg.visible = false;
+      if (!inView) return animating;
       const frame = this.applyLook(b, now);
       const was = b.beat;
       this.place(b, beat, pulse, frame, raised);
       if (b.dur > 0 || b.beat !== was) animating = true;
     }
-    // [персонажи] Новые рисунки — в видеопамять; если кеш начался заново или ждёт этого, нужен ещё кадр.
-    if (this.sheets) {
-      if (this.sheets.generation !== generation || this.sheets.pending) animating = true;
-      this.sheets.flush();
-    }
     return animating;
+  }
+
+  /**
+   * Где нарисовать ребёнка на руках: у груди того, кто несёт (поперёк, лицом
+   * к зрителю), сбоку у груди в профиль, на плече со спины; малыш — на бедре;
+   * рядом с тем, кто лёг спать. Жетон — у нижнего края жетона взрослого.
+   */
+  private heldSpot(b: Being, c: Placed, w: number, h: number, frame: string): { left: number; top: number; mirror: boolean } {
+    if (this.look === 'token') return { left: c.left - (w >> 1) + 1, top: c.top + c.h - h - 1, mirror: false };
+    const baby = b.look.body === 'baby';
+    // Взрослый лежит: ребёнок лежит перед ним, головой к его груди.
+    if (frame === 'fig_lie') return { left: c.left + 4, top: c.top + c.h - h + 4, mirror: false };
+    const sitting = c.frame === 'fig_sit' || c.frame === 'fig_eat';
+    const chest = c.top + (sitting ? 11 : 10);
+    if (frame === 'fig_held_n') return baby ? { left: c.px + 2, top: c.top + 6, mirror: false } : { left: c.px - 1, top: c.top + 8, mirror: false };
+    if (frame === 'fig_held_e') {
+      const from = baby ? c.px - 4 : c.px - 3;
+      const top = baby ? chest : c.top + 8;
+      // Тот, кто несёт, смотрит на запад: ребёнок у его груди с другой стороны.
+      return c.mirror ? { left: 2 * c.px - from - w, top, mirror: true } : { left: from, top, mirror: false };
+    }
+    return baby ? { left: c.px - (w >> 1), top: chest, mirror: false } : { left: c.px - 2, top: c.top + 8, mirror: false };
+  }
+
+  /** Стоит ли в той же клетке кто-то крупнее (тогда маленького рисуем рядом, а не под ним). */
+  private besideBigger(b: Being): boolean {
+    const x = Math.round(b.curX);
+    const y = Math.round(b.curY);
+    for (const o of this.map.values()) {
+      if (o === b || o.data.hidden || isSmall(o.look.body) || this.carrierOf(o)) continue;
+      if (Math.round(o.curX) === x && Math.round(o.curY) === y) return true;
+    }
+    return false;
   }
 
   /** `now` — время шага отметок (дрожь, капля, пузырёк, кольцо), а не время кадра. */
@@ -419,17 +569,33 @@ export class Beings {
     const tex = b.base.texture;
     const w = tex.width;
     const h = tex.height;
-    const mirror = this.look === 'figure' && b.facing === 'w' && !b.data.asleep;
+    let mirror = this.look === 'figure' && b.facing === 'w' && !b.data.asleep && b.look.body !== 'baby';
+    const carrier = this.carrierOf(b);
+    const c = carrier?.at && carrier.at.gen === this.pass && carrier.box.visible ? carrier.at : null;
+    const small = isSmall(b.look.body);
     // [персонажи] Замёрзший дрожит: фигурка шагами сдвигается на пиксель туда-сюда.
     const figure = this.look === 'figure' && isFigureFrame(frame);
     const mood = figure ? (b.data.mood ?? null) : null;
     const shiver = mood === 'cold' && !b.data.asleep ? Math.floor(now / SHIVER_MS) & 1 : 0;
     /** Что сейчас у самодвижущихся отметок: по смене этого числа сцена понимает, что нужен кадр. */
     let beat = shiver;
-    const left = px - (w >> 1) + shiver;
-    const top = py - h;
+    let left = px - (w >> 1) + shiver;
+    let top = py - h;
+    let z = py + 1;
+    if (c) {
+      const spot = this.heldSpot(b, c, w, h, frame);
+      left = spot.left + shiver;
+      top = spot.top;
+      mirror = spot.mirror;
+      z = c.z + 0.5;
+    } else if (small && this.besideBigger(b)) {
+      // Положенный младенец или малыш — рядом со взрослым, чуть впереди.
+      left += b.look.body === 'baby' ? 8 : 7;
+      z = py + 1.5;
+    }
     b.box.position.set(0, 0);
-    b.box.zIndex = py + 1;
+    b.box.zIndex = z;
+    b.at = { px, py, left, top, w, h, mirror, frame, z, gen: this.pass };
     for (const s of [b.base, b.cloth, b.hair]) {
       s.scale.x = mirror ? -1 : 1;
       s.position.set(mirror ? left + w : left, top);
@@ -440,7 +606,7 @@ export class Beings {
 
     // Тень под ногами: агент стоит на земле, а не висит над ней.
     const shadowTex = this.textures['m_shadow'];
-    if (shadowTex && !b.data.asleep) {
+    if (shadowTex && !b.data.asleep && !c) {
       b.shadow.texture = shadowTex;
       b.shadow.visible = true;
       b.shadow.position.set(px - (shadowTex.width >> 1), py - 2);
@@ -453,7 +619,7 @@ export class Beings {
     // фигурка в дюжину пикселей иначе теряется среди кустов.
     const ringTex = this.textures['m_ring'];
     const chosen = this.selected === b.id;
-    if (ringTex && (chosen || b.data.lowHealth || this.far)) {
+    if (ringTex && !c && (chosen || b.data.lowHealth || this.far)) {
       b.ring.texture = ringTex;
       b.ring.visible = true;
       b.ring.position.set(px - (ringTex.width >> 1), py - 3);
@@ -465,7 +631,7 @@ export class Beings {
     }
     // Кольцо выбранного видно и за кустом: ближняя дуга рисуется ещё раз поверх
     // высоких вещей (дальняя остаётся за ногами, где ей и место).
-    const frontTex = chosen ? this.textures['m_ring_front'] : undefined;
+    const frontTex = chosen && !c ? this.textures['m_ring_front'] : undefined;
     if (frontTex) {
       if (!b.ringTop) {
         b.ringTop = new Sprite();
@@ -493,7 +659,7 @@ export class Beings {
       s.position.set(mirror ? left + w - headX : left + headX, top + headY);
     };
     let faceTex: Texture | undefined;
-    if (this.faces && meta && mood) {
+    if (this.faces && meta && mood && !small) {
       if (lying) faceTex = this.textures['fc_lie'];
       else if (meta.view !== 'n') faceTex = this.textures[meta.eat ? `fc_${mood}_eat` : `fc_${mood}_${meta.view}`] ?? this.textures[`fc_calm_${meta.view}`];
     }
@@ -513,7 +679,7 @@ export class Beings {
     // Повязка раненого — на самой фигурке (у человечка — вокруг головы).
     const marks = b.data.marks ?? 0;
     const injured = (marks & MARK_INJURED) !== 0;
-    const bandTex = !injured ? undefined : meta ? this.textures[lying ? 'bd_lie' : `bd_${meta.view}`] : this.textures[`x_${frame}`];
+    const bandTex = !injured || (small && meta) ? undefined : meta ? this.textures[lying ? 'bd_lie' : `bd_${meta.view}`] : this.textures[`x_${frame}`];
     if (bandTex) {
       if (!b.bandage) {
         b.bandage = new Sprite();
@@ -533,7 +699,7 @@ export class Beings {
     }
 
     // [персонажи] Жарко: капля пота у виска, шагами сползает вниз.
-    const sweatTex = mood === 'hot' && meta && !lying ? this.textures['m_sweat'] : undefined;
+    const sweatTex = mood === 'hot' && meta && !lying && !small ? this.textures['m_sweat'] : undefined;
     if (sweatTex && meta) {
       if (!b.sweat) {
         b.sweat = new Sprite();
@@ -583,6 +749,23 @@ export class Beings {
       b.sick.position.set(px - sickTex.width - 1, top - sickTex.height + 1);
     } else if (b.sick) {
       b.sick.visible = false;
+    }
+
+    // Беременность заметна: маленький круг с точкой у пояса (у жетона — у основания).
+    const pregTex = b.data.pregnant ? this.textures['m_pregnant'] : undefined;
+    if (pregTex) {
+      if (!b.preg) {
+        b.preg = new Sprite();
+        b.preg.anchor.set(0, 0);
+        b.top.addChild(b.preg);
+      }
+      b.preg.texture = pregTex;
+      b.preg.visible = true;
+      if (this.look === 'token') b.preg.position.set(px + 2, py - pregTex.height);
+      else if (lying) b.preg.position.set(left + w - 5, top - 3);
+      else b.preg.position.set(px + 4, top + (frame === 'fig_sit' ? 9 : 11));
+    } else if (b.preg) {
+      b.preg.visible = false;
     }
 
     // Пузырёк с нуждой; спящему — «z».
@@ -727,8 +910,24 @@ export class Beings {
   pointOf(id: number): { x: number; y: number } | null {
     const b = this.map.get(id);
     if (!b || b.data.hidden) return null;
+    // Поставлен — середина его рисунка (у ребёнка на руках — у груди взрослого).
+    const at = b.at;
+    if (at && at.gen === this.pass) return { x: (at.left + at.w / 2) / CELL, y: (at.top + at.h / 2) / CELL };
     const tall = this.look === 'token' ? 13 : b.data.asleep ? 12 : 18;
     return { x: b.curX + 0.5, y: b.curY + (GROUND_Y - tall / 2) / CELL };
+  }
+
+  /** Для слоя «Семьи»: середины фигурок ребёнка младше 12 лет и его матери (оба на карте). */
+  eachFamily(fn: (child: { x: number; y: number }, mother: { x: number; y: number }) => void): void {
+    for (const b of this.map.values()) {
+      const m = b.data.mother;
+      if (m === null || m === undefined || b.data.hidden) continue;
+      const mb = this.map.get(m);
+      if (!mb || mb.data.hidden) continue;
+      const c = this.pointOf(b.id);
+      const p = this.pointOf(m);
+      if (c && p) fn(c, p);
+    }
   }
 
   /** Клетки всех живых агентов: для первого приближения и обзорной картинки. */
@@ -743,9 +942,13 @@ export class Beings {
     for (const b of this.map.values()) {
       if (b.data.hidden) continue;
       // Фигурка стоит в клетке, а голова выше её середины: ловим и по ней.
-      const dx = cellX - (b.curX + 0.5);
-      const dy = cellY - (b.curY + 0.2);
-      const d = Math.hypot(dx, dy);
+      // Маленький (на руках или рядом со взрослым) — по середине его рисунка,
+      // и при равной близости выигрывает он: он нарисован поверх.
+      const at = b.at;
+      const placed = at && at.gen === this.pass && isSmall(b.look.body);
+      const cx = placed ? (at.left + at.w / 2) / CELL : b.curX + 0.5;
+      const cy = placed ? (at.top + at.h / 2) / CELL : b.curY + 0.2;
+      const d = Math.hypot(cellX - cx, cellY - cy) - (placed ? 0.12 : 0);
       if (d <= radius && d < bestD) {
         bestD = d;
         best = b.id;

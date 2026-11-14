@@ -10,6 +10,7 @@ import type { PlantsMap, WaterDay } from '../worlddata';
 import type { Terrain } from '../terrain';
 import { buildAtlas, type Atlas } from './atlas';
 import { Beings, type MapAgent } from './beings';
+import { looks } from './kinlook';
 import { Camera, OVERVIEW_PX, type ViewRect } from './camera';
 import { Cells, CELL } from './cells';
 import { CHUNK, Chunks, type ChunkRank } from './chunks';
@@ -27,6 +28,8 @@ import { WaterFx } from './water';
 export type { MapAgent } from './beings';
 export type { WeatherLook } from './sky';
 export { SICK_COLOUR } from './palette';
+/** Линии слоя «Семьи». */
+export const FAMILY_COLOUR = 0xf4f1e8;
 import { SICK_COLOUR } from './palette';
 
 /** Слой «Болезни»: кто заразен, кто в скрытом периоде, кто кого заразил. */
@@ -151,6 +154,8 @@ export class SceneView {
   private readonly labels = new Container();
   private readonly preview = new Graphics();
   private readonly diseaseG = new Graphics();
+  /** Слой «Семьи»: тонкие линии от детей младше 12 лет к матери (в точках экрана, под «Болезнями»). */
+  private readonly familyG = new Graphics();
 
   readonly camera = new Camera();
   private readonly cells: Cells;
@@ -176,6 +181,8 @@ export class SceneView {
 
   private layers = new Map<OverlayKind, Layer>();
   private disease: DiseaseDraw | null = null;
+  /** Слой «Семьи» включён. */
+  private families = false;
 
   private W = 1;
   private H = 1;
@@ -246,6 +253,10 @@ export class SceneView {
     this.beings = new Beings(this.actors, this.ghosts, this.marks, this.labels);
     this.beings.setSheets(this.sheets);
     this.beings.hidesAt = (x, y) => this.talls.hides(x, y);
+    // [персонажи] Родители пришли позже кадра (или мир на паузе): облик обновить сразу.
+    looks.onChange(() => {
+      if (this.beings.refreshLooks()) this.dirty = true;
+    });
     this.waterFx = new WaterFx(this.cells);
     this.overview = new Overview(this.cells);
   }
@@ -282,7 +293,7 @@ export class SceneView {
     this.ground.addChild(this.chunks.root, this.overview.root, this.waterFx.root);
     this.world.addChild(this.actors, this.ghosts, this.overlayRoot, this.actorsTop, this.mist);
     this.worldTop.addChild(this.marks, this.labels, this.preview);
-    this.stage.addChild(this.ground, this.sky.ground, this.world, this.sky.low, this.worldTop, this.diseaseG, this.sky.high);
+    this.stage.addChild(this.ground, this.sky.ground, this.world, this.sky.low, this.worldTop, this.familyG, this.diseaseG, this.sky.high);
     this.preview.visible = false;
     this.measureNudge(dpr);
     this.camera.setViewport(this.viewW, this.viewH);
@@ -588,6 +599,41 @@ export class SceneView {
   private applyOverlayScale(): void {
     const k = this.camera.overview ? OVERVIEW_PX : CELL;
     for (const l of this.layers.values()) l.sprite.scale.set(k);
+  }
+
+  /** Слой «Семьи»: линии от детей к матери. */
+  setFamilies(on: boolean): void {
+    this.families = on;
+    if (!on) this.familyG.clear();
+    this.dirty = true;
+  }
+
+  private drawFamilies(): void {
+    const g = this.familyG;
+    g.clear();
+    const cam = this.camera;
+    const s = cam.s;
+    // Зазор у фигурки: линия начинается у ребёнка и кончается точкой у матери, не заходя на них.
+    const gap = Math.max(4, 0.32 * s);
+    this.beings.eachFamily((child, mother) => {
+      const x0c = cam.x + child.x * s;
+      const y0c = cam.y + child.y * s;
+      const x1c = cam.x + mother.x * s;
+      const y1c = cam.y + mother.y * s;
+      const dx = x1c - x0c;
+      const dy = y1c - y0c;
+      const len = Math.hypot(dx, dy);
+      if (len < gap * 2 + 3) return;
+      const ux = dx / len;
+      const uy = dy / len;
+      const x0 = x0c + ux * gap;
+      const y0 = y0c + uy * gap;
+      const x1 = x1c - ux * gap;
+      const y1 = y1c - uy * gap;
+      g.moveTo(x0, y0).lineTo(x1, y1).stroke({ width: 3.5, color: 0x0b0f14, alpha: 0.35, cap: 'round' });
+      g.moveTo(x0, y0).lineTo(x1, y1).stroke({ width: 1.6, color: FAMILY_COLOUR, alpha: 0.8, cap: 'round' });
+      g.circle(x1, y1, 2.2).fill({ color: FAMILY_COLOUR, alpha: 0.9 });
+    });
   }
 
   setDisease(d: DiseaseDraw | null): void {
@@ -1524,6 +1570,7 @@ export class SceneView {
     if (!detail) this.overview.setAgents((fn) => this.beings.each(fn));
     if (!this.dirty && !animating) return;
     this.dirty = false;
+    if (this.families) this.drawFamilies();
     if (this.disease) this.drawDisease();
     const t0 = performance.now();
     this.renderer.render(this.stage);

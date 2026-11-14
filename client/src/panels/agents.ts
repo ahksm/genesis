@@ -1,6 +1,6 @@
-// Вкладка «Агенты»: все живые в одном списке — кто чем занят, потребности
-// полосками, отметки «болен» и «ранен»; сортировка по любому столбцу, быстрые
-// фильтры и свёрнутый список умерших.
+// Вкладка «Агенты»: все живые в одном списке — пол и возраст, кто чем занят,
+// потребности полосками, отметки «болен» и «ранен»; сортировка по любому
+// столбцу, быстрые фильтры (в том числе «Дети») и свёрнутый список умерших.
 //
 // Список всегда показывает живых сейчас, даже когда на карте идёт повтор:
 // в кадре есть голод, жажда, силы и здоровье, а в дорожке повтора их нет.
@@ -9,10 +9,13 @@
 import { MARK_INCUBATING, MARK_INFECTIOUS, MARK_INJURED, MARK_SICK, type FrameAgent, type WorldEvent } from '../api';
 import { svg } from '../charts';
 import { button, clear, el, setText } from '../dom';
-import { agentName, formatInt, formatPercent, toPercent } from '../format';
+import { agentName, count, formatInt, formatPercent, healthShare, NO_BREAK, toPercent } from '../format';
 import { DEATH_CAUSES, markAttrs, markPath } from '../palette';
 import { store } from '../state';
 import { moods } from '../scene/mood'; // [персонажи]
+import { lookKey } from '../scene/character'; // [персонажи]
+import { smallChildDoing } from '../kin';
+import { looks } from '../scene/kinlook'; // [персонажи]
 import { portraitCanvas } from '../scene/portrait'; // [персонажи]
 import { drawAgentFace, pageLook } from './faces'; // [персонажи]
 
@@ -23,7 +26,52 @@ const ACTIONS: Record<string, string> = {
   drink: 'пьёт',
   sleep: 'спит',
   rest: 'отдыхает',
+  mate: 'выбирает пару',
+  nurse: 'кормит грудью',
+  feed: 'кормит ребёнка',
+  carry: 'берёт ребёнка на руки',
+  put_down: 'опускает ребёнка',
 };
+
+/** Кто по полу и возрасту жизни — подсказка у буквы «ж» или «м». */
+function whoWord(a: FrameAgent): string {
+  const f = a.sex === 'female';
+  switch (a.stage) {
+    case 'infant':
+      return f ? 'девочка, младенец' : 'мальчик, младенец';
+    case 'child':
+      return f ? 'девочка' : 'мальчик';
+    case 'adolescent':
+      return f ? 'девушка' : 'юноша';
+    case 'elder':
+      return f ? 'пожилая женщина' : 'пожилой мужчина';
+    default:
+      return f ? 'женщина' : 'мужчина';
+  }
+}
+
+/** Возраст коротко: в годах, до двух лет — в месяцах, до месяца — в днях. */
+function ageShort(days: number | undefined): string {
+  if (days === undefined) return '—';
+  if (days < 1) return `1-й${NO_BREAK}день`;
+  if (days < 30) return `${formatInt(days)}${NO_BREAK}дн.`;
+  if (days < 730) return `${formatInt(Math.floor(days / 30.4375))}${NO_BREAK}мес.`;
+  return count(Math.floor(days / 365), ['год', 'года', 'лет']);
+}
+
+/** Возраст полностью — для подсказки и чтения с экрана. */
+function ageLong(days: number | undefined): string {
+  if (days === undefined) return 'возраст неизвестен';
+  if (days < 1) return 'первый день жизни';
+  if (days < 30) return count(days, ['день', 'дня', 'дней']);
+  if (days < 730) return count(Math.floor(days / 30.4375), ['месяц', 'месяца', 'месяцев']);
+  return count(Math.floor(days / 365), ['год', 'года', 'лет']);
+}
+
+/** Дети — младше 16 лет: младенцы, дети и подростки. */
+function isYoung(a: FrameAgent): boolean {
+  return a.stage === 'infant' || a.stage === 'child' || a.stage === 'adolescent';
+}
 
 const NEED_WORDS: Record<string, string> = { hunger: 'голод', thirst: 'жажда', energy: 'усталость', cold: 'холод', heat: 'жара' };
 
@@ -36,13 +84,14 @@ const DEAD_ROWS = 200;
 /** Не чаще трёх обновлений в секунду: на «Макс» кадры идут десять раз в секунду. */
 const UPDATE_MS = 300;
 
-type Filter = 'all' | 'critical' | 'ill' | 'asleep';
+type Filter = 'all' | 'critical' | 'ill' | 'asleep' | 'young';
 
 const FILTERS: Array<{ key: Filter; label: string; title: string }> = [
   { key: 'all', label: 'Все', title: 'Все живые агенты' },
   { key: 'critical', label: 'Критическая нужда', title: 'Голод или жажда от 80 %, силы ниже 20 %, а также холод и жара' },
   { key: 'ill', label: 'Болеют или ранены', title: 'Есть признаки болезни, скрытая зараза или рана' },
   { key: 'asleep', label: 'Спят', title: 'Спящие агенты' },
+  { key: 'young', label: 'Дети', title: 'Младше 16 лет: младенцы, дети и подростки' },
 ];
 
 type BodyKey = 'hunger' | 'thirst' | 'energy' | 'health';
@@ -55,12 +104,14 @@ const BARS: Array<{ key: BodyKey; label: string; cls: string; worseHigh: boolean
   { key: 'health', label: 'здоровье', cls: 'bar-health', worseHigh: false },
 ];
 
-type SortKey = 'id' | 'action' | 'need' | BodyKey;
+type SortKey = 'id' | 'sex' | 'age' | 'action' | 'need' | BodyKey;
 
-/** Сначала самое важное: по убыванию у нужды, голода и жажды; по возрастанию у номера, занятия, сил и здоровья. */
-const SORT_DESC_FIRST: Record<SortKey, boolean> = { id: false, action: false, need: true, hunger: true, thirst: true, energy: false, health: false };
+/** Сначала самое важное: по убыванию у нужды, голода и жажды; по возрастанию у номера, пола, возраста, занятия, сил и здоровья. */
+const SORT_DESC_FIRST: Record<SortKey, boolean> = { id: false, sex: false, age: false, action: false, need: true, hunger: true, thirst: true, energy: false, health: false };
 
 function actionText(a: FrameAgent): string {
+  const small = smallChildDoing(a);
+  if (small) return small;
   const key = a.asleep ? 'sleep' : a.action;
   return ACTIONS[key] ?? String(key);
 }
@@ -104,6 +155,8 @@ function passes(a: FrameAgent, f: Filter): boolean {
       return isIll(a);
     case 'asleep':
       return a.asleep;
+    case 'young':
+      return isYoung(a);
   }
 }
 
@@ -127,6 +180,8 @@ interface Row {
   marker: HTMLElement;
   /** [персонажи] Маленький портрет вместо кружка (у жетонов его нет). */
   face: HTMLCanvasElement | null;
+  sex: HTMLElement;
+  age: HTMLElement;
   action: HTMLElement;
   chips: HTMLElement;
   need: HTMLElement;
@@ -188,6 +243,7 @@ export class AgentsPanel {
     this.setFilter('all');
     this.applySortUi();
     store.on('frame', () => this.schedule());
+    looks.onChange(() => this.schedule()); // [персонажи] родители пришли: портреты по ним
     store.on('events', () => this.scheduleDead());
     store.on('replay', () => this.renderNote());
     store.on('select', () => this.renderSelection());
@@ -202,6 +258,8 @@ export class AgentsPanel {
     const line = el('div', { class: 'ag-line ag-head-line' });
     for (const [key, label, title] of [
       ['id', '№', 'По номеру агента'],
+      ['sex', 'пол', 'Сначала женщины, потом мужчины'],
+      ['age', 'возраст', 'По возрасту: сначала младшие'],
       ['action', 'занятие', 'По тому, что агент делает сейчас'],
       ['need', 'нужда', 'Сначала самые острые нужды; холод и жара считаются острыми'],
     ] as Array<[SortKey, string, string]>) {
@@ -327,6 +385,12 @@ export class AgentsPanel {
       switch (key) {
         case 'id':
           return a.id;
+        case 'sex':
+          return a.sex === 'female' ? 0 : 1;
+        case 'age':
+          return a.age_days ?? 0;
+        case 'health':
+          return healthShare(a.health, a.health_max);
         case 'need':
           return needRank(a);
         default:
@@ -359,6 +423,8 @@ export class AgentsPanel {
     const marker = el('span', { class: 'ag-marker' });
     // [персонажи] Портрет 32×32 с тем же лицом, что на карте.
     const face = pageLook() === 'token' ? null : portraitCanvas(1, 'portrait ag-face');
+    const sex = el('span', { class: 'ag-sex', text: '—' });
+    const age = el('span', { class: 'ag-age', text: '—' });
     const action = el('span', { class: 'ag-action', text: '—' });
     const chips = el('span', { class: 'ag-chips' });
     const need = el('span', { class: 'ag-need', hidden: true });
@@ -368,11 +434,12 @@ export class AgentsPanel {
       store.setTab('agent');
     }, 'btn btn-small ag-card');
     card.title = `Открыть карточку агента ${agentName(id)}`;
-    // Здесь же часть 3 добавит пол, возраст и семью: место на строке для них есть.
     const line = el(
       'div',
       { class: 'ag-line' },
       el('span', { class: 'ag-name', text: agentName(id) }),
+      sex,
+      age,
       action,
       chips,
       need,
@@ -395,13 +462,31 @@ export class AgentsPanel {
       ev.preventDefault();
       open();
     });
-    return { root, marker, face, action, chips, need, bars, key: '' };
+    return { root, marker, face, sex, age, action, chips, need, bars, key: '' };
   }
 
   private fillRow(row: Row, a: FrameAgent): void {
     const marks = a.marks ?? 0;
     const mood = moods.of(a.id); // [персонажи]
-    const key = [a.action, a.asleep ? 1 : 0, marks, a.need ?? '', toPercent(a.hunger), toPercent(a.thirst), toPercent(a.energy), toPercent(a.health), mood?.mood ?? ''].join('|');
+    // Здоровье — доля от наибольшего для этого тела (у ребёнка оно меньше).
+    const health = healthShare(a.health, a.health_max);
+    const look = looks.of(a.id);
+    const key = [
+      a.action,
+      a.asleep ? 1 : 0,
+      a.carried_by ?? '',
+      marks,
+      a.need ?? '',
+      toPercent(a.hunger),
+      toPercent(a.thirst),
+      toPercent(a.energy),
+      toPercent(health),
+      mood?.mood ?? '',
+      a.sex,
+      a.stage,
+      ageShort(a.age_days),
+      lookKey(look),
+    ].join('|');
     if (row.key === key) return;
     row.key = key;
     if (row.face) {
@@ -409,10 +494,19 @@ export class AgentsPanel {
       const words = mood ? mood.reason : 'нет данных';
       row.face.title = words;
       row.face.setAttribute('aria-label', `портрет: ${words}`);
-      row.face.classList.toggle('danger', a.health < LOW_HEALTH);
+      row.face.classList.toggle('danger', health < LOW_HEALTH);
     }
-    setText(row.action, actionText(a));
-    row.marker.className = `ag-marker need-${a.need ?? 'none'}${a.asleep ? ' asleep' : ''}${a.health < LOW_HEALTH ? ' danger' : ''}`;
+    const who = whoWord(a);
+    setText(row.sex, a.sex === 'female' ? 'ж' : 'м');
+    row.sex.title = who;
+    row.sex.setAttribute('aria-label', who);
+    setText(row.age, ageShort(a.age_days));
+    row.age.title = ageLong(a.age_days);
+    row.age.setAttribute('aria-label', `возраст ${ageLong(a.age_days)}`);
+    const doing = actionText(a);
+    setText(row.action, doing);
+    row.action.title = doing;
+    row.marker.className = `ag-marker need-${a.need ?? 'none'}${a.asleep ? ' asleep' : ''}${health < LOW_HEALTH ? ' danger' : ''}`;
     row.marker.title = `${mood ? `${mood.reason}; ` : ''}${a.need ? `самая острая потребность: ${NEED_WORDS[a.need] ?? a.need}` : 'острых потребностей нет'}`;
     const chips = healthChips(marks);
     clear(row.chips);
@@ -428,11 +522,12 @@ export class AgentsPanel {
     }
     for (const b of BARS) {
       const bar = row.bars[b.key];
-      const text = `${b.label} ${formatPercent(a[b.key])}`;
-      bar.fill.style.width = `${toPercent(a[b.key])}%`;
+      const v = b.key === 'health' ? health : a[b.key];
+      const text = `${b.label} ${formatPercent(v)}`;
+      bar.fill.style.width = `${toPercent(v)}%`;
       bar.box.title = text;
       bar.box.setAttribute('aria-label', text);
-      if (b.key === 'health') bar.fill.classList.toggle('low', a.health < LOW_HEALTH);
+      if (b.key === 'health') bar.fill.classList.toggle('low', health < LOW_HEALTH);
     }
     row.root.classList.toggle('selected', store.selected === a.id);
   }

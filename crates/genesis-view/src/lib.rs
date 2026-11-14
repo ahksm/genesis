@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod assets;
+pub mod family;
 pub mod history;
 pub mod live;
 pub mod model;

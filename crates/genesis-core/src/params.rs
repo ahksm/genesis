@@ -11,6 +11,49 @@ pub const NEED_MAX: u32 = 1_000_000;
 /// Normal core body temperature, milli-°C.
 pub const CORE_NORMAL: i32 = 37_000;
 
+/// Who starts a world. Part of the stored format: only append.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Preset {
+    /// «Группа» (P3): `agent_count` adults of founder ages, women and men
+    /// in turn (5 and 5 for 10).
+    #[default]
+    Group,
+    /// «Пара основателей» (P1): one woman and one man of the catalog's pair
+    /// ages, side by side near water.
+    Pair,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 2] = [Preset::Group, Preset::Pair];
+
+    /// Preset id of the publication profile and the passport.
+    pub fn id(self) -> &'static str {
+        match self {
+            Preset::Group => "P3",
+            Preset::Pair => "P1",
+        }
+    }
+
+    /// Word of the command line (`--preset group|pair`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Preset::Group => "group",
+            Preset::Pair => "pair",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Group => "Группа",
+            Preset::Pair => "Пара основателей",
+        }
+    }
+
+    pub fn by_key(key: &str) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|p| p.key() == key || p.id() == key)
+    }
+}
+
 /// Settings fixed when a world is created.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldConfig {
@@ -22,7 +65,9 @@ pub struct WorldConfig {
     pub width: u32,
     /// Map height in cells.
     pub height: u32,
-    /// Number of agents created at the start.
+    /// Who starts the world.
+    pub preset: Preset,
+    /// Number of agents created at the start (2 for [`Preset::Pair`]).
     pub agent_count: u32,
     /// How far agents see in daylight, in cells (Chebyshev distance).
     pub sight_radius: u8,
@@ -38,8 +83,9 @@ pub struct WorldConfig {
 }
 
 impl WorldConfig {
-    /// A small world for the first experiments: 10 agents on 128 × 128
-    /// cells, starting on 1 April at 06:00, in the catalog's first climate.
+    /// A small world for the first experiments: the preset «Группа» of 10
+    /// agents on 128 × 128 cells, starting on 1 April at 06:00, in the
+    /// catalog's first climate.
     pub fn new(seed: u64, catalog: Catalog) -> Self {
         let climate = catalog.climates.first().map(|c| c.id.clone()).unwrap_or_default();
         Self {
@@ -47,6 +93,7 @@ impl WorldConfig {
             rng_salt: 0,
             width: 128,
             height: 128,
+            preset: Preset::Group,
             agent_count: 10,
             sight_radius: 4,
             water_percent: 8,
@@ -57,6 +104,15 @@ impl WorldConfig {
         }
     }
 
+    /// The same settings with another preset (two agents for the pair).
+    pub fn with_preset(mut self, preset: Preset) -> Self {
+        self.preset = preset;
+        if preset == Preset::Pair {
+            self.agent_count = 2;
+        }
+        self
+    }
+
     /// Checks limits the core relies on.
     pub fn validate(&self) -> Result<(), String> {
         if !(16..=4096).contains(&self.width) || !(16..=4096).contains(&self.height) {
@@ -64,6 +120,9 @@ impl WorldConfig {
         }
         if self.agent_count == 0 || self.agent_count > 10_000 {
             return Err("число агентов должно быть от 1 до 10 000".into());
+        }
+        if self.preset == Preset::Pair && self.agent_count != 2 {
+            return Err("у пресета «Пара основателей» ровно два агента".into());
         }
         if self.sight_radius == 0 || self.sight_radius > 16 {
             return Err("дальность зрения должна быть от 1 до 16 клеток".into());

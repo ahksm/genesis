@@ -4,6 +4,7 @@
 
 use crate::event::Need;
 use crate::ids::EntityId;
+use crate::life::Sex;
 use crate::time::Tick;
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +74,18 @@ pub enum Action {
     /// Lie down awake: less energy spent than standing, and no waking up
     /// to do afterwards.
     Rest,
+    /// Mate with an adult of the other sex within one cell. It happens only
+    /// when both choose it toward each other within the catalog's window.
+    Mate(EntityId),
+    /// A lactating female nurses an adjacent or carried child under 3.
+    Nurse(EntityId),
+    /// Take one bite from the food on one's own cell and give it to an
+    /// adjacent (or carried) child of feeding age.
+    Feed(EntityId),
+    /// Pick up an adjacent child under 3 (one at a time).
+    Carry(EntityId),
+    /// Put down the child one carries.
+    PutDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,8 +104,9 @@ pub enum WorldCommand {
     SetRegrowth { percent: u16 },
     /// Remove all food on land cells within `radius` of `(x, y)`.
     ClearFood { x: i32, y: i32, radius: u8 },
-    /// A new agent on the land cell `(x, y)`.
-    SpawnAgent { x: i32, y: i32 },
+    /// A new agent on the land cell `(x, y)`: of this sex and age in
+    /// years if given, otherwise drawn (an adult of the founders' ages).
+    SpawnAgent { x: i32, y: i32, sex: Option<Sex>, age_years: Option<u16> },
     /// Relieve one need of a living agent at once.
     TendAgent { agent: EntityId, need: Need },
     /// Infect a living agent with a disease (catalog index): incubation

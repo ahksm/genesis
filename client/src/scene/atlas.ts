@@ -78,7 +78,23 @@ const SNOWY = [
 ];
 
 /** Кадры агентов, для которых нужен контур (их видно сквозь крону). */
-const SILHOUETTES = ['fig_s_stand', 'fig_n_stand', 'fig_e_stand', 'fig_lie', 'fig_sit', 'fig_eat', 'fig_drink', 'tok_stand', 'tok_lie'];
+const SILHOUETTES = [
+  'fig_s_stand',
+  'fig_n_stand',
+  'fig_e_stand',
+  'fig_lie',
+  'fig_sit',
+  'fig_eat',
+  'fig_drink',
+  'tok_stand',
+  'tok_lie',
+  'tok_m_stand',
+  'tok_m_lie',
+  'tok_c_stand',
+  'tok_cm_stand',
+  'tok_b_stand',
+  'tok_bm_stand',
+];
 
 function resolverFor(skin: Skin): Resolve {
   return (slot: string): RGB | null => {

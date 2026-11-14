@@ -32,6 +32,12 @@ export function toPercent(value: number): number {
   return Math.max(0, Math.min(100, Math.round(value / 10000)));
 }
 
+/** Здоровье как доля наибольшего для этого тела (у ребёнка оно меньше), в той же шкале 0..1 000 000. */
+export function healthShare(health: number, max: number | null | undefined): number {
+  const m = max && max > 0 ? max : 1000000;
+  return Math.min(1000000, Math.round((health * 1000000) / m));
+}
+
 export function formatPercent(value: number): string {
   return `${toPercent(value)}${NBSP}%`;
 }

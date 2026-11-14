@@ -102,9 +102,19 @@ fn dated(day_of_year: u16, hour: u8, climate: &str) -> WorldConfig {
 
 /// Opens a world again, as after a restart of the program.
 fn reopen<B: Brain + Send + 'static>(dir: tempfile::TempDir, brain: B, pace: Pace) -> World<B> {
+    reopen_until(dir, brain, pace, None)
+}
+
+/// Opens a world again and runs it up to `until`.
+fn reopen_until<B: Brain + Send + 'static>(
+    dir: tempfile::TempDir,
+    brain: B,
+    pace: Pace,
+    until: Option<Tick>,
+) -> World<B> {
     let opts = Options { durability: Durability::Hour, ..Options::default() };
     let (rt, _) = Runtime::open(dir.path(), brain, opts).unwrap();
-    serve(dir, rt, pace, None)
+    serve(dir, rt, pace, until)
 }
 
 fn serve<B: Brain + Send + 'static>(
@@ -468,7 +478,7 @@ async fn why_tells_what_the_operator_did() {
     let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
     assert!(facts.iter().any(|f| f.starts_with("Оператор напоил агента: 1 апреля, 1-й год, 06:00, за ")), "{facts:?}");
     // Watched since its birth.
-    assert!(facts.contains(&"Не пил ни разу за всю жизнь."), "{facts:?}");
+    assert!(facts.contains(&"Не пила ни разу за всю жизнь."), "{facts:?}");
     w.finish();
 }
 
@@ -495,6 +505,7 @@ async fn why_explains_a_death() {
     assert!(a["hunger"].is_null() && a["thirst"].is_null() && a["energy"].is_null(), "{a}");
     assert_eq!(a["health"], 0);
     assert_eq!(a["generation"], 0);
+    let sex = a["sex"].clone();
     let (_, s) = w.get("/v1/state").await;
     assert_eq!(s["alive"], 0);
     assert_eq!(s["dead"], 10);
@@ -504,7 +515,8 @@ async fn why_explains_a_death() {
     // After a restart: the same death, its cause, and nothing made up.
     let w = reopen(guard, IdleBrain, Pace::Max);
     let a = w.wait_for("the dead agent", |v| v["alive"] == false, &format!("/v1/agents/{agent}")).await;
-    assert!(a["hunger"].is_null() && a["generation"].is_null(), "{a}");
+    // The world keeps the sex and the generation of the dead.
+    assert!(a["hunger"].is_null() && a["generation"] == 0 && a["sex"] == sex, "{a}");
     assert_eq!(a["death"]["cause"], "dehydration");
     let (_, why) = w.get(&format!("/v1/events/{id}/why")).await;
     assert_eq!(why["chain"][0]["kind"], "need_critical");
@@ -735,6 +747,18 @@ async fn the_new_commands_go_through_the_input_log() {
         ),
         (format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":0}}"#), format!("Убрать еду с клетки ({x}, {y})")),
         (format!(r#"{{"type":"spawn_agent","x":{x},"y":{y}}}"#), format!("Новый агент в клетке ({x}, {y})")),
+        (
+            format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"female","age_years":27}}"#),
+            format!("Новый агент в клетке ({x}, {y}): женщина, 27 лет"),
+        ),
+        (
+            format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"male","age_years":4}}"#),
+            format!("Новый агент в клетке ({x}, {y}): мальчик, 4 года"),
+        ),
+        (
+            format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"female","age_years":0}}"#),
+            format!("Новый агент в клетке ({x}, {y}): новорождённая девочка"),
+        ),
         (format!(r#"{{"type":"tend_agent","agent":{agent},"need":"hunger"}}"#), format!("Накормить агента A{agent}")),
         (format!(r#"{{"type":"tend_agent","agent":{agent},"need":"thirst"}}"#), format!("Напоить агента A{agent}")),
         (
@@ -758,6 +782,7 @@ async fn the_new_commands_go_through_the_input_log() {
     for (command, error) in [
         (format!(r#"{{"type":"spawn_agent","x":{wx},"y":{wy}}}"#), "на этом месте вода"),
         (r#"{"type":"spawn_agent","x":-1,"y":3}"#.to_string(), "место (-1, 3) вне карты 128×128"),
+        (format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"age_years":101}}"#), "возраст — от 0 до 100 лет"),
         (r#"{"type":"tend_agent","agent":999,"need":"thirst"}"#.to_string(), "такого живого агента нет"),
         (r#"{"type":"tend_agent","agent":-4,"need":"thirst"}"#.to_string(), "такого живого агента нет"),
         (format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":17}}"#), "радиус должен быть от 0 до 16 клеток"),
@@ -779,7 +804,7 @@ async fn the_new_commands_go_through_the_input_log() {
     assert_eq!(texts[0], format!("команда №{} выполнена, клеток: {land}", ids[0]));
     assert_eq!(texts[2], format!("команда №{} выполнена", ids[2]));
     // The new agent is in the frame, the feed and the agent tab.
-    let f = w.wait_for("the new agent", |v| v["alive"].as_u64() == Some(alive + 1), "/v1/state").await;
+    let f = w.wait_for("the new agents", |v| v["alive"].as_u64() == Some(alive + 4), "/v1/state").await;
     let newcomer = f["agents"].as_array().unwrap().iter().map(|a| a["id"].as_u64().unwrap()).max().unwrap();
     let (_, a) = w.get(&format!("/v1/agents/{newcomer}")).await;
     assert_eq!((a["alive"].as_bool(), a["x"].as_i64(), a["y"].as_i64()), (Some(true), Some(x), Some(y)));
@@ -795,7 +820,7 @@ async fn the_new_commands_go_through_the_input_log() {
     assert!(report.ok(), "{:?}", report.problem);
     let opts = Options { durability: Durability::Hour, ..Options::default() };
     let (rt, _) = Runtime::open(&root, BrainV0::new(5, 0), opts).unwrap();
-    assert_eq!(rt.world().alive() as u64, alive + 1);
+    assert_eq!(rt.world().alive() as u64, alive + 4);
     assert!(rt.world().state().pos.get(EntityId(newcomer)).is_some());
 }
 
@@ -898,7 +923,7 @@ async fn the_world_tells_its_calendar_climate_and_plants() {
     );
     assert_eq!(world["water"]["wade_depth"], 3);
     assert_eq!(world["stats_max_days"], 730);
-    assert_eq!(world["rules_version"], 3);
+    assert_eq!(world["rules_version"], 4);
     // The richest cell, as in the terrain.
     let (_, terrain) = w.call("GET", "/v1/terrain", Some(HOST), None, "").await;
     let cap = terrain[10 + 4 * 128 * 128..].iter().max().unwrap();
@@ -1071,7 +1096,7 @@ async fn stats_give_one_entry_per_day() {
     assert!(v["food"][3][0].as_u64().unwrap() > 0 && v["food"][4][0].as_u64().unwrap() > 0);
     // The idle agents die of thirst within the first days.
     let deaths = v["deaths"].as_object().unwrap();
-    assert_eq!(deaths.len(), 8);
+    assert_eq!(deaths.len(), 9);
     let thirst: u64 = deaths["dehydration"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum();
     let all: u64 = deaths.values().flat_map(|l| l.as_array().unwrap()).map(|n| n.as_u64().unwrap()).sum();
     assert_eq!((thirst, all), (10, 10));
@@ -1240,7 +1265,7 @@ async fn an_infected_agent_shows_its_illness_everywhere() {
     assert!((16..=35).contains(&years), "{a}");
     assert_eq!(a["age_days"].as_u64().unwrap() / 365, years);
     assert_eq!((&a["life_stage"], &a["life_stage_text"]), (&"adult".into(), &"взрослый".into()));
-    assert_eq!(a["life_text"], format!("взрослый, {}", a["age_text"].as_str().unwrap()));
+    assert_eq!(a["life_text"], format!("женщина, {}", a["age_text"].as_str().unwrap()));
     let c = &a["condition"];
     assert_eq!(c["text"], "здоров");
     assert_eq!(
@@ -1333,7 +1358,8 @@ async fn an_infected_agent_shows_its_illness_everywhere() {
         (&"1-spring".into(), &"Весна, 1-й год".into(), &"spring".into())
     );
     let first = season["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "first_case").cloned().unwrap();
-    assert_eq!(first["text"], format!("Впервые в мире: отравление. Заболел агент A{agent} (по команде оператора)."));
+    let fell = if agent % 2 == 1 { "Заболела" } else { "Заболел" };
+    assert_eq!(first["text"], format!("Впервые в мире: отравление. {fell} агент A{agent} (по команде оператора)."));
     assert_eq!(
         (&first["agent"], &first["disease"], &first["event"]),
         (&agent.into(), &3.into(), &ill["fell_ill_event"])
@@ -1403,7 +1429,7 @@ async fn a_death_from_illness_is_explained_and_chronicled() {
     let died = |v: &Value| v["events"].as_array().is_some_and(|l| l.iter().any(|e| e["agent"] == 1));
     let v = w.wait_for("the poisoned agent's death", died, "/v1/events?min_importance=3").await;
     let death = v["events"].as_array().unwrap().iter().find(|e| e["agent"] == 1).unwrap().clone();
-    assert!(death["text"].as_str().unwrap().starts_with("агент A1 умер от болезни в возрасте "), "{death}");
+    assert!(death["text"].as_str().unwrap().starts_with("агент A1 умерла от болезни в возрасте "), "{death}");
     let (_, why) = w.get(&format!("/v1/events/{}/why", death["id"])).await;
     let chain: Vec<&str> = why["chain"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
     assert_eq!(chain, ["fell_ill", "infected"], "{why}");
@@ -1411,35 +1437,40 @@ async fn a_death_from_illness_is_explained_and_chronicled() {
     assert!(
         facts
             .iter()
-            .any(|f| f.starts_with("Болезнь: отравление, тяжесть ") && f.contains("; заболел 1 апреля, 1-й год, ")),
+            .any(|f| f.starts_with("Болезнь: отравление, тяжесть ") && f.contains("; заболела 1 апреля, 1-й год, ")),
         "{facts:?}"
     );
-    assert!(facts.contains(&"Заразился 1 апреля, 1-й год, 06:00: по команде оператора."), "{facts:?}");
-    assert!(facts.iter().any(|f| f.starts_with("Не ел ни разу")), "{facts:?}");
+    assert!(facts.contains(&"Заразилась 1 апреля, 1-й год, 06:00: по команде оператора."), "{facts:?}");
+    assert!(facts.iter().any(|f| f.starts_with("Не ела ни разу")), "{facts:?}");
     assert!(facts.last().unwrap().starts_with("Возраст: "), "{facts:?}");
     let (_, a) = w.get("/v1/agents/1").await;
     assert_eq!((&a["death"]["cause"], &a["alive"]), (&"illness".into(), &false.into()));
     assert!(a["condition"].is_null(), "{a}");
     assert_eq!(a["life_stage"], "adult");
-    assert!(a["life_text"].as_str().unwrap().starts_with("взрослый, "), "{a}");
+    assert!(a["life_text"].as_str().unwrap().starts_with("женщина, "), "{a}");
     // The chronicle names the disease and the age.
     // Both day records are in, so the chronicle is complete: the first case,
-    // ten deaths and the famine of the second day (no one ate).
+    // ten deaths (thirst kills the idle agents on the second day, before
+    // hunger is critical for many of them: no famine), the last of the
+    // first agents and an empty world.
     w.wait_for("two days", |v| v["day"].as_array().is_some_and(|d| d.len() >= 2), "/v1/stats").await;
     let (_, v) = w.get("/v1/chronicle").await;
-    assert_eq!(v["total"], 12, "{v}");
+    assert_eq!(v["total"], 13, "{v}");
     let entries: Vec<&Value> =
         v["seasons"].as_array().unwrap().iter().flat_map(|s| s["entries"].as_array().unwrap()).collect();
     let years = a["age_years"].as_u64().unwrap();
     let word = if years % 10 == 1 && years % 100 != 11 { "года" } else { "лет" };
     let entry = entries.iter().find(|e| e["kind"] == "death" && e["agent"] == 1).unwrap();
-    assert_eq!(entry["text"], format!("Агент A1 умер от болезни (отравление) в возрасте {years} {word}."));
+    assert_eq!(entry["text"], format!("Агент A1 умерла от болезни (отравление) в возрасте {years} {word}."));
     assert_eq!(entry["event"], death["id"]);
     // Newest first, and paged by `before`.
     let ids: Vec<u64> = entries.iter().map(|e| e["id"].as_u64().unwrap()).collect();
     assert!(ids.windows(2).all(|p| p[0] > p[1]), "{ids:?}");
     assert!(entries.iter().filter(|e| e["kind"] == "death").count() == 10);
-    assert_eq!(entries[0]["kind"], "famine_start");
+    assert_eq!(
+        (entries[0]["kind"].as_str(), entries[1]["kind"].as_str()),
+        (Some("extinct"), Some("last_founder_died"))
+    );
     let (_, page) = w.get("/v1/chronicle?limit=3").await;
     let first: Vec<u64> =
         page["seasons"][0]["entries"].as_array().unwrap().iter().map(|e| e["id"].as_u64().unwrap()).collect();
@@ -1552,7 +1583,12 @@ async fn a_death_of_old_age_is_explained() {
         (&a["death"]["cause"], &a["life_stage"], &a["age_years"]),
         (&"old_age".into(), &"elder".into(), &110.into())
     );
-    assert_eq!(a["life_text"], "пожилой, 110 лет");
+    let elder = if a["sex"] == "female" {
+        "пожилая женщина, 110 лет"
+    } else {
+        "пожилой мужчина, 110 лет"
+    };
+    assert_eq!(a["life_text"], elder);
     let v = w.wait_for("a day", |v| v["day"].as_array().is_some_and(|d| !d.is_empty()), "/v1/stats").await;
     assert_eq!(v["elders"][0], v["alive"][0]);
     assert_eq!(v["age_days"]["min"][0].as_u64().unwrap() / 365, 110);
@@ -1720,9 +1756,13 @@ fn aversions_name_what_made_the_agent_sick() {
         ],
         bad_water: vec![BadWater { x: 12, y: 40, since: t + 1, until: t + 180 * TICKS_PER_DAY }],
         avoiding: vec![EntityId(7)],
+        partners: vec![],
+        kin: vec![],
+        care: None,
+        attached_to: None,
     };
     let plants = live::plants_out(&catalog);
-    let m = live::memory_out(&plants, &catalog, &cal, &history, 3, summary);
+    let m = live::memory_out(&plants, &catalog, &cal, &history, 3, summary, &|_| None);
     assert_eq!(m.aversions[0].text, "не ест: ядовитые ягоды — после отравления 3 апреля, 1-й год");
     assert_eq!(m.aversions[0].illness.as_deref(), Some("poisoning"));
     assert_eq!((m.aversions[0].meals, m.aversions[0].sick), (4, 2));
@@ -1730,4 +1770,378 @@ fn aversions_name_what_made_the_agent_sick() {
     assert_eq!(m.aversions[1].illness, None);
     assert_eq!(m.bad_water[0].text, "не пьёт воду у (12, 40) — после отравления 3 апреля, 1-й год");
     assert_eq!(m.avoiding, [7]);
+}
+
+#[test]
+fn partners_kin_and_care_are_told_in_words() {
+    use genesis_brain::{CareKind, CareNow, KinCue, KinMemory, MemorySummary, PartnerPreference};
+    use genesis_core::{Calendar, CalendarStart, Sex};
+    let catalog = genesis_pack::base();
+    let cal = Calendar::new(CalendarStart { day_of_year: 90, hour: 6 });
+    let history = genesis_view::history::History::new(catalog.clone(), cal, 1000);
+    let summary = MemorySummary {
+        water_places: 0,
+        food_places: 0,
+        home: None,
+        water_dried: 0,
+        foods: vec![],
+        aversions: vec![],
+        bad_water: vec![],
+        avoiding: vec![],
+        partners: vec![
+            PartnerPreference {
+                agent: EntityId(7),
+                appeal: 260,
+                familiar_hours: 121,
+                mated: 12,
+                looked_ill: false,
+                reared_together: false,
+            },
+            PartnerPreference {
+                agent: EntityId(9),
+                appeal: 60,
+                familiar_hours: 0,
+                mated: 0,
+                looked_ill: true,
+                reared_together: true,
+            },
+        ],
+        kin: vec![
+            KinMemory { agent: EntityId(14), cues: vec![KinCue::Nursed, KinCue::Carried], since: 10, with: None },
+            KinMemory { agent: EntityId(15), cues: vec![KinCue::MateInfant], since: 20, with: Some(EntityId(7)) },
+            KinMemory { agent: EntityId(2), cues: vec![KinCue::NursedMe, KinCue::CarriedMe], since: 0, with: None },
+        ],
+        care: Some(CareNow { kind: CareKind::Waiting, agent: EntityId(14) }),
+        attached_to: Some(EntityId(2)),
+    };
+    let sex_of = |id: u64| Some(if [3, 2, 9].contains(&id) { Sex::Female } else { Sex::Male });
+    let plants = live::plants_out(&catalog);
+    let m = live::memory_out(&plants, &catalog, &cal, &history, 3, summary, &sex_of);
+    assert_eq!(m.partners[0].text, "A7 — рядом 121 час, образовывали пару 12 раз");
+    assert_eq!(m.partners[1].text, "A9 — недавно выглядела больной, росли рядом");
+    assert_eq!(m.kin[0].cues, ["nursed", "carried"]);
+    assert_eq!(m.kin[0].text, "кормила грудью A14; носила на руках A14");
+    assert_eq!(m.kin[1].text, "впервые видела A15 младенцем у A7, с которым образовывала пару");
+    assert_eq!(m.kin[2].text, "A2 кормила её грудью; A2 носила её на руках");
+    let care = m.care.unwrap();
+    assert_eq!((care.kind, care.agent, care.text.as_str()), ("waiting", 14, "ждёт, пока A14 догонит"));
+    assert_eq!(m.attached_to, Some(2));
+}
+
+/// Adults mate with an adjacent adult of the other sex; everyone else idles.
+struct PairBrain;
+
+impl Brain for PairBrain {
+    fn describe(&self) -> BrainInfo {
+        BrainInfo { name: "test.pair".into(), version: 1, deterministic: true }
+    }
+    fn decide_batch(&mut self, _: Tick, obs: &[Observation]) -> Vec<Decision> {
+        use genesis_core::LifeStage;
+        let adult = |s: LifeStage| matches!(s, LifeStage::Adult | LifeStage::Elder);
+        obs.iter()
+            .map(|o| {
+                let partner = o.others.iter().find(|a| {
+                    a.sex != o.sex && adult(a.life_stage) && a.dx.abs() <= 1 && a.dy.abs() <= 1 && !a.carried
+                });
+                // A mother nurses the child she holds, so the nursing list does
+                // not depend on how many days pass before the test pauses.
+                let action = match (o.carrying, partner) {
+                    (Some(child), _) => Action::Nurse(child),
+                    (None, Some(p)) if adult(o.life_stage) => Action::Mate(p.id),
+                    _ => Action::Idle,
+                };
+                Decision { agent: o.agent, action }
+            })
+            .collect()
+    }
+    fn checkpoint(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    fn restore(&mut self, _: &[u8]) -> Result<(), BrainError> {
+        Ok(())
+    }
+}
+
+/// The founder pair with bodies that need nothing, no diseases, a sure
+/// conception and a pregnancy of 30 days.
+fn fertile_pair(twins: bool, mother_dies: bool) -> WorldConfig {
+    use genesis_core::{GeneEffect, Preset};
+    let mut c = genesis_pack::mvp(5).with_preset(Preset::Pair);
+    let p = &mut c.physiology;
+    p.hunger_per_tick = 0;
+    p.thirst_per_tick = 0;
+    p.energy_awake_per_tick = 0;
+    p.energy_rest_per_tick = 0;
+    p.hunger_per_cold = 0;
+    p.thirst_per_heat = 0;
+    for d in &mut c.catalog.diseases {
+        d.introduction_ppm = 0;
+    }
+    let l = &mut c.catalog.life;
+    l.female_fertility = vec![1000; l.female_fertility.len()];
+    l.male_fertility = vec![1000; l.male_fertility.len()];
+    l.conception = 1000;
+    l.miscarriage_ppm = 0;
+    l.maternal_death = if mother_dies { 1000 } else { 0 };
+    l.twins = if twins { 1000 } else { 0 };
+    for g in &mut l.genes {
+        if g.effect == GeneEffect::Fertility {
+            g.strength = 0;
+        }
+    }
+    l.gestation_days = 30;
+    l.gestation_spread = 0;
+    l.pregnancy_felt_days = 5;
+    l.pregnancy_noticed_days = 10;
+    l.pregnancy_visible_days = 20;
+    c
+}
+
+fn kinds(v: &Value) -> Vec<String> {
+    v.as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
+    let w =
+        start_config(fertile_pair(false, false), Profile::personal(), PairBrain, Pace::Max, Some(12 * TICKS_PER_DAY));
+    w.wait_for("12 days", |v| v["tick"] == 12 * TICKS_PER_DAY, "/v1/state").await;
+    let (_, frame) = w.get("/v1/state").await;
+    let agents = frame["agents"].as_array().unwrap().clone();
+    let mother = agents.iter().find(|a| a["sex"] == "female").unwrap()["id"].as_u64().unwrap();
+    let father = agents.iter().find(|a| a["sex"] == "male").unwrap()["id"].as_u64().unwrap();
+    let m = frame_agent(&frame, mother);
+    assert_eq!(
+        (m["pregnant"].as_bool(), m["stage"].as_str(), m["size"].as_u64()),
+        (Some(true), Some("adult"), Some(1000))
+    );
+    assert!(m["carried_by"].is_null() && m["mother"].is_null());
+    assert_eq!(frame_agent(&frame, father)["pregnant"], false);
+    // Day 12: others do not see it yet (they do from day 20); founders are adults.
+    assert_eq!(m["pregnancy_visible"], false);
+    assert!(m["age_days"].as_u64().unwrap() >= 16 * 365, "{m}");
+    // Pregnant: the observer knows from the start, she feels it from day 5,
+    // others see it from day 20.
+    let (_, card) = w.get(&format!("/v1/agents/{mother}")).await;
+    assert_eq!(card["sex"], "female");
+    assert!(card["life_text"].as_str().unwrap().starts_with("женщина, "), "{}", card["life_text"]);
+    let p = &card["reproduction"]["pregnancy"];
+    let due = p["due_tick"].as_u64().unwrap();
+    let day = p["day"].as_u64().unwrap();
+    assert!((10..=12).contains(&day), "{day}");
+    assert_eq!(
+        (p["father"].as_u64(), p["felt"].as_bool(), p["visible"].as_bool()),
+        (Some(father), Some(true), Some(false))
+    );
+    assert_eq!(p["text"], format!("беременна, срок {day} дней; другим пока не видно"));
+    assert_eq!(card["reproduction"]["texts"][0], p["text"]);
+    let fam = &card["family"];
+    assert_eq!((fam["generation"].as_u64(), fam["founder"].as_bool()), (Some(0), Some(true)));
+    assert_eq!(fam["generation_text"], "поколение 0, из первых агентов мира");
+    assert_eq!(fam["partners"][0]["agent"].as_u64(), Some(father));
+    assert!(fam["partners"][0]["mated"].as_u64().unwrap() >= 1);
+    assert_eq!(fam["partners"][0]["relation"], "партнёр");
+    assert!(fam["mother"].is_null() && fam["children"].as_array().unwrap().is_empty());
+    let (_, ev) = w.get("/v1/events?min_importance=1&limit=1000").await;
+    let noticed = ev["events"].as_array().unwrap().iter().find(|e| e["kind"] == "pregnancy_noticed").unwrap().clone();
+    assert_eq!(noticed["agent"].as_u64(), Some(mother));
+    let mated = ev["events"].as_array().unwrap().iter().find(|e| e["kind"] == "mated").unwrap().clone();
+    assert_eq!(mated["related"].as_array().unwrap().len(), 1);
+    let (_, guard) = w.finish();
+
+    // After a restart the pairing is still known; the birth comes on day 30.
+    // The world stops an hour after it, so the checks below do not depend on
+    // how fast the test could pause a world running at full speed.
+    let w = reopen_until(guard, PairBrain, Pace::Max, Some(due + 60));
+    let ev = w
+        .wait_for(
+            "a birth",
+            |v| v["events"].as_array().is_some_and(|l| l.iter().any(|e| e["kind"] == "born")),
+            "/v1/events?min_importance=3",
+        )
+        .await;
+    w.wait_for("the stop an hour after the birth", |v| v["tick"].as_u64() == Some(due + 60), "/v1/state").await;
+    let born = ev["events"].as_array().unwrap().iter().find(|e| e["kind"] == "born").unwrap().clone();
+    let child = born["agent"].as_u64().unwrap();
+    assert_eq!(born["related"], serde_json::json!([mother, father]));
+    let (_, frame) = w.get("/v1/state").await;
+    let c = frame_agent(&frame, child);
+    assert_eq!(
+        (c["stage"].as_str(), c["mother"].as_u64(), c["pregnant"].as_bool()),
+        (Some("infant"), Some(mother), Some(false))
+    );
+    assert!(c["size"].as_u64().unwrap() < 300, "{}", c["size"]);
+    assert!(c["age_days"].as_u64().unwrap() < 30, "{c}");
+    assert_eq!(c["pregnancy_visible"], false);
+    // A newborn's full health is about a fifth of an adult's: the page
+    // shows it against `health_max`, not against 1 000 000.
+    let max = c["health_max"].as_u64().unwrap();
+    assert!((150_000..=250_000).contains(&max), "{c}");
+    assert!(c["health"].as_u64().unwrap() <= max, "{c}");
+    assert_eq!(frame_agent(&frame, mother)["health_max"].as_u64(), Some(1_000_000));
+    let csex = c["sex"].as_str().unwrap().to_string();
+    let girl = csex == "female";
+    // Born carried by the mother; she nurses it.
+    assert_eq!(c["carried_by"].as_u64(), Some(mother), "{c}");
+    assert_eq!(frame_agent(&frame, mother)["carrying"].as_u64(), Some(child));
+    let (_, card) = w.get(&format!("/v1/agents/{mother}")).await;
+    let r = &card["reproduction"];
+    assert!(r["pregnancy"].is_null());
+    assert_eq!((r["lactating"].as_bool(), r["births"].as_u64()), (Some(true), Some(1)));
+    assert_eq!(r["nursing"], serde_json::json!([child]));
+    let texts: Vec<&str> = r["texts"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+    assert!(texts.contains(&format!("кормит грудью A{child}").as_str()), "{texts:?}");
+    assert!(texts.contains(&format!("несёт на руках A{child}").as_str()), "{texts:?}");
+    let fam = &card["family"];
+    assert_eq!(fam["children"][0]["agent"].as_u64(), Some(child));
+    assert_eq!(fam["children"][0]["relation"], if girl { "дочь" } else { "сын" });
+    assert_eq!(fam["partners"][0]["children"], 1);
+    assert_eq!((fam["descendants"].as_u64(), fam["living_descendants"].as_u64()), (Some(1), Some(1)));
+    // The birth is in the mother's and the father's events too.
+    for parent in [mother, father] {
+        let (_, card) = w.get(&format!("/v1/agents/{parent}")).await;
+        assert!(card["recent_events"].as_array().unwrap().iter().any(|e| e["kind"] == "born"), "{parent}");
+    }
+    let (_, card) = w.get(&format!("/v1/agents/{child}")).await;
+    assert_eq!(card["life_text"], if girl { "новорождённая девочка" } else { "новорождённый мальчик" });
+    assert_eq!((card["generation"].as_u64(), card["sex"].as_str()), (Some(1), Some(csex.as_str())));
+    assert_eq!(card["reproduction"]["carried_by"].as_u64(), Some(mother));
+    assert!(card["reproduction"]["texts"].as_array().unwrap().iter().any(|t| *t == format!("на руках у A{mother}")));
+    let fam = &card["family"];
+    assert_eq!((fam["mother"]["agent"].as_u64(), fam["father"]["agent"].as_u64()), (Some(mother), Some(father)));
+    assert_eq!(fam["mother"]["relation"], "мать");
+    assert!(fam["mother"]["text"].as_str().unwrap().starts_with(&format!("мать — A{mother}, женщина, ")));
+    assert_eq!((fam["born_here"].as_bool(), fam["generation_text"].as_str()), (Some(true), Some("поколение 1")));
+
+    // The life story.
+    let (s, story) = w.get(&format!("/v1/agents/{child}/story")).await;
+    assert_eq!(s, StatusCode::OK);
+    let first = &story["entries"][0];
+    assert_eq!(first["kind"], "born");
+    let word = if girl { "Родилась" } else { "Родился" };
+    assert_eq!(first["text"], format!("{word}; мать — A{mother}, отец — A{father}"));
+    assert_eq!((first["event"].as_u64(), first["agent"].as_u64()), (born["id"].as_u64(), Some(mother)));
+    assert_eq!(story["max_entries"], 150);
+    let (_, story) = w.get(&format!("/v1/agents/{mother}/story")).await;
+    assert_eq!(kinds(&story["entries"]), ["appeared", "paired", "child_born"]);
+    assert!(story["entries"][0]["text"].as_str().unwrap().starts_with("Появилась в мире вместе с первыми агентами"));
+    assert_eq!(story["entries"][1]["text"], format!("Впервые образовала пару с A{father}"));
+    let child_word = if girl { "Родилась дочь" } else { "Родился сын" };
+    assert_eq!(story["entries"][2]["text"], format!("{child_word} A{child}"));
+    assert_eq!(story["entries"][2]["date_text"], born["time_text"].as_str().unwrap().rsplit_once(", ").unwrap().0);
+
+    // The tree and the lineages.
+    let (_, tree) = w.get(&format!("/v1/agents/{mother}/tree")).await;
+    let rows: Vec<(u64, i64)> = tree["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["id"].as_u64().unwrap(), p["depth"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(rows, [(mother, 0), (father, 0), (child, 1)]);
+    assert_eq!(tree["people"][1]["relation"], "партнёр");
+    assert_eq!(tree["people"][2]["mother"].as_u64(), Some(mother));
+    assert_eq!(tree["people"][0]["years_text"], "с 1-го года");
+    let (_, tree) = w.get(&format!("/v1/agents/{child}/tree")).await;
+    let up: Vec<i64> = tree["people"].as_array().unwrap().iter().map(|p| p["depth"].as_i64().unwrap()).collect();
+    assert_eq!(up, [0, -1, -1]);
+    let (_, lin) = w.get("/v1/lineages").await;
+    assert_eq!((lin["complete"].as_bool(), lin["total"].as_u64()), (Some(true), Some(3)));
+    assert_eq!(lin["founders"].as_array().unwrap().len(), 2);
+    assert_eq!(lin["founders"][0]["descendants"], 1);
+    assert_eq!(lin["people"].as_array().unwrap().len(), 3);
+    for path in ["/v1/agents/999/story", "/v1/agents/999/tree"] {
+        assert_eq!(w.get(path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(w.get("/v1/agents/x/story").await.0, StatusCode::BAD_REQUEST);
+
+    // «Почему?» of the birth: the chain back to the pairing, and facts.
+    let (_, why) = w.get(&format!("/v1/events/{}/why", born["id"])).await;
+    assert_eq!(kinds(&why["chain"]), ["conceived", "mated"]);
+    let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert!(
+        facts[0].starts_with(&format!("Мать — агент A{mother}, "))
+            && facts[0].contains(&format!("; отец — агент A{father}, ")),
+        "{facts:?}"
+    );
+    assert!(facts[1].starts_with("Беременность длилась 30 дней: зачатие — "), "{facts:?}");
+    assert!(facts.contains(&"Это первые роды матери."), "{facts:?}");
+    assert_eq!(facts.last(), Some(&"Поколение: 1 (у первых агентов мира — 0)."));
+    // The chronicle.
+    let (_, chron) = w.get("/v1/chronicle").await;
+    let entries: Vec<Value> =
+        chron["seasons"].as_array().unwrap().iter().flat_map(|s| s["entries"].as_array().unwrap().clone()).collect();
+    let first = entries.iter().find(|e| e["kind"] == "first_birth").unwrap();
+    assert_eq!(first["event"], born["id"]);
+    let girl_text = format!("Впервые в мире родился ребёнок: у A{mother} родилась дочь A{child}, отец — A{father}.");
+    let boy_text = format!("Впервые в мире родился ребёнок: у A{mother} родился сын A{child}, отец — A{father}.");
+    assert_eq!(first["text"], if girl { girl_text } else { boy_text });
+    // The track marks the carried child.
+    let (_, track) = w.get("/v1/track").await;
+    let at = track["agents"].as_array().unwrap().iter().position(|a| a.as_u64() == Some(child)).unwrap();
+    let last = track["frames"].as_array().unwrap().last().unwrap();
+    assert_eq!(last[at][2].as_u64().unwrap() & 16, 16);
+    w.finish();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mother_who_dies_giving_birth_to_twins_is_explained() {
+    let until = 31 * TICKS_PER_DAY;
+    let w = start_config(fertile_pair(true, true), Profile::personal(), PairBrain, Pace::Max, Some(until));
+    let ev = w
+        .wait_for(
+            "a death",
+            |v| v["events"].as_array().is_some_and(|l| l.iter().any(|e| e["kind"] == "died")),
+            "/v1/events?min_importance=3",
+        )
+        .await;
+    // The day of the births is over by then.
+    w.wait_for("the last tick", |v| v["tick"] == until, "/v1/state").await;
+    let list = ev["events"].as_array().unwrap();
+    let died = list.iter().find(|e| e["kind"] == "died").unwrap().clone();
+    let mother = died["agent"].as_u64().unwrap();
+    let born: Vec<&Value> = list.iter().filter(|e| e["kind"] == "born").collect();
+    assert_eq!(born.len(), 2);
+    let twins: Vec<u64> = born.iter().map(|e| e["agent"].as_u64().unwrap()).collect();
+    assert_eq!(died["cause"], born[0]["id"]);
+    assert!(died["text"].as_str().unwrap().starts_with(&format!("агент A{mother} умерла при родах в возрасте ")));
+    let (_, why) = w.get(&format!("/v1/events/{}/why", died["id"])).await;
+    assert_eq!(kinds(&why["chain"]), ["born", "conceived", "mated"]);
+    let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert!(facts[0].starts_with("Роды двойней: ") && facts[0].contains(&format!("агент A{}", twins[1])), "{facts:?}");
+    assert!(facts.contains(&"Двойня: роды двойней опаснее."), "{facts:?}");
+    assert!(facts.contains(&"Шанс умереть при таких родах — около 100\u{a0}%."), "{facts:?}");
+    let (_, why) = w.get(&format!("/v1/events/{}/why", born[1]["id"])).await;
+    let facts: Vec<&str> = why["facts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert!(
+        facts.iter().any(|f| f.starts_with("Двойня: вместе с ") && f.ends_with(&format!("агент A{}.", twins[0]))),
+        "{facts:?}"
+    );
+    assert!(facts.contains(&"Мать умерла при родах."), "{facts:?}");
+    // The chronicle, the story and the family of a twin.
+    let (_, chron) = w.get("/v1/chronicle").await;
+    let entries: Vec<Value> =
+        chron["seasons"].as_array().unwrap().iter().flat_map(|s| s["entries"].as_array().unwrap().clone()).collect();
+    let kinds_: Vec<&str> = entries.iter().rev().map(|e| e["kind"].as_str().unwrap()).collect();
+    // Three alive at the end of the day: more than ever.
+    assert_eq!(kinds_, ["first_birth", "first_twins", "maternal_death", "population_record"]);
+    let twins_text = entries.iter().find(|e| e["kind"] == "first_twins").unwrap()["text"].as_str().unwrap().to_string();
+    assert!(
+        twins_text.contains(&format!("A{} и ", twins[0])) && twins_text.contains(&format!(" A{}, отец", twins[1])),
+        "{twins_text}"
+    );
+    let maternal = entries.iter().find(|e| e["kind"] == "maternal_death").unwrap();
+    assert!(maternal["text"].as_str().unwrap().ends_with(&format!("; дети — A{} и A{}.", twins[0], twins[1])));
+    let (_, story) = w.get(&format!("/v1/agents/{}/story", twins[0])).await;
+    assert_eq!(kinds(&story["entries"]), ["born", "relative_died"]);
+    assert_eq!(story["entries"][1]["text"], format!("Умерла мать — A{mother} (при родах)"));
+    let (_, card) = w.get(&format!("/v1/agents/{}", twins[0])).await;
+    let fam = &card["family"];
+    assert_eq!(fam["siblings"][0]["kind"], "twin");
+    assert_eq!(fam["mother"]["alive"], false);
+    assert!(fam["mother"]["death_text"].as_str().unwrap().starts_with("умерла при родах в возрасте "));
+    let (_, card) = w.get(&format!("/v1/agents/{mother}")).await;
+    assert!(card["reproduction"].is_null() && card["family"]["children"].as_array().unwrap().len() == 2);
+    assert_eq!(card["sex"], "female");
+    w.finish();
 }

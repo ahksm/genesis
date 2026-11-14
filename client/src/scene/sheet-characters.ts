@@ -185,3 +185,72 @@ export function portraitZoomSheet(ids: readonly number[] = [5, 9]): Raster {
   });
   return out;
 }
+
+/**
+ * Часть 3: семья. Ряд 1 — женщина и мужчина (крой по полу), подросток,
+ * ребёнок, малыш, младенец; ряд 2 — младенец и малыш на руках во всех
+ * сторонах; ряд 3 — лица «плачет» и «заботится» у малыша и младенца; ряд 4 —
+ * портреты: мать, отец, их дети разного возраста (облик от родителей).
+ */
+export function familySheet(): Raster {
+  const W = 230;
+  const r = emptyRaster(W, 150);
+  fill(r, 0, 0, W, 150, GRASS);
+  const mother = lookOf({ id: 3, sex: 'female' });
+  const father = lookOf({ id: 8, sex: 'male' });
+  const kid = (id: number, sex: 'female' | 'male', body: CharacterLook['body']): CharacterLook =>
+    lookOf({ id, sex, body, ageStage: body === 'adult' ? 'adult' : 'child', mother, father });
+  const row1: Array<[CharacterLook, FigureFrame]> = [
+    [mother, 'fig_s_stand'],
+    [father, 'fig_s_stand'],
+    [kid(21, 'female', 'youth'), 'fig_s_stand'],
+    [kid(22, 'male', 'child'), 'fig_s_stand'],
+    [kid(23, 'female', 'child'), 'fig_e_walk1'],
+    [kid(24, 'male', 'toddler'), 'fig_s_stand'],
+    [kid(25, 'female', 'toddler'), 'fig_e_walk1'],
+    [kid(26, 'male', 'baby'), 'fig_lie'],
+  ];
+  row1.forEach(([look, frame], i) => stand(r, composeFigure(look, frame, { mood: 'calm' }), 12 + i * 26, 30));
+  // Ряд 2: на руках (так же, как ставит сцена).
+  const baby = kid(26, 'male', 'baby');
+  const tod = kid(24, 'male', 'toddler');
+  const held: Array<[CharacterLook, FigureFrame, FigureFrame]> = [
+    [baby, 'fig_s_stand', 'fig_held_s'],
+    [baby, 'fig_e_walk1', 'fig_held_e'],
+    [baby, 'fig_n_stand', 'fig_held_n'],
+    [tod, 'fig_s_stand', 'fig_held_s'],
+    [tod, 'fig_e_stand', 'fig_held_e'],
+    [tod, 'fig_n_walk2', 'fig_held_n'],
+  ];
+  held.forEach(([child, cf, hf], i) => {
+    const big = composeFigure(mother, cf, { mood: cf.startsWith('fig_n') ? null : 'care' });
+    const small = composeFigure(child, hf, { mood: 'calm' });
+    const px = 16 + i * 34;
+    const top = 70 - big.h;
+    blit(r, big, px - (big.w >> 1), top);
+    const isBaby = child.body === 'baby';
+    let left = px - 2;
+    let t = top + 8;
+    if (hf === 'fig_held_n') {
+      left = isBaby ? px + 2 : px - 1;
+      t = isBaby ? top + 6 : top + 8;
+    } else if (hf === 'fig_held_e') {
+      left = isBaby ? px - 4 : px - 3;
+      t = isBaby ? top + 10 : top + 8;
+    } else if (isBaby) {
+      left = px - (small.w >> 1);
+      t = top + 10;
+    }
+    blit(r, small, left, t);
+  });
+  // Ряд 3: лица маленьких.
+  const moods: Mood[] = ['calm', 'cry', 'sleep', 'suffer', 'sick', 'content'];
+  moods.forEach((m, i) => {
+    stand(r, composeFigure(tod, 'fig_s_stand', { mood: m }), 10 + i * 18, 100);
+    stand(r, composeFigure(baby, 'fig_lie', { mood: m }), 120 + i * 18, 100);
+  });
+  // Ряд 4: портреты (в четверть размера листа: 32×32 пикселя).
+  const fam = [mother, father, kid(21, 'female', 'youth'), kid(24, 'male', 'toddler'), kid(26, 'male', 'baby')];
+  fam.forEach((l, i) => blit(r, composePortrait(l, i === 3 ? 'cry' : i === 0 ? 'care' : 'calm'), 4 + i * 34, 108));
+  return r;
+}

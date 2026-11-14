@@ -2,6 +2,7 @@
 //! replay produces exactly the same events again.
 
 use crate::ids::{EntityId, EventId};
+use crate::life::Sex;
 use crate::time::Tick;
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +76,32 @@ pub enum EventKind {
     WoundHealed,
     /// Reached the elder age (45 years).
     BecameElder,
+    /// Mated with `partner` (both chose it); each partner gets one.
+    Mated {
+        partner: EntityId,
+    },
+    /// A pregnancy began (the observer sees it; the agents do not). The
+    /// cause is the mother's `Mated` event.
+    Conceived {
+        father: EntityId,
+    },
+    /// The pregnancy can be noticed (about day 90); the cause is `Conceived`.
+    PregnancyNoticed,
+    /// A child was born; the actor is the child, the cause the mother's
+    /// `Conceived` event.
+    Born {
+        mother: EntityId,
+        father: EntityId,
+        /// One of twins.
+        twin: bool,
+        sex: Sex,
+    },
+    /// The pregnancy ended without a birth; the cause is `Conceived`.
+    Miscarried,
+    /// The child no longer nurses.
+    Weaned,
+    /// Reached the adult age (16 years).
+    BecameAdult,
 }
 
 impl EventKind {
@@ -94,6 +121,13 @@ impl EventKind {
             | EventKind::WoundHealed
             | EventKind::BecameElder => 1,
             EventKind::FellIll { .. } | EventKind::Injured { .. } => 2,
+            EventKind::Mated { .. }
+            | EventKind::Conceived { .. }
+            | EventKind::PregnancyNoticed
+            | EventKind::Weaned
+            | EventKind::BecameAdult => 1,
+            EventKind::Miscarried => 2,
+            EventKind::Born { .. } => 3,
         }
     }
 }
@@ -158,10 +192,12 @@ pub enum DeathCause {
     OldAge,
     /// An injury (a severe one bleeds while it is fresh).
     Injury,
+    /// Giving birth; the cause event is the `Born` of the (first) child.
+    Childbirth,
 }
 
 impl DeathCause {
-    pub const ALL: [DeathCause; 8] = [
+    pub const ALL: [DeathCause; 9] = [
         DeathCause::Starvation,
         DeathCause::Dehydration,
         DeathCause::Exhaustion,
@@ -170,6 +206,7 @@ impl DeathCause {
         DeathCause::Illness,
         DeathCause::OldAge,
         DeathCause::Injury,
+        DeathCause::Childbirth,
     ];
 }
 

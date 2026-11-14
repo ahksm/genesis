@@ -15,7 +15,9 @@
 // левая сторона светлее.
 //
 // Жетон — отвлечённая фигура для игры (ни тела, ни лица); его показывает мир с
-// профилем публикации `public` и настройка внешнего вида `token`.
+// профилем публикации `public` и настройка внешнего вида `token`. Пол у жетона
+// виден формой головки, не цветом: у женщин круглая, у мужчин квадратная.
+// Дети — жетоны меньше: ребёнок (до 12 лет) и малыш (до 4 лет).
 
 import { art, type Art } from './pixels';
 
@@ -190,6 +192,38 @@ const TOKEN = [
   '.iiiiiiii.',
   '..oooooo..',
 ];
+/** Жетон мужчины: квадратная головка той же высоты. */
+const TOKEN_M = [
+  '.oooooooo.',
+  '.oCCccckko',
+  '.oCCccckko',
+  '.oCCccckko',
+  '.oooCckooo',
+  '...oCcko..',
+  '...oCcko..',
+  '..oCccko..',
+  '.oCCcckko.',
+  'oCCCcckkko',
+  'oCCccckkko',
+  '.iiiiiiii.',
+  '..oooooo..',
+];
+/** Жетоны детей: девочка и мальчик (8×9), малыши (5×6). */
+const TOKEN_C = ['..CCcc..', '.oCccko.', '.oCccko.', '..oCko..', '..oCko..', '.oCccko.', 'oCCcckko', '.iiiiii.', '..oooo..'];
+const TOKEN_CM = ['.oooooo.', '.oCccko.', '.oCccko.', '.ooCkoo.', '..oCko..', '.oCccko.', 'oCCcckko', '.iiiiii.', '..oooo..'];
+const TOKEN_B = ['.Ccc.', 'oCcko', '.oko.', 'oCcko', '.iii.', '.ooo.'];
+const TOKEN_BM = ['ooooo', 'oCcko', '.oko.', 'oCcko', '.iii.', '.ooo.'];
+/** Жетон мужчины лёжа. */
+const TOKEN_M_LIE = [
+  '..............',
+  '....oooooo....',
+  '..oCCCcckkkoo.',
+  '.oCCCccckkkkoo',
+  'oCCCcccckkkkko',
+  '.oiiiiiiiiiio.',
+  '..oooooooooo..',
+  '..............',
+];
 /** Жетон лёжа: спит. */
 const TOKEN_LIE = [
   '..............',
@@ -210,6 +244,8 @@ const MARK_SICK = ['..ooo..', '.oPPPo.', 'oPLPPPo', 'oPPPPPo', 'oPPPPPo', '.oPPP
 const MARK_HURT = ['.oooooo.', 'oLLiLLLo', 'oLiLLLLo', '.oooooo.'];
 /** Точка у жетона: что он делает (ест, пьёт, отдыхает). Белая, красится по делу. */
 const PIP = ['.ooo.', 'oPPPo', 'oPPPo', 'oPPPo', '.ooo.'];
+/** Беременность заметна: маленький светлый круг с точкой у пояса. */
+const PREGNANT = ['..ooo..', '.oLLLo.', 'oLLLLLo', 'oLLPLLo', 'oLLLLLo', '.oLLLo.', '..ooo..'];
 
 /**
  * Повязка раненого: какие пиксели кадра закрывает белая ткань. У фигурки она
@@ -221,7 +257,14 @@ export function bandageOf(frame: string): ReadonlyArray<readonly [number, number
     for (let x = from; x <= to; x++) out.push([x, y]);
     return out;
   };
-  if (frame === 'tok_stand') return [...row(5, 4, 6), [5, 6]];
+  if (frame === 'tok_stand' || frame === 'tok_m_stand') return [...row(5, 4, 6), [5, 6]];
+  if (frame === 'tok_c_stand' || frame === 'tok_cm_stand') return row(3, 3, 4);
+  if (frame === 'tok_b_stand' || frame === 'tok_bm_stand') return row(2, 1, 3);
+  if (frame === 'tok_m_lie') return [
+    [6, 2],
+    [6, 3],
+    [6, 4],
+  ];
   if (frame === 'tok_lie') return [
     [6, 2],
     [6, 3],
@@ -404,12 +447,19 @@ export const BEING_ART: Record<string, Art> = {
   fig_lie: art(LYING, SKIN),
   tok_stand: art(TOKEN, SKIN),
   tok_lie: art(TOKEN_LIE, SKIN),
+  tok_m_stand: art(TOKEN_M, SKIN),
+  tok_m_lie: art(TOKEN_M_LIE, SKIN),
+  tok_c_stand: art(TOKEN_C, SKIN),
+  tok_cm_stand: art(TOKEN_CM, SKIN),
+  tok_b_stand: art(TOKEN_B, SKIN),
+  tok_bm_stand: art(TOKEN_BM, SKIN),
 };
 
 export const MARK_ART: Record<string, Art> = {
   mark_sick: art(MARK_SICK, { o: 'ink', L: 'linen', P: 'sick' }),
   mark_hurt: art(MARK_HURT, { o: 'ink', L: 'linen', i: 'ink2' }),
   pip: art(PIP, { o: 'ink', P: 'cloth2' }),
+  pregnant: art(PREGNANT, { o: 'ink', L: 'linen', P: 'pregnant' }),
   ring: art(RING, { o: 'linen' }),
   ring_front: art(RING_FRONT, { o: 'linen' }),
   shadow: art(SHADOW, { o: 'shade:70' }),

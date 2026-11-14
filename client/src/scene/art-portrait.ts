@@ -91,6 +91,60 @@ export const BUST_BODY: Record<Build, Grid> = {
   ],
 };
 
+/** Младенец в пелёнке: ткань до подбородка, шеи не видно (ряды 21–31). */
+export const BUST_SWADDLE: Grid = [
+  '.........ooCCCCCCCCCCoo.........',
+  '.......ooCCCCCCCCCCCCCCoo.......',
+  '......oCCCCCCCCCCCCCCCCCCo......',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+];
+
+/**
+ * Капюшон пелёнки младенца (ряды 0–20): закрывает макушку и уши, лицо
+ * открыто. Волос под ним не видно.
+ */
+export const BUST_HOOD: Grid = [
+  '................................',
+  '..........oooooooooooo..........',
+  '........ooCCCCCCCCCCCCoo........',
+  '.......oCCCCCCCCCCCCCCCCo.......',
+  '......oCCCCCCCCCCCCCCCCCCo......',
+  '.....oCCCCCCCCCCCCCCCCCCCCo.....',
+  '.....oCCooooooooooooooooCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '.....oCCo..............oCCo.....',
+  '......oCCo............oCCo......',
+  '.......oCCo..........oCCo.......',
+  '........oCCoo......ooCCo........',
+];
+
+/** Короткие детские волосы (младенец и малыш): только макушка и чёлка. */
+export const BUST_TUFT: Grid = [
+  '................................',
+  '................................',
+  '...........oooooooooo...........',
+  '.........ooHHHHHHhhhhoo.........',
+  '.......ooHHHHHHHHhhhhhhoo.......',
+  '......oHHHhhhhhhhhhhhhhGGo......',
+  '......oHh...hh....hh...hGo......',
+];
+
 /** Волосы спереди: сетка начинается с ряда 0 портрета. */
 export const BUST_HAIR: Record<HairStyle, Grid> = {
   crop: [
@@ -207,6 +261,8 @@ const EYES = {
   half: part(10, 11, ['............', '.ll......ll.', '.ee......ee.']),
   closed: part(10, 11, ['............', '............', 'dddd....dddd']),
   squeezed: part(10, 11, ['e..........e', '.ee......ee.', 'e..........e']),
+  /** Прикрыты дугой: тёплый, мягкий взгляд. */
+  gentle: part(10, 11, ['............', '.dd......dd.', 'd..d....d..d']),
   wince: part(10, 11, ['.We........e', '.ee......ee.', '.ee........e']),
 } as const;
 
@@ -229,6 +285,8 @@ const MOUTHS = {
   wavy: part(12, 16, ['........', '.m..mm..', '..mm..m.']),
   chatter: part(12, 16, ['........', '.c.c.c..', '..c.c.c.']),
   pant: part(12, 16, ['........', '...MM...', '...MM...']),
+  wail: part(12, 16, ['.mmmmmm.', '.MMMMMM.', '..MMMM..']),
+  soft: part(12, 16, ['........', '..m..m..', '...mm...']),
 } as const;
 
 const NOSE = part(15, 15, ['nn']);
@@ -238,6 +296,7 @@ const FLUSH = part(8, 14, ['ffff........ffff', '.fff........fff.']);
 const BAGS = part(10, 14, ['.gg......gg.']);
 const RED_NOSE = part(15, 14, ['rr', 'rr']);
 const TEAR = part(10, 14, ['a', 'a', 'A']);
+const TEARS = part(10, 14, ['a..........a', 'a..........a', 'A..........A']);
 /** Капля пота у виска: на самой голове, за её контур не выходит. */
 const SWEAT = part(21, 10, ['.a', 'aA', 'aa']);
 const SHIVER = part(2, 9, ['.v........................v.', 'v..........................v', '.v........................v.', 'v..........................v', '.v........................v.']);
@@ -262,9 +321,10 @@ export const BUST_FACES: Record<Mood, readonly FacePart[]> = {
   tired: [NOSE, EYES.half, BROWS.low, MOUTHS.small, BAGS],
   content: [BLUSH, NOSE, EYES.open, BROWS.flat, MOUTHS.smile],
   calm: [NOSE, EYES.open, BROWS.flat, MOUTHS.flat],
-  // Места на будущее: пока спокойное лицо.
+  care: [BLUSH, NOSE, EYES.gentle, BROWS.flat, MOUTHS.soft],
+  cry: [NOSE, EYES.squeezed, BROWS.distress, MOUTHS.wail, TEARS],
+  // Место на будущее: пока спокойное лицо.
   fear: [NOSE, EYES.open, BROWS.flat, MOUTHS.flat],
-  care: [NOSE, EYES.open, BROWS.flat, MOUTHS.flat],
 };
 
 /** То, что рисуется поверх волос: «z z» спящего, дрожь от холода, капля пота. */

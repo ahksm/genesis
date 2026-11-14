@@ -253,7 +253,7 @@ fn run_new_commands(root: &Path, stop_at: Tick) -> ([u64; 3], EntityId) {
     let born = EntityId(rt.world().state().next_entity);
     let ids = [
         rt.queue_command(WorldCommand::ClearFood { x: p.x, y: p.y, radius: 4 }),
-        rt.queue_command(WorldCommand::SpawnAgent { x, y }),
+        rt.queue_command(WorldCommand::SpawnAgent { x, y, sex: None, age_years: None }),
         rt.queue_command(WorldCommand::TendAgent { agent: EntityId(2), need: Need::Thirst }),
     ];
     run_to(&mut rt, 11);
@@ -325,7 +325,7 @@ fn passport_and_profile_are_written() {
     assert_eq!(systems.first(), Some(&"genesis.commands"));
     assert!(systems.contains(&"genesis.climate") && systems.contains(&"genesis.thermo"));
     assert_eq!(m["data_packs"][0]["id"], "genesis.base");
-    assert_eq!(m["data_packs"][0]["version"], 2);
+    assert_eq!(m["data_packs"][0]["version"], 3);
     assert_eq!(m["data_packs"][0]["hash"].as_str().unwrap().len(), 64);
     assert_eq!(m["world"], "first");
     assert_eq!(m["branch"], "main");
@@ -337,7 +337,7 @@ fn passport_and_profile_are_written() {
     assert_eq!(m["core"]["rules_version"], genesis_core::RULES_VERSION);
     assert_eq!(m["core"]["format_version"], FORMAT_VERSION);
     assert_eq!(m["core"]["det_profile"], "det-v1");
-    assert_eq!(m["scenario"]["preset"], Value::Null);
+    assert_eq!(m["scenario"]["preset"], "P3");
     assert_eq!(m["scenario"]["config"]["seed"], SEED.to_string());
     assert_eq!(m["rng"], "chacha8/rand_chacha-0.10/derive-v1");
     assert_eq!(m["brain"]["name"], brain().describe().name);
@@ -492,8 +492,8 @@ fn an_old_format_world_gets_a_clear_message() {
 
 #[test]
 fn a_world_with_old_rules_gets_a_clear_message() {
-    // The first fields of a header as rules v2 (format 3, «living world»
-    // part 1) wrote it; the rest is not read.
+    // The first fields of a header as rules v3 (format 4, «living world»
+    // part 2) wrote it; the rest is not read.
     #[derive(serde::Serialize)]
     struct HeaderStart {
         format_version: u32,
@@ -505,15 +505,15 @@ fn a_world_with_old_rules_gets_a_clear_message() {
         Header(HeaderStart),
     }
     let dir = tempfile::tempdir().unwrap();
-    let header = Record::Header(HeaderStart { format_version: 3, rules_version: 2, rest: vec![1, 2, 3] });
+    let header = Record::Header(HeaderStart { format_version: 4, rules_version: 3, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
     bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 2, expected: 3 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 4 }), "{err}");
     assert!(
-        err.to_string().starts_with("мир создан старой версией правил (v2); создайте новый мир командой genesis new"),
+        err.to_string().starts_with("мир создан старой версией правил (v3); создайте новый мир командой genesis new"),
         "{err}"
     );
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { .. })));
@@ -598,4 +598,45 @@ fn golden_hash_is_stable_across_machines() {
 // infection 75 health per tick at full severity, 40 % a day on a wound
 // walked on. The value with brain version 8 was
 // a53f31abfcc168383d327378b358fc00995dc0b4b76c0d252d696f10defbc0e2.
-const GOLDEN_DAY_ONE: &str = "e45033e7ffdd7e95123c26391efd69bc0e30cdfb1ed54cfdaf0d661559aec3c1";
+//
+// Changed on purpose for rules v4 ("living world", part 3): the life
+// history in the catalog and the preset in the config, sexes, kinship and
+// a diploid genome drawn for every founder (needs, max health, sight,
+// illness, comfort band and old age depend on genes), the reproduction
+// component in the state, and brain v0 version 10 (placeholder mating
+// and care reflexes). The value with rules v3 was
+// e45033e7ffdd7e95123c26391efd69bc0e30cdfb1ed54cfdaf0d661559aec3c1.
+//
+// Changed on purpose for brain v0 version 11 (part 3, engineer B): the
+// learned mating, kin and care drives replace the placeholder reflexes;
+// in the pack and rules (still v4) the extra needs of pregnancy (0/5/10 %)
+// and milk (10 %) are lower and fall as the mother starves, milk fails
+// with her hunger and thirst (`nursing.milk_fails`), and the carry step
+// is 95 %. The value with brain version 10 was
+// 4ec105767f2b00e1183342ac7f51640e55905eb975e034e1508cc8fa2152f9bf.
+//
+// Changed on purpose after the part 3 review (still rules v4): founders
+// and agents the operator adds past the solid-food age start weaned (no
+// `Weaned` event for adults), and `spawn_agent` with age 0 makes a
+// newborn. The value before was
+// 7193a826766c878438d422bf09347709580e4b55b47e713db4e2209eac20ba74.
+//
+// Changed on purpose by the review balance fix (still rules v4): the
+// extra needs of pregnancy and lactation fall with the mother's hunger on
+// their own scale (`nursing.extra_fails`, 40-80 %), no longer with the
+// milk (60-90 %). The value before was
+// 113ab35b24a73fd1b3040084a7542353cf5c76c067a01864c5dae65bbcb42511.
+//
+// Changed on purpose by the part 3 rules fixes (still rules v4, brain
+// version 13): pregnancy and milk cost what they cost a woman (4, 13
+// and 21 % by trimester, milk 23 % of her needs for a child it feeds
+// wholly), a child in arms eats only once its carrier is not hungry, and
+// a helper gives a child back to its mother. The value before was
+// fe6f683ebda66c2baa3f48b823297b9f52360d1336c8b0475803d83ddfd0447e.
+//
+// Changed on purpose by the second part 3 rules fix (still rules v4,
+// metabolism v5, brain version 14): a woman needs a fifth less food and
+// water than a man from 17 (`growth.female_needs`), and a carer whose
+// hunger presses gives a crying child every fourth bite. The value before
+// was 7967eb02d2405ac096c5ebe2f37fb6d3036a0ee59d592796d1ad097d8cd36034.
+const GOLDEN_DAY_ONE: &str = "dd54ce4641d6a5d2e5331a999298b0605cf235b23e3ed67d52e2c85435dcd0d9";

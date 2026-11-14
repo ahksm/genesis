@@ -1,4 +1,5 @@
-// Слои поверх карты («Еда», «Растения», «Температура», «Где ходили», «Болезни»):
+// Слои поверх карты («Еда», «Растения», «Температура», «Где ходили», «Болезни»,
+// «Семьи»):
 // переключатели, раскраска и легенды. Легенды слоёв показываются прямо на карте
 // под переключателями (своей панелью: она занимает всю ширину карты и
 // прокручивается, если не помещается), а полоса под картой (вода, земля,
@@ -7,9 +8,9 @@
 import { api, MARK_INCUBATING, MARK_INFECTIOUS, MARK_SICK, type DiseaseLayer, type Frame, type Plant, type WorldInfo } from './api';
 import { button, clear, el } from './dom';
 import { count, formatInt, formatTemp, plural } from './format';
-import { isFigureFrame, lookOf } from './scene/character'; // [персонажи]
+import { isFigureFrame, lookOf, type LookSource } from './scene/character'; // [персонажи]
 import { agentColour, hairColour } from './scene/look';
-import { figureCanvas } from './scene/portrait'; // [персонажи]
+import { figureCanvas, heldCanvas } from './scene/portrait'; // [персонажи]
 import type { DiseaseDraw, OverlayKind, SceneView } from './scene/view';
 import { diseaseHex, foodSpecies, hexToRgb, OPERATOR_FOOD_HEX, OTHER_HEX, rgbCss, speciesHex, type RGB } from './palette';
 import { store } from './state';
@@ -72,6 +73,8 @@ export class Layers {
   private diseaseData: DiseaseLayer | null = null;
   private diseaseError: string | null = null;
   private diseaseKey = '';
+  private familiesOn = false;
+  private familyKey = '';
   /**
    * Вид, который показан один (нажатием в легенде слоя). Семь цветов видов на
    * карте рядом не различить наверняка, особенно при дальтонизме: так любой
@@ -111,6 +114,13 @@ export class Layers {
     const sick = el('input', { attrs: { type: 'checkbox' } });
     sick.addEventListener('change', () => this.setDisease(sick.checked));
     row.append(el('label', { class: 'check' }, sick, 'Болезни'));
+    const families = el('input', { attrs: { type: 'checkbox' } });
+    families.addEventListener('change', () => {
+      this.familiesOn = families.checked;
+      this.map.setFamilies(families.checked);
+      this.renderLayerLegends();
+    });
+    row.append(el('label', { class: 'check' }, families, 'Семьи'));
     togglesEl.append(row);
     this.layerLegendEl = layerLegendEl;
     clear(layerLegendEl);
@@ -148,6 +158,21 @@ export class Layers {
   onFrame(f: Frame): void {
     this.frame = f;
     if (this.diseaseOn) this.applyDisease();
+    if (this.familiesOn) {
+      const ids = new Set(f.agents.map((a) => a.id));
+      let kids = 0;
+      let withMother = 0;
+      for (const a of f.agents) {
+        if (a.mother === null || a.mother === undefined) continue;
+        kids++;
+        if (ids.has(a.mother)) withMother++;
+      }
+      const key = `${kids}|${withMother}`;
+      if (key !== this.familyKey) {
+        this.familyKey = key;
+        this.renderLayerLegends();
+      }
+    }
     if (this.state.temp.enabled) this.paintTemp(false);
     const doy = f.date?.day_of_year ?? 1;
     const key = `${Math.floor((doy - 1) / 7)}|${f.water?.snow_cover ? 1 : 0}|${f.date?.season ?? ''}`;
@@ -538,11 +563,11 @@ export class Layers {
   }
 
   /** Агент из атласа для легенды: тело, рубаха и волосы своим цветом, по желанию повязка. */
-  private agentIcon(frame: string, bandage = false): HTMLCanvasElement | null {
+  private agentIcon(frame: string, bandage = false, source: LookSource = { id: 3, sex: 'female' }): HTMLCanvasElement | null {
     // [персонажи] Человечек в легенде — собранная фигурка агента №3, как на карте.
     if (isFigureFrame(frame)) {
       const mood = this.map.agentLook === 'figure_face' ? (bandage ? 'pain' : 'calm') : null;
-      return figureCanvas(lookOf({ id: 3 }), frame, 2, { mood, bandage });
+      return figureCanvas(lookOf(source), frame, 2, { mood, bandage });
     }
     const overs = [
       { frame: `t_${frame}`, tint: agentColour(3) },
@@ -564,7 +589,7 @@ export class Layers {
       el(
         'span',
         { class: 'legend-items' },
-        this.icon(this.agentIcon(look), token ? 'агент; у каждого свой цвет' : this.map.agentLook === 'figure_face' ? 'агент: у каждого свой облик, на лице — его состояние (таблица — в карточке агента)' : 'агент: у каждого свой облик'),
+        this.agentItem(look, token),
         this.icon(this.agentIcon(token ? 'tok_lie' : 'fig_lie'), 'лежит — спит'),
         token
           ? this.icon(this.map.iconCanvas('m_pip', 2), 'точка сбоку — ест, пьёт или отдыхает')
@@ -576,11 +601,62 @@ export class Layers {
         this.icon(this.map.iconCanvas('u_heat', 2), 'перегрелся'),
         this.icon(this.map.iconCanvas('m_mark_sick', 2), 'болен'),
         this.icon(this.agentIcon(look, true), 'ранен: с повязкой'),
+        ...this.lifeItems(token),
         ring('ring-chosen', 'выбран'),
         ring('ring-danger', 'здоровье < 30 %'),
         ring('ring-ghost', 'за кроной — виден контуром'),
       ),
     );
+  }
+
+  /** Первый значок полосы «Агенты»; таблица выражений лица — в подсказке, чтобы полоса не росла. */
+  private agentItem(look: string, token: boolean): HTMLElement {
+    if (token) return this.icon(this.agentIcon(look), 'агент; у каждого свой цвет');
+    if (this.map.agentLook !== 'figure_face') return this.icon(this.agentIcon(look), 'агент: у каждого свой облик');
+    const e = this.icon(this.agentIcon(look), 'агент: у каждого свой облик, на лице — его состояние');
+    e.title = 'Таблица выражений лица — в карточке агента';
+    return e;
+  }
+
+  /** Часть 3 в легенде: пол, дети, ребёнок на руках, заметная беременность. Подробности — в подсказках. */
+  private lifeItems(token: boolean): HTMLElement[] {
+    const item = (canvas: HTMLCanvasElement | null, label: string, title: string): HTMLElement => {
+      const e = this.icon(canvas, label);
+      e.title = title;
+      return e;
+    };
+    const preg = item(
+      this.map.iconCanvas('m_pregnant', 2),
+      'беременность заметна',
+      'Круг с точкой у пояса: беременность уже заметна (со 120-го дня). Сами агенты замечают её так же.',
+    );
+    if (token) {
+      return [
+        item(this.agentIcon('tok_stand'), 'женщина', 'Круглая головка — женщина'),
+        item(this.agentIcon('tok_m_stand'), 'мужчина', 'Квадратная головка — мужчина'),
+        item(this.agentIcon('tok_c_stand'), 'ребёнок', 'Жетон ребёнка меньше'),
+        item(this.agentIcon('tok_b_stand'), 'малыш', 'Самый маленький жетон; ребёнок на руках — у края жетона взрослого'),
+        preg,
+      ];
+    }
+    const faces = this.map.agentLook === 'figure_face';
+    // Младенец и малыш на руках — одним значком из двух картинок.
+    const held = item(
+      heldCanvas(lookOf({ id: 3, sex: 'female' }), lookOf({ id: 12, body: 'baby' }), 2, faces),
+      'на руках',
+      'На руках: младенец лежит поперёк груди, малыш сидит на бедре того, кто его несёт',
+    );
+    const toddler = heldCanvas(lookOf({ id: 5, sex: 'female' }), lookOf({ id: 14, sex: 'male', body: 'toddler' }), 2, faces);
+    toddler.className = 'legend-pix';
+    held.insertBefore(toddler, held.lastChild);
+    return [
+      item(this.agentIcon('fig_s_stand', false, { id: 3, sex: 'female' }), 'женщина', 'Женщина: одежда до колен'),
+      item(this.agentIcon('fig_s_stand', false, { id: 4, sex: 'male' }), 'мужчина', 'Мужчина: рубаха выше колен'),
+      item(this.agentIcon('fig_s_stand', false, { id: 9, sex: 'female', body: 'child' }), 'ребёнок', 'Дети меньше взрослых и растут с годами'),
+      held,
+      item(this.agentIcon('fig_lie', false, { id: 12, body: 'baby' }), 'младенец', 'Положенный младенец лежит рядом со взрослым'),
+      preg,
+    ];
   }
 
   /** Картинка из сцены в легенде (увеличенные пиксели, без сглаживания). */
@@ -647,6 +723,15 @@ export class Layers {
       items.push(el('span', { class: 'legend-item legend-days' }, 'линии за', days));
       box.append(layerLegend('Болезни', this.diseaseNote(), items));
       if (this.diseaseError) box.append(el('div', { class: 'legend-error', text: `Болезни: не удалось загрузить (${this.diseaseError})` }));
+    }
+    if (this.familiesOn) {
+      const children = (this.frame?.agents ?? []).filter((a) => a.mother !== null && a.mother !== undefined);
+      const withMother = children.filter((a) => this.frame?.agents.some((m) => m.id === a.mother)).length;
+      const note =
+        children.length === 0
+          ? 'Детей младше 12 лет сейчас нет.'
+          : `${capital(count(children.length, ['ребёнок', 'ребёнка', 'детей']))} младше 12 лет, у ${formatInt(withMother)} мать жива.`;
+      box.append(layerLegend('Семьи', note, [el('span', { class: 'legend-item' }, el('span', { class: 'legend-family' }), 'от ребёнка младше 12 лет к матери')]));
     }
     for (const kind of ORDER) {
       const st = this.state[kind];

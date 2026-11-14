@@ -23,7 +23,8 @@ use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
 use genesis_access::{Action, Actor, Denied, DenyCode, authorize};
 use genesis_core::{
-    DayStats, DeathCause, EntityId, Health, MAX_AGENTS, RejectReason, SimTime, Stage, TICKS_PER_DAY, WorldCommand,
+    DEATH_BANDS, DayStats, DeathCause, EntityId, Health, LifeStage, MAX_AGENTS, PYRAMID_BANDS, RejectReason, SimTime,
+    Stage, TICKS_PER_DAY, WorldCommand,
 };
 use genesis_runtime::Pace;
 use serde::Deserialize;
@@ -63,6 +64,9 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/events", Method::GET, get(events)),
         ("/v1/events/{id}/why", Method::GET, get(why)),
         ("/v1/agents/{id}", Method::GET, get(agent)),
+        ("/v1/agents/{id}/story", Method::GET, get(story)),
+        ("/v1/agents/{id}/tree", Method::GET, get(tree)),
+        ("/v1/lineages", Method::GET, get(lineages)),
         ("/v1/track", Method::GET, get(track)),
         ("/v1/stats", Method::GET, get(stats)),
         ("/v1/chronicle", Method::GET, get(chronicle)),
@@ -370,7 +374,36 @@ async fn agent(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, Pat
         return Err(Fail::new(StatusCode::NOT_FOUND, "такого агента не было"));
     };
     detail.recent_events = live.by_agent.get(&id).map(|l| l.iter().cloned().collect()).unwrap_or_default();
+    detail.family = live.history.families.family(id, live.frame.tick, &s.catalog.life.stages);
     Ok(Json(detail).into_response())
+}
+
+async fn story(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathRejection>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let id = path_id(id)?;
+    let out = s.live().history.story_out(id);
+    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "такого агента не было"))
+}
+
+async fn tree(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathRejection>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let id = path_id(id)?;
+    let out = {
+        let live = s.live();
+        let cal = live.history.calendar();
+        live.history.families.tree(id, live.frame.tick, &cal, &s.catalog.life.stages)
+    };
+    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "такого агента не было"))
+}
+
+async fn lineages(State(s): State<AppState>, who: Caller) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let out = {
+        let live = s.live();
+        let cal = live.history.calendar();
+        live.history.families.lineages(live.frame.tick, &cal, &s.catalog.life.stages)
+    };
+    Ok(Json(out).into_response())
 }
 
 async fn track(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
@@ -437,6 +470,7 @@ pub fn stats_out(
     last: Option<u64>,
 ) -> StatsOut {
     let per_disease = vec![Vec::with_capacity(days.len()); diseases.len()];
+    let columns = |n: usize| (0..n).map(|_| Vec::with_capacity(days.len())).collect::<Vec<_>>();
     let mut out = StatsOut {
         first_day: first,
         last_day: last,
@@ -454,6 +488,17 @@ pub fn stats_out(
         recoveries: per_disease,
         diseases,
         deaths: DeathCause::ALL.iter().map(|c| (text::death_cause(*c).0, Vec::new())).collect(),
+        stages: LifeStage::ALL
+            .iter()
+            .map(|s| KindOut { id: text::life_stage(*s).0, name: text::life_stage(*s).1 })
+            .collect(),
+        stage_female: columns(LifeStage::ALL.len()),
+        stage_male: columns(LifeStage::ALL.len()),
+        pyramid_bands: (0..PYRAMID_BANDS).map(text::pyramid_band).collect(),
+        pyramid_female: columns(PYRAMID_BANDS),
+        pyramid_male: columns(PYRAMID_BANDS),
+        death_bands: (0..DEATH_BANDS).map(text::death_band).collect(),
+        deaths_by_age: columns(DEATH_BANDS),
         ..StatsOut::default()
     };
     let spread = |o: &mut SpreadOut, v: &genesis_core::Spread| {
@@ -516,6 +561,36 @@ pub fn stats_out(
         out.injuries.push(d.injuries);
         spread(&mut out.age_days, &d.age_days);
         out.elders.push(d.elders);
+        out.births_female.push(d.births_by_sex[0]);
+        out.births_male.push(d.births_by_sex[1]);
+        out.twin_births.push(d.twin_births);
+        out.miscarriages.push(d.miscarriages);
+        out.maternal_deaths.push(d.maternal_deaths);
+        out.pregnant.push(d.pregnant);
+        out.nursing_mothers.push(d.nursing_mothers);
+        let by_sex = |f: &mut Vec<Vec<u32>>, m: &mut Vec<Vec<u32>>, values: &[[u32; 2]]| {
+            for (i, (lf, lm)) in f.iter_mut().zip(m.iter_mut()).enumerate() {
+                let [a, b] = values.get(i).copied().unwrap_or_default();
+                lf.push(a);
+                lm.push(b);
+            }
+        };
+        by_sex(&mut out.stage_female, &mut out.stage_male, &d.stages);
+        by_sex(&mut out.pyramid_female, &mut out.pyramid_male, &d.pyramid);
+        out.max_generation.push(d.max_generation);
+        for (band, list) in out.deaths_by_age.iter_mut().enumerate() {
+            list.push(d.death_ages.iter().filter(|a| usize::from(a.1) == band).map(|a| a.2).sum());
+        }
+        out.death_ages.push(
+            d.death_ages
+                .iter()
+                .map(|&(cause, band, count)| DeathAgeOut { cause: text::death_cause(cause).0, band, count })
+                .collect(),
+        );
+        out.first_births.push(d.first_births);
+        out.first_birth_age_days.push(d.first_birth_age_days);
+        out.birth_intervals.push(d.birth_intervals);
+        out.birth_interval_days.push(d.birth_interval_days);
     }
     out
 }
@@ -748,7 +823,7 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
             let cells = text::plural(land, "клетки", "клеток", "клеток");
             Ok((cmd, format!("Убрать еду с {land} {cells} суши вокруг ({x}, {y})")))
         }
-        CommandIn::SpawnAgent { x, y } => {
+        CommandIn::SpawnAgent { x, y, sex, age_years } => {
             let (xi, yi) = cell(s, x, y)?;
             if wet_today(s, live, xi, yi) {
                 return Err(text::reject_reason(RejectReason::NotLand));
@@ -756,7 +831,28 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
             if live.frame.alive >= MAX_AGENTS {
                 return Err(text::reject_reason(RejectReason::TooMany));
             }
-            Ok((WorldCommand::SpawnAgent { x: xi, y: yi }, format!("Новый агент в клетке ({x}, {y})")))
+            let max = genesis_core::systems::MAX_SPAWN_AGE;
+            let age = match age_years {
+                None => None,
+                Some(a) if (0..=i64::from(max)).contains(&a) => Some(a as u16),
+                Some(_) => return Err(format!("возраст — от 0 до {max} лет")),
+            };
+            let sex = sex.map(genesis_core::Sex::from);
+            let who = match (sex, age) {
+                (Some(genesis_core::Sex::Female), Some(0)) => ": новорождённая девочка".into(),
+                (Some(genesis_core::Sex::Male), Some(0)) => ": новорождённый мальчик".into(),
+                (None, Some(0)) => ": новорождённый".into(),
+                (Some(sx), Some(a)) => {
+                    let stages = genesis_core::LifeStages::default();
+                    format!(": {}", text::person(sx, u64::from(a) * genesis_core::TICKS_PER_YEAR, &stages))
+                }
+                (Some(genesis_core::Sex::Female), None) => ": женщина".into(),
+                (Some(genesis_core::Sex::Male), None) => ": мужчина".into(),
+                (None, Some(a)) => format!(": возраст {} {}", a, text::plural(u64::from(a), "год", "года", "лет")),
+                (None, None) => String::new(),
+            };
+            let cmd = WorldCommand::SpawnAgent { x: xi, y: yi, sex, age_years: age };
+            Ok((cmd, format!("Новый агент в клетке ({x}, {y}){who}")))
         }
         CommandIn::TendAgent { agent, need } => {
             let alive = u64::try_from(agent).ok().and_then(|id| live.agents.get(&id)).is_some_and(|a| a.alive);
@@ -932,6 +1028,20 @@ mod tests {
             injuries: 0,
             age_days: Spread { mean: 9000, min: 6000, max: 12_000 },
             elders: 0,
+            births_by_sex: [0, 0],
+            twin_births: 0,
+            miscarriages: 0,
+            maternal_deaths: 0,
+            pregnant: 0,
+            nursing_mothers: 0,
+            stages: vec![],
+            pyramid: vec![],
+            max_generation: 0,
+            death_ages: vec![],
+            first_births: 0,
+            first_birth_age_days: 0,
+            birth_intervals: 0,
+            birth_interval_days: 0,
         };
         let days: Vec<DayStats> = (0..MAX_STATS_DAYS).map(|i| day(100 + i, 1000 + 40 * i)).collect();
         let before = day(99, 990);
@@ -948,6 +1058,6 @@ mod tests {
         assert_eq!((out.from_day, out.to_day), (Some(100), Some(100 + MAX_STATS_DAYS - 1)));
         // The documented size of a full answer.
         let bytes = serde_json::to_vec(&out).unwrap().len();
-        assert!(bytes < 300_000, "{bytes} bytes");
+        assert!(bytes < 420_000, "{bytes} bytes");
     }
 }
