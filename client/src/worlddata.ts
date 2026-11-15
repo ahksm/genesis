@@ -3,9 +3,20 @@
 // кому-то нужна: слою «Еда», значкам растений, подписи клетки).
 
 import { api, NO_PLANT, type Frame, type WorldInfo } from './api';
-import type { PlantsMap, WaterDay } from './ground';
 import { Emitter } from './state';
 import { parseTerrain, TerrainError, type Terrain } from './terrain';
+
+/** Вода этого дня: глубина (дм) и отметки, как в /v1/layers/water. */
+export interface WaterDay {
+  depth: Uint8Array;
+  flags: Uint8Array;
+}
+
+/** Растения: номер вида и богатство, как в /v1/layers/plants. */
+export interface PlantsMap {
+  species: Uint8Array;
+  richness: Uint8Array;
+}
 
 interface DataEvents {
   terrain: Terrain;

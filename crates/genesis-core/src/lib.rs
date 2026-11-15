@@ -26,9 +26,11 @@ pub mod flora;
 pub mod health;
 pub mod ids;
 pub mod input;
+pub mod life;
 pub mod lifecycle;
 pub mod obs;
 pub mod params;
+pub mod reproduction;
 pub mod rng;
 pub mod stats;
 pub mod systems;
@@ -46,10 +48,12 @@ pub use event::{DeathCause, Event, EventKind, Need, RejectReason, Transmission};
 pub use health::{DayCounts, Feeling, Health, Illness, Injury, Stage};
 pub use ids::{EntityId, EventId};
 pub use input::{Action, CommandEnvelope, Decision, Dir, TickInputs, WorldCommand};
-pub use lifecycle::{ELDER_YEARS, LifeStage};
-pub use obs::{AgentObs, CellObs, Observation};
-pub use params::{CORE_NORMAL, NEED_MAX, Physiology, WorldConfig};
-pub use stats::{DayStats, Spread};
+pub use life::{Gene, GeneEffect, Genome, LifeHistory, LifeStages, Sex};
+pub use lifecycle::LifeStage;
+pub use obs::{AgentObs, CellObs, FedObs, Observation, Temperament};
+pub use params::{CORE_NORMAL, NEED_MAX, Physiology, Preset, WorldConfig};
+pub use reproduction::{Lactation, Pregnancy, Reproduction};
+pub use stats::{DEATH_BANDS, DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
 pub use systems::{RuleSystem, system_list};
 pub use terrain::Terrain;
 pub use time::{Calendar, CalendarStart, Season, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick};
@@ -61,4 +65,6 @@ pub use world::{Activity, Body, Life, MAX_AGENTS, Pos, StateHash, World, WorldSt
 /// seasons, body heat, rule systems, the catalog in the config.
 /// 3: diseases (catalog), illness and injuries, ageing and old age,
 /// poisonous plants.
-pub const RULES_VERSION: u32 = 3;
+/// 4: the life cycle: sexes, mating, pregnancy, births, nursing, carrying,
+/// growth, genes and kinship (life history in the catalog), presets.
+pub const RULES_VERSION: u32 = 4;

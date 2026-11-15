@@ -17,7 +17,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
-use genesis_core::{Activity, EventKind, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+use genesis_core::{Activity, EventKind, Preset, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
 use genesis_log::chain::hex;
 use genesis_runtime::{
     Durability, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header, verify,
@@ -72,12 +72,15 @@ enum Command {
         /// Зерно мира: одно зерно — один и тот же мир
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        /// Число агентов
-        #[arg(long, default_value_t = 10)]
-        agents: u32,
+        /// Число агентов (по умолчанию 10; у пары основателей всегда 2)
+        #[arg(long)]
+        agents: Option<u32>,
         /// Размер карты в клетках (квадрат)
         #[arg(long, default_value_t = 128)]
         size: u32,
+        /// Начало мира: group («Группа»: женщины и мужчины поровну, 16–35 лет) или pair («Пара основателей»: женщина и мужчина 18–25 лет у воды)
+        #[arg(long, default_value = "group")]
+        preset: String,
         /// Соль ветки: тот же мир, другие случайности
         #[arg(long, default_value_t = 0)]
         salt: u64,
@@ -146,8 +149,11 @@ enum Command {
     },
     /// Замерить скорость на этом компьютере; с --audit — проверить баланс мира
     Bench {
-        #[arg(long, default_value_t = 10)]
-        agents: u32,
+        #[arg(long)]
+        agents: Option<u32>,
+        /// Начало мира: group или pair
+        #[arg(long, default_value = "group")]
+        preset: String,
         #[arg(long, default_value_t = 128)]
         size: u32,
         /// Сколько симуляционных дней считать
@@ -187,8 +193,8 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, size, salt, profile, climate } => {
-            new(&dir, config(seed, agents, size, salt, climate.as_deref())?, &profile)
+        Command::New { dir, seed, agents, size, preset, salt, profile, climate } => {
+            new(&dir, config(seed, agents, size, salt, climate.as_deref(), &preset)?, &profile)
         }
         Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open } => {
             let view = view.then_some(View { port, open: !no_open });
@@ -200,7 +206,7 @@ fn real_main() -> Result<()> {
         Command::Verify { dir } => check(&dir),
         Command::Info { dir } => info(&dir),
         Command::Events { dir, last, all } => events(&dir, last, all),
-        Command::Bench { agents, size, days, seed, audit, years, seeds, climate, feed, without } => {
+        Command::Bench { agents, preset, size, days, seed, audit, years, seeds, climate, feed, without } => {
             if audit {
                 let seeds = seeds
                     .split(',')
@@ -213,7 +219,7 @@ fn real_main() -> Result<()> {
                 if seeds.is_empty() || years == 0 {
                     bail!("нужно хотя бы одно зерно и хотя бы один год");
                 }
-                let mut config = config(seed, agents, size, 0, climate.as_deref())?;
+                let mut config = config(seed, agents, size, 0, climate.as_deref(), &preset)?;
                 let mut removed = Vec::new();
                 for id in without.iter().flat_map(|w| w.split(',')).map(str::trim).filter(|s| !s.is_empty()) {
                     let Some(d) = config.catalog.disease_index(id) else {
@@ -224,15 +230,32 @@ fn real_main() -> Result<()> {
                 }
                 audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })
             } else {
-                bench(config(seed, agents, size, 0, climate.as_deref())?, days)
+                bench(config(seed, agents, size, 0, climate.as_deref(), &preset)?, days)
             }
         }
     }
 }
 
-fn config(seed: u64, agents: u32, size: u32, salt: u64, climate: Option<&str>) -> Result<WorldConfig> {
-    let mut c = genesis_pack::try_base().map(|catalog| WorldConfig::new(seed, catalog))?;
-    c.agent_count = agents;
+fn config(
+    seed: u64,
+    agents: Option<u32>,
+    size: u32,
+    salt: u64,
+    climate: Option<&str>,
+    preset: &str,
+) -> Result<WorldConfig> {
+    let Some(preset) = Preset::by_key(preset) else {
+        let known: Vec<&str> = Preset::ALL.iter().map(|p| p.key()).collect();
+        bail!("нет пресета «{preset}»; есть: {}", known.join(", "));
+    };
+    let mut c = genesis_pack::try_base().map(|catalog| WorldConfig::new(seed, catalog))?.with_preset(preset);
+    match (preset, agents) {
+        (Preset::Pair, Some(n)) if n != 2 => {
+            bail!("в пресете «{}» ровно два агента: уберите --agents или укажите 2", preset.name())
+        }
+        (_, Some(n)) => c.agent_count = n,
+        _ => {}
+    }
     c.width = size;
     c.height = size;
     c.rng_salt = salt;
@@ -263,7 +286,7 @@ fn world_name(dir: &Path) -> String {
 
 fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
     let profile = Profile::by_name(profile)?;
-    authorize(Actor::Owner, &Action::CreateWorld { preset: None }, &profile)?;
+    authorize(Actor::Owner, &Action::CreateWorld { preset: Some(c.preset.id().into()) }, &profile)?;
     let (seed, size) = (c.seed, c.width);
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     let start = text::when(&genesis_core::Calendar::new(c.start), 0);
@@ -272,8 +295,9 @@ fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
     let profile_id = rt.profile().profile_id.clone();
     rt.close()?;
     println!(
-        "Мир создан в {}: зерно {seed}, карта {size}×{size}, агентов {alive}, климат «{climate}», профиль публикации {profile_id}.",
-        dir.display()
+        "Мир создан в {}: «{}», зерно {seed}, карта {size}×{size}, агентов {alive}, климат «{climate}», профиль публикации {profile_id}.",
+        dir.display(),
+        c.preset.name()
     );
     println!("Начало: {start}.");
     println!("Запуск: genesis run {}", dir.display());
@@ -402,7 +426,8 @@ fn run(
             matches!(e.kind, EventKind::CommandApplied { .. } | EventKind::CommandRejected { .. })
         };
         for e in events.iter().filter(|e| e.kind.importance() >= 2 && (!quiet || command(e))) {
-            println!("{}", text::event(&cal, &rt.world().config().catalog, e));
+            let sex = e.agent.and_then(|a| genesis_view::live::sex_in(rt.world(), a));
+            println!("{}", text::event(&cal, &rt.world().config().catalog, e, sex));
         }
         let tick = rt.world().tick();
         if tick.is_multiple_of(report_every) {
@@ -505,8 +530,13 @@ fn info(dir: &Path) -> Result<()> {
         i.header.created_by, i.header.rules_version, i.header.brain.name, i.header.brain.version
     );
     println!(
-        "  зерно {}, соль {}, карта {}×{}, агентов при создании {}",
-        c.seed, c.rng_salt, c.width, c.height, c.agent_count
+        "  «{}», зерно {}, соль {}, карта {}×{}, агентов при создании {}",
+        c.preset.name(),
+        c.seed,
+        c.rng_salt,
+        c.width,
+        c.height,
+        c.agent_count
     );
     match &i.passport {
         Ok(p) => println!(
@@ -556,7 +586,8 @@ fn info(dir: &Path) -> Result<()> {
     }
     for d in &w.state().dead {
         let cause = text::death_cause(d.cause).1;
-        println!("  {} умер {}, причина: {cause}", d.id, text::when(&cal, d.died));
+        let died = text::by_sex(Some(d.sex), "умер", "умерла");
+        println!("  {} {died} {}, причина: {cause}", d.id, text::when(&cal, d.died));
     }
     Ok(())
 }
@@ -570,8 +601,18 @@ fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
         return Ok(());
     }
     let cal = genesis_core::Calendar::new(config.start);
+    // Verbs agree with the sex of the agent: the world knows it.
+    let world = inspect(dir).ok().map(|i| i.world);
+    // A pairing is an event of each partner: printed once, for the lower number.
+    let list: Vec<&genesis_core::Event> = list
+        .iter()
+        .filter(
+            |e| !matches!(e.kind, genesis_core::EventKind::Mated { partner } if e.agent.is_some_and(|a| a > partner)),
+        )
+        .collect();
     for e in &list[list.len().saturating_sub(last)..] {
-        println!("{}", text::event(&cal, &config.catalog, e));
+        let sex = world.as_ref().and_then(|w| e.agent.and_then(|a| genesis_view::live::sex_in(w, a)));
+        println!("{}", text::event(&cal, &config.catalog, e, sex));
     }
     Ok(())
 }
@@ -606,7 +647,7 @@ fn bench(c: WorldConfig, days: u64) -> Result<()> {
 
     let opts = Options { durability: Durability::Day, ..Options::default() };
     let profile = Profile::personal();
-    authorize(Actor::Owner, &Action::CreateWorld { preset: None }, &profile)?;
+    authorize(Actor::Owner, &Action::CreateWorld { preset: Some(c.preset.id().into()) }, &profile)?;
     authorize(Actor::Owner, &Action::RunWorld, &profile)?;
     let mut rt = Runtime::create(&dir, "bench", c.clone(), profile, brain_for(&c), opts)?;
     let stop = AtomicBool::new(false);

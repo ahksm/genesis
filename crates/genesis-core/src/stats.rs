@@ -39,7 +39,7 @@ pub struct DayStats {
     pub alive: u32,
     /// Deaths during the day, by cause (only causes that occurred).
     pub deaths: Vec<(DeathCause, u32)>,
-    /// Births during the day (none before part 3).
+    /// Children born during the day.
     pub births: u32,
     /// Body values at the end of the day (needs on the 0..=1 000 000 scale).
     pub hunger: Spread,
@@ -86,4 +86,51 @@ pub struct DayStats {
     pub age_days: Spread,
     /// Living agents aged 45 or more.
     pub elders: u32,
+    /// Children born during the day by sex: [female, male].
+    pub births_by_sex: [u32; 2],
+    /// Deliveries of twins during the day.
+    pub twin_births: u32,
+    pub miscarriages: u32,
+    /// Mothers who died giving birth during the day.
+    pub maternal_deaths: u32,
+    /// Pregnant and lactating women at the end of the day.
+    pub pregnant: u32,
+    pub nursing_mothers: u32,
+    /// Living agents by life stage (in `LifeStage::ALL` order) and sex.
+    pub stages: Vec<[u32; 2]>,
+    /// Living agents by 5-year age band (0–4, 5–9, …, 95–99, 100 and
+    /// older: [`PYRAMID_BANDS`]) and sex.
+    pub pyramid: Vec<[u32; 2]>,
+    /// Highest generation among the living (founders 0).
+    pub max_generation: u32,
+    /// Deaths during the day by cause and age band ([`death_band`]), only
+    /// those that occurred.
+    pub death_ages: Vec<(DeathCause, u8, u32)>,
+    /// Mothers who gave birth for the first time during the day, and the
+    /// sum of their ages then, days.
+    pub first_births: u32,
+    pub first_birth_age_days: u64,
+    /// Deliveries during the day after an earlier one of the same mother,
+    /// and the sum of the intervals, days.
+    pub birth_intervals: u32,
+    pub birth_interval_days: u64,
+}
+
+/// Bands of the population pyramid: 5 years each, the last one open.
+pub const PYRAMID_BANDS: usize = 21;
+/// Bands of ages at death: under 1, 1–4, 5–9, 10–14, …, 95–99, 100 and older.
+pub const DEATH_BANDS: usize = 22;
+
+/// Pyramid band of an age in whole years.
+pub fn pyramid_band(years: u64) -> usize {
+    ((years / 5) as usize).min(PYRAMID_BANDS - 1)
+}
+
+/// Age band of a death at an age in whole years.
+pub fn death_band(years: u64) -> u8 {
+    match years {
+        0 => 0,
+        1..5 => 1,
+        _ => ((1 + years / 5) as usize).min(DEATH_BANDS - 1) as u8,
+    }
 }

@@ -69,7 +69,17 @@ export interface ChartSpec {
   yFormat(v: number): string;
   draw(ctx: DrawCtx): void;
   tooltip(i: number): TipRow[];
-  table: { columns: string[]; row(i: number): string[] };
+  /** Заголовок подсказки вместо даты дня (например, месяц). */
+  tipTitle?(i: number): string;
+  table: {
+    columns: string[];
+    row(i: number): string[];
+    /** Какие дни периода — строками таблицы (по умолчанию все); новые сверху. */
+    rows?(i0: number, i1: number): number[];
+    /** Подпись строки вместо даты дня, и заголовок этого столбца. */
+    label?(i: number): string;
+    labelTitle?: string;
+  };
 }
 
 /** Где сейчас перекрестие: один день на все графики вкладки. */
@@ -194,13 +204,17 @@ export class TimeChart {
     clear(box);
     const t = this.spec.table;
     const table = el('table', { class: 'data-table' });
-    const head = el('tr', null, el('th', { text: 'Дата' }));
+    const head = el('tr', null, el('th', { text: t.labelTitle ?? 'Дата' }));
     for (const c of t.columns) head.append(el('th', { text: c }));
     table.append(el('thead', null, head));
     const body = el('tbody');
     // Новые дни сверху.
-    for (let i = this.i1; i >= this.i0; i--) {
-      const tr = el('tr', null, el('td', { text: this.days.dateText[i] ?? '' }));
+    const rows: number[] = [];
+    if (t.rows) rows.push(...t.rows(this.i0, this.i1));
+    else for (let i = this.i0; i <= this.i1; i++) rows.push(i);
+    for (let k = rows.length - 1; k >= 0; k--) {
+      const i = rows[k] ?? 0;
+      const tr = el('tr', null, el('td', { text: t.label ? t.label(i) : (this.days.dateText[i] ?? '') }));
       for (const v of t.row(i)) tr.append(el('td', { text: v }));
       body.append(tr);
     }
@@ -348,6 +362,16 @@ export class TimeChart {
         text.setAttribute('text-anchor', 'start');
       }
     };
+    /** Где подпись окажется (с учётом прижатия к краю): левый и правый край. */
+    const extent = (xx: number, chars: number): [number, number] => {
+      // Буква здесь — около 5,6 px (у fit запас больше: там важно не обрезать).
+      const w = chars * 5.6;
+      if (xx + (chars * 6.5) / 2 > width - 1) return [width - 1 - w, width - 1];
+      if (xx - (chars * 6.5) / 2 < 1) return [1, 1 + w];
+      return [xx - w / 2, xx + w / 2];
+    };
+    // Прижатая к краю подпись не должна налезть на соседнюю: тогда её нет (засечка остаётся).
+    let lastRight = -Infinity;
     ticks.forEach((t, k) => {
       const xx = Math.round(toX(t.day)) + 0.5;
       const show = labelled(t, k);
@@ -355,6 +379,9 @@ export class TimeChart {
       if (show || gap >= 4) g.append(svg('line', { x1: xx, x2: xx, y1: y0, y2: y0 + 5, stroke: VIZ.axis, 'stroke-width': 1 }));
       if (t.year && show) g.append(svg('line', { x1: xx, x2: xx, y1: MARGIN.top, y2: y0, stroke: VIZ.grid, 'stroke-width': 1 }));
       if (!show) return;
+      const [l, r] = extent(xx, Math.max(t.label.length, t.year?.length ?? 0));
+      if (l < lastRight + 2) return;
+      lastRight = r;
       const label = svg('text', { x: xx, y: y0 + 17, 'text-anchor': 'middle', class: 'tick' });
       label.textContent = t.label;
       fit(label, xx, t.label.length);
@@ -434,7 +461,7 @@ export class TimeChart {
     }
     const tip = this.tip;
     clear(tip);
-    tip.append(el('div', { class: 'tip-date', text: this.days.dateText[i] ?? '' }));
+    tip.append(el('div', { class: 'tip-date', text: this.spec.tipTitle ? this.spec.tipTitle(i) : (this.days.dateText[i] ?? '') }));
     for (const r of this.spec.tooltip(i)) {
       const row = el('div', { class: 'tip-row' });
       if (r.colour) row.append(tipKey(r));
@@ -573,8 +600,10 @@ export function stepBandPath(ctx: DrawCtx, lo: (i: number) => number, hi: (i: nu
 /**
  * Стопка: серии снизу вверх. Каждая — полоса цвета серии с линией по верхнему
  * краю; между полосами — промежуток цвета фона. step — ступеньками (для целых счётов).
+ * solid — сплошная заливка без линии по краю: для порядковой шкалы одного цвета,
+ * где серию отличает светлота заливки.
  */
-export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (i: number) => number; hatch?: boolean }>, step = false): void {
+export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (i: number) => number; hatch?: boolean }>, step = false, solid = false): void {
   const n = ctx.i1 - ctx.i0 + 1;
   const acc = new Float64Array(n);
   const paths: Array<{ colour: string; area: string; edge: string; any: boolean; hatch: boolean }> = [];
@@ -602,14 +631,14 @@ export function drawStack(ctx: DrawCtx, series: Array<{ colour: string; value: (
   }
   for (const p of paths) {
     if (!p.any) continue;
-    ctx.plot.append(svg('path', { d: p.area, fill: p.colour, 'fill-opacity': 0.34, stroke: 'none' }));
+    ctx.plot.append(svg('path', { d: p.area, fill: p.colour, 'fill-opacity': solid ? 1 : 0.34, stroke: 'none' }));
     if (p.hatch) ctx.plot.append(svg('path', { d: p.area, fill: hatchFill(ctx, p.colour), stroke: 'none' }));
   }
   // Края полос: сначала промежуток цвета фона, сверху — линия цвета серии.
   for (const p of paths) {
     if (!p.any) continue;
-    ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: VIZ.surface, 'stroke-width': 3, 'stroke-linejoin': 'round' }));
-    ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: p.colour, 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+    ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: VIZ.surface, 'stroke-width': solid ? 2 : 3, 'stroke-linejoin': 'round' }));
+    if (!solid) ctx.plot.append(svg('path', { d: p.edge, fill: 'none', stroke: p.colour, 'stroke-width': 1.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
   }
 }
 

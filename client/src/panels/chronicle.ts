@@ -6,6 +6,7 @@
 import { api, ApiError, type Chronicle, type ChronicleEntry } from '../api';
 import { button, clear, el, setText } from '../dom';
 import { agentName, count, formatInt } from '../format';
+import { linkify } from '../kin';
 import { store } from '../state';
 import { WhyBox } from './events';
 
@@ -25,6 +26,16 @@ const KINDS: Record<string, { label: string; cls: string }> = {
   frost: { label: 'морозы', cls: 'frost' },
   drought_start: { label: 'засуха', cls: 'drought' },
   drought_end: { label: 'засуха', cls: 'drought-end' },
+  // Жизненный цикл.
+  maternal_death: { label: 'смерть при родах', cls: 'death' },
+  last_founder_died: { label: 'первые агенты', cls: 'elder' },
+  first_birth: { label: 'рождение', cls: 'birth' },
+  first_twins: { label: 'двойня', cls: 'birth' },
+  first_grandchild: { label: 'третье поколение', cls: 'birth' },
+  world_born_parents: { label: 'рождение', cls: 'birth' },
+  population_record: { label: 'население', cls: 'people' },
+  population_halved: { label: 'население', cls: 'people-down' },
+  extinct: { label: 'население', cls: 'people-down' },
 };
 
 interface SeasonBlock {
@@ -63,7 +74,7 @@ export class ChroniclePanel {
     this.more = el('div', { class: 'chron-more muted', hidden: true });
     this.error = el('div', { class: 'error-box', hidden: true });
     root.append(
-      el('p', { class: 'lead', text: 'Заметные события истории мира: болезни и эпидемии, смерти, старость, голод, жара, морозы и засухи. Новые сверху.' }),
+      el('p', { class: 'lead', text: 'Заметные события истории мира: рождения и новые поколения, смерти, болезни и эпидемии, старость, рост и убыль населения, голод, жара, морозы и засухи. Новые сверху.' }),
       this.status,
       this.error,
       this.empty,
@@ -213,7 +224,7 @@ export class ChroniclePanel {
     const kind = KINDS[e.kind] ?? { label: '', cls: 'other' };
     const head = el('div', { class: 'chron-head' }, el('span', { class: 'chron-date', text: e.date_text }));
     if (kind.label) head.prepend(el('span', { class: `chron-tag tag-${kind.cls}`, text: kind.label }));
-    const row = el('li', { class: `chron-entry kind-${kind.cls}` }, head, el('div', { class: 'chron-text', text: e.text }));
+    const row = el('li', { class: `chron-entry kind-${kind.cls}` }, head, linkify(e.text, 'chron-text'));
     const actions = el('div', { class: 'chron-actions' });
     if (e.agent !== null) {
       const agent = e.agent;
@@ -223,17 +234,20 @@ export class ChroniclePanel {
         store.select(agent, true);
         store.setTab('agent');
       });
-      actions.append(
-        button(
-          `Агент ${agentName(agent)}`,
-          (ev) => {
-            ev.stopPropagation();
-            store.select(agent, true);
-            store.setTab('agent');
-          },
-          'btn btn-link',
-        ),
-      );
+      // Если агент назван в тексте, его номер там уже ссылка.
+      if (!new RegExp(`\\bA${agent}\\b`).test(e.text)) {
+        actions.append(
+          button(
+            `Агент ${agentName(agent)}`,
+            (ev) => {
+              ev.stopPropagation();
+              store.select(agent, true);
+              store.setTab('agent');
+            },
+            'btn btn-link',
+          ),
+        );
+      }
     }
     if (e.event !== null) {
       const id = e.event;
@@ -259,7 +273,7 @@ export class ChroniclePanel {
     if (this.loaded && shown === 0) {
       setText(
         this.empty,
-        'Летопись пока пуста: мир ещё молод. Сюда попадут первые болезни и эпидемии, смерти, первый агент, доживший до старости, голод, жара, морозы и засухи.',
+        'Летопись пока пуста: мир ещё молод. Сюда попадут первое рождение и новые поколения, смерти, первые болезни и эпидемии, первый агент, доживший до старости, рекорды и убыль населения, голод, жара, морозы и засухи.',
       );
     }
     const all = `В летописи ${count(this.total, ['запись', 'записи', 'записей'])}`;

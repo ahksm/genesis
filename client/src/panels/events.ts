@@ -18,6 +18,9 @@ const WHY_KINDS = new Set(['died', 'collapsed', 'fell_ill', 'infected']);
 const MAX_ROWS = 2000;
 
 function passes(e: WorldEvent, f: Filter): boolean {
+  // Пару образуют двое, событие есть у каждого: в общей ленте — один раз, у меньшего номера.
+  const partner = e.related?.[0];
+  if (e.kind === 'mated' && e.agent !== null && partner !== undefined && e.agent > partner) return false;
   switch (f) {
     case 'all':
       return e.importance >= 1;

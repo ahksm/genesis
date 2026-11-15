@@ -17,21 +17,27 @@ import {
   WATER_SNOW,
   WATER_STAGNANT,
   type Frame,
+  type FrameAgent,
   type WorldInfo,
 } from './api';
 import { WorldCalendar } from './calendar';
 import { button, byId, clear, el, setText } from './dom';
-import { agentName, formatInt, formatTemp, shortPercent } from './format';
-import { PlantGlyphs } from './glyphs';
-import { Ground } from './ground';
+import { agentName, formatInt, formatPercent, formatTemp, healthShare } from './format';
 import { Layers } from './layers';
-import { MapView, type MapAgent } from './map';
+import { Minimap } from './scene/minimap';
+// [персонажи] настроения агентов: одно на карту, список, карточку и подсказку
+import { moodOf, moods } from './scene/mood';
+import { looks } from './scene/kinlook';
+import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
+import { AgentsPanel } from './panels/agents';
 import { ChroniclePanel } from './panels/chronicle';
 import { ConsolePanel, type PickControl } from './panels/console';
 import { EventsPanel } from './panels/events';
 import { StatsPanel } from './panels/stats';
 import { TopBar } from './panels/topbar';
+import { stateWord } from './kin';
+import { FamilyTree } from './panels/tree';
 import { store, type TabName } from './state';
 import { cellAir } from './terrain';
 import { Timeline, type ReplayAgent } from './timeline';
@@ -124,24 +130,68 @@ async function loadWorld(): Promise<WorldInfo | null> {
   }
 }
 
+/** Пол и размер тела, какими их видел последний кадр: для повтора, где их нет. */
+const lastLook = new Map<number, { male: boolean; size: number; mother: number | null }>();
+
 function frameAgents(f: Frame): MapAgent[] {
-  return f.agents.map((a) => ({
-    id: a.id,
-    x: a.x,
-    y: a.y,
-    asleep: a.asleep,
-    need: a.need,
-    lowHealth: a.health < 300000,
-    marks: a.marks ?? 0,
-  }));
+  return f.agents.map((a) => {
+    const male = a.sex === 'male';
+    const size = a.size ?? 1000;
+    const mother = a.mother ?? null;
+    lastLook.set(a.id, { male, size, mother });
+    return {
+      id: a.id,
+      x: a.x,
+      y: a.y,
+      asleep: a.asleep,
+      need: a.need,
+      lowHealth: healthShare(a.health, a.health_max) < 300000,
+      marks: a.marks ?? 0,
+      action: a.action,
+      mood: moods.of(a.id)?.mood ?? null,
+      male,
+      size,
+      carriedBy: a.carried_by ?? null,
+      // Отметка — только когда беременность видна со стороны.
+      pregnant: a.pregnancy_visible === true,
+      mother,
+    };
+  });
+}
+
+/** Кто он по полу и возрасту жизни — для подсказки над жетоном. */
+function stageWord(a: FrameAgent): string {
+  const f = a.sex === 'female';
+  switch (a.stage) {
+    case 'infant':
+      return 'маленький ребёнок';
+    case 'child':
+      return f ? 'девочка' : 'мальчик';
+    case 'adolescent':
+      return f ? 'девушка' : 'юноша';
+    case 'elder':
+      return f ? 'пожилая женщина' : 'пожилой мужчина';
+    default:
+      return f ? 'женщина' : 'мужчина';
+  }
+}
+
+/** Дети на руках, беременность: « · на руках у A3». */
+function lifeWords(a: FrameAgent): string {
+  const parts: string[] = [];
+  if (a.carried_by !== null && a.carried_by !== undefined) parts.push(`на руках у ${agentName(a.carried_by)}`);
+  if (a.carrying !== null && a.carrying !== undefined) parts.push(`несёт ${agentName(a.carrying)}`);
+  if (a.pregnant) parts.push('беременна');
+  return parts.map((p) => ` · ${p}`).join('');
 }
 
 /** Болезнь и рана для подсказки над агентом: « · болен, заразен · ранен». */
-function healthWords(marks: number): string {
+function healthWords(marks: number, sex: string): string {
   const parts: string[] = [];
-  if (marks & MARK_SICK) parts.push(marks & MARK_INFECTIOUS ? 'болен, заразен' : 'болен');
-  else if (marks & MARK_INCUBATING) parts.push(marks & MARK_INFECTIOUS ? 'заражён, уже заразен' : 'заражён');
-  if (marks & MARK_INJURED) parts.push('ранен');
+  const w = (key: Parameters<typeof stateWord>[1]): string => stateWord(sex, key);
+  if (marks & MARK_SICK) parts.push(marks & MARK_INFECTIOUS ? `${w('sick')}, ${w('infectious')}` : w('sick'));
+  else if (marks & MARK_INCUBATING) parts.push(marks & MARK_INFECTIOUS ? `${w('infected')}, уже ${w('infectious')}` : w('infected'));
+  if (marks & MARK_INJURED) parts.push(w('hurt'));
   return parts.map((p) => ` · ${p}`).join('');
 }
 
@@ -153,6 +203,12 @@ async function main(): Promise<void> {
   const world = await loadWorld();
   if (!world) return;
   store.world = world;
+  // [персонажи] Настроения считаются первыми на каждом кадре: остальные их только читают.
+  // [персонажи] Облик (книга обликов) — раньше настроений и карты: им нужен готовый облик.
+  store.on('frame', (f) => {
+    looks.update(f.agents);
+    moods.update(f.agents);
+  });
   const calendar = new WorldCalendar(world.calendar);
   topbar.setWorld(world, calendar);
   const data = new WorldData(world);
@@ -214,10 +270,11 @@ async function main(): Promise<void> {
     cellInfo.hidden = false;
   };
   let replayAgents = new Map<number, ReplayAgent>();
-  const map = new MapView(byId('map-host'), byId('tooltip'), {
+  const map = new SceneView(byId('map-host'), byId('tooltip'), {
     select: (id) => {
       store.select(id);
-      store.setTab('agent');
+      // На вкладке «Агенты» выбор с карты подсвечивает строку: список не прячем.
+      if (store.tab !== 'agents') store.setTab('agent');
     },
     pick: (x, y) => pickHandlers?.onPick(x, y),
     cancelPick: () => pickHandlers?.onCancel(),
@@ -229,13 +286,17 @@ async function main(): Promise<void> {
     tooltip: (id) => {
       if (store.replay.active) {
         const r = replayAgents.get(id);
-        const was = [r?.asleep ? 'спит' : '', r?.sick ? 'болен' : '', r?.injured ? 'ранен' : ''].filter((x) => x);
+        const sex = lastLook.get(id)?.male === false ? 'female' : 'male';
+        const was = [r?.carried ? 'на руках' : '', r?.asleep ? 'спит' : '', r?.sick ? stateWord(sex, 'sick') : '', r?.injured ? stateWord(sex, 'hurt') : ''].filter((x) => x);
         return [`${agentName(id)} · повтор`, ...was].join(' · ');
       }
       const a = store.agent(id);
       if (!a) return agentName(id);
       const sleep = a.asleep ? ' · спит' : '';
-      return `${agentName(id)} · голод ${shortPercent(a.hunger)} · жажда ${shortPercent(a.thirst)} · силы ${shortPercent(a.energy)} · здоровье ${shortPercent(a.health)}${sleep}${healthWords(a.marks ?? 0)}`;
+      // [персонажи] Вторая строка — настроение и его причина (то же, что на лице).
+      const mood = moods.of(id);
+      const head = `${agentName(id)} · ${stageWord(a)}${lifeWords(a)}${mood ? `\n${mood.reason}` : ''}`;
+      return `${head}\nголод ${formatPercent(a.hunger)} · жажда ${formatPercent(a.thirst)} · силы ${formatPercent(a.energy)} · здоровье ${formatPercent(healthShare(a.health, a.health_max))}${mood ? '' : sleep}${healthWords(a.marks ?? 0, a.sex)}`;
     },
     contextLost: () => showMapMessage('Видеокарта сбросила изображение карты. Обычно помогает перезагрузка страницы.', true),
     contextRestored: () => hideMapMessage(),
@@ -246,8 +307,11 @@ async function main(): Promise<void> {
     console.warn('WebGL не запустился', e);
     showMapMessage('Не удалось включить WebGL: карта не может быть нарисована. Обновите браузер или включите аппаратное ускорение в его настройках.', true);
   }
-  map.setWorldSize(world.width, world.height);
+  map.setWorld(world, calendar.daysPerYear);
   byId('btn-fit').addEventListener('click', () => map.fit());
+  // Мини-карта в углу: весь мир, рамка видимого, «Следить» и приближение.
+  const minimap = new Minimap(byId('minimap'), map);
+  map.avoidCorner(() => minimap.overviewBox());
 
   const layers = new Layers(map, world, data, byId('layer-toggles'), byId('layer-legends'), byId('map-legend'));
   // Карта «по размеру окна» не прячется под переключателями слоёв, кнопкой и легендами.
@@ -266,54 +330,23 @@ async function main(): Promise<void> {
     legendLayout(true, true),
   ]);
 
-  // ---- земля: время года, вода этого дня, снег; значки растений ----
-  let ground: Ground | null = null;
-  let glyphs: PlantGlyphs | null = null;
-  let groundDay = -1;
-  let groundTimer: number | null = null;
-  let groundAt = 0;
+  // ---- мир сцены: рельеф, растения, вода этого дня, еда ----
   const dayOfYear = (): number => (store.frame?.date?.day_of_year ?? calendar.date(world.calendar.start.calendar_day).doy + 1) - 1;
-  const paintGround = (): void => {
-    groundTimer = null;
-    if (!ground) return;
-    groundAt = performance.now();
-    groundDay = dayOfYear();
-    ground.paint({ doy: groundDay, water: data.water });
-    map.setGround(ground.rgba, ground.width, ground.height);
-  };
-  /** Не чаще 4 раз в секунду: на «Макс» дни мира летят быстро. */
-  const schedulePaint = (): void => {
-    if (groundTimer !== null) return;
-    groundTimer = window.setTimeout(paintGround, Math.max(0, groundAt + 250 - performance.now()));
-  };
   data.on('terrain', (t) => {
-    ground = new Ground(t, world.sea_level, world.max_elevation, calendar.daysPerYear);
-    map.setWater(t.water);
-    paintGround();
+    map.setDay(dayOfYear());
+    map.setTerrain(t);
   });
-  data.on('plants', (p) => {
-    const t = data.terrain;
-    if (!ground || !t) return;
-    ground.setPlants(p, world.plants);
-    glyphs = new PlantGlyphs(world.width, world.height, p, world.plants, t.foodCap, calendar.daysPerYear);
-    glyphs.setDay(dayOfYear());
-    glyphs.setSnow(data.water?.flags ?? null);
-    if (data.food) glyphs.setFood(data.food);
-    map.setGlyphs(glyphs);
-    paintGround();
-  });
+  data.on('plants', (p) => map.setPlants(p, world.plants));
   data.on('water', (w) => {
-    map.setWater(w.depth);
-    glyphs?.setSnow(w.flags);
-    schedulePaint();
+    map.setWaterDay(w);
     renderCellInfo();
   });
   data.on('food', (f) => {
-    glyphs?.setFood(f);
+    map.setFood(f);
     renderCellInfo();
   });
-  // Еда для значков нужна, только когда их видно (карта приближена).
-  window.setInterval(() => data.needFood('glyphs', map.glyphsVisible), 1000);
+  // Еда нужна сцене, пока видно растения: по ней она рисует урожай на ветках.
+  window.setInterval(() => data.needFood('scene', map.showsPlants), 1000);
   void data.load().catch((e: unknown) => {
     const why = e instanceof Error ? e.message : String(e);
     showMapMessage(`Карта рельефа пришла с ошибкой: ${why}.`, true);
@@ -352,14 +385,23 @@ async function main(): Promise<void> {
       .then((d) => map.centerOn(d.x, d.y))
       .catch(() => undefined);
   };
+  new AgentsPanel(byId('tab-agents'));
   new EventsPanel(byId('tab-events'), (id) => store.select(id, true));
   new StatsPanel(byId('tab-stats'), world, calendar);
   new ChroniclePanel(byId('tab-chronicle'));
   const consolePanel = new ConsolePanel(byId('tab-console'), pick);
-  new AgentPanel(byId('tab-agent'), centerOn, (command) => consolePanel.proposeAndShow(command), (x, y) => map.centerOn(x, y));
+  const tree = new FamilyTree(byId('tree-panel'));
+  new AgentPanel(
+    byId('tab-agent'),
+    centerOn,
+    (command) => consolePanel.proposeAndShow(command),
+    (x, y) => map.centerOn(x, y),
+    (id) => tree.open(id),
+  );
 
   store.on('select', ({ id, center }) => {
     map.setSelected(id);
+    minimap.setSelected(id);
     if (center && id !== null) centerOn(id);
   });
 
@@ -367,17 +409,45 @@ async function main(): Promise<void> {
     show: (agents) => {
       if (!agents) return;
       replayAgents = new Map(agents.map((a) => [a.id, a]));
+      // Кого несли на руках, дорожка не говорит: того, кто стоял на той же клетке
+      // (сначала — кто несёт его сейчас).
+      const onCell = new Map<string, number[]>();
+      for (const a of agents) {
+        if (a.hidden || a.carried) continue;
+        const k = `${a.x},${a.y}`;
+        const list = onCell.get(k) ?? [];
+        list.push(a.id);
+        onCell.set(k, list);
+      }
+      const carrierOf = (a: ReplayAgent): number | null => {
+        if (!a.carried) return null;
+        const here = onCell.get(`${a.x},${a.y}`) ?? [];
+        const now = store.agent(a.id)?.carried_by ?? null;
+        const mother = lastLook.get(a.id)?.mother ?? null;
+        return here.find((id) => id === now) ?? here.find((id) => id === mother) ?? here[0] ?? null;
+      };
       map.updateAgents(
-        agents.map((a) => ({
-          id: a.id,
-          x: a.x,
-          y: a.y,
-          asleep: a.asleep,
-          need: null,
-          lowHealth: false,
-          marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0),
-          hidden: a.hidden,
-        })),
+        agents.map((a) => {
+          const look = lastLook.get(a.id);
+          return {
+            id: a.id,
+            x: a.x,
+            y: a.y,
+            asleep: a.asleep,
+            need: null,
+            lowHealth: false,
+            marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0),
+            hidden: a.hidden,
+            action: null,
+            // [персонажи] В повторе известны только сон, болезнь и рана: лицо — по ним.
+            mood: moodOf({ asleep: a.asleep, marks: (a.sick ? MARK_SICK : 0) | (a.injured ? MARK_INJURED : 0) }).mood,
+            male: look?.male ?? false,
+            size: look?.size ?? 1000,
+            carriedBy: carrierOf(a),
+            pregnant: false,
+            mother: look?.mother ?? null,
+          };
+        }),
         true,
       );
       map.refreshTooltip();
@@ -390,13 +460,18 @@ async function main(): Promise<void> {
 
   store.on('frame', (f) => {
     data.onFrame(f);
+    // Сначала день года: от него зависят краски, а по ним рисуется легенда.
+    map.setDay((f.date?.day_of_year ?? 1) - 1);
     layers.onFrame(f);
     if (f.weather) {
-      map.setSky(f.weather.light, { kind: f.weather.kind, raining: f.weather.raining, snowing: f.weather.snowing, storm: f.weather.storm });
+      map.setSky(f.weather.light, {
+        kind: f.weather.kind,
+        raining: f.weather.raining,
+        snowing: f.weather.snowing,
+        storm: f.weather.storm,
+        hour: f.date?.hour ?? f.time?.hour ?? 12,
+      });
     }
-    const doy = (f.date?.day_of_year ?? 1) - 1;
-    if (doy !== groundDay) schedulePaint();
-    glyphs?.setDay(doy);
     // Шаг на паузе: еда поменялась сразу.
     if (f.paused) data.refreshFood();
     if (hovered) renderCellInfo();

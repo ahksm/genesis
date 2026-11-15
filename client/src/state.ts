@@ -25,7 +25,7 @@ export class Emitter<M extends object> {
 }
 
 export type AuthState = 'ok' | 'missing' | 'rejected';
-export type TabName = 'agent' | 'events' | 'stats' | 'chronicle' | 'console';
+export type TabName = 'agents' | 'agent' | 'events' | 'stats' | 'chronicle' | 'console';
 
 interface StoreEvents {
   frame: Frame;
@@ -52,7 +52,8 @@ export class Store extends Emitter<StoreEvents> {
   connected = false;
   /** Ни поток, ни опрос не отвечают: программа, видимо, остановлена. */
   offline = false;
-  tab: TabName = 'agent';
+  /** Страница открывается на списке «Агенты»: это общий вид мира. */
+  tab: TabName = 'agents';
   replay = { active: false, tick: 0 };
   /** Команды, которые профиль публикации мира выключил (узнаём по отказу 403): тип → текст отказа. */
   readonly off = new Map<string, string>();
