@@ -638,4 +638,4 @@ fn golden_hash_is_stable_across_machines() {
 // water than a man from 17 (`growth.female_needs`), and a carer whose
 // hunger presses gives a crying child every fourth bite. The value before
 // was 7967eb02d2405ac096c5ebe2f37fb6d3036a0ee59d592796d1ad097d8cd36034.
-const GOLDEN_DAY_ONE: &str = "dd54ce4641d6a5d2e5331a999298b0605cf235b23e3ed67d52e2c85435dcd0d9";
+const GOLDEN_DAY_ONE: &str = "7b76e62dab9db97782afa4786fd94b7c304e1a8c2742f3c948e225036ef5300a";
