@@ -69,7 +69,7 @@ export interface Climate {
 }
 
 export interface Plant {
-  /** Номер вида в /v1/layers/plants и в массивах еды /v1/stats. */
+  /** Номер вида в кусках карты и в массивах еды /v1/stats. */
   index: number;
   id: string;
   name: string;
@@ -122,17 +122,16 @@ export interface WaterRules {
   stagnant_temp: number;
 }
 
+import { chunkUrl, coarseUrl, discoveredUrl, liveUrl, parseChunk, parseCoarse, parseLive, type DiscoveredAnswer, type FrameMap, type MapInfo } from './mapapi';
+
 export interface WorldInfo {
   /** Случайный номер этого запуска программы (не ключ доступа). */
   instance: string;
   name: string;
   seed: number;
   salt: number;
-  width: number;
-  height: number;
-  sea_level: number;
-  max_elevation: number;
-  max_food_cap: number;
+  /** Земля без края: размеры участка и куска, старт, право смотреть неоткрытое (см. mapapi.ts). */
+  map: MapInfo;
   rules_version: number;
   brain: { name: string; version: number };
   created_by: string;
@@ -196,7 +195,7 @@ export interface Weather {
   storm: boolean;
 }
 
-/** Вода этого дня; version растёт, когда меняется слой /v1/layers/water. */
+/** Вода этого дня; version растёт, когда меняется вода в /v1/map/live. */
 export interface WaterNow {
   /** На сколько дм уровень ниже самого влажного; 0 — котловины полны. */
   drop: number;
@@ -270,6 +269,8 @@ export interface Frame {
   alive: number;
   dead: number;
   agents: FrameAgent[];
+  /** Карта открытий: version растёт с каждым новым блоком. */
+  map: FrameMap;
   last_link: { segment: number; hash: string } | null;
 }
 
@@ -297,7 +298,9 @@ export type EventKind =
   | 'born'
   | 'miscarried'
   | 'weaned'
-  | 'became_adult';
+  | 'became_adult'
+  /** Открыт новый кусок местности; в общем списке событий не показывается. */
+  | 'chunk_discovered';
 
 export interface WorldEvent {
   id: number;
@@ -366,6 +369,16 @@ export interface AgentDetail {
   memory: AgentMemory | null;
   recent_events: WorldEvent[];
   death: { tick: number; cause: DeathCause | string; text: string } | null;
+  /** Стоянка: где она, сколько ночей он там провёл и сколько из них — впроголодь; null — стоянки нет. */
+  camp?: AgentCamp | null;
+}
+
+/** Стоянка агента (место, куда он возвращается на ночь). */
+export interface AgentCamp {
+  x: number;
+  y: number;
+  nights: number;
+  lean_nights: number;
 }
 
 export type RelativeKind =
@@ -745,14 +758,28 @@ export interface Stats {
   health: Spread;
   /** Десятые °C. */
   core_temp: Spread;
-  /** food[i] — единиц вида с index = i на всей карте в конце дня. */
+  /** food[i] — единиц вида с index = i в окне переписи этого дня (вокруг группы) в конце дня. */
   food: number[][];
   food_operator: number[];
   /** eaten[i] — единиц вида i, съеденных за день. */
   eaten: number[][];
   eaten_operator: number[];
+  /** Участков с водой и со льдом в окне переписи этого дня. */
   water_cells: number[];
   frozen_cells: number[];
+  /** Окно переписи дня: левый верхний кусок [cx, cy] квадрата 2 × 2 куска вокруг группы. */
+  area: Array<[number, number]>;
+  /** Сколько еды дало бы окно в разгар сезона, единиц. */
+  food_peak: number[];
+  /** Участков-котловин в окне. */
+  basin_cells: number[];
+  /** Еда окна от food_peak и вода от basin_cells, ‰: не скачут, когда окно сдвигается. */
+  food_share: number[];
+  water_share: number[];
+  /** Кусков с сохранёнными изменениями, открытых кусков и записей о растениях. */
+  stored_chunks: number[];
+  discovered_chunks: number[];
+  records: number[];
   snow_cover: boolean[];
   /** Десятые °C, на высоте 0. */
   temp_min: number[];
@@ -887,18 +914,12 @@ export interface Chronicle {
   total: number;
 }
 
-/** Слой воды: 2·W·H байт (глубина в дм, потом отметки) и его версия. */
-export interface WaterLayer {
-  data: ArrayBuffer;
-  /** Из заголовка X-Genesis-Water-Version; null, если заголовка нет. */
-  version: number | null;
-}
 
 /** Отметки второй половины слоя воды. */
 export const WATER_FROZEN = 1;
 export const WATER_STAGNANT = 2;
 export const WATER_SNOW = 4;
-/** Номер вида в /v1/layers/plants, когда растения нет. */
+/** Номер вида в куске карты, когда растения нет. */
 export const NO_PLANT = 255;
 
 /** x, y, флаги: биты TRACK_*. */
@@ -1082,22 +1103,23 @@ async function send(path: string, init: RequestInit): Promise<Response> {
   return res;
 }
 
+/**
+ * Ключ владельца идёт и с запросами на чтение: по нему сервер решает, можно ли
+ * этому посетителю смотреть ещё не открытую местность (`map.reveal`).
+ */
+function readHeaders(accept: string): Record<string, string> {
+  return token ? { Accept: accept, 'X-Genesis-Token': token } : { Accept: accept };
+}
+
 export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await send(path, { headers: { Accept: 'application/json' }, ...(signal ? { signal } : {}) });
+  const res = await send(path, { headers: readHeaders('application/json'), ...(signal ? { signal } : {}) });
   return (await res.json()) as T;
 }
 
-export async function getBinary(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
-  const res = await send(path, { headers: { Accept: 'application/octet-stream' }, ...(signal ? { signal } : {}) });
+/** `revalidate` — ответ можно хранить в браузере, сверяя по ETag (неизменные куски). */
+export async function getBinary(path: string, signal?: AbortSignal, revalidate = false): Promise<ArrayBuffer> {
+  const res = await send(path, { headers: readHeaders('application/octet-stream'), ...(revalidate ? { cache: 'no-cache' as RequestCache } : {}), ...(signal ? { signal } : {}) });
   return await res.arrayBuffer();
-}
-
-/** Как getBinary, но ещё и числовой заголовок ответа (null, если его нет). */
-export async function getBinaryTagged(path: string, header: string, signal?: AbortSignal): Promise<{ data: ArrayBuffer; tag: number | null }> {
-  const res = await send(path, { headers: { Accept: 'application/octet-stream' }, ...(signal ? { signal } : {}) });
-  const raw = res.headers.get(header);
-  const tag = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
-  return { data: await res.arrayBuffer(), tag };
 }
 
 export async function postJson<T>(path: string, body?: unknown): Promise<T> {
@@ -1122,20 +1144,14 @@ export async function postJson<T>(path: string, body?: unknown): Promise<T> {
 export const api = {
   world: () => getJson<WorldInfo>('/v1/world'),
   manifest: () => getJson<Record<string, unknown>>('/v1/manifest'),
-  terrain: () => getBinary('/v1/terrain'),
-  foodLayer: (signal?: AbortSignal) => getBinary('/v1/layers/food', signal),
-  /** Слой еды и такт, после которого он снят (X-Genesis-Tick). */
-  foodLayerAt: async (signal?: AbortSignal) => {
-    const { data, tag } = await getBinaryTagged('/v1/layers/food', 'X-Genesis-Tick', signal);
-    return { data, tick: tag };
-  },
-  waterLayer: async (signal?: AbortSignal): Promise<WaterLayer> => {
-    const { data, tag } = await getBinaryTagged('/v1/layers/water', 'X-Genesis-Water-Version', signal);
-    return { data, version: tag };
-  },
-  /** Не меняется за жизнь мира: номер вида и богатство клетки. */
-  plantsLayer: (signal?: AbortSignal) => getBinary('/v1/layers/plants', signal),
-  trailLayer: (signal?: AbortSignal) => getBinary('/v1/layers/trail', signal),
+  /** Карта открытий: вся или только изменившееся после версии since. */
+  discovered: (since?: number, after?: [number, number], signal?: AbortSignal) => getJson<DiscoveredAnswer>(discoveredUrl(since, after), signal),
+  /** Неизменная часть куска. Неоткрытый кусок без права reveal — отказ 403 (type: undiscovered). */
+  mapChunk: async (cx: number, cy: number, reveal: boolean, signal?: AbortSignal) => parseChunk(await getBinary(chunkUrl(cx, cy, reveal), signal, true)),
+  /** Еда, вода и тропы кусков (не больше LIVE_MAX_CHUNKS) на один такт. */
+  mapLive: async (list: ReadonlyArray<readonly [number, number]>, reveal: boolean, signal?: AbortSignal) => parseLive(await getBinary(liveUrl(list, reveal), signal)),
+  /** Грубая карта прямоугольника кусков (не больше COARSE_MAX_SIDE по стороне). */
+  mapCoarse: async (cx0: number, cy0: number, w: number, h: number, reveal: boolean, signal?: AbortSignal) => parseCoarse(await getBinary(coarseUrl(cx0, cy0, w, h, reveal), signal)),
   state: () => getJson<Frame>('/v1/state'),
   events: (q: { after?: number; min_importance?: number; limit?: number }) => {
     const p = new URLSearchParams();

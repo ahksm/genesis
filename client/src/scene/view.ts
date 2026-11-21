@@ -4,10 +4,11 @@
 // выбор клетки для команд, повтор, слои, потеря контекста), плюс камера со
 // ступенями приближения, слежение за агентом и картинка для мини-карты.
 
-import type { Plant, WorldInfo } from '../api';
+import type { WorldInfo } from '../api';
 import { BufferImageSource, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite, WebGLRenderer } from 'pixi.js';
-import type { PlantsMap, WaterDay } from '../worlddata';
-import type { Terrain } from '../terrain';
+import { BLOCK_N, BLOCKS, CHUNK_N, chunkKey, chunkOf, fromStartText, keyChunk, type LiveChunk, type StaticChunk } from '../mapapi';
+import { hideUnseen, LAYER_BYTES } from '../terrain';
+import type { ChunkRect, WorldData } from '../worlddata';
 import { buildAtlas, type Atlas } from './atlas';
 import { Beings, type MapAgent } from './beings';
 import { looks } from './kinlook';
@@ -19,8 +20,8 @@ import { resolveLook, type AgentLook } from './look';
 import { drawPortrait, portraitCanvas } from './portrait';
 import { CharacterSheets } from './sheets';
 import { CLIFF_RAMP, drynessOf, legendColours, lightTint, PAL, skinOf, type RGB, type Skin } from './palette';
-import { bayer, emptyRaster, type Raster } from './pixels';
-import { Overview } from './overview';
+import { bayer, emptyRaster } from './pixels';
+import { coarsePalette, Overview, type CoarsePalette } from './overview';
 import { Sky, type WeatherLook } from './sky';
 import { Talls } from './talls';
 import { WaterFx } from './water';
@@ -68,8 +69,13 @@ const FIT_PAD_TIGHT = 2;
  * поверх карты.
  */
 const USABLE_SHARE = 0.4;
-/** Не чаще этого пересобирается обзорная картинка, мс. */
-const OVERVIEW_GAP_MS = 500;
+/** Сколько миллисекунд за кадр отдаём обзорным картинкам и картинкам слоёв. */
+const OVERVIEW_MS = 5;
+const OVERLAY_MS = 3;
+/** Сколько миллисекунд за кадр отдаём приёму кусков мира в окно участков. */
+const PUT_MS = 5;
+/** Пока вид с таким запасом (в участках) лежит внутри окна участков, окно не двигается. */
+const WINDOW_SLACK = 24;
 /**
  * Сколько миллисекунд за кадр отдаём выпечке кусков, которых ждут на экране:
  * ещё пустых и тех, чья картинка старше экрана (въехали в окно).
@@ -93,10 +99,10 @@ const SEASON_GAP_MS = 1500;
  * атлас и ещё одна (кусок земли или страница фигурок).
  */
 const BATCH_TEXTURES = 2;
-/** Ширина дымки по краю мира, пикселей рисунка. */
-const MIST_PX = 28;
-/** Цвет фона карты (за краем мира). */
-const BACKDROP = 0x0d1114;
+/** Туман над ещё не открытой местностью: ровный тёмный тон с едва заметным рисунком. */
+const FOG: readonly [number, number, number] = [0x1b, 0x22, 0x2a];
+const FOG_WISP: readonly [number, number, number] = [0x20, 0x29, 0x32];
+const BACKDROP = (FOG[0] << 16) | (FOG[1] << 8) | FOG[2];
 /** На обзоре земля печётся впрок: не чаще, чем раз в столько миллисекунд. */
 const AHEAD_GAP_MS = 250;
 
@@ -113,9 +119,28 @@ interface Placement {
   y: number;
 }
 
-interface Layer {
-  sprite: Sprite;
+/**
+ * Раскраска слоя для одного куска мира: пишет 64 × 64 пикселя (RGBA с
+ * умноженной альфой, пиксель на участок). false — данных куска ещё нет.
+ */
+export type OverlayPainter = (cx: number, cy: number, out: Uint8Array) => boolean;
+
+interface OverlayTile {
+  cx: number;
+  cy: number;
+  rgba: Uint8Array;
   source: BufferImageSource;
+  sprite: Sprite;
+  dirty: boolean;
+}
+
+/** Слой поверх карты: картинка на каждый кусок мира, что сейчас на экране. */
+interface Overlay {
+  root: Container;
+  on: boolean;
+  painter: OverlayPainter | null;
+  tiles: Map<number, OverlayTile>;
+  spare: OverlayTile[];
 }
 
 function makeSource(rgba: Uint8Array, width: number, height: number, premultiplied: boolean): BufferImageSource {
@@ -129,6 +154,25 @@ function makeSource(rgba: Uint8Array, width: number, height: number, premultipli
     autoGenerateMipmaps: false,
     antialias: false,
   });
+}
+
+/** Плитка тумана: ровный тон и редкие чуть более светлые пятна (без швов). */
+function fogTexture(): Texture {
+  const n = 64;
+  const r = emptyRaster(n, n);
+  const turn = (Math.PI * 2) / n;
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const v = Math.sin(x * turn + Math.sin(y * turn) * 1.3) + Math.sin(y * turn * 2 + x * turn);
+      const c = ((v + 2) / 4) * 17 > bayer(x, y) + 10 ? FOG_WISP : FOG;
+      const o = (y * n + x) * 4;
+      r.rgba[o] = c[0];
+      r.rgba[o + 1] = c[1];
+      r.rgba[o + 2] = c[2];
+      r.rgba[o + 3] = 255;
+    }
+  }
+  return new Texture({ source: makeSource(r.rgba, n, n, false) });
 }
 
 export class SceneView {
@@ -150,7 +194,6 @@ export class SceneView {
   private readonly actorsTop = new Container();
   private readonly ghosts = new Container();
   private readonly marks = new Container();
-  private readonly mist = new Container();
   private readonly labels = new Container();
   private readonly preview = new Graphics();
   private readonly diseaseG = new Graphics();
@@ -170,6 +213,9 @@ export class SceneView {
   private tipText: HTMLElement | null = null;
   private readonly waterFx: WaterFx;
   private readonly overview: Overview;
+  private readonly data: WorldData;
+  /** Туман: лежит под землёй во всё окно и виден там, где земли нет (не открыта). */
+  private fog: TilingSprite | null = null;
   private readonly sky = new Sky();
 
   private atlas: Atlas | null = null;
@@ -179,16 +225,22 @@ export class SceneView {
   private daysPerYear = 365;
   private dryness = 0.6;
 
-  private layers = new Map<OverlayKind, Layer>();
+  private readonly overlays = new Map<OverlayKind, Overlay>();
   private disease: DiseaseDraw | null = null;
   /** Слой «Семьи» включён. */
   private families = false;
 
-  private W = 1;
-  private H = 1;
+  /** Что кладёт в окно «Вся открытая местность»: прямоугольник открытого, в участках. */
+  private box = { x0: 0, y0: 0, w: CHUNK_N, h: CHUNK_N };
+  private get W(): number {
+    return this.box.w;
+  }
+  private get H(): number {
+    return this.box.h;
+  }
   private viewW = 1;
   private viewH = 1;
-  private autoFit = true;
+  private autoFit = false;
   private overlaysEl: HTMLElement[] = [];
   /** Полоска кнопок мини-карты в правом нижнем углу на обзоре (точки страницы); fit() её обходит. */
   private corner: (() => Box | null) | null = null;
@@ -201,13 +253,10 @@ export class SceneView {
   private following = false;
   private followHandlers = new Set<(on: boolean) => void>();
   private skinHandlers = new Set<() => void>();
-  private pictureHandlers = new Set<() => void>();
   private raf = 0;
   private lost = false;
   private lastLoopAt = 0;
-  private overviewAt = 0;
   private bakeAt = 0;
-  private overviewDirty = true;
   /**
    * Смена картинки земли: с `startPass` сцена рисует новое состояние мира, но
    * видимые куски пекутся «в запас», а на экране остаётся старая картинка;
@@ -216,8 +265,11 @@ export class SceneView {
    */
   private pass: { since: number; skin: boolean; water: boolean } | null = null;
   /** Пришло с сервера, пока шла смена: войдёт в следующую. */
-  private pendingWater: WaterDay | null = null;
-  private pendingFood: Uint8Array | null = null;
+  private readonly pendingLive = new Map<number, LiveChunk>();
+  /** Куски, пришедшие с сервера и ждущие места в окне участков. */
+  private readonly putQueue = new Map<number, StaticChunk>();
+  /** Мир под снегом (для грубой карты). */
+  private snowy = false;
   private pendingSkin: Skin | null = null;
   private fitPad = FIT_PAD;
   /** Когда краски времени года менялись на экране в последний раз. */
@@ -241,13 +293,13 @@ export class SceneView {
   private pickRadius: number | null = null;
   private pickLandOnly = false;
   private hoveredCell: { x: number; y: number } | null = null;
-  private prevWater: { depth: Uint8Array; flags: Uint8Array } | null = null;
 
-  constructor(host: HTMLElement, tooltipEl: HTMLElement, cb: MapCallbacks) {
+  constructor(host: HTMLElement, tooltipEl: HTMLElement, data: WorldData, cb: MapCallbacks) {
     this.host = host;
     this.cb = cb;
     this.tooltipEl = tooltipEl;
-    this.cells = new Cells(1, 1);
+    this.data = data;
+    this.cells = new Cells();
     this.chunks = new Chunks(this.cells);
     this.talls = new Talls(this.cells, this.actors);
     this.beings = new Beings(this.actors, this.ghosts, this.marks, this.labels);
@@ -258,7 +310,15 @@ export class SceneView {
       if (this.beings.refreshLooks()) this.dirty = true;
     });
     this.waterFx = new WaterFx(this.cells);
-    this.overview = new Overview(this.cells);
+    this.overview = new Overview(this.cells, data);
+    data.on('chunk', (c) => this.onStatic(c));
+    data.on('live', (list) => this.onLive(list));
+    data.on('discovered', (keys) => this.onDiscovered(keys));
+    data.on('coarse', ({ rx, ry }) => {
+      this.overview.markRegion(rx, ry);
+      this.dirty = true;
+    });
+    data.on('reveal', () => this.onReveal());
   }
 
   async init(): Promise<void> {
@@ -290,10 +350,11 @@ export class SceneView {
 
     this.actors.sortableChildren = true;
     this.actorsTop.sortableChildren = true;
-    this.ground.addChild(this.chunks.root, this.overview.root, this.waterFx.root);
-    this.world.addChild(this.actors, this.ghosts, this.overlayRoot, this.actorsTop, this.mist);
+    this.fog = new TilingSprite({ texture: fogTexture(), width: this.viewW, height: this.viewH });
+    this.ground.addChild(this.chunks.root, this.overview.root, this.overview.farRoot, this.waterFx.root);
+    this.world.addChild(this.actors, this.ghosts, this.overlayRoot, this.actorsTop);
     this.worldTop.addChild(this.marks, this.labels, this.preview);
-    this.stage.addChild(this.ground, this.sky.ground, this.world, this.sky.low, this.worldTop, this.familyG, this.diseaseG, this.sky.high);
+    this.stage.addChild(this.fog, this.ground, this.sky.ground, this.world, this.sky.low, this.worldTop, this.overview.marks, this.familyG, this.diseaseG, this.sky.high);
     this.preview.visible = false;
     this.measureNudge(dpr);
     this.camera.setViewport(this.viewW, this.viewH);
@@ -326,84 +387,227 @@ export class SceneView {
 
   // ---- мир ----
 
-  setWorldSize(width: number, height: number): void {
-    this.W = Math.max(1, width);
-    this.H = Math.max(1, height);
-    this.camera.setWorld(this.W, this.H);
-    this.buildMist();
-    if (this.autoFit) this.fit();
-  }
-
-  /** Что за мир: уровень моря, высоты, климат и профиль публикации. */
+  /** Что за мир: климат, профиль публикации, правила карты; камера встаёт на старт. */
   setWorld(world: WorldInfo, daysPerYear: number): void {
     this.daysPerYear = daysPerYear;
     this.dryness = drynessOf(world.climate?.monthly_mean);
-    this.cells.seaLevel = world.sea_level;
-    this.cells.maxElevation = world.max_elevation;
     this.cells.wadeDepth = world.water?.wade_depth ?? 3;
+    this.cells.fallDrop = world.map.fall_drop_dm;
+    this.cells.setCatalog(world.plants ?? []);
     this.look = resolveLook(world.profile?.class);
     this.beings.setLook(this.look);
-    this.setWorldSize(world.width, world.height);
     this.refreshSkin(true);
+    this.updateBounds();
+    // Пока не пришёл кадр с агентами, в середине окна старт.
+    const start = world.map.start;
+    this.camera.centreOn(start.x, start.y, this.camera.detail(3));
   }
 
-  setTerrain(t: Terrain): void {
-    this.cells.resize(t.width, t.height);
-    this.cells.setTerrain(t);
-    this.chunks.rebuild();
-    this.chunks.markAll();
-    this.cullChunks();
-    this.cells.recomputeTalls();
-    this.tallsDirty = true;
-    this.overviewDirty = true;
+  /** Мир под снегом: на грубой карте суша белая. */
+  setSnowCover(on: boolean): void {
+    if (on === this.snowy) return;
+    this.snowy = on;
+    this.overview.setSnowy(on);
+    for (const fn of this.skinHandlers) fn();
     this.dirty = true;
   }
 
-  setPlants(plants: PlantsMap, catalog: Plant[]): void {
-    this.cells.setPlants(plants, catalog);
-    this.cells.recomputeTalls();
-    this.tallsDirty = true;
-    this.chunks.markAll();
-    this.overviewDirty = true;
-    this.dirty = true;
+  /** Краски грубой карты этого дня (её же рисует мини-карта); null — красок ещё нет. */
+  coarseColours(): CoarsePalette | null {
+    return this.skin ? coarsePalette(this.skin, this.cells, this.snowy) : null;
   }
 
-  /** Вода этого дня. На картинку попадает со следующей сменой земли (`startPass`). */
-  setWaterDay(w: WaterDay): void {
-    this.pendingWater = w;
+  /**
+   * Камере можно туда, где открыто, и ещё на кусок дальше: там туман. Когда
+   * туман снят, границ нет.
+   */
+  private updateBounds(): void {
+    const data = this.data;
+    if (data.reveal) {
+      this.camera.setBounds(null);
+      return;
+    }
+    const st = data.start;
+    const b = data.bounds ?? { cx0: chunkOf(st.x), cy0: chunkOf(st.y), cx1: chunkOf(st.x), cy1: chunkOf(st.y) };
+    this.camera.setBounds({ x0: (b.cx0 - 1) * CHUNK_N, y0: (b.cy0 - 1) * CHUNK_N, x1: (b.cx1 + 2) * CHUNK_N, y1: (b.cy1 + 2) * CHUNK_N });
   }
 
-  /** Перепекаются только те куски, где вода изменилась. */
-  private applyWater(w: WaterDay): void {
-    const prev = this.prevWater;
-    this.cells.setWater(w);
-    if (!prev || prev.depth.length !== w.depth.length) {
-      this.chunks.markAll();
-    } else {
-      const cols = Math.ceil(this.cells.width / CHUNK);
-      const rows = Math.ceil(this.cells.height / CHUNK);
-      for (let cy = 0; cy < rows; cy++) {
-        for (let cx = 0; cx < cols; cx++) {
-          let changed = false;
-          for (let y = cy * CHUNK; y < Math.min((cy + 1) * CHUNK, this.cells.height) && !changed; y++) {
-            for (let x = cx * CHUNK; x < Math.min((cx + 1) * CHUNK, this.cells.width); x++) {
-              const i = y * this.cells.width + x;
-              if (prev.depth[i] !== w.depth[i] || prev.flags[i] !== w.flags[i]) {
-                changed = true;
-                break;
-              }
-            }
-          }
-          if (changed) this.chunks.markCell(cy * CHUNK * this.cells.width + cx * CHUNK);
-        }
+  // ---- окно участков ----
+
+  /**
+   * Держит окно участков вокруг вида и говорит хранилищу, какие куски нужны.
+   * Вблизи окно покрывает вид с запасом; на обзоре земля рисуется прямо из
+   * кусков хранилища, и окно просто стоит вокруг середины вида.
+   */
+  private manageWindow(): void {
+    const cam = this.camera;
+    const cells = this.cells;
+    const rect = cam.rect();
+    const midX = rect.x + rect.w / 2;
+    const midY = rect.y + rect.h / 2;
+    const over = cam.overview;
+    const k = Math.max(5, Math.ceil((over ? 0 : Math.max(rect.w, rect.h)) / CHUNK_N) + 3);
+    const size = k * CHUNK_N;
+    const m = over ? CHUNK_N : WINDOW_SLACK;
+    const fits = over
+      ? midX - m >= cells.ox && midY - m >= cells.oy && midX + m <= cells.ox + size && midY + m <= cells.oy + size
+      : rect.x - m >= cells.ox && rect.y - m >= cells.oy && rect.x + rect.w + m <= cells.ox + size && rect.y + rect.h + m <= cells.oy + size;
+    if (cells.k !== k || !fits) {
+      const ox = (chunkOf(Math.floor(midX)) - Math.floor(k / 2)) * CHUNK_N;
+      const oy = (chunkOf(Math.floor(midY)) - Math.floor(k / 2)) * CHUNK_N;
+      if (cells.setWindow(k, ox, oy)) this.fillWindow();
+    }
+    const wx = cells.ox / CHUNK_N;
+    const wy = cells.oy / CHUNK_N;
+    let want: ChunkRect = { cx0: wx, cy0: wy, cx1: wx + k - 1, cy1: wy + k - 1 };
+    const seen: ChunkRect = {
+      cx0: chunkOf(Math.floor(rect.x)),
+      cy0: chunkOf(Math.floor(rect.y)),
+      cx1: chunkOf(Math.floor(rect.x + rect.w)),
+      cy1: chunkOf(Math.floor(rect.y + rect.h)),
+    };
+    if (cam.far) {
+      // Издали нужны только грубые карты; окно участков ждёт возвращения.
+      this.data.setFar(seen);
+      this.data.setWant(want, { cx0: 1, cy0: 1, cx1: 0, cy1: 0 }, midX / CHUNK_N, midY / CHUNK_N);
+      return;
+    }
+    this.data.setFar(null);
+    if (over) want = { cx0: Math.min(want.cx0, seen.cx0 - 1), cy0: Math.min(want.cy0, seen.cy0 - 1), cx1: Math.max(want.cx1, seen.cx1 + 1), cy1: Math.max(want.cy1, seen.cy1 + 1) };
+    this.data.setWant(want, seen, midX / CHUNK_N, midY / CHUNK_N);
+  }
+
+  /** Окно участков сдвинулось: что в нём открыто и каких кусков в нём ещё нет. */
+  private fillWindow(): void {
+    const cells = this.cells;
+    const data = this.data;
+    this.putQueue.clear();
+    const wx = cells.ox / CHUNK_N;
+    const wy = cells.oy / CHUNK_N;
+    for (let cy = wy; cy < wy + cells.k; cy++) {
+      for (let cx = wx; cx < wx + cells.k; cx++) {
+        cells.setSeen(cx, cy, data.shown(cx, cy));
+        if (cells.loaded(cx, cy)) continue;
+        const c = data.static(cx, cy);
+        if (c) this.putQueue.set(chunkKey(cx, cy), c);
       }
     }
-    this.prevWater = { depth: Uint8Array.from(w.depth), flags: Uint8Array.from(w.flags) };
+    this.tallsDirty = true;
+    this.dirty = true;
   }
 
-  /** Еда на клетках (урожай на ветках): тоже со следующей сменой земли. */
-  setFood(food: Uint8Array): void {
-    this.pendingFood = food;
+  /** Кладёт пришедшие куски в окно участков, ближние к середине вида — первыми, не дольше `PUT_MS` за кадр. */
+  private drainPuts(): void {
+    if (this.putQueue.size === 0) return;
+    const cells = this.cells;
+    const rect = this.camera.rect();
+    const mx = (rect.x + rect.w / 2) / CHUNK_N - 0.5;
+    const my = (rect.y + rect.h / 2) / CHUNK_N - 0.5;
+    const until = performance.now() + PUT_MS;
+    let changed = false;
+    do {
+      let pick: StaticChunk | null = null;
+      let best = Infinity;
+      for (const c of this.putQueue.values()) {
+        const d = Math.abs(c.cx - mx) + Math.abs(c.cy - my);
+        if (d < best) {
+          best = d;
+          pick = c;
+        }
+      }
+      if (!pick) break;
+      this.putQueue.delete(chunkKey(pick.cx, pick.cy));
+      if (!cells.holds(pick.cx, pick.cy) || cells.loaded(pick.cx, pick.cy)) continue;
+      cells.putStatic(pick);
+      cells.setSeen(pick.cx, pick.cy, this.data.shown(pick.cx, pick.cy));
+      const live = this.data.live(pick.cx, pick.cy);
+      if (live) cells.putLive(live, CHUNK);
+      // Соседние куски земли у границы перепекаются: обрывы, берег и тень теперь знают соседа.
+      const x0 = pick.cx * CHUNK_N;
+      const y0 = pick.cy * CHUNK_N;
+      this.chunks.markRect(x0 - 6, y0 - 6, x0 + CHUNK_N + 6, y0 + CHUNK_N + 6);
+      changed = true;
+    } while (this.putQueue.size > 0 && performance.now() < until);
+    if (!changed) return;
+    this.refreshTalls();
+    if (!this.camera.overview) this.cullChunks();
+    this.tallsDirty = true;
+    this.dirty = true;
+  }
+
+  /** Пересчитывает, что стоит на участках, там, где это видно (остальное — когда въедет в окно). */
+  private refreshTalls(): void {
+    const r = this.camera.rect();
+    const changed = this.cells.recomputeTalls(Math.floor(r.x) - 8, Math.floor(r.y) - 8, Math.ceil(r.x + r.w) + 8, Math.ceil(r.y + r.h) + 8);
+    for (const i of changed) this.chunks.markCell(i);
+  }
+
+  private onStatic(c: StaticChunk): void {
+    if (this.cells.holds(c.cx, c.cy) && !this.cells.loaded(c.cx, c.cy)) this.putQueue.set(chunkKey(c.cx, c.cy), c);
+    this.overview.markChunk(c.cx, c.cy);
+    this.markOverlays(c.cx, c.cy);
+    this.dirty = true;
+  }
+
+  /** Еда и вода кусков: на картинку земли попадут со следующей сменой (`startPass`). */
+  private onLive(list: LiveChunk[]): void {
+    for (const c of list) {
+      if (this.cells.loaded(c.cx, c.cy)) this.pendingLive.set(chunkKey(c.cx, c.cy), c);
+      this.overview.markChunk(c.cx, c.cy, false);
+      this.markOverlays(c.cx, c.cy);
+    }
+    this.dirty = true;
+  }
+
+  /** Группа открыла новое: туман отступает, камере можно дальше. */
+  private onDiscovered(keys: number[]): void {
+    for (const key of keys) {
+      const [cx, cy] = keyChunk(key);
+      const r = this.cells.setSeen(cx, cy, this.data.shown(cx, cy));
+      if (r) this.chunks.markRect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2);
+      // Кусок мог прийти раньше, чем стал открытым (или ждёт места в окне).
+      if (this.cells.holds(cx, cy) && !this.cells.loaded(cx, cy)) {
+        const c = this.data.static(cx, cy);
+        if (c) this.putQueue.set(key, c);
+      }
+      this.overview.markChunk(cx, cy);
+      this.markOverlays(cx, cy);
+    }
+    this.updateBounds();
+    this.refreshTalls();
+    if (!this.camera.overview) this.cullChunks();
+    this.tallsDirty = true;
+    this.dirty = true;
+    if (this.autoFit) this.fit();
+  }
+
+  /** «Показать всю местность» включили или выключили. */
+  private onReveal(): void {
+    const cells = this.cells;
+    const wx = cells.ox / CHUNK_N;
+    const wy = cells.oy / CHUNK_N;
+    for (let cy = wy; cy < wy + cells.k; cy++) {
+      for (let cx = wx; cx < wx + cells.k; cx++) {
+        const r = cells.setSeen(cx, cy, this.data.shown(cx, cy));
+        if (r) this.chunks.markRect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2);
+      }
+    }
+    this.overview.markAll();
+    for (const o of this.overlays.values()) for (const t of o.tiles.values()) t.dirty = true;
+    this.updateBounds();
+    this.refreshTalls();
+    if (!this.camera.overview) this.cullChunks();
+    this.tallsDirty = true;
+    this.dirty = true;
+  }
+
+  /** Сколько байт занимают картинки сцены (без копий в видеопамяти): куски земли, вид издали, слои. */
+  get memory(): { tiles: number; tileBytes: number; overviewBytes: number; overlayBytes: number; total: number } {
+    const t = this.chunks.memory;
+    let overlayBytes = 0;
+    for (const o of this.overlays.values()) overlayBytes += (o.tiles.size + o.spare.length) * LAYER_BYTES;
+    const overviewBytes = this.overview.memory;
+    return { tiles: t.tiles, tileBytes: t.bytes, overviewBytes, overlayBytes, total: t.bytes + overviewBytes + overlayBytes };
   }
 
   /** День года: меняет краски времени года (с шагом, а не каждый день). */
@@ -421,7 +625,7 @@ export class SceneView {
    */
   private refreshSkin(force: boolean): void {
     const skin = skinOf(this.doy, this.daysPerYear, this.dryness);
-    if (force || !this.skin || !this.cells.terrain) {
+    if (force || !this.skin || !this.cells.ready) {
       this.skin = skin;
       this.pendingSkin = null;
       this.cells.setSkin(skin);
@@ -430,9 +634,9 @@ export class SceneView {
       this.chunks.markBehind();
       this.seasonAt = performance.now();
       this.showSkin();
-      this.cells.recomputeTalls();
+      this.refreshTalls();
       this.tallsDirty = true;
-      this.overviewDirty = true;
+      this.overview.markAll();
       this.dirty = true;
       return;
     }
@@ -448,7 +652,7 @@ export class SceneView {
 
   /** Есть ли что начать менять на картинке земли. */
   private passDue(now: number, seen: ChunkRank): boolean {
-    if (this.pendingWater || this.pendingFood) return true;
+    if (this.pendingLive.size > 0) return true;
     if (this.pendingSkin && now - this.seasonAt >= SEASON_GAP_MS) return true;
     // Кусок с картинкой, которая была на экране, стал неверным (растения пришли с сервера).
     return this.chunks.waiting(seen).stale > 0;
@@ -469,16 +673,16 @@ export class SceneView {
       this.chunks.markAll();
       skin = true;
     }
-    const water = this.pendingWater !== null;
-    if (this.pendingWater) {
-      this.applyWater(this.pendingWater);
-      this.pendingWater = null;
+    // Еда и вода: перепекаются только те куски земли, где вода или снег изменились.
+    let water = false;
+    for (const c of this.pendingLive.values()) {
+      for (const [tx, ty] of this.cells.putLive(c, CHUNK)) {
+        this.chunks.markTile(tx, ty);
+        water = true;
+      }
     }
-    if (this.pendingFood) {
-      this.cells.setFood(this.pendingFood);
-      this.pendingFood = null;
-    }
-    for (const i of this.cells.recomputeTalls()) this.chunks.markCell(i);
+    this.pendingLive.clear();
+    this.refreshTalls();
     this.pass = { since: now, skin, water };
   }
 
@@ -497,8 +701,7 @@ export class SceneView {
       this.showSkin();
     }
     this.tallsDirty = true;
-    // Обзорная картинка — это земля и вода, еды на ней нет.
-    if (pass.skin || pass.water) this.overviewDirty = true;
+    if (pass.skin) this.overview.markAll();
     this.dirty = true;
   }
 
@@ -557,48 +760,120 @@ export class SceneView {
 
   // ---- слои поверх ----
 
-  /** rgba — RGBA с умноженной альфой, по пикселю на клетку. */
-  setOverlay(kind: OverlayKind, rgba: Uint8Array): void {
-    let layer = this.layers.get(kind);
-    if (!layer || layer.source.width !== this.W || layer.source.height !== this.H) {
-      if (layer) layer.sprite.destroy({ texture: true, textureSource: true });
-      const source = makeSource(rgba, this.W, this.H, true);
-      const sprite = new Sprite(new Texture({ source }));
-      layer = { sprite, source };
-      this.layers.set(kind, layer);
-      const rank = OVERLAY_ORDER.indexOf(kind);
-      let at = 0;
-      for (const k of OVERLAY_ORDER.slice(0, rank)) {
-        const l = this.layers.get(k);
-        if (l) at = Math.max(at, this.overlayRoot.getChildIndex(l.sprite) + 1);
-      }
-      this.overlayRoot.addChildAt(sprite, at);
-      this.applyOverlayScale();
-      this.raiseAgents();
-    } else {
-      layer.source.resource = rgba;
-      layer.source.update();
+  private overlayOf(kind: OverlayKind): Overlay {
+    let o = this.overlays.get(kind);
+    if (o) return o;
+    o = { root: new Container(), on: false, painter: null, tiles: new Map(), spare: [] };
+    o.root.visible = false;
+    this.overlays.set(kind, o);
+    const rank = OVERLAY_ORDER.indexOf(kind);
+    let at = 0;
+    for (const k of OVERLAY_ORDER.slice(0, rank)) {
+      const l = this.overlays.get(k);
+      if (l) at = Math.max(at, this.overlayRoot.getChildIndex(l.root) + 1);
     }
+    this.overlayRoot.addChildAt(o.root, at);
+    return o;
+  }
+
+  /** Чем красить слой: сцена зовёт `painter` для каждого куска мира, что на экране. */
+  setOverlayPainter(kind: OverlayKind, painter: OverlayPainter): void {
+    this.overlayOf(kind).painter = painter;
+    this.refreshOverlay(kind);
+  }
+
+  /** Слой надо перекрасить целиком (сменился выбор в легенде, воздух). */
+  refreshOverlay(kind: OverlayKind): void {
+    for (const t of this.overlayOf(kind).tiles.values()) t.dirty = true;
     this.dirty = true;
   }
 
   setOverlayVisible(kind: OverlayKind, visible: boolean): void {
-    const layer = this.layers.get(kind);
-    if (layer) layer.sprite.visible = visible;
+    const o = this.overlayOf(kind);
+    o.on = visible;
+    o.root.visible = visible;
+    if (visible) for (const t of o.tiles.values()) t.dirty = true;
     this.raiseAgents();
     this.dirty = true;
+  }
+
+  /** Данные куска изменились: его картинки слоёв надо перекрасить. */
+  private markOverlays(cx: number, cy: number): void {
+    const key = chunkKey(cx, cy);
+    for (const o of this.overlays.values()) {
+      const t = o.tiles.get(key);
+      if (t) t.dirty = true;
+    }
+  }
+
+  /**
+   * Шаг кадра для слоёв: заводит картинки кусков, что на экране, перекрашивает
+   * изменившиеся (пока не наступит `until`) и выбрасывает ушедшие. Под туманом
+   * слой ничего не показывает. На дальних ступенях слои участков выключены.
+   */
+  private overlayStep(until: number): boolean {
+    const cam = this.camera;
+    if (cam.far) return false;
+    const rect = cam.rect();
+    const cx0 = chunkOf(Math.floor(rect.x));
+    const cy0 = chunkOf(Math.floor(rect.y));
+    const cx1 = chunkOf(Math.floor(rect.x + rect.w));
+    const cy1 = chunkOf(Math.floor(rect.y + rect.h));
+    let changed = false;
+    for (const o of this.overlays.values()) {
+      if (!o.on || !o.painter) continue;
+      for (let cy = cy0; cy <= cy1; cy++) {
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const key = chunkKey(cx, cy);
+          let t = o.tiles.get(key);
+          if (!t) {
+            t = o.spare.pop();
+            if (!t) {
+              const rgba = new Uint8Array(LAYER_BYTES);
+              const source = makeSource(rgba, CHUNK_N, CHUNK_N, true);
+              const sprite = new Sprite(new Texture({ source }));
+              o.root.addChild(sprite);
+              t = { cx, cy, rgba, source, sprite, dirty: true };
+            }
+            t.cx = cx;
+            t.cy = cy;
+            t.dirty = true;
+            t.sprite.visible = false;
+            t.sprite.position.set(cx * CHUNK_N, cy * CHUNK_N);
+            o.tiles.set(key, t);
+          }
+          if (!t.dirty || performance.now() >= until) continue;
+          t.dirty = false;
+          const shown = this.data.shown(cx, cy);
+          if (shown && o.painter(cx, cy, t.rgba)) {
+            if (shown !== 'all') hideUnseen(t.rgba, shown);
+            t.source.update();
+            t.sprite.visible = true;
+          } else t.sprite.visible = false;
+          changed = true;
+        }
+      }
+      for (const [key, t] of o.tiles) {
+        if (t.cx >= cx0 - 1 && t.cx <= cx1 + 1 && t.cy >= cy0 - 1 && t.cy <= cy1 + 1) continue;
+        o.tiles.delete(key);
+        t.sprite.visible = false;
+        o.spare.push(t);
+      }
+    }
+    return changed;
   }
 
   /** Пока включён хоть один слой, агенты рисуются поверх него: слой их не закрашивает. */
   private raiseAgents(): void {
     let any = false;
-    for (const l of this.layers.values()) if (l.sprite.visible) any = true;
+    for (const o of this.overlays.values()) if (o.on) any = true;
     this.beings.setRaised(any ? this.actorsTop : null);
   }
 
+  /** Картинки слоёв — пиксель на участок; на дальних ступенях слои участков не показаны. */
   private applyOverlayScale(): void {
-    const k = this.camera.overview ? OVERVIEW_PX : CELL;
-    for (const l of this.layers.values()) l.sprite.scale.set(k);
+    this.overlayRoot.scale.set(this.camera.overview ? OVERVIEW_PX : CELL);
+    this.overlayRoot.visible = !this.camera.far;
   }
 
   /** Слой «Семьи»: линии от детей к матери. */
@@ -710,7 +985,7 @@ export class SceneView {
    * Страница открывается приближенной к живым агентам, а не ко всему миру:
    * втрое, если так видно большинство, иначе вдвое — на самую тесную группу.
    */
-  private focusAgents(agents: MapAgent[]): void {
+  private focusAgents(agents: ReadonlyArray<{ x: number; y: number; hidden?: boolean }>): void {
     const live = agents.filter((a) => !a.hidden);
     if (live.length === 0) return;
     const cam = this.camera;
@@ -744,6 +1019,25 @@ export class SceneView {
     if (!pick) return;
     this.autoFit = false;
     cam.centreOn(pick.x, pick.y, pick.s);
+  }
+
+  /**
+   * «К группе»: камера встаёт на агентов — на всех, если они рядом, а если
+   * группа разошлась, на самую большую её часть. Агентов нет — на старт.
+   */
+  toGroup(): void {
+    this.setFollow(false);
+    const list: Array<{ x: number; y: number }> = [];
+    this.beings.each((_id, x, y, _colour, hidden) => {
+      if (!hidden) list.push({ x, y });
+    });
+    if (list.length > 0) {
+      this.focusAgents(list);
+      return;
+    }
+    this.autoFit = false;
+    const st = this.data.start;
+    this.camera.centreOn(st.x, st.y, this.camera.detail(3));
   }
 
   // ---- камера ----
@@ -780,20 +1074,9 @@ export class SceneView {
     return this.camera.canZoomOut;
   }
 
-  /** Весь мир на виду: мини-карта ничего не добавила бы. */
+  /** Вся открытая местность на виду: мини-карта ничего не добавила бы. */
   get seesAll(): boolean {
     return this.camera.seesAll;
-  }
-
-  /** Картинка мира по два пикселя на клетку (её рисует мини-карта); null — ещё не готова. */
-  worldPicture(): Raster | null {
-    return this.overview.picture;
-  }
-
-  /** Картинка мира пересобрана (время года, вода, снег). */
-  onPictureChange(fn: () => void): () => void {
-    this.pictureHandlers.add(fn);
-    return () => this.pictureHandlers.delete(fn);
   }
 
   /** Свет дня и ночи цветом: мини-карта темнеет вместе с миром. */
@@ -806,9 +1089,14 @@ export class SceneView {
     return this.look;
   }
 
-  /** Видно ли растения вблизи: сцене нужна еда, чтобы рисовать урожай. */
-  get showsPlants(): boolean {
-    return !this.camera.overview;
+  /** Дальняя ступень приближения: мир показан грубой картой, слои участков выключены. */
+  get far(): boolean {
+    return this.camera.far;
+  }
+
+  /** Сколько пикселей страницы приходится на участок: по этому числу рисуется линейка масштаба. */
+  get cellPx(): number {
+    return this.camera.s;
   }
 
   /** Цвета земли и воды этого дня: полоса легенды под картой берёт их отсюда. */
@@ -823,10 +1111,6 @@ export class SceneView {
 
   onCameraChange(fn: () => void): () => void {
     return this.camera.onChange(fn);
-  }
-
-  get worldSize(): { width: number; height: number } {
-    return { width: this.W, height: this.H };
   }
 
   /**
@@ -853,19 +1137,44 @@ export class SceneView {
     if (this.autoFit) this.fit();
   }
 
-  /** Весь мир на виду и как можно крупнее: это обзорная картинка. */
+  /** Прямоугольник открытых блоков, в участках; пока не открыто ничего — кусок вокруг старта. */
+  private openBox(): { x0: number; y0: number; w: number; h: number } {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    this.data.eachSeen((c) => {
+      for (let by = 0; by < BLOCKS; by++) {
+        const row = c.mask[by] ?? 0;
+        if (row === 0) continue;
+        y0 = Math.min(y0, c.cy * CHUNK_N + by * BLOCK_N);
+        y1 = Math.max(y1, c.cy * CHUNK_N + (by + 1) * BLOCK_N);
+        for (let bx = 0; bx < BLOCKS; bx++) {
+          if (((row >> bx) & 1) === 0) continue;
+          x0 = Math.min(x0, c.cx * CHUNK_N + bx * BLOCK_N);
+          x1 = Math.max(x1, c.cx * CHUNK_N + (bx + 1) * BLOCK_N);
+        }
+      }
+    });
+    const st = this.data.start;
+    if (x1 < x0 || y1 < y0) return { x0: st.x - CHUNK_N / 2, y0: st.y - CHUNK_N / 2, w: CHUNK_N, h: CHUNK_N };
+    return { x0, y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  /** «Вся открытая местность»: всё, что группа уже видела, на виду и как можно крупнее. */
   fit(): void {
     const legendEl = this.overlaysEl[2];
     const keepTop = legendEl ? legendEl.scrollTop : 0;
+    this.box = this.openBox();
     const { W, H } = this;
     // Поля вокруг карты — для красоты, а не в ущерб размеру: если без них
     // влезает следующая ступень, берём её (768 точек в окне высотой 781).
     this.fitPad = FIT_PAD;
     let p = this.placeFit();
-    const roomy = this.camera.snap(Math.max(0.5, p.s));
+    const roomy = this.camera.snap(Math.max(0.25, p.s));
     this.fitPad = FIT_PAD_TIGHT;
     const tight = this.placeFit();
-    if (this.camera.snap(Math.max(0.5, tight.s)) > roomy) p = tight;
+    if (this.camera.snap(Math.max(0.25, tight.s)) > roomy) p = tight;
     else {
       this.fitPad = FIT_PAD;
       p = this.placeFit();
@@ -874,11 +1183,12 @@ export class SceneView {
     this.markLegends();
     // Ступень приближения — целая: пиксели не должны «плыть».
     this.setFollow(false);
-    const s = this.camera.snap(Math.max(0.5, p.s));
+    const s = this.camera.snap(Math.max(0.25, p.s));
     const x = p.x + (W * p.s - W * s) / 2;
     const y = p.y + (H * p.s - H * s) / 2;
     this.autoFit = true;
-    this.camera.place(s, x, y);
+    // Место считалось для левого верхнего угла открытого, а камера хранит место участка (0, 0).
+    this.camera.place(s, x - this.box.x0 * s, y - this.box.y0 * s);
   }
 
   /** Место для всего мира при полях `fitPad` (раскладка легенд слоёв выбирается тут же). */
@@ -1060,6 +1370,14 @@ export class SceneView {
       w.position.set(cam.x, cam.y);
     }
     const over = cam.overview;
+    const far = cam.far;
+    this.host.dataset['far'] = far ? '1' : '0';
+    if (this.fog) {
+      // Туман стоит на земле: едет вместе с миром, а его пиксели — как у рисунка.
+      const fk = over ? 1 : Math.max(1, k);
+      this.fog.tileScale.set(fk);
+      this.fog.tilePosition.set(cam.x, cam.y);
+    }
     this.chunks.root.visible = !over;
     this.waterFx.root.visible = !over;
     this.actors.visible = !over;
@@ -1067,8 +1385,8 @@ export class SceneView {
     this.ghosts.visible = !over;
     this.marks.visible = !over;
     this.labels.visible = !over;
-    this.mist.visible = !over;
-    this.overview.root.visible = over;
+    this.overview.root.visible = over && !far;
+    this.overview.farRoot.visible = far;
     this.beings.setFar(cam.farDetail);
     this.applyOverlayScale();
     this.sky.setView(k, cam.x, cam.y);
@@ -1084,10 +1402,11 @@ export class SceneView {
     if (this.camera.overview) {
       this.talls.hideAll();
       this.waterFx.hideAll();
-      this.overview.setAgents((fn) => this.beings.each(fn));
+      this.overview.setAgents((fn) => this.beings.each(fn), this.camera);
       return;
     }
     this.overview.hideAgents();
+    this.refreshTalls();
     this.cullChunks();
     this.perf.tallLayouts++;
     this.talls.update(rect);
@@ -1096,56 +1415,17 @@ export class SceneView {
     this.waterFx.setRect(rect);
   }
 
-  /**
-   * Дымка по краю мира: мир не обрывается в черноту ровной линией, а тонет в
-   * тёмной дымке шириной в пару клеток. Тем же пиксельным размыванием.
-   */
-  private buildMist(): void {
-    for (const c of this.mist.removeChildren()) c.destroy();
-    const back = [(BACKDROP >> 16) & 255, (BACKDROP >> 8) & 255, BACKDROP & 255] as const;
-    const strip = (vertical: boolean): Texture => {
-      const w = vertical ? MIST_PX : CELL;
-      const h = vertical ? CELL : MIST_PX;
-      const r = emptyRaster(w, h);
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const d = vertical ? x : y;
-          // У самого края — сплошная, дальше редеет до нуля.
-          const t = 1 - d / MIST_PX;
-          if (bayer(x, y) >= t * t * 17) continue;
-          const o = (y * w + x) * 4;
-          r.rgba[o] = back[0];
-          r.rgba[o + 1] = back[1];
-          r.rgba[o + 2] = back[2];
-          r.rgba[o + 3] = 255;
-        }
-      }
-      return new Texture({ source: makeSource(r.rgba, w, h, false) });
-    };
-    const wPx = this.W * CELL;
-    const hPx = this.H * CELL;
-    const horizontal = strip(false);
-    const vertical = strip(true);
-    const top = new TilingSprite({ texture: horizontal, width: wPx, height: MIST_PX });
-    const bottom = new TilingSprite({ texture: horizontal, width: wPx, height: MIST_PX });
-    bottom.scale.y = -1;
-    bottom.position.set(0, hPx);
-    const left = new TilingSprite({ texture: vertical, width: MIST_PX, height: hPx });
-    const right = new TilingSprite({ texture: vertical, width: MIST_PX, height: hPx });
-    right.scale.x = -1;
-    right.position.set(wPx, 0);
-    this.mist.addChild(top, bottom, left, right);
-  }
-
+  /** Ночь, тени облаков и туман лежат на всём окне: у мира нет края. */
   private updateSkyBounds(): void {
-    const cam = this.camera;
-    const x0 = Math.max(0, cam.x);
-    const y0 = Math.max(0, cam.y);
     // Край неба — край холста (он бывает на пиксель рисунка шире окна), а не окна:
     // иначе крайний столбец пикселей остался бы без ночи и теней облаков.
-    const x1 = Math.min(this.renderer?.screen.width ?? this.viewW, cam.x + this.W * cam.s);
-    const y1 = Math.min(this.renderer?.screen.height ?? this.viewH, cam.y + this.H * cam.s);
-    this.sky.setBounds(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+    const w = Math.max(1, this.renderer?.screen.width ?? this.viewW);
+    const h = Math.max(1, this.renderer?.screen.height ?? this.viewH);
+    this.sky.setBounds(0, 0, w, h);
+    if (this.fog && (this.fog.width !== w || this.fog.height !== h)) {
+      this.fog.width = w;
+      this.fog.height = h;
+    }
   }
 
   /**
@@ -1194,7 +1474,7 @@ export class SceneView {
   // ---- выбор места для команды ----
 
   private isWater(x: number, y: number): boolean {
-    return this.cells.depthAt(y * this.cells.width + x) > 0;
+    return this.cells.inside(x, y) && this.cells.depthAt(this.cells.idx(x, y)) > 0;
   }
 
   setPickMode(radius: number | null, landOnly = false): void {
@@ -1220,9 +1500,10 @@ export class SceneView {
     }
     const cam = this.camera;
     const c = cam.cellAt(this.mouse.x, this.mouse.y);
-    const inside = c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H;
-    const wet = inside && this.pickLandOnly && this.isWater(c.x, c.y);
-    const ok = inside && !wet;
+    // Команде годится только открытая местность (или любая, когда туман снят).
+    const open = this.data.seenAt(c.x, c.y);
+    const wet = open && this.pickLandOnly && this.isWater(c.x, c.y);
+    const ok = open && !wet;
     const r = this.pickRadius;
     const unit = cam.overview ? OVERVIEW_PX : CELL;
     const line = Math.max(1, Math.round(2 / cam.pixelScale));
@@ -1232,7 +1513,8 @@ export class SceneView {
     g.rect(c.x * unit, c.y * unit, unit, unit).stroke({ width: line, color: 0x241c2b, alpha: 0.7, alignment: 0 });
     g.visible = true;
     this.dirty = true;
-    const text = !inside ? 'за краем карты' : wet ? `(${c.x}, ${c.y}) — вода, нужна суша` : `(${c.x}, ${c.y})`;
+    const where = fromStartText(c.x, c.y, this.data.start);
+    const text = !open ? 'эта местность ещё не открыта' : wet ? `${where} — вода, нужна суша` : where;
     this.showTooltipText(text, this.mouse.x, this.mouse.y);
   }
 
@@ -1303,8 +1585,7 @@ export class SceneView {
       const p = this.local(e);
       if (this.pickRadius !== null) {
         const c = this.camera.cellAt(p.x, p.y);
-        const inside = c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H;
-        if (inside && !(this.pickLandOnly && this.isWater(c.x, c.y))) this.cb.pick(c.x, c.y);
+        if (this.data.seenAt(c.x, c.y) && !(this.pickLandOnly && this.isWater(c.x, c.y))) this.cb.pick(c.x, c.y);
         return;
       }
       const hit = this.hitTest(p.x, p.y);
@@ -1368,8 +1649,7 @@ export class SceneView {
     const id = this.hitTest(px, py);
     this.host.classList.toggle('over-agent', id !== null);
     const c = this.camera.cellAt(px, py);
-    const inside = c.x >= 0 && c.y >= 0 && c.x < this.W && c.y < this.H;
-    this.setHoverCell(inside ? c : null);
+    this.setHoverCell(c);
     if (id === null) {
       this.tooltipEl.hidden = true;
       return;
@@ -1497,15 +1777,9 @@ export class SceneView {
       const ring = rTok + 4.5;
       if (d.infectious.has(id)) {
         const half = Math.max(1.5 * s, ring + 3);
-        const zx0 = Math.max(sx - half, cam.x);
-        const zy0 = Math.max(sy - half, cam.y);
-        const zx1 = Math.min(sx + half, cam.x + this.W * s);
-        const zy1 = Math.min(sy + half, cam.y + this.H * s);
-        if (zx1 > zx0 && zy1 > zy0) {
-          g.rect(zx0, zy0, zx1 - zx0, zy1 - zy0)
-            .fill({ color: SICK_COLOUR, alpha: 0.14 })
-            .stroke({ width: 1.5, color: SICK_COLOUR, alpha: 0.7, alignment: 1 });
-        }
+        g.rect(sx - half, sy - half, half * 2, half * 2)
+          .fill({ color: SICK_COLOUR, alpha: 0.14 })
+          .stroke({ width: 1.5, color: SICK_COLOUR, alpha: 0.7, alignment: 1 });
         g.circle(sx, sy, ring).stroke({ width: 4.5, color: 0x0b0f14, alpha: 0.55 });
         g.circle(sx, sy, ring).stroke({ width: 2.5, color: SICK_COLOUR, alpha: 1 });
       } else if (d.incubating.has(id)) {
@@ -1534,15 +1808,16 @@ export class SceneView {
     this.lastLoopAt = now;
     this.perf.loops++;
 
-    if (this.cells.terrain) this.bakeStep(now);
-    if (this.overviewDirty && now - this.overviewAt > OVERVIEW_GAP_MS) {
-      this.overviewAt = now;
-      this.overviewDirty = false;
+    this.manageWindow();
+    this.drainPuts();
+    if (this.cells.ready) this.bakeStep(now);
+    if (this.camera.overview && this.overview.step(this.camera.rect(), this.camera.far, performance.now() + OVERVIEW_MS)) {
       this.perf.overviews++;
-      this.overview.rebuild();
       this.dirty = true;
-      for (const fn of this.pictureHandlers) fn();
     }
+    if (this.overlayStep(performance.now() + OVERLAY_MS)) this.dirty = true;
+    // Для замеров: сколько памяти заняли картинки сцены, МБ.
+    if (this.perf.loops % 30 === 0) this.host.dataset['memory'] = (this.memory.total / 1048576).toFixed(1);
     // Растения пересчитаны (пришли с сервера, сменился урожай или время
     // года), а камера стоит: расставляем картинки заново.
     if (this.tallsDirty && !this.camera.overview) {
@@ -1567,7 +1842,7 @@ export class SceneView {
       this.host.dataset['figures'] = `${figures.textures},${figures.pages},${this.sheets.generation}`;
     }
     this.followStep();
-    if (!detail) this.overview.setAgents((fn) => this.beings.each(fn));
+    if (!detail) this.overview.setAgents((fn) => this.beings.each(fn), this.camera);
     if (!this.dirty && !animating) return;
     this.dirty = false;
     if (this.families) this.drawFamilies();

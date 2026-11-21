@@ -61,13 +61,13 @@ export class Talls {
     const bare = cells.skin?.bare === true;
     // Запас: крона дерева высотой до двух клеток заходит сверху, а снизу
     // вещь южнее экрана может выглядывать верхушкой.
-    const x0 = Math.max(0, Math.floor(rect.x) - 2);
-    const x1 = Math.min(cells.width - 1, Math.ceil(rect.x + rect.w) + 2);
-    const y0 = Math.max(0, Math.floor(rect.y) - 1);
-    const y1 = Math.min(cells.height - 1, Math.ceil(rect.y + rect.h) + 3);
+    const x0 = Math.max(cells.ox, Math.floor(rect.x) - 2);
+    const x1 = Math.min(cells.ox + cells.width - 1, Math.ceil(rect.x + rect.w) + 2);
+    const y0 = Math.max(cells.oy, Math.floor(rect.y) - 1);
+    const y1 = Math.min(cells.oy + cells.height - 1, Math.ceil(rect.y + rect.h) + 3);
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
-        const i = y * cells.width + x;
+        const i = cells.idx(x, y);
         const id = cells.tall[i] ?? 0;
         if (id === 0) continue;
         const kind = cells.tallKinds[id - 1];
@@ -140,8 +140,8 @@ export class Talls {
       for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx;
         const ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= cells.width || ny >= cells.height) continue;
-        const id = cells.tall[ny * cells.width + nx] ?? 0;
+        if (!cells.inside(nx, ny)) continue;
+        const id = cells.tall[cells.idx(nx, ny)] ?? 0;
         if (id === 0) continue;
         if (!cells.tallKinds[id - 1]?.tall) continue;
         // Своя клетка: агент стоит перед стволом, его видно.
