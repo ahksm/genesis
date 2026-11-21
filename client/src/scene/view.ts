@@ -572,7 +572,8 @@ export class SceneView {
         const c = this.data.static(cx, cy);
         if (c) this.putQueue.set(key, c);
       }
-      this.overview.markChunk(cx, cy);
+      // И соседние куски: край тумана на их обзорных картинках зависит от этого.
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) this.overview.markChunk(cx + dx, cy + dy, dx === 0 && dy === 0);
       this.markOverlays(cx, cy);
     }
     this.updateBounds();
@@ -690,7 +691,9 @@ export class SceneView {
     let water = false;
     for (const c of this.pendingLive.values()) {
       for (const [tx, ty] of this.cells.putLive(c, CHUNK)) {
-        this.chunks.markTile(tx, ty);
+        // И соседние куски выпечки: берег, пена и камыш у края рисуются по воде соседа.
+        // Иначе на границе кусков мира, вода которых пришла разными ответами, остаётся шов.
+        this.chunks.markRect(tx * CHUNK, ty * CHUNK, (tx + 1) * CHUNK - 1, (ty + 1) * CHUNK - 1);
         water = true;
       }
     }

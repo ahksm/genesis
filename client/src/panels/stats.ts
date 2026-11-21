@@ -566,7 +566,7 @@ export class StatsPanel {
         tile(
           'Окно учёта',
           distanceBetween((ax + 1) * side, (ay + 1) * side, start.x, start.y),
-          `от старта: ${fromStartText((ax + 1) * side, (ay + 1) * side, start)}. Открыто ${count(open, ['кусок', 'куска', 'кусков'])} местности — около ${formatInt(Math.round(open * km * km))} км²`,
+          `от старта: ${fromStartText((ax + 1) * side, (ay + 1) * side, start)}. Группа побывала в ${count(open, ['куске', 'кусках', 'кусках'])} местности по ${formatDecimal(km, 1)} × ${formatDecimal(km, 1)} км`,
         ),
       );
     }

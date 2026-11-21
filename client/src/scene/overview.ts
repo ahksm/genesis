@@ -323,6 +323,30 @@ export class Overview {
     const out = t.rgba;
     const fall = cells.fallDrop;
     const N = CHUNK_N;
+    // Открыт ли блок (bx, by) этого куска; за его краем — блок соседнего куска.
+    const data = this.data;
+    const open = (bx: number, by: number): boolean => {
+      if (shown === 'all') return true;
+      if (bx >= 0 && by >= 0 && bx < BLOCKS && by < BLOCKS) return (((shown[by] ?? 0) >> bx) & 1) === 1;
+      const m = data.shown(t.kx + Math.floor(bx / BLOCKS), t.ky + Math.floor(by / BLOCKS));
+      if (m === 'all') return true;
+      if (!m) return false;
+      return (((m[((by % BLOCKS) + BLOCKS) % BLOCKS] ?? 0) >> (((bx % BLOCKS) + BLOCKS) % BLOCKS)) & 1) === 1;
+    };
+    // Мягкий край тумана: у закрытого блока открытая земля редеет (сквозь
+    // неё виден туман): на соседнем участке — через пиксель, на следующем — один из четырёх.
+    const edge = new Uint8Array(BLOCKS * BLOCKS);
+    if (shown !== 'all') {
+      for (let by = 0; by < BLOCKS; by++) {
+        for (let bx = 0; bx < BLOCKS; bx++) {
+          let bits = 0;
+          let k = 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++, k++) if ((dx !== 0 || dy !== 0) && !open(bx + dx, by + dy)) bits |= 1 << (k > 4 ? k - 1 : k);
+          edge[by * BLOCKS + bx] = bits;
+        }
+      }
+    }
+    const last = BLOCK_N - 1;
     for (let y = 0; y < N; y++) {
       const row = shown === 'all' ? 255 : (shown[y >> 3] ?? 0);
       for (let x = 0; x < N; x++) {
@@ -331,6 +355,26 @@ export class Overview {
         if (((row >> (x >> 3)) & 1) === 0) {
           out[o + 3] = out[o + 7] = out[o + SIDE * 4 + 3] = out[o + SIDE * 4 + 7] = 0;
           continue;
+        }
+        // Расстояние до ближайшего закрытого блока: 0 — вплотную, 1 — через участок.
+        let thin = 2;
+        const bits = edge[(y >> 3) * BLOCKS + (x >> 3)] ?? 0;
+        if (bits !== 0) {
+          const u = x & last;
+          const v = y & last;
+          // Биты: 0 СЗ, 1 С, 2 СВ, 3 З, 4 В, 5 ЮЗ, 6 Ю, 7 ЮВ.
+          const w = u;
+          const e2 = last - u;
+          const n = v;
+          const s2 = last - v;
+          if (bits & 2) thin = Math.min(thin, n);
+          if (bits & 64) thin = Math.min(thin, s2);
+          if (bits & 8) thin = Math.min(thin, w);
+          if (bits & 16) thin = Math.min(thin, e2);
+          if (bits & 1) thin = Math.min(thin, Math.max(n, w));
+          if (bits & 4) thin = Math.min(thin, Math.max(n, e2));
+          if (bits & 32) thin = Math.min(thin, Math.max(s2, w));
+          if (bits & 128) thin = Math.min(thin, Math.max(s2, e2));
         }
         const depth = live ? (live.depth[i] ?? 0) : (c.basin[i] ?? 0);
         const flags = live ? (live.flags[i] ?? 0) : 0;
@@ -380,7 +424,8 @@ export class Overview {
           out[q] = v[0];
           out[q + 1] = v[1];
           out[q + 2] = v[2];
-          out[q + 3] = 255;
+          // У края тумана: вплотную остаются два пикселя из четырёх (шахматкой), через участок — три.
+          out[q + 3] = thin === 0 ? (p === 0 || p === 3 ? 255 : 0) : thin === 1 && p === 1 && ((x + y) & 1) === 0 ? 0 : 255;
         }
       }
     }
