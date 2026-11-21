@@ -12,6 +12,8 @@ macro_rules! println {
 }
 
 mod audit;
+mod calibrate;
+mod march;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
@@ -181,6 +183,12 @@ enum Command {
         /// для опытов «что, если бы агенты их избегали»
         #[arg(long)]
         without: Option<String>,
+        /// Подобрать числа местности: опасные спуски, вода, богатство растений (ещё не готово)
+        #[arg(long)]
+        calibrate_terrain: bool,
+        /// Провести группу на столько километров в одну сторону и измерить цену пути (ещё не готово)
+        #[arg(long, value_name = "КМ")]
+        march: Option<u32>,
     },
 }
 
@@ -206,8 +214,26 @@ fn real_main() -> Result<()> {
         Command::Verify { dir } => check(&dir),
         Command::Info { dir } => info(&dir),
         Command::Events { dir, last, all } => events(&dir, last, all),
-        Command::Bench { agents, preset, size, days, seed, audit, years, seeds, climate, feed, without } => {
-            if audit {
+        Command::Bench {
+            agents,
+            preset,
+            size,
+            days,
+            seed,
+            audit,
+            years,
+            seeds,
+            climate,
+            feed,
+            without,
+            calibrate_terrain,
+            march: march_km,
+        } => {
+            if calibrate_terrain {
+                calibrate::calibrate_terrain()
+            } else if let Some(km) = march_km {
+                march::march(km)
+            } else if audit {
                 let seeds = seeds
                     .split(',')
                     .map(|s| {
