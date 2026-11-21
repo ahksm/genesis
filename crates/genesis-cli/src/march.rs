@@ -371,24 +371,28 @@ fn ground(world: &World) -> Ground {
 /// moment of the march.
 type Moment = (Ground, Option<u64>, usize);
 
-/// The times of the ticks of a run by kind: ordinary ticks, ticks that
-/// close an hour (the logs are handed to the system) and ticks that close
-/// a day (the logs are forced to disk and a snapshot is written: these
-/// wait for the disk). For each: the slowest and how many were above the
-/// limit.
+/// The times of the ticks of a run. The work of a tick (the brain, the
+/// world, the logs) is measured without the time the tick waited for the
+/// disk: once a day the logs are forced to disk and a snapshot is written,
+/// and how long that takes is the disk's business, shown beside.
 #[derive(Default)]
 struct Ticks {
+    /// The slowest tick and the ticks above the limit: ordinary ticks,
+    /// ticks that close an hour, ticks that close a day.
     max: [Duration; 3],
     over: [u64; 3],
-    /// The slowest ordinary ticks: how long, which tick, and how many
-    /// chunks of ground the world had to make in it.
+    /// The longest wait for the disk in one tick, and waits above the limit.
+    disk_max: Duration,
+    disk_over: u64,
+    /// The slowest ticks: how long, which tick, and how many chunks of
+    /// ground the world had to make in it.
     slowest: Vec<(Duration, Tick, usize)>,
 }
 
 const TICK_LIMIT: Duration = Duration::from_millis(5);
 
 impl Ticks {
-    fn add(&mut self, tick: Tick, took: Duration, made: usize) {
+    fn add(&mut self, tick: Tick, took: Duration, disk: Duration, made: usize) {
         let kind = if (tick + 1).is_multiple_of(TICKS_PER_DAY) {
             2
         } else if (tick + 1).is_multiple_of(TICKS_PER_HOUR) {
@@ -396,9 +400,12 @@ impl Ticks {
         } else {
             0
         };
+        let took = took.saturating_sub(disk);
         self.max[kind] = self.max[kind].max(took);
         self.over[kind] += u64::from(took > TICK_LIMIT);
-        if kind == 0 && self.slowest.last().is_none_or(|s| self.slowest.len() < 3 || took > s.0) {
+        self.disk_max = self.disk_max.max(disk);
+        self.disk_over += u64::from(disk > TICK_LIMIT);
+        if self.slowest.last().is_none_or(|s| self.slowest.len() < 3 || took > s.0) {
             self.slowest.push((took, tick, made));
             self.slowest.sort_by_key(|s| std::cmp::Reverse(s.0));
             self.slowest.truncate(3);
@@ -460,7 +467,7 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
         let took = t0.elapsed();
         let own = if tick == 0 { rt.brain().guide_took } else { Duration::ZERO };
         let made = rt.world().cache().positions().filter(|p| !held.contains(p)).count();
-        ticks.add(tick, took.saturating_sub(own), made);
+        ticks.add(tick, took.saturating_sub(own), rt.last_disk_wait(), made);
         discovered_events +=
             events.iter().filter(|e| matches!(e.kind, EventKind::ChunkDiscovered { .. })).count() as u64;
         let world = rt.world();
@@ -670,15 +677,17 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
         ms(settle_max),
         verdict(ok_settle)
     );
-    // The world's own work is judged; the ticks that wait for the disk once a day are shown beside it.
-    let ok_ticks = ticks.over[0] == 0 && ticks.over[1] == 0;
+    let ok_ticks = ticks.over.iter().all(|n| *n == 0);
     println!(
-        "  ни одного такта мира дольше 5 мс: обычные такты — самый долгий {} мс, дольше предела {}; такты, \
-         закрывающие час, — самый долгий {} мс, дольше предела {}: {}",
+        "  ни одного такта дольше 5 мс (работа такта без ожидания диска): обычные такты — самый долгий {} мс, дольше \
+         предела {}; закрывающие час — {} мс, дольше предела {}; закрывающие сутки (со сборкой снимка) — {} мс, \
+         дольше предела {}: {}",
         ms(ticks.max[0]),
         ticks.over[0],
         ms(ticks.max[1]),
         ticks.over[1],
+        ms(ticks.max[2]),
+        ticks.over[2],
         verdict(ok_ticks)
     );
     let slowest: Vec<String> = ticks
@@ -686,13 +695,13 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
         .iter()
         .map(|(took, tick, made)| format!("{} мс — {} (новых чанков местности {made})", ms(*took), when(*tick)))
         .collect();
-    println!("    самые долгие обычные такты: {}", slowest.join("; "));
+    println!("    самые долгие такты: {}", slowest.join("; "));
     println!(
-        "    отдельно — такты, закрывающие сутки (журналы принудительно сбрасываются на диск и пишется снимок; \
-         время уходит на ожидание диска): самый долгий {} мс, дольше 5 мс {} из {}",
-        ms(ticks.max[2]),
-        ticks.over[2],
-        total_ticks / TICKS_PER_DAY
+        "    отдельно — ожидание диска (раз в сутки журналы принудительно сбрасываются на диск и пишется снимок; \
+         зависит от диска, а не от мира): самое долгое {} мс, дольше 5 мс в {} тактах из {}",
+        ms(ticks.disk_max),
+        ticks.disk_over,
+        text::int(total_ticks)
     );
     println!(
         "  скорость: с переходом {} тактов/с, без него {} тактов/с",

@@ -170,6 +170,8 @@ pub struct Runtime<B: Brain> {
     brain_divergences: u64,
     last_decisions: Vec<Decision>,
     last_commands: Vec<CommandEnvelope>,
+    /// Time the last tick spent handing logs and a snapshot to the disk.
+    disk_wait: Duration,
 }
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> RuntimeError + '_ {
@@ -403,6 +405,7 @@ impl<B: Brain> Runtime<B> {
             brain_divergences: 0,
             last_decisions: Vec::new(),
             last_commands: Vec::new(),
+            disk_wait: Duration::ZERO,
         })
     }
 
@@ -476,6 +479,7 @@ impl<B: Brain> Runtime<B> {
             brain_divergences: 0,
             last_decisions: Vec::new(),
             last_commands: Vec::new(),
+            disk_wait: Duration::ZERO,
         };
 
         // Pass 2: replay the log from the snapshot on. The history before
@@ -604,10 +608,13 @@ impl<B: Brain> Runtime<B> {
             .collect();
         let inputs = TickInputs { tick, decisions, commands };
         let bytes = encode(&WalRecord::Tick(inputs.clone()));
+        self.disk_wait = Duration::ZERO;
         self.wal.append(&bytes)?;
         // An operator command is on disk before it is applied, in any mode.
         if self.opts.durability == Durability::Tick || !inputs.commands.is_empty() {
+            let waited = Instant::now();
             self.wal.sync()?;
+            self.disk_wait += waited.elapsed();
         }
         let events = self.apply(&inputs, &bytes)?;
         self.last_decisions = inputs.decisions;
@@ -640,11 +647,13 @@ impl<B: Brain> Runtime<B> {
             Durability::Day => (tick + 1).is_multiple_of(TICKS_PER_DAY),
         };
         // The input log reaches the disk before anything derived from it.
+        let waited = Instant::now();
         if durable && !self.replaying {
             self.wal.sync()?;
         } else {
             self.wal.flush()?;
         }
+        self.disk_wait += waited.elapsed();
         self.events.push(EventBatch { segment, events: std::mem::take(&mut self.segment_events) })?;
         let link = ChainLink::new(
             self.prev_link,
@@ -656,6 +665,7 @@ impl<B: Brain> Runtime<B> {
             end_hash,
         );
         self.chain.push(link.clone())?;
+        let waited = Instant::now();
         if durable {
             self.hashes.sync()?;
             self.events.sync()?;
@@ -667,6 +677,7 @@ impl<B: Brain> Runtime<B> {
             self.chain.flush()?;
             self.stats_log.flush()?;
         }
+        self.disk_wait += waited.elapsed();
         self.prev_link = link.link;
         self.last_link = Some(link);
         self.segment = SegmentHasher::new(segment + 1);
@@ -687,11 +698,13 @@ impl<B: Brain> Runtime<B> {
         // them, and a difference stops the run.
         self.world.check_roots()?;
         // Never let a snapshot get ahead of the logs on disk.
+        let waited = Instant::now();
         self.wal.sync()?;
         self.hashes.sync()?;
         self.events.sync()?;
         self.chain.sync()?;
         self.stats_log.sync()?;
+        self.disk_wait += waited.elapsed();
         let snap = Snapshot {
             format_version: FORMAT_VERSION,
             tick,
@@ -711,6 +724,7 @@ impl<B: Brain> Runtime<B> {
         })?;
         let mut bytes = SNAPSHOT_MAGIC.to_vec();
         bytes.extend(genesis_log::frame::encode(&payload));
+        let waited = Instant::now();
         atomic::write(&path, &bytes)?;
         let all = self.dir.list_snapshots();
         if all.len() > self.opts.keep_snapshots {
@@ -718,6 +732,7 @@ impl<B: Brain> Runtime<B> {
                 let _ = fs::remove_file(old);
             }
         }
+        self.disk_wait += waited.elapsed();
         Ok(())
     }
 
@@ -742,6 +757,13 @@ impl<B: Brain> Runtime<B> {
             on_tick(self, &events);
         }
         Ok(RunStats { ticks, elapsed: started.elapsed() })
+    }
+
+    /// How long the last tick run by [`Runtime::step`] spent handing its
+    /// logs, and once a day a snapshot, to the disk. A measuring tool takes
+    /// it out of the time of the tick to see the work of the tick itself.
+    pub fn last_disk_wait(&self) -> Duration {
+        self.disk_wait
     }
 
     /// Decisions applied in the last tick run by [`Runtime::step`].
