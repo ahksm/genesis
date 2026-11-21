@@ -236,11 +236,10 @@ fn operator_commands_are_logged_and_replayed() {
 
 fn land_cell(rt: &Runtime<BrainV0>) -> (i32, i32) {
     let w = rt.world();
-    let t = w.terrain();
-    (0..t.height() as i32)
-        .flat_map(|y| (0..t.width() as i32).map(move |x| (x, y)))
-        .find(|(x, y)| !w.is_water(*x, *y))
-        .unwrap()
+    // The first land patch of the start window.
+    let (x0, y0) = (w.state().census.cx * genesis_core::CHUNK, w.state().census.cy * genesis_core::CHUNK);
+    let side = genesis_core::START_SIDE;
+    (y0..y0 + side).flat_map(|y| (x0..x0 + side).map(move |x| (x, y))).find(|(x, y)| !w.is_water(*x, *y)).unwrap()
 }
 
 /// A world that gets the newer console commands at tick 10, stopped at
@@ -325,7 +324,7 @@ fn passport_and_profile_are_written() {
     assert_eq!(systems.first(), Some(&"genesis.commands"));
     assert!(systems.contains(&"genesis.climate") && systems.contains(&"genesis.thermo"));
     assert_eq!(m["data_packs"][0]["id"], "genesis.base");
-    assert_eq!(m["data_packs"][0]["version"], 3);
+    assert_eq!(m["data_packs"][0]["version"], 4);
     assert_eq!(m["data_packs"][0]["hash"].as_str().unwrap().len(), 64);
     assert_eq!(m["world"], "first");
     assert_eq!(m["branch"], "main");
@@ -511,7 +510,7 @@ fn a_world_with_old_rules_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 4 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 5 }), "{err}");
     assert!(
         err.to_string().starts_with("мир создан старой версией правил (v3); создайте новый мир командой genesis new"),
         "{err}"
