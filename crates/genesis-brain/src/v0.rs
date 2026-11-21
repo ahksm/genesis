@@ -290,12 +290,15 @@ const SWITCH_CELLS: i32 = 6;
 const DAY_RANGE: i32 = 64;
 /// A night slept this close to the camp is a night at the camp.
 const CAMP_RADIUS: i32 = HOME_RANGE;
-/// This many nights in a row slept at one other place (within
-/// [`CAMP_RADIUS`] of the first of them) move the camp there.
+/// This many nights in a row slept beside another at one other place
+/// (within [`CAMP_RADIUS`] of the first of them) move the camp there.
 const AWAY_NIGHTS: u8 = 3;
 /// This many nights in a row at the camp with nobody around send the
 /// agent to where it last saw the others.
 const ALONE_NIGHTS: u8 = 3;
+/// A child goes looking for the one it is attached to after this many
+/// nights without that one.
+const ALONE_NIGHTS_CHILD: u8 = 1;
 /// A released agent settles at the latest on this night after the release.
 const SETTLE_NIGHTS: u8 = 6;
 /// A night is lean when the agent's hunger reached this since the night
@@ -455,9 +458,9 @@ enum Release {
     Alone,
 }
 
-/// The camp: the place where the agent sleeps at night. A grown agent's
-/// camp is sticky: one night elsewhere does not move it. A child's camp
-/// is simply where it slept last night (it sleeps beside its carer).
+/// The camp: the place where the agent sleeps at night. It is sticky:
+/// one night elsewhere does not move it. A child's camp is besides
+/// wherever it lies down beside the one it is attached to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Camp {
     x: i32,
@@ -476,7 +479,7 @@ struct Camp {
     free: Option<Release>,
     /// Nights slept at the camp.
     nights: u32,
-    /// Set from the first night slept at [`kin::CHILD_SIZE`] or above.
+    /// The agent was of [`kin::CHILD_SIZE`] or above on its last night.
     grown: bool,
 }
 
@@ -531,6 +534,8 @@ struct Mind {
     returning: bool,
     /// The worst hunger since it last lay down for the night.
     hungriest: u32,
+    /// Where it last lay down for the night beside another.
+    slept_among: Option<(i32, i32)>,
     company: BTreeMap<EntityId, Seen>,
     home: Option<(i32, i32)>,
     heading: Option<Dir>,
@@ -1307,14 +1312,14 @@ impl Mind {
         }
     }
 
-    /// The camp of a grown agent, while it holds it.
+    /// The camp, while it holds the agent.
     fn own_camp(&self) -> Option<(i32, i32)> {
-        self.camp.filter(|c| c.grown && c.free.is_none()).map(|c| (c.x, c.y))
+        self.camp.filter(|c| c.free.is_none()).map(|c| (c.x, c.y))
     }
 
-    /// The camp the day range is counted from (a child's: where it slept
-    /// last night). One released by hunger has none; one looking for the
-    /// others keeps to the range of the camp it was left alone at.
+    /// The camp the day range is counted from. One released by hunger has
+    /// none; one looking for the others keeps to the range of the camp it
+    /// was left alone at.
     fn range_camp(&self) -> Option<(i32, i32)> {
         self.camp.filter(|c| c.free != Some(Release::Lean)).map(|c| (c.x, c.y))
     }
@@ -1331,18 +1336,19 @@ impl Mind {
     }
 
     /// Where it goes for the night, and how close counts as there: its
-    /// camp (`near` cells); left alone at the camp, where it last saw
+    /// camp (`near` cells); left alone at the camp, where it last lay down
+    /// beside another (if that was elsewhere), else where it last saw
     /// anyone in the last days.
     fn night_place(&self, obs: &Observation, near: i32) -> Option<((i32, i32), i32)> {
-        match self.camp?.free {
+        let camp = self.camp?;
+        match camp.free {
             None => self.own_camp().map(|c| (c, near)),
             Some(Release::Lean) => None,
             Some(Release::Alone) => self
-                .company
-                .iter()
-                .filter(|(_, s)| obs.tick.saturating_sub(s.tick) <= TRAIL_MEMORY)
-                .max_by_key(|(id, s)| (s.tick, core::cmp::Reverse(**id)))
-                .map(|(_, s)| ((s.x, s.y), BESIDE)),
+                .slept_among
+                .filter(|p| self.its_carer(obs).is_none() && chebyshev(p.0, p.1, camp.x, camp.y) > CAMP_RADIUS)
+                .or_else(|| self.trail(obs))
+                .map(|p| (p, BESIDE)),
         }
     }
 
@@ -1373,8 +1379,8 @@ impl Mind {
         }
         self.light = obs.light;
         self.hungriest = self.hungriest.max(obs.hunger);
-        if let Some(c) = self.camp.filter(|c| c.grown && !c.met)
-            && self.seen_near(obs, (c.x, c.y), ALONE_RANGE, 0)
+        if let Some(c) = self.camp.filter(|c| !c.met)
+            && self.seen_near(obs, (c.x, c.y), ALONE_RANGE, 0, self.its_carer(obs))
         {
             self.camp = Some(Camp { met: true, ..c });
         }
@@ -1388,16 +1394,37 @@ impl Mind {
         }
     }
 
+    /// The one a child goes by: the one it is attached to.
+    fn its_carer(&self, obs: &Observation) -> Option<EntityId> {
+        self.carer().filter(|_| obs.size < kin::CHILD_SIZE)
+    }
+
     /// Someone is in sight within `within` cells of `at`, or was seen there
-    /// in the last `recent` ticks (a sleeper sees nobody). A child in its
-    /// own care is no company: it is there because the agent is.
-    fn seen_near(&self, obs: &Observation, at: (i32, i32), within: i32, recent: Tick) -> bool {
+    /// in the last `recent` ticks (a sleeper sees nobody). `who`: only that
+    /// one counts; else anyone but a child in its own care (it is there
+    /// because the agent is).
+    fn seen_near(&self, obs: &Observation, at: (i32, i32), within: i32, recent: Tick, who: Option<EntityId>) -> bool {
         let near = |x: i32, y: i32| chebyshev(x, y, at.0, at.1) <= within;
-        obs.others.iter().any(|o| !self.in_care(o.id) && near(obs.x + i32::from(o.dx), obs.y + i32::from(o.dy)))
+        let counts = |id: EntityId| who.map_or_else(|| !self.in_care(id), |w| w == id);
+        obs.others.iter().any(|o| counts(o.id) && near(obs.x + i32::from(o.dx), obs.y + i32::from(o.dy)))
             || self
                 .company
                 .iter()
-                .any(|(id, s)| !self.in_care(*id) && obs.tick.saturating_sub(s.tick) <= recent && near(s.x, s.y))
+                .any(|(id, s)| counts(*id) && obs.tick.saturating_sub(s.tick) <= recent && near(s.x, s.y))
+    }
+
+    /// Where it last saw, in the last days, the one it looks for (a child:
+    /// the one it is attached to; else anyone but a child in its care).
+    fn trail(&self, obs: &Observation) -> Option<(i32, i32)> {
+        let who = self.its_carer(obs);
+        self.company
+            .iter()
+            .filter(|(id, s)| {
+                who.map_or_else(|| !self.in_care(**id), |w| w == **id)
+                    && obs.tick.saturating_sub(s.tick) <= TRAIL_MEMORY
+            })
+            .max_by_key(|(id, s)| (s.tick, core::cmp::Reverse(**id)))
+            .map(|(_, s)| (s.x, s.y))
     }
 
     /// Lying down or asleep in the dark: the first time each night, the
@@ -1411,18 +1438,34 @@ impl Mind {
         let hungriest = core::mem::take(&mut self.hungriest).max(obs.hunger);
         let (here, t) = ((obs.x, obs.y), obs.tick);
         let grown = obs.size >= kin::CHILD_SIZE;
-        let Some(mut c) = self.camp.filter(|c| c.grown && grown) else {
-            // The first night, every night of a child, and the first
-            // night of one grown up: the camp is here.
+        let Some(mut c) = self.camp else {
             self.camp = Some(Camp::new(here, t, grown));
             return;
         };
+        c.grown = grown;
         let d = chebyshev(here.0, here.1, c.x, c.y);
+        // A child goes by the one it is attached to, not by anyone.
+        let carer = self.its_carer(obs);
+        let beside = self.seen_near(obs, here, BESIDE, BESIDE_SEEN, carer);
+        // A child lying down beside the one it is attached to, away from
+        // its camp or while looking for that one: its camp is here (it
+        // follows its carer's at once).
+        if carer.is_some() && beside && (d > CAMP_RADIUS || c.free.is_some()) {
+            self.slept_among = Some(here);
+            self.camp = Some(Camp::new(here, t, grown));
+            return;
+        }
         // A lean night ends a day on which it went hungry, whatever it
         // found in the evening; it lies down fed when it is not hungry now.
         let fed = obs.hunger < LEAN_HUNGER;
         c.lean = (c.lean << 1 | u32::from(hungriest >= LEAN_HUNGER)) & ((1 << LEAN_WINDOW) - 1);
-        let beside = self.seen_near(obs, here, BESIDE, BESIDE_SEEN);
+        let sought = c.free == Some(Release::Alone);
+        if beside {
+            self.slept_among = Some(here);
+        } else if sought && c.away + 1 >= SETTLE_NIGHTS {
+            // Nobody sleeps there any more.
+            self.slept_among = None;
+        }
         let moved = match c.free {
             // Released by hunger: the first night slept fed far from the
             // old camp, or the last night it gives itself.
@@ -1442,18 +1485,22 @@ impl Mind {
             None if d <= CAMP_RADIUS => {
                 c.nights += 1;
                 c.away = 0;
-                c.alone = if c.met { 0 } else { c.alone.saturating_add(1) };
+                c.alone = if c.met || beside { 0 } else { c.alone.saturating_add(1) };
                 None
             }
-            // A night elsewhere: one more at the same other place, or the
-            // first at a new one.
+            // A night elsewhere beside another: one more at the same other
+            // place, or the first at a new one. Alone elsewhere: no habit.
+            // A child's camp moves with its carer only; a night elsewhere
+            // without that one is a night without that one.
             None => {
-                if c.away > 0 && chebyshev(here.0, here.1, c.away_at.0, c.away_at.1) <= CAMP_RADIUS {
+                if !beside || carer.is_some() {
+                    c.away = 0;
+                } else if c.away > 0 && chebyshev(here.0, here.1, c.away_at.0, c.away_at.1) <= CAMP_RADIUS {
                     c.away = c.away.saturating_add(1);
                 } else {
                     (c.away, c.away_at) = (1, here);
                 }
-                c.alone = 0;
+                c.alone = if carer.is_some() { c.alone.saturating_add(1) } else { 0 };
                 (c.away >= AWAY_NIGHTS).then_some(false)
             }
         };
@@ -1469,12 +1516,12 @@ impl Mind {
                 }
                 // A new stay begins (also when it settles where it was).
                 let lean = if c.free.is_some() { 0 } else { c.lean };
-                c = Camp { lean, ..Camp::new(here, t, true) };
+                c = Camp { lean, ..Camp::new(here, t, grown) };
             }
             None if c.free.is_none() => {
-                if LEAN_RELEASE && c.lean_nights() >= LEAN_NIGHTS && t.saturating_sub(c.since) >= MIN_STAY {
+                if LEAN_RELEASE && grown && c.lean_nights() >= LEAN_NIGHTS && t.saturating_sub(c.since) >= MIN_STAY {
                     (c.free, c.away) = (Some(Release::Lean), 0);
-                } else if c.alone >= ALONE_NIGHTS {
+                } else if c.alone >= if carer.is_some() { ALONE_NIGHTS_CHILD } else { ALONE_NIGHTS } {
                     (c.free, c.away) = (Some(Release::Alone), 0);
                 }
             }
@@ -1486,9 +1533,10 @@ impl Mind {
     /// The camp, when it is time to set off for it: the minutes left to
     /// the hour of nightfall it remembers are no more than the walk takes
     /// at its own pace. Not while a need is critical; a carer does not
-    /// start while a child of hers in sight is not beside her.
+    /// start while a child of hers in sight is not beside her; a child
+    /// with the one it is attached to in sight stays with that one.
     fn homeward(&mut self, obs: &Observation) -> Option<(i32, i32)> {
-        let due = self.due_home(obs);
+        let due = self.due_home(obs).filter(|_| self.carer_in_sight(obs).is_none());
         self.returning = due.is_some() && (self.returning || !self.dependant_astray(obs));
         due.filter(|_| self.returning)
     }
@@ -1813,7 +1861,8 @@ impl Mind {
         // others), not too far: it walks there before it lies down, unless
         // someone in sight is asleep already.
         self.returning = false;
-        if let Some((camp, reached)) = self.night_place(obs, CAMP_RADIUS) {
+        if let Some((camp, reached)) = self.night_place(obs, CAMP_RADIUS).filter(|_| self.carer_in_sight(obs).is_none())
+        {
             let d = chebyshev(camp.0, camp.1, obs.x, obs.y);
             let sleeper = obs.others.iter().any(|o| o.asleep);
             if d > reached && d <= NIGHT_RETURN && !sleeper && obs.energy >= ENERGY_NIGHT_GIVE_UP {
@@ -1824,14 +1873,15 @@ impl Mind {
             return self.keep_cool(obs, view, rng);
         }
         // Someone in sight (at its camp: someone at the camp): lie down
-        // next to them (a small child next to the one it is attached to).
+        // next to them (a small child next to the one it is attached to,
+        // a carer next to a child of hers).
         let camp = self.own_camp().filter(|c| chebyshev(c.0, c.1, obs.x, obs.y) <= CAMP_RADIUS);
         let at_camp = |o: &&genesis_core::AgentObs| {
             camp.is_none_or(|c| chebyshev(obs.x + i32::from(o.dx), obs.y + i32::from(o.dy), c.0, c.1) <= CAMP_RADIUS)
         };
-        let near = self
-            .carer_in_sight(obs)
-            .or_else(|| obs.others.iter().filter(at_camp).min_by_key(|o| (reach(o.dx, o.dy), !o.asleep, o.id)));
+        let near = self.carer_in_sight(obs).or_else(|| {
+            obs.others.iter().filter(at_camp).min_by_key(|o| (!self.in_care(o.id), reach(o.dx, o.dy), !o.asleep, o.id))
+        });
         if let Some(o) = near {
             let other = (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy));
             if reach(o.dx, o.dy) <= 1 {
@@ -2024,6 +2074,7 @@ impl Mind {
             // Tired away from its camp, it goes there to lie down.
             if let Some(camp) = self.own_camp().filter(|c| chebyshev(c.0, c.1, obs.x, obs.y) > CAMP_RADIUS)
                 && !self.dependant_astray(obs)
+                && self.carer_in_sight(obs).is_none()
             {
                 return self.step_towards(obs, view, camp, rng, true, Why::Roost);
             }
@@ -2065,13 +2116,15 @@ impl Mind {
         }
         // Left alone at its camp, it remembers for days where it saw the others.
         let lonely = self.camp.is_some_and(|c| c.free == Some(Release::Alone));
-        let memory = if lonely { TRAIL_MEMORY } else { COMPANY_MEMORY };
-        let last = self
-            .company
-            .iter()
-            .filter(|(_, s)| obs.tick.saturating_sub(s.tick) <= memory)
-            .max_by_key(|(id, s)| (s.tick, core::cmp::Reverse(**id)))
-            .map(|(_, s)| (s.x, s.y));
+        let last = if lonely {
+            self.trail(obs)
+        } else {
+            self.company
+                .iter()
+                .filter(|(_, s)| obs.tick.saturating_sub(s.tick) <= COMPANY_MEMORY)
+                .max_by_key(|(id, s)| (s.tick, core::cmp::Reverse(**id)))
+                .map(|(_, s)| (s.x, s.y))
+        };
         if let Some(t) = last {
             // Where the others were seen last: go there and stay around
             // (not off home and back again) until they turn up or the
@@ -3576,10 +3629,17 @@ mod tests {
             assert_eq!(mind.own_camp(), Some((20, 20)));
         }
         // Three nights in a row at one other place: the camp is the last of them.
-        sleep_at(&mut mind, 8, 50, 20, 0, friend());
-        sleep_at(&mut mind, 9, 52, 20, 0, vec![]);
+        // Three nights in a row alone at one other place: the camp stays.
+        for day in 8..=11 {
+            sleep_at(&mut mind, day, 50, 20, 0, vec![]);
+            assert_eq!(mind.own_camp(), Some((20, 20)));
+        }
+        // Three nights in a row beside another at one other place: the
+        // camp is the last of them.
+        sleep_at(&mut mind, 12, 50, 20, 0, friend());
+        sleep_at(&mut mind, 13, 52, 20, 0, friend());
         assert_eq!(mind.own_camp(), Some((20, 20)));
-        sleep_at(&mut mind, 10, 54, 21, 0, friend());
+        sleep_at(&mut mind, 14, 54, 21, 0, friend());
         assert_eq!(mind.own_camp(), Some((54, 21)));
         assert_eq!((mind.moved_other, mind.moved_lean), (1, 0));
         let m = mind.camp_memory().unwrap();
@@ -3588,29 +3648,47 @@ mod tests {
     }
 
     #[test]
-    fn a_child_sleeps_where_its_carer_does_and_gets_a_camp_when_grown() {
-        let mut mind = Mind::default();
-        let child = |day: u64, x: i32, size: u16| Observation {
+    fn a_childs_camp_is_where_it_lies_down_beside_its_carer_and_it_looks_for_her_after_a_night_without() {
+        let mut mind = Mind { carer_id: Some(EntityId(2)), ..Mind::default() };
+        let child = |day: u64, x: i32, size: u16, others: Vec<AgentObs>| Observation {
             tick: day * TICKS_PER_DAY + 1380,
             x,
             size,
             light: 0,
             asleep: true,
             life_stage: LifeStage::Child,
+            others,
             ..view_obs()
         };
+        let carer = || vec![agent(2, 1, 0, Sex::Female, LifeStage::Adult)];
         let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
+        // Beside its carer the camp is where they lie down, night by night.
         for (day, x) in [(1, 20), (2, 60), (3, 130)] {
-            mind.decide(&child(day, x, 500), &mut rng);
-            // Where it slept last night, and no camp of its own to walk to.
+            mind.decide(&child(day, x, 500, carer()), &mut rng);
             assert_eq!(mind.camp.map(|c| (c.x, c.grown)), Some((x, false)));
-            assert_eq!(mind.own_camp(), None);
+            assert_eq!(mind.own_camp(), Some((x, 20)));
             assert!(mind.in_range(x + DAY_RANGE, 20) && !mind.in_range(x + DAY_RANGE + 1, 20));
+            assert!(mind.camp_memory().unwrap().child);
         }
-        // Grown: the camp is where it sleeps that night, and it is sticky.
-        mind.decide(&child(4, 140, kin::CHILD_SIZE), &mut rng);
-        mind.decide(&child(5, 200, kin::CHILD_SIZE), &mut rng);
-        assert_eq!(mind.own_camp(), Some((140, 20)));
+        // A night without her elsewhere does not move it, but from the
+        // next evening on it looks for her: it goes where it last saw her.
+        mind.decide(&child(4, 170, 500, vec![]), &mut rng);
+        assert_eq!(mind.camp.map(|c| (c.x, c.free)), Some((130, Some(Release::Alone))));
+        mind.dusk = Some(1200);
+        let evening = Observation { tick: 5 * TICKS_PER_DAY + 1190, x: 170, size: 500, ..view_obs() };
+        assert_eq!(mind.homeward(&evening), Some((131, 20)));
+        // With her in sight it stays with her and does not set off anywhere.
+        assert_eq!(mind.homeward(&Observation { others: carer(), ..evening.clone() }), None);
+        // A night beside someone else does not end the search; the first
+        // night beside her does: the camp is there.
+        mind.decide(&child(5, 210, 500, vec![agent(3, 1, 0, Sex::Male, LifeStage::Adult)]), &mut rng);
+        assert_eq!(mind.camp.map(|c| (c.x, c.free)), Some((130, Some(Release::Alone))));
+        mind.decide(&child(6, 132, 500, carer()), &mut rng);
+        assert_eq!(mind.own_camp(), Some((132, 20)));
+        // Grown, the camp holds it as anyone's: a night elsewhere, even
+        // beside her, does not move it.
+        mind.decide(&child(7, 200, kin::CHILD_SIZE, carer()), &mut rng);
+        assert_eq!(mind.own_camp(), Some((132, 20)));
         assert!(!mind.camp_memory().unwrap().child);
     }
 
@@ -3791,7 +3869,22 @@ mod tests {
         assert_eq!(mind.own_camp(), None);
         sleep_at(&mut mind, 6, 52, 20, 0, friend());
         assert_eq!(mind.own_camp(), Some((52, 20)));
-        assert_eq!((mind.moved_lean, mind.moved_other), (0, 1));
+        assert_eq!((mind.moved_lean, mind.moved_other, mind.slept_among), (0, 1, Some((52, 20))));
+        // Alone again, it goes for the night to where it last lay down
+        // beside another, if that was elsewhere; in vain for six nights,
+        // its camp holds it again and that place is forgotten.
+        mind.slept_among = Some((90, 20));
+        for day in 7..=10 {
+            sleep_at(&mut mind, day, 52, 20, 0, vec![]);
+        }
+        assert_eq!(mind.camp.unwrap().free, Some(Release::Alone));
+        let idle = Observation { tick: 11 * TICKS_PER_DAY + 600, x: 52, ..view_obs() };
+        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((90, 20), BESIDE)));
+        for day in 11..=16 {
+            assert_eq!(mind.own_camp(), None, "night {day}");
+            sleep_at(&mut mind, day, 90, 20, 0, vec![]);
+        }
+        assert_eq!((mind.own_camp(), mind.slept_among, mind.moved_other), (Some((52, 20)), None, 1));
     }
 
     #[test]

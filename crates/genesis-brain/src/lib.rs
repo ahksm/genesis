@@ -71,7 +71,8 @@ pub struct CampMemory {
     pub lean_nights: u32,
     /// Why the camp does not hold it for now, if it does not.
     pub released: Option<CampRelease>,
-    /// A child's camp is where it slept last night, beside its carer.
+    /// The agent is a child: its camp is besides wherever it lies down
+    /// beside the one it is attached to.
     pub child: bool,
     /// Times its camp moved after a hungry month, and for other reasons
     /// (nights slept elsewhere, looking for the others), since birth.
@@ -91,9 +92,8 @@ pub enum CampRelease {
 impl CampMemory {
     /// One line for the observer.
     pub fn describe(&self) -> String {
-        let place = if self.child { "ночевал" } else { "стоянка" };
         let mut text = format!(
-            "{place}: клетка ({}, {}); ночей там — {}; голодных ночей из последних 30 — {}",
+            "стоянка: клетка ({}, {}); ночей там — {}; голодных ночей из последних 30 — {}",
             self.x, self.y, self.nights, self.lean_nights
         );
         match self.released {
