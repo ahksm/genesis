@@ -1930,6 +1930,18 @@ fn aversions_name_what_made_the_agent_sick() {
         "не пьёт воду в одном месте (900\u{a0}м к востоку, 3,0\u{a0}км к югу от старта) — после отравления 3 апреля, 1-й год"
     );
     assert_eq!(m.avoiding, [7]);
+    // The camp of brain v16 is told from the start too, never by coordinates.
+    let camp = live::camp_from(28, -12, 12, 3, None, Pos { x: 0, y: 0 });
+    assert_eq!(
+        camp.text,
+        "стоянка: 2,1\u{a0}км к востоку, 900\u{a0}м к северу от старта; ночей там — 12; голодных ночей из последних 30 — 3"
+    );
+    assert_eq!((camp.x, camp.y, camp.nights, camp.lean_nights), (28, -12, 12, 3));
+    let alone = live::camp_from(0, 0, 1, 0, Some("остался один и ищет своих"), Pos { x: 0, y: 0 });
+    assert_eq!(
+        alone.text,
+        "стоянка: у старта; ночей там — 1; голодных ночей из последних 30 — 0; остался один и ищет своих"
+    );
 }
 
 #[test]

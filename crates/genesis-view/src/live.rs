@@ -1785,10 +1785,29 @@ fn after_sick(catalog: &Catalog, cal: &Calendar, illness: Option<u16>, tick: Tic
 ///
 /// Brain v15 has no camp, so today this is always `None`. Brain v16 adds
 /// `MemorySummary::camp: Option<CampMemory>` (`x`, `y`, `nights`,
-/// `lean_nights` and a Russian `describe()`): the port fills the fields
-/// from it here, and nothing else in the view has to change.
+/// `lean_nights`, `released`): the port returns
+/// `m.camp.as_ref().map(|c| camp_from(c.x, c.y, c.nights, c.lean_nights, why, start))`
+/// here, with `why` the words for `released`, and nothing else in the
+/// view has to change. The brain's own `describe()` names the place by
+/// its coordinates: the page tells places from the start, so the text is
+/// made by [`camp_from`].
 pub fn camp_out(_m: &genesis_brain::MemorySummary, _start: Pos) -> Option<CampOut> {
     None
+}
+
+/// The camp of an agent as the card shows it: «стоянка: 2,1 км к востоку,
+/// 900 м к северу от старта; ночей там — 12; голодных ночей из последних
+/// 30 — 3», then `note` (why the camp does not hold the agent now), if any.
+pub fn camp_from(x: i32, y: i32, nights: u32, lean_nights: u32, note: Option<&str>, start: Pos) -> CampOut {
+    let mut text = format!(
+        "стоянка: {}; ночей там — {nights}; голодных ночей из последних 30 — {lean_nights}",
+        text::place(x, y, start)
+    );
+    if let Some(note) = note {
+        text.push_str("; ");
+        text.push_str(note);
+    }
+    CampOut { x, y, nights, lean_nights, text }
 }
 
 /// How long before the nausea an illness may have begun and still be its cause.
