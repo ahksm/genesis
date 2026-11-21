@@ -1142,11 +1142,11 @@ impl Mind {
 
     /// Water is found low down: with none known, walk downhill.
     fn downhill(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream) -> Action {
-        let here = i32::from(obs.elevation);
+        let here = obs.elevation;
         let lowest = Dir::ALL
             .into_iter()
             .filter(|d| view.passable(*d))
-            .filter_map(|d| view.dir(d).map(|c| (i32::from(c.elevation), d)))
+            .filter_map(|d| view.dir(d).map(|c| (c.elevation, d)))
             .filter(|(e, _)| *e < here)
             .min_by_key(|(e, d)| (*e, *d));
         match lowest {
@@ -1968,6 +1968,7 @@ mod tests {
                     dx,
                     dy,
                     elevation: 10,
+                    rugged: 0,
                     water: false,
                     water_depth_dm: 0,
                     frozen: false,
