@@ -420,6 +420,7 @@ pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>) -> String {
     let v = |male: &'static str, female: &'static str| by_sex(sex, male, female);
     match &e.kind {
         EventKind::Spawned { x, y } => format!("{who} {} в клетке ({x}, {y})", v("появился", "появилась")),
+        EventKind::ChunkDiscovered { .. } => format!("{who} {} новую местность", v("увидел", "увидела")),
         EventKind::FellAsleep => format!("{who} {}", v("уснул", "уснула")),
         EventKind::WokeUp { slept_ticks } => {
             format!("{who} {}, {} {}", v("проснулся", "проснулась"), v("спал", "спала"), span(*slept_ticks))
@@ -513,6 +514,7 @@ pub fn event(cal: &Calendar, catalog: &Catalog, e: &Event, sex: Option<Sex>) -> 
 pub fn event_kind(kind: &EventKind) -> &'static str {
     match kind {
         EventKind::Spawned { .. } => "spawned",
+        EventKind::ChunkDiscovered { .. } => "chunk_discovered",
         EventKind::FellAsleep => "fell_asleep",
         EventKind::WokeUp { .. } => "woke_up",
         EventKind::Collapsed => "collapsed",

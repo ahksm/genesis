@@ -9,13 +9,14 @@
 
 use crate::history::{History, Infections};
 use crate::model::*;
+use crate::terrain::Terrain;
 use crate::text;
 use genesis_brain::Brain;
 use genesis_core::env::{FREEZE_DEPTH_DM, STAGNANT_DEPTH_DM, STAGNANT_TEMP, WADE_DEPTH_DM};
 use genesis_core::{
     Activity, Calendar, Catalog, DayStats, DeathCause, DiseaseKind, EntityId, Event, EventKind, Health, LifeStage,
-    NEED_MAX, NO_SPECIES, Need, Now, Season, Sex, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
-    Terrain, Tick, Transmission, World, WorldCommand,
+    NEED_MAX, NO_SPECIES, Need, Now, Season, Sex, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick,
+    Transmission, World, WorldCommand,
 };
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Pace, Pacer, RunStats, Runtime};
@@ -250,14 +251,14 @@ impl Shared {
         let world = rt.world();
         let header = rt.header();
         let cfg = world.config();
-        let terrain = world.terrain().clone();
+        let terrain = Terrain::of(world);
         let info = WorldInfo {
             instance: crate::new_token()[..16].to_string(),
             name,
             seed: cfg.seed,
             salt: cfg.rng_salt,
-            width: cfg.width,
-            height: cfg.height,
+            width: terrain.width(),
+            height: terrain.height(),
             sea_level: terrain.sea_level(),
             max_elevation: genesis_core::terrain::MAX_ELEVATION,
             // The richest cell at its peak in a normal year, as in `/v1/terrain`.
@@ -589,10 +590,11 @@ fn water_out(now: &Now, version: u64) -> WaterOut {
 fn water_layer(world: &World) -> Vec<u8> {
     use genesis_core::env::{frozen_at, snow_at, stagnant_at};
     let (env, now) = (world.env(), world.now());
-    let n = world.terrain().cells();
+    let t = Terrain::of(world);
+    let n = t.cells();
     let mut out = vec![0u8; 2 * n];
     for idx in 0..n {
-        let depth = env.water_depth(now, idx);
+        let depth = env.water_depth(now, t.patch_at(idx));
         out[idx] = depth;
         out[n + idx] = u8::from(frozen_at(now, depth))
             | u8::from(stagnant_at(now, depth)) << 1
@@ -757,7 +759,7 @@ fn death_facts<B: Brain>(
 ) -> Vec<String> {
     let Some(agent) = e.agent else { return Vec::new() };
     let world = rt.world();
-    let t = world.terrain();
+    let t = &Terrain::of(world);
     let env = world.env();
     let now = world.now();
     let phys = &world.config().physiology;
@@ -766,7 +768,7 @@ fn death_facts<B: Brain>(
     let mut facts = Vec::new();
     let Some(dead) = world.state().dead.iter().rev().find(|d| d.id == agent) else { return facts };
     let (x, y) = (dead.pos.x, dead.pos.y);
-    let idx = t.idx(x, y);
+    let idx = &world.patch(x, y);
     let v = |male: &'static str, female: &'static str| text::by_sex(Some(dead.sex), male, female);
     let memory = rt.brain().memory_summary(agent);
     // Born while watched: its whole life was seen.
@@ -786,7 +788,7 @@ fn death_facts<B: Brain>(
     };
     // Today's water, not the basins of the wettest day.
     let to_water = || {
-        let found = nearest(t, x, y, 64, |cx, cy| env.drinkable(now, t.idx(cx, cy)));
+        let found = nearest(t, x, y, 64, |cx, cy| env.drinkable(now, t.patch_at(t.idx(cx, cy))));
         match found {
             Some(0) => "Вода была на той же клетке.".to_string(),
             Some(steps) => {
@@ -1369,21 +1371,19 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
 
     let layers_due = st.last_layers.elapsed() >= LAYERS_EVERY;
     let food = layers_due.then(|| {
-        let t = world.terrain();
-        let (w, h) = (t.width() as i32, t.height() as i32);
-        let mut v = Vec::with_capacity(t.cells());
-        for y in 0..h {
-            for x in 0..w {
-                v.push(world.food_at(x, y).min(255) as u8);
-            }
-        }
-        v
+        let t = Terrain::of(world);
+        (0..t.cells())
+            .map(|idx| {
+                let (x, y) = t.at(idx);
+                world.food_at(x, y).min(255) as u8
+            })
+            .collect::<Vec<u8>>()
     });
     if layers_due {
         st.last_layers = Instant::now();
     }
 
-    let width = world.terrain().width() as usize;
+    let width = Terrain::of(world).width() as usize;
     let mut live = shared.live();
     for e in st.pending_events.drain(..) {
         live.push_event(e);
