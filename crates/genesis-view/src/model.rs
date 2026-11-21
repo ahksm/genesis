@@ -25,11 +25,9 @@ pub struct WorldInfo {
     pub name: String,
     pub seed: u64,
     pub salt: u64,
-    pub width: u32,
-    pub height: u32,
-    pub sea_level: i16,
-    pub max_elevation: i16,
-    pub max_food_cap: u8,
+    /// The ground without an edge: its scale, the start, and whether this
+    /// caller may see ground nobody has discovered.
+    pub map: crate::map::MapInfo,
     pub rules_version: u32,
     pub brain: BrainOut,
     pub created_by: String,
@@ -303,6 +301,9 @@ pub struct Frame {
     pub dead: usize,
     pub agents: Vec<AgentFrame>,
     pub last_link: Option<LinkOut>,
+    /// The discovery map: its version (blocks seen in the whole world)
+    /// and the number of chunks with anything seen.
+    pub map: crate::map::FrameMap,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -320,6 +321,11 @@ pub struct EventOut {
     /// Other agents the event names: the partner of `mated`, the father of
     /// `conceived`, the mother and the father of `born`.
     pub related: Vec<u64>,
+    /// For `chunk_discovered`: the chunk somebody saw first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cx: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cy: Option<i32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -493,8 +499,23 @@ pub struct AgentDetail {
     /// Illnesses, immunity, injury and how it feels; `None` for the dead.
     pub condition: Option<ConditionOut>,
     pub memory: Option<MemoryOut>,
+    /// The camp of a living agent, from its brain; `None` without one.
+    pub camp: Option<CampOut>,
     pub recent_events: Vec<EventOut>,
     pub death: Option<DeathOut>,
+}
+
+/// The camp of an agent: the place it comes back to for the night.
+#[derive(Clone, Debug, Serialize)]
+pub struct CampOut {
+    pub x: i32,
+    pub y: i32,
+    /// Nights slept there.
+    pub nights: u32,
+    /// Nights of the last month on which it lay down hungry.
+    pub lean_nights: u32,
+    /// In words, with the place in kilometres from the start.
+    pub text: String,
 }
 
 /// The health of a living agent as the observer sees it.
@@ -747,14 +768,32 @@ pub struct StatsOut {
     pub energy: SpreadOut,
     pub health: SpreadOut,
     pub core_temp: SpreadOut,
-    /// Edible units on the map at the end of the day: `food[species][day]`.
+    /// Edible units in the census window of the day (`area`) at its end:
+    /// `food[species][day]`.
     pub food: Vec<Vec<u64>>,
     pub food_operator: Vec<u64>,
     /// Units eaten during the day: `eaten[species][day]`.
     pub eaten: Vec<Vec<u64>>,
     pub eaten_operator: Vec<u64>,
+    /// Patches with water and with ice in the census window of the day.
     pub water_cells: Vec<u32>,
     pub frozen_cells: Vec<u32>,
+    /// The census window of the day: the north-west chunk `[cx, cy]` of
+    /// the 2 × 2 chunks around the group.
+    pub area: Vec<[i32; 2]>,
+    /// Units the plants of the window hold at the peak of a normal year.
+    pub food_peak: Vec<u64>,
+    /// Basin patches of the window.
+    pub basin_cells: Vec<u32>,
+    /// Plant food of `food_peak` and water of `basin_cells`, ‰: they do
+    /// not jump when the window moves.
+    pub food_share: Vec<u32>,
+    pub water_share: Vec<u32>,
+    /// Chunks of the whole world with stored differences, chunks somebody
+    /// has seen, and stored plant records.
+    pub stored_chunks: Vec<u32>,
+    pub discovered_chunks: Vec<u32>,
+    pub records: Vec<u32>,
     pub snow_cover: Vec<bool>,
     pub temp_min: Vec<i16>,
     pub temp_mean: Vec<i16>,

@@ -8,13 +8,15 @@ use genesis_access::{FeatureState, Profile, hash_hex};
 use genesis_brain::v0::BrainV0;
 use genesis_brain::{Brain, BrainError, BrainInfo};
 use genesis_core::{
-    Action, CalendarStart, Decision, EntityId, Need, Observation, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig,
+    Action, CalendarStart, ChunkPos, CoarseTile, Decision, EntityId, Need, Observation, Pos, StateHash, TICKS_PER_DAY,
+    Tick, WorldCommand, WorldConfig, source_of,
 };
 use genesis_runtime::{Durability, Options, Pace, Runtime, verify};
 use genesis_view::{Shared, live, server};
 use serde_json::Value;
-use std::sync::Arc;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -119,9 +121,20 @@ fn reopen_until<B: Brain + Send + 'static>(
 
 fn serve<B: Brain + Send + 'static>(
     dir: tempfile::TempDir,
+    rt: Runtime<B>,
+    pace: Pace,
+    until: Option<Tick>,
+) -> World<B> {
+    serve_watched(dir, rt, pace, until, |_| {})
+}
+
+/// As [`serve`]; `on_tick` sees the runtime after every tick.
+fn serve_watched<B: Brain + Send + 'static>(
+    dir: tempfile::TempDir,
     mut rt: Runtime<B>,
     pace: Pace,
     until: Option<Tick>,
+    mut on_tick: impl FnMut(&Runtime<B>) + Send + 'static,
 ) -> World<B> {
     let root = dir.path().to_path_buf();
     let shared = Arc::new(Shared::new(&rt, "test".into(), pace, TOKEN.into(), 7878));
@@ -129,7 +142,7 @@ fn serve<B: Brain + Send + 'static>(
     let stop = Arc::new(AtomicBool::new(false));
     let (s, st) = (shared.clone(), stop.clone());
     let thread = std::thread::spawn(move || {
-        live::run_loop(&mut rt, &s, until, &st, false, |_, _| {}).unwrap();
+        live::run_loop(&mut rt, &s, until, &st, false, |rt, _| on_tick(rt)).unwrap();
         rt
     });
     World { _dir: dir, root, shared, app, stop, thread: Some(thread) }
@@ -176,8 +189,21 @@ impl<B: Brain + Send + 'static> World<B> {
 
     /// A GET with the headers of the answer.
     async fn get_raw(&self, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-        let req = Request::builder().method("GET").uri(path).header("host", HOST).body(Body::empty()).unwrap();
-        let resp = self.app.clone().oneshot(req).await.unwrap();
+        self.get_as(path, &[]).await
+    }
+
+    /// A GET as the owner (with the key), with the headers of the answer.
+    async fn get_owner(&self, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        self.get_as(path, &[("x-genesis-token", TOKEN)]).await
+    }
+
+    /// A GET with headers of its own, with the headers of the answer.
+    async fn get_as(&self, path: &str, with: &[(&str, &str)]) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let mut req = Request::builder().method("GET").uri(path).header("host", HOST);
+        for (name, value) in with {
+            req = req.header(*name, *value);
+        }
+        let resp = self.app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
         let (status, headers) = (resp.status(), resp.headers().clone());
         (status, headers, to_bytes(resp.into_body(), 1 << 26).await.unwrap().to_vec())
     }
@@ -299,7 +325,8 @@ async fn errors_are_json_with_the_documented_codes() {
     let body = format!(r#"{{"command":{{"type":"add_food","x":{x},"y":{y},"radius":0,"units":5}}}}"#);
     let (code, p) = w.post("/v1/proposals", &body).await;
     assert_eq!(code, StatusCode::CREATED);
-    assert_eq!(p["summary"], format!("Добавить 5 ед. еды на клетку ({x}, {y})"));
+    let at = place(&w.shared, x.as_i64().unwrap(), y.as_i64().unwrap());
+    assert_eq!(p["summary"], format!("Добавить 5 ед. еды на участок: {at}"));
     w.finish();
 }
 
@@ -347,19 +374,34 @@ async fn static_and_binary_data_have_the_documented_shape() {
     let (code, page) = w.call("GET", "/", Some(HOST), None, "").await;
     assert_eq!(code, StatusCode::OK);
     assert!(String::from_utf8_lossy(&page).to_lowercase().contains("<html") || !page.is_empty());
-    let (_, terrain) = w.call("GET", "/v1/terrain", Some(HOST), None, "").await;
-    assert_eq!(&terrain[..4], b"GNTR");
-    assert_eq!(terrain.len(), 10 + 5 * 128 * 128);
+    // The script and the style go compressed to a browser that accepts it.
+    for (path, kind) in [("/app.js", "text/javascript; charset=utf-8"), ("/app.css", "text/css; charset=utf-8")] {
+        let (code, headers, plain) = w.get_raw(path).await;
+        assert_eq!((code, headers["content-type"].to_str().unwrap()), (StatusCode::OK, kind));
+        assert!(headers.get("content-encoding").is_none(), "{path}: plain unless asked");
+        assert_eq!(headers["vary"], "Accept-Encoding");
+        let (code, headers, packed) = w.get_as(path, &[("accept-encoding", "gzip, deflate, br")]).await;
+        assert_eq!((code, headers["content-encoding"].to_str().unwrap()), (StatusCode::OK, "gzip"));
+        assert_eq!(headers["content-type"], kind);
+        let mut unpacked = Vec::new();
+        flate2::read::GzDecoder::new(&packed[..]).read_to_end(&mut unpacked).unwrap();
+        assert_eq!(unpacked, plain, "{path}");
+        assert!(
+            plain.len() < 10_000 || packed.len() * 5 < plain.len() * 2,
+            "{path}: {} of {}",
+            packed.len(),
+            plain.len()
+        );
+        let (_, headers, body) = w.get_as(path, &[("accept-encoding", "br, gzip;q=0")]).await;
+        assert!(headers.get("content-encoding").is_none() && body == plain, "{path}: gzip refused");
+    }
+    // The map of the bounded world is gone with its routes.
+    for gone in ["/v1/terrain", "/v1/layers/food", "/v1/layers/water", "/v1/layers/plants", "/v1/layers/trail"] {
+        assert_eq!(w.get(gone).await.0, StatusCode::NOT_FOUND, "{gone}");
+    }
     w.wait_for("a frame with agents", |v| v["tick"].as_u64().unwrap_or(0) > 100, "/v1/state").await;
-    let (_, food) = w.call("GET", "/v1/layers/food", Some(HOST), None, "").await;
-    assert_eq!(food.len(), 128 * 128);
-    assert!(food.iter().any(|v| *v > 0));
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    let (_, trail) = w.call("GET", "/v1/layers/trail", Some(HOST), None, "").await;
-    assert_eq!(trail.len(), 128 * 128);
-    assert!(trail.contains(&255));
     let (_, world) = w.get("/v1/world").await;
-    assert_eq!(world["width"], 128);
+    assert!(world.get("width").is_none() && world["map"]["chunk"] == 64);
     assert_eq!(world["track_ticks"], 1440);
     let (_, track) = w.get("/v1/track").await;
     let frames = track["frames"].as_array().unwrap();
@@ -434,8 +476,10 @@ async fn a_confirmed_proposal_goes_through_the_input_log() {
     assert_eq!(done["result"]["applied"], true);
     assert_eq!(done["result"]["event"], applied["id"]);
     assert!(list.iter().find(|p| p["id"] == rid).unwrap()["result"].is_null());
-    let off_map = r#"{"command":{"type":"add_food","x":500,"y":1,"radius":1,"units":5}}"#;
-    assert_eq!(w.post("/v1/proposals", off_map).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    // The world has no edge, but coordinates have a limit: 2²⁴ patches.
+    let too_far = r#"{"command":{"type":"add_food","x":16777217,"y":1,"radius":1,"units":5}}"#;
+    let (code, v) = w.post("/v1/proposals", too_far).await;
+    assert_eq!((code, v["error"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("место слишком далеко от старта")));
     let (root, _guard) = w.finish();
     let report = verify(&root).unwrap();
     assert!(report.ok(), "{:?}", report.problem);
@@ -578,14 +622,92 @@ async fn first_agent<B: Brain + Send + 'static>(w: &World<B>) -> (u64, i64, i64)
     (a["id"].as_u64().unwrap(), a["x"].as_i64().unwrap(), a["y"].as_i64().unwrap())
 }
 
-/// A cell with water today, as `/v1/layers/water` shows it.
+/// «3,2 км к востоку, 1,1 км к северу от старта»: a place as the server tells it.
+fn place(w: &Shared, x: i64, y: i64) -> String {
+    genesis_view::text::place(x as i32, y as i32, w.start)
+}
+
+/// The patches of the square of `r` around a place, row by row.
+fn around(x: i32, y: i32, r: i32) -> impl Iterator<Item = (i32, i32)> {
+    (y - r..=y + r).flat_map(move |cy| (x - r..=x + r).map(move |cx| (cx, cy)))
+}
+
+/// Basin depth and water depth today of a patch, from the view's own ground.
+fn water_at(w: &Shared, x: i32, y: i32) -> (u8, u8) {
+    let drop = w.live().ground.now.water_drop;
+    let basin = w.ground.reader().patch(x, y).basin;
+    (basin, basin.saturating_sub(drop))
+}
+
+/// A patch with water today near the start.
 fn water_cell(w: &Shared) -> (i32, i32) {
-    let t = &w.terrain;
-    let water = w.live().water.clone();
-    (0..t.height() as i32)
-        .flat_map(|y| (0..t.width() as i32).map(move |x| (x, y)))
-        .find(|(x, y)| water[t.idx(*x, *y)] > 0)
-        .unwrap()
+    around(w.start.x, w.start.y, 96).find(|(x, y)| water_at(w, *x, *y).1 > 0).expect("water near the start")
+}
+
+/// «с 1 участка», «с 5 участков», «с 21 участка».
+fn from_patches(n: usize) -> &'static str {
+    if n % 10 == 1 && n % 100 != 11 { "участка" } else { "участков" }
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+fn i32_at(b: &[u8], at: usize) -> i32 {
+    i32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+/// The chunk of a patch coordinate.
+fn chunk(v: i32) -> i32 {
+    v.div_euclid(64)
+}
+
+/// A live answer: tick, water version and per chunk its place and the
+/// four planes (food, water depth, flags, trail).
+struct LiveMap {
+    tick: u64,
+    water_version: u32,
+    chunks: Vec<(i32, i32, Vec<u8>)>,
+}
+
+fn parse_live(b: &[u8]) -> LiveMap {
+    const N: usize = 4096;
+    assert_eq!(&b[..4], b"GNLV");
+    assert_eq!((u16_at(b, 4), u16_at(b, 6), u16_at(b, 22)), (1, 64, 0));
+    let count = usize::from(u16_at(b, 20));
+    assert_eq!(b.len(), 24 + count * (8 + 4 * N), "24 bytes and 16 392 per chunk");
+    let chunks = (0..count)
+        .map(|k| {
+            let at = 24 + k * (8 + 4 * N);
+            (i32_at(b, at), i32_at(b, at + 4), b[at + 8..at + 8 + 4 * N].to_vec())
+        })
+        .collect();
+    LiveMap {
+        tick: u64::from_le_bytes(b[8..16].try_into().unwrap()),
+        water_version: u32::from_le_bytes(b[16..20].try_into().unwrap()),
+        chunks,
+    }
+}
+
+/// A coarse answer: per chunk in row order its place, the presence byte
+/// and (unless absent) the 256 bytes of its blocks.
+fn parse_coarse(b: &[u8]) -> Vec<(i32, i32, u8, Vec<u8>)> {
+    assert_eq!(&b[..4], b"GNCO");
+    assert_eq!((u16_at(b, 4), u16_at(b, 6)), (1, 64));
+    let (cx0, cy0, w, h) = (i32_at(b, 8), i32_at(b, 12), i32::from(u16_at(b, 16)), i32::from(u16_at(b, 18)));
+    let mut at = 20;
+    let mut out = Vec::new();
+    for cy in cy0..cy0 + h {
+        for cx in cx0..cx0 + w {
+            let presence = b[at];
+            at += 1;
+            let blocks = if presence == 0 { Vec::new() } else { b[at..at + 256].to_vec() };
+            at += blocks.len();
+            out.push((cx, cy, presence, blocks));
+        }
+    }
+    assert_eq!(at, b.len(), "nothing after the last chunk");
+    out
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -733,31 +855,27 @@ async fn the_new_commands_go_through_the_input_log() {
     let alive = w.get("/v1/state").await.1["alive"].as_u64().unwrap();
     let (wx, wy) = water_cell(&w.shared);
 
-    let t = &w.shared.terrain;
-    let water = w.shared.live().water.clone();
-    let land = (y - 2..=y + 2)
-        .flat_map(|cy| (x - 2..=x + 2).map(move |cx| (cx as i32, cy as i32)))
-        .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && water[t.idx(*cx, *cy)] == 0)
-        .count();
-    let cells = if land % 10 == 1 && land % 100 != 11 { "клетки" } else { "клеток" };
+    let land = around(x as i32, y as i32, 2).filter(|(cx, cy)| water_at(&w.shared, *cx, *cy).1 == 0).count();
+    let cells = from_patches(land);
+    let at = place(&w.shared, x, y);
     let commands = [
         (
             format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":2}}"#),
-            format!("Убрать еду с {land} {cells} суши вокруг ({x}, {y})"),
+            format!("Убрать еду с {land} {cells} суши вокруг места: {at}"),
         ),
-        (format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":0}}"#), format!("Убрать еду с клетки ({x}, {y})")),
-        (format!(r#"{{"type":"spawn_agent","x":{x},"y":{y}}}"#), format!("Новый агент в клетке ({x}, {y})")),
+        (format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":0}}"#), format!("Убрать еду с участка: {at}")),
+        (format!(r#"{{"type":"spawn_agent","x":{x},"y":{y}}}"#), format!("Новый агент: {at}")),
         (
             format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"female","age_years":27}}"#),
-            format!("Новый агент в клетке ({x}, {y}): женщина, 27 лет"),
+            format!("Новый агент: {at}: женщина, 27 лет"),
         ),
         (
             format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"male","age_years":4}}"#),
-            format!("Новый агент в клетке ({x}, {y}): мальчик, 4 года"),
+            format!("Новый агент: {at}: мальчик, 4 года"),
         ),
         (
             format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"sex":"female","age_years":0}}"#),
-            format!("Новый агент в клетке ({x}, {y}): новорождённая девочка"),
+            format!("Новый агент: {at}: новорождённая девочка"),
         ),
         (format!(r#"{{"type":"tend_agent","agent":{agent},"need":"hunger"}}"#), format!("Накормить агента A{agent}")),
         (format!(r#"{{"type":"tend_agent","agent":{agent},"need":"thirst"}}"#), format!("Напоить агента A{agent}")),
@@ -781,11 +899,15 @@ async fn the_new_commands_go_through_the_input_log() {
     // The same limits as the core, told in words.
     for (command, error) in [
         (format!(r#"{{"type":"spawn_agent","x":{wx},"y":{wy}}}"#), "на этом месте вода"),
-        (r#"{"type":"spawn_agent","x":-1,"y":3}"#.to_string(), "место (-1, 3) вне карты 128×128"),
+        (r#"{"type":"spawn_agent","x":-16777217,"y":3}"#.to_string(), "место слишком далеко от старта"),
+        (r#"{"type":"clear_food","x":3,"y":16777217,"radius":1}"#.to_string(), "место слишком далеко от старта"),
         (format!(r#"{{"type":"spawn_agent","x":{x},"y":{y},"age_years":101}}"#), "возраст — от 0 до 100 лет"),
         (r#"{"type":"tend_agent","agent":999,"need":"thirst"}"#.to_string(), "такого живого агента нет"),
         (r#"{"type":"tend_agent","agent":-4,"need":"thirst"}"#.to_string(), "такого живого агента нет"),
-        (format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":17}}"#), "радиус должен быть от 0 до 16 клеток"),
+        (
+            format!(r#"{{"type":"clear_food","x":{x},"y":{y},"radius":17}}"#),
+            "радиус должен быть от 0 до 16 участков (до 1,2\u{a0}км)",
+        ),
     ] {
         let (code, v) = w.post("/v1/proposals", &format!(r#"{{"command":{command}}}"#)).await;
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{command}");
@@ -801,7 +923,7 @@ async fn the_new_commands_go_through_the_input_log() {
         assert_eq!(e["kind"], "command_applied", "{e}");
         texts.push(e["text"].as_str().unwrap().to_string());
     }
-    assert_eq!(texts[0], format!("команда №{} выполнена, клеток: {land}", ids[0]));
+    assert_eq!(texts[0], format!("команда №{} выполнена, участков: {land}", ids[0]));
     assert_eq!(texts[2], format!("команда №{} выполнена", ids[2]));
     // The new agent is in the frame, the feed and the agent tab.
     let f = w.wait_for("the new agents", |v| v["alive"].as_u64() == Some(alive + 4), "/v1/state").await;
@@ -923,11 +1045,23 @@ async fn the_world_tells_its_calendar_climate_and_plants() {
     );
     assert_eq!(world["water"]["wade_depth"], 3);
     assert_eq!(world["stats_max_days"], 730);
-    assert_eq!(world["rules_version"], 4);
-    // The richest cell, as in the terrain.
-    let (_, terrain) = w.call("GET", "/v1/terrain", Some(HOST), None, "").await;
-    let cap = terrain[10 + 4 * 128 * 128..].iter().max().unwrap();
-    assert_eq!(world["max_food_cap"], *cap);
+    assert_eq!(world["rules_version"], 5);
+    // The ground has no edge: its scale and the start instead of a size.
+    let map = &world["map"];
+    assert_eq!((map["cell_m"].as_u64(), map["chunk"].as_u64(), map["block"].as_u64()), (Some(75), Some(64), Some(8)));
+    assert_eq!(map["start"], serde_json::json!({"x": w.shared.start.x, "y": w.shared.start.y}));
+    assert_eq!(map["source"], serde_json::json!({"kind": "procedural", "version": 1}));
+    assert_eq!(map["fall_drop_dm"], genesis_pack::mvp(5).physiology.fall_drop);
+    assert_eq!(map["reveal"], false, "a caller without the key");
+    for gone in ["width", "height", "sea_level", "max_elevation", "max_food_cap"] {
+        assert!(world.get(gone).is_none(), "{gone}");
+    }
+    // No patch of the start chunk holds more than the richest patch can.
+    let (cx, cy) = (chunk(w.shared.start.x), chunk(w.shared.start.y));
+    let (code, _, ground) = w.get_raw(&format!("/v1/map/chunk/{cx}/{cy}")).await;
+    assert_eq!(code, StatusCode::OK);
+    let cap = ground[16 + 9 * 4096..].iter().max().unwrap();
+    assert!(*cap > 0 && u64::from(*cap) <= map["max_food_cap"].as_u64().unwrap(), "{cap} of {}", map["max_food_cap"]);
     w.finish();
 }
 
@@ -959,41 +1093,49 @@ async fn frames_carry_the_date_weather_and_water() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn water_and_plant_layers_follow_the_world() {
+async fn the_live_map_follows_the_water_and_the_plants_of_the_world() {
     // 1 September: the ponds are low.
     let w = start_config(dated(243, 12, "warm_dry_summer"), Profile::personal(), BrainV0::new(5, 0), Pace::Max, None);
     let f = w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 10, "/v1/state").await;
+    assert!(f["water"]["drop"].as_u64().unwrap() > 0, "late summer lowers the water: {f}");
+    let tick = w.pause().await;
+    // The ground is handed over once a second: wait for the tick of the pause.
+    w.wait_for("the ground of the pause", |v| v["tick"] == tick, "/v1/map/discovered").await;
+    let f = w.get("/v1/state").await.1;
     let drop = f["water"]["drop"].as_u64().unwrap() as u8;
-    assert!(drop > 0, "late summer lowers the water: {f}");
-    let t = &w.shared.terrain;
-    let n = t.cells();
-    let (code, headers, water) = w.get_raw("/v1/layers/water").await;
+    // The 3 × 3 chunks around the start, as the owner sees them.
+    let (scx, scy) = (chunk(w.shared.start.x), chunk(w.shared.start.y));
+    let list: Vec<String> =
+        (scy - 1..=scy + 1).flat_map(|cy| (scx - 1..=scx + 1).map(move |cx| format!("{cx}:{cy}"))).collect();
+    let (code, _, bytes) = w.get_owner(&format!("/v1/map/live?chunks={}&reveal=1", list.join(","))).await;
     assert_eq!(code, StatusCode::OK);
-    assert_eq!(water.len(), 2 * n);
-    let version: u64 = headers["x-genesis-water-version"].to_str().unwrap().parse().unwrap();
-    let frame_version = w.get("/v1/state").await.1["water"]["version"].as_u64().unwrap();
-    assert_eq!(version, frame_version);
-    let drop = w.get("/v1/state").await.1["water"]["drop"].as_u64().unwrap() as u8;
-    for i in 0..n {
-        assert_eq!(water[i], t.basin_depth_at(i).saturating_sub(drop), "cell {i}");
-        assert_eq!(water[n + i] & 0b001, 0, "no ice in September");
+    let live = parse_live(&bytes);
+    assert_eq!((live.tick, live.chunks.len()), (tick, 9));
+    assert_eq!(u64::from(live.water_version), f["water"]["version"].as_u64().unwrap());
+    let n = 4096;
+    let (mut dried, mut berries, mut wet, mut bare, mut planted) = (0, 0, 0, 0, 0);
+    for (cx, cy, planes) in &live.chunks {
+        let (code, _, ground) = w.get_owner(&format!("/v1/map/chunk/{cx}/{cy}?reveal=1")).await;
+        assert_eq!((code, ground.len()), (StatusCode::OK, 40_976));
+        let plane = |k: usize| &ground[16 + 4 * n + k * n..16 + 4 * n + (k + 1) * n];
+        let (basin, species, cap) = (plane(0), plane(3), plane(5));
+        for i in 0..n {
+            assert_eq!(planes[n + i], basin[i].saturating_sub(drop), "depth of patch {i} of {cx}:{cy}");
+            assert_eq!(planes[2 * n + i] & 0b101, 0, "no ice and no snow in September");
+            // Nobody has fed this world: a patch holds no more than its plant can.
+            assert!(planes[i] <= cap[i], "food {} of {} on patch {i} of {cx}:{cy}", planes[i], cap[i]);
+            assert!(planes[i] == 0 || basin[i] == 0, "no food under water: patch {i} of {cx}:{cy}");
+        }
+        dried += (0..n).filter(|i| basin[*i] > 0 && planes[n + *i] == 0).count();
+        wet += (0..n).filter(|i| planes[n + *i] > 0).count();
+        // Late summer: berries (species 0) are ripe.
+        berries += (0..n).filter(|i| species[*i] == 0 && planes[*i] > 0).count();
+        bare += species.iter().filter(|s| **s == 255).count();
+        planted += species.iter().filter(|s| **s < 10).count();
+        assert_eq!(bare + planted, (planted + bare) / n * n, "a plant of the catalog or none");
     }
-    let dried = (0..n).filter(|i| t.is_basin_at(*i) && water[*i] == 0).count();
-    assert!(dried > 0, "some ponds are dry");
-    let (_, plants) = w.call("GET", "/v1/layers/plants", Some(HOST), None, "").await;
-    assert_eq!(plants.len(), 2 * n);
-    for i in 0..n {
-        let sp = t.species_at(i);
-        assert_eq!(plants[i], if sp == genesis_core::NO_SPECIES { 255 } else { sp as u8 });
-        assert_eq!(plants[n + i], t.richness_at(i));
-    }
-    assert!(plants[..n].contains(&0) && plants[..n].contains(&255));
-    let (_, headers, food) = w.get_raw("/v1/layers/food").await;
-    assert_eq!(food.len(), n);
-    assert!(headers["x-genesis-tick"].to_str().unwrap().parse::<u64>().is_ok());
-    // Late summer: berries are ripe.
-    let berries = (0..n).filter(|i| t.species_at(*i) == 0 && food[*i] > 0).count();
-    assert!(berries > 0);
+    assert!(dried > 0 && wet > 0 && berries > 0, "dried {dried}, wet {wet}, berries {berries}");
+    assert!(bare > 0 && planted > 0, "plants and bare ground: {planted} and {bare}");
     w.finish();
 }
 
@@ -1008,40 +1150,31 @@ async fn proposals_check_the_water_of_today() {
     );
     w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 2, "/v1/state").await;
     w.pause().await;
-    let t = &w.shared.terrain;
-    let water = w.shared.live().water.clone();
-    let cell = |i: usize| ((i % 128) as i32, (i / 128) as i32);
-    // A pond cell that is dry today is land; a wet one is not.
-    let (dx, dy) = cell((0..t.cells()).find(|i| t.is_basin_at(*i) && water[*i] == 0).expect("a dry pond cell"));
-    let (wx, wy) = cell((0..t.cells()).find(|i| water[*i] > 0).expect("a wet cell"));
+    let s = &w.shared;
+    let near = || around(s.start.x, s.start.y, 96);
+    // A pond patch that is dry today is land; a wet one is not.
+    let (dx, dy) = near().find(|(x, y)| matches!(water_at(s, *x, *y), (1.., 0))).expect("a dry pond patch");
+    let (wx, wy) = near().find(|(x, y)| water_at(s, *x, *y).1 > 0).expect("a wet patch");
     let spawn = |x: i32, y: i32| format!(r#"{{"command":{{"type":"spawn_agent","x":{x},"y":{y}}}}}"#);
     let (code, v) = w.post("/v1/proposals", &spawn(wx, wy)).await;
     assert_eq!((code, v["error"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("на этом месте вода")));
     let (code, p) = w.post("/v1/proposals", &spawn(dx, dy)).await;
     assert_eq!(code, StatusCode::CREATED, "{p}");
     // Food on the dry pond bed counts it as land.
-    let land = (dy - 1..=dy + 1)
-        .flat_map(|y| (dx - 1..=dx + 1).map(move |x| (x, y)))
-        .filter(|(x, y)| t.in_bounds(*x, *y) && water[t.idx(*x, *y)] == 0)
-        .count();
+    let land = around(dx, dy, 1).filter(|(x, y)| water_at(s, *x, *y).1 == 0).count();
     let add = format!(r#"{{"command":{{"type":"add_food","x":{dx},"y":{dy},"radius":1,"units":7}}}}"#);
     let (code, a) = w.post("/v1/proposals", &add).await;
     assert_eq!(code, StatusCode::CREATED, "{a}");
-    let cells = if land % 10 == 1 && land != 11 {
-        "клетку"
-    } else if (2..=4).contains(&(land % 10)) {
-        "клетки"
-    } else {
-        "клеток"
+    let cells = match land {
+        1 => "участок",
+        2..=4 => "участка",
+        _ => "участков",
     };
-    assert_eq!(a["summary"], format!("Добавить по 7 ед. еды на {land} {cells} суши вокруг ({dx}, {dy})"));
+    let at = place(s, i64::from(dx), i64::from(dy));
+    assert_eq!(a["summary"], format!("Добавить по 7 ед. еды на {land} {cells} суши вокруг места: {at}"));
     // Only water all around: nothing to put food on.
-    let deep = (0..t.cells()).find(|i| {
-        let (x, y) = cell(*i);
-        (y - 1..=y + 1).all(|cy| (x - 1..=x + 1).all(|cx| t.in_bounds(cx, cy) && water[t.idx(cx, cy)] > 0))
-    });
-    if let Some(i) = deep {
-        let (x, y) = cell(i);
+    let deep = near().find(|(x, y)| around(*x, *y, 1).all(|(cx, cy)| water_at(s, cx, cy).1 > 0));
+    if let Some((x, y)) = deep {
         let body = format!(r#"{{"command":{{"type":"add_food","x":{x},"y":{y},"radius":1,"units":7}}}}"#);
         let (code, v) = w.post("/v1/proposals", &body).await;
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
@@ -1075,9 +1208,32 @@ async fn stats_give_one_entry_per_day() {
     for key in ["eaten_operator", "water_cells", "frozen_cells", "snow_cover", "temp_min", "temp_mean", "temp_max"] {
         assert_eq!(v[key].as_array().unwrap().len(), len, "{key}");
     }
-    for key in ["rain_mm", "weather"] {
+    for key in ["rain_mm", "weather", "area", "food_peak", "basin_cells", "food_share", "water_share"] {
         assert_eq!(v[key].as_array().unwrap().len(), len, "{key}");
     }
+    for key in ["stored_chunks", "discovered_chunks", "records"] {
+        assert_eq!(v[key].as_array().unwrap().len(), len, "{key}");
+    }
+    // Food and water are those of the census window: the 2 × 2 chunks
+    // around the group, named by its north-west chunk.
+    let stored = w.shared.live().stats.clone();
+    for (i, d) in stored.iter().enumerate() {
+        assert_eq!(v["area"][i], serde_json::json!([d.area.cx, d.area.cy]));
+        let (food, peak): (u64, u64) = (d.food.iter().sum(), d.food_peak.iter().sum());
+        assert_eq!(v["food_peak"][i].as_u64(), Some(peak));
+        assert_eq!(v["food_share"][i].as_u64(), Some(food * 1000 / peak));
+        let basins = v["basin_cells"][i].as_u64().unwrap();
+        assert!(basins > 0 && basins <= 4 * 4096, "{basins}");
+        assert_eq!(v["water_share"][i].as_u64(), Some(v["water_cells"][i].as_u64().unwrap() * 1000 / basins));
+        assert_eq!(v["discovered_chunks"][i].as_u64(), Some(u64::from(d.discovered_chunks)));
+    }
+    let (ax, ay) = (v["area"][0][0].as_i64().unwrap(), v["area"][0][1].as_i64().unwrap());
+    let (sx, sy) = (i64::from(w.shared.start.x), i64::from(w.shared.start.y));
+    assert!(
+        (ax * 64..(ax + 2) * 64).contains(&sx) && (ay * 64..(ay + 2) * 64).contains(&sy),
+        "the window holds the start"
+    );
+    assert!(v["discovered_chunks"][0].as_u64().unwrap() >= 1);
     for key in ["hunger", "thirst", "energy", "health", "core_temp"] {
         for part in ["mean", "min", "max"] {
             assert_eq!(v[key][part].as_array().unwrap().len(), len, "{key}.{part}");
@@ -1178,7 +1334,7 @@ async fn why_explains_a_death_from_cold() {
         "{facts:?}"
     );
     assert!(facts.iter().any(|f| f.starts_with("Перед смертью: тело +2")), "{facts:?}");
-    assert!(facts.iter().any(|f| f.starts_with("Других агентов в соседних клетках: ")), "{facts:?}");
+    assert!(facts.iter().any(|f| f.starts_with("Других агентов рядом (не дальше 75\u{a0}м): ")), "{facts:?}");
     assert!(facts.iter().any(|f| f.starts_with("Переохлаждение длилось ")), "{facts:?}");
     assert!(facts.iter().any(|f| f.starts_with("Возраст: ")), "{facts:?}");
     let (_, a) = w.get(&format!("/v1/agents/{}", death["agent"])).await;
@@ -1450,12 +1606,13 @@ async fn a_death_from_illness_is_explained_and_chronicled() {
     assert!(a["life_text"].as_str().unwrap().starts_with("женщина, "), "{a}");
     // The chronicle names the disease and the age.
     // Both day records are in, so the chronicle is complete: the first case,
-    // ten deaths (thirst kills the idle agents on the second day, before
-    // hunger is critical for many of them: no famine), the last of the
-    // first agents and an empty world.
+    // ten deaths (thirst kills the idle agents on the second day), the last
+    // of the first agents, an empty world, and the famine of that day:
+    // three of the nine were critically hungry before thirst killed them,
+    // which the record of the day tells at its end.
     w.wait_for("two days", |v| v["day"].as_array().is_some_and(|d| d.len() >= 2), "/v1/stats").await;
     let (_, v) = w.get("/v1/chronicle").await;
-    assert_eq!(v["total"], 13, "{v}");
+    assert_eq!(v["total"], 14, "{v}");
     let entries: Vec<&Value> =
         v["seasons"].as_array().unwrap().iter().flat_map(|s| s["entries"].as_array().unwrap()).collect();
     let years = a["age_years"].as_u64().unwrap();
@@ -1468,8 +1625,8 @@ async fn a_death_from_illness_is_explained_and_chronicled() {
     assert!(ids.windows(2).all(|p| p[0] > p[1]), "{ids:?}");
     assert!(entries.iter().filter(|e| e["kind"] == "death").count() == 10);
     assert_eq!(
-        (entries[0]["kind"].as_str(), entries[1]["kind"].as_str()),
-        (Some("extinct"), Some("last_founder_died"))
+        (entries[0]["kind"].as_str(), entries[1]["kind"].as_str(), entries[2]["kind"].as_str()),
+        (Some("famine_start"), Some("extinct"), Some("last_founder_died"))
     );
     let (_, page) = w.get("/v1/chronicle?limit=3").await;
     let first: Vec<u64> =
@@ -1714,7 +1871,7 @@ fn aversions_name_what_made_the_agent_sick() {
     use genesis_core::{Calendar, CalendarStart, Event, EventId, EventKind, Transmission};
     let catalog = genesis_pack::base();
     let cal = Calendar::new(CalendarStart { day_of_year: 90, hour: 6 });
-    let mut history = genesis_view::history::History::new(catalog.clone(), cal, 1000);
+    let mut history = genesis_view::history::History::new(catalog.clone(), cal, Pos { x: 0, y: 0 });
     let berries = catalog.plant_index("toxic_berries").unwrap();
     let mushroom = catalog.plant_index("mushroom").unwrap();
     let poisoning = catalog.disease_index("poisoning").unwrap();
@@ -1768,7 +1925,10 @@ fn aversions_name_what_made_the_agent_sick() {
     assert_eq!((m.aversions[0].meals, m.aversions[0].sick), (4, 2));
     assert_eq!(m.aversions[1].text, "не ест: съедобные грибы — после того как ему стало плохо 21 апреля, 1-й год");
     assert_eq!(m.aversions[1].illness, None);
-    assert_eq!(m.bad_water[0].text, "не пьёт воду у (12, 40) — после отравления 3 апреля, 1-й год");
+    assert_eq!(
+        m.bad_water[0].text,
+        "не пьёт воду в одном месте (900\u{a0}м к востоку, 3,0\u{a0}км к югу от старта) — после отравления 3 апреля, 1-й год"
+    );
     assert_eq!(m.avoiding, [7]);
 }
 
@@ -1778,7 +1938,7 @@ fn partners_kin_and_care_are_told_in_words() {
     use genesis_core::{Calendar, CalendarStart, Sex};
     let catalog = genesis_pack::base();
     let cal = Calendar::new(CalendarStart { day_of_year: 90, hour: 6 });
-    let history = genesis_view::history::History::new(catalog.clone(), cal, 1000);
+    let history = genesis_view::history::History::new(catalog.clone(), cal, Pos { x: 0, y: 0 });
     let summary = MemorySummary {
         water_places: 0,
         food_places: 0,
@@ -2144,4 +2304,359 @@ async fn a_mother_who_dies_giving_birth_to_twins_is_explained() {
     assert!(card["reproduction"].is_null() && card["family"]["children"].as_array().unwrap().len() == 2);
     assert_eq!(card["sex"], "female");
     w.finish();
+}
+
+/// The discovery list as (cy, cx) keys, in the order of the answer.
+fn seen_keys(d: &Value) -> Vec<(i64, i64)> {
+    d["chunks"].as_array().unwrap().iter().map(|c| (c[1].as_i64().unwrap(), c[0].as_i64().unwrap())).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_map_routes_have_the_documented_layouts_and_limits() {
+    let config = genesis_pack::mvp(5);
+    let w = start(BrainV0::new(5, 0), Pace::Speed(6000.0), None);
+    w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 120, "/v1/state").await;
+    let tick = w.pause().await;
+    // The ground is handed over once a second: wait for the tick of the pause.
+    let d = w.wait_for("the ground of the pause", |v| v["tick"] == tick, "/v1/map/discovered").await;
+    let f = w.get("/v1/state").await.1;
+    let start = w.shared.start;
+    let (scx, scy) = (chunk(start.x), chunk(start.y));
+
+    // ---- /v1/map/discovered
+    let chunks = d["chunks"].as_array().unwrap();
+    assert!(d["full"] == true && d.get("next").is_none() && !chunks.is_empty());
+    let masks: Vec<&str> = chunks.iter().map(|c| c[4].as_str().unwrap()).collect();
+    assert!(masks.iter().all(|m| m.len() == 16 && m.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))));
+    // The version is the number of blocks seen in the whole world.
+    let bits: u32 = masks.iter().map(|m| u64::from_str_radix(m, 16).unwrap().count_ones()).sum();
+    assert_eq!(d["version"].as_u64(), Some(u64::from(bits)));
+    assert_eq!(f["map"], serde_json::json!({"version": bits, "chunks": chunks.len()}));
+    // Map order (by row, then by column); the bounds are inclusive.
+    let keys = seen_keys(&d);
+    assert!(keys.windows(2).all(|p| p[0] < p[1]), "{keys:?}");
+    let b = &d["bounds"];
+    assert_eq!(b["cx0"].as_i64(), keys.iter().map(|k| k.1).min());
+    assert_eq!(b["cx1"].as_i64(), keys.iter().map(|k| k.1).max());
+    assert_eq!((b["cy0"].as_i64(), b["cy1"].as_i64()), (keys.first().map(|k| k.0), keys.last().map(|k| k.0)));
+    // The start was seen on the first tick; its block is in the mask: a
+    // byte per block row from the north, bit 0 the west.
+    let at_start = chunks.iter().find(|c| c[0] == scx && c[1] == scy).expect("the start is seen");
+    assert!(at_start[2].as_u64().unwrap() <= 1 && at_start[3].as_u64().unwrap() >= 1, "{at_start}");
+    let (row, col) = ((start.y - scy * 64) / 8, (start.x - scx * 64) / 8);
+    let mask = at_start[4].as_str().unwrap();
+    let byte = u8::from_str_radix(&mask[2 * row as usize..2 * row as usize + 2], 16).unwrap();
+    assert_eq!(byte >> col & 1, 1, "block ({col}, {row}) of {mask}");
+    // What changed since a version; a version from the future gets everything.
+    let version = d["version"].as_u64().unwrap();
+    let (_, since) = w.get(&format!("/v1/map/discovered?since={version}")).await;
+    assert!(since["full"] == false && since["chunks"].as_array().unwrap().is_empty(), "{since}");
+    assert_eq!((&since["version"], &since["bounds"]), (&d["version"], &d["bounds"]));
+    let (_, all) = w.get("/v1/map/discovered?since=0").await;
+    assert!(all["full"] == false && all["chunks"] == d["chunks"]);
+    let (_, future) = w.get(&format!("/v1/map/discovered?since={}", version + 1)).await;
+    assert!(future["full"] == true && future["chunks"] == d["chunks"]);
+    // Paging: what comes after a chunk, in map order.
+    let (_, rest) = w.get(&format!("/v1/map/discovered?after={}:{}", keys[0].1, keys[0].0)).await;
+    assert_eq!(seen_keys(&rest), keys[1..]);
+
+    // ---- /v1/map/chunk
+    let path = format!("/v1/map/chunk/{scx}/{scy}");
+    let (code, headers, bytes) = w.get_raw(&path).await;
+    assert_eq!((code, bytes.len()), (StatusCode::OK, 16 + 10 * 4096));
+    assert_eq!(headers["content-type"], "application/octet-stream");
+    assert_eq!(headers["cache-control"], "no-cache");
+    assert_eq!(&bytes[..4], b"GNCK");
+    assert_eq!((u16_at(&bytes, 4), u16_at(&bytes, 6), i32_at(&bytes, 8), i32_at(&bytes, 12)), (1, 64, scx, scy));
+    // The planes are the world's own ground, row by row.
+    let base = source_of(&config.terrain, config.seed).generate(ChunkPos { cy: scy, cx: scx }, &config.catalog);
+    let n = 4096;
+    for li in [0, 63, 64, 2000, n - 1] {
+        assert_eq!(i32_at(&bytes, 16 + 4 * li), base.elevation[li], "height of patch {li}");
+    }
+    let plane = |k: usize| &bytes[16 + 4 * n + k * n..16 + 4 * n + (k + 1) * n];
+    assert_eq!((plane(0), plane(1), plane(4)), (&base.basin[..], &base.rugged[..], &base.richness[..]));
+    let species: Vec<u8> =
+        base.species.iter().map(|s| if *s == genesis_core::NO_SPECIES { 255 } else { *s as u8 }).collect();
+    assert_eq!(plane(3), &species[..]);
+    // The same chunk again costs a question, not 41 KB.
+    let (_, world) = w.get("/v1/world").await;
+    let etag = headers["etag"].to_str().unwrap().to_string();
+    assert_eq!(etag, format!("\"{}-{scx}-{scy}\"", &world["manifest_hash"].as_str().unwrap()[..12]));
+    let (code, again, body) = w.get_as(&path, &[("if-none-match", &etag)]).await;
+    assert_eq!((code, body.len()), (StatusCode::NOT_MODIFIED, 0));
+    assert_eq!((again["etag"].to_str().unwrap(), &again["cache-control"]), (etag.as_str(), &headers["cache-control"]));
+    assert_eq!(w.get_as(&path, &[("if-none-match", "\"other\"")]).await.0, StatusCode::OK);
+
+    // ---- /v1/map/live
+    let (code, _, bytes) = w.get_raw(&format!("/v1/map/live?chunks={scx}:{scy}")).await;
+    assert_eq!(code, StatusCode::OK);
+    let live = parse_live(&bytes);
+    assert_eq!((live.tick, live.chunks.len()), (tick, 1));
+    assert_eq!(u64::from(live.water_version), f["water"]["version"].as_u64().unwrap());
+    let (cx, cy, planes) = &live.chunks[0];
+    assert_eq!((*cx, *cy), (scx, scy));
+    let drop = f["water"]["drop"].as_u64().unwrap() as u8;
+    for li in 0..n {
+        assert_eq!(planes[n + li], base.basin[li].saturating_sub(drop), "water depth of patch {li}");
+        assert_eq!(planes[2 * n + li] & 0b101, 0, "no ice and no snow in April");
+    }
+    assert!(planes[..n].iter().any(|v| *v > 0), "the start has food");
+    // Trails: every agent of the chunk stands on a patch somebody walked.
+    let here: Vec<usize> = f["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["x"].as_i64().unwrap() as i32, a["y"].as_i64().unwrap() as i32))
+        .filter(|(x, y)| (chunk(*x), chunk(*y)) == (scx, scy))
+        .map(|(x, y)| ((y - scy * 64) * 64 + x - scx * 64) as usize)
+        .collect();
+    assert!(!here.is_empty() && here.iter().all(|li| planes[3 * n + li] >= 1), "{here:?}");
+    assert!(planes[3 * n..].iter().filter(|v| **v > 0).count() < 2000, "only where somebody walked");
+    // Sixteen chunks at most: 24 + 16 × 16 392 bytes.
+    let sixteen: Vec<String> = (0..16).map(|i| format!("{}:{scy}", scx + i)).collect();
+    let (code, _, bytes) = w.get_owner(&format!("/v1/map/live?chunks={}&reveal=1", sixteen.join(","))).await;
+    assert_eq!((code, bytes.len()), (StatusCode::OK, 262_296));
+    let order: Vec<i32> = parse_live(&bytes).chunks.iter().map(|c| c.0).collect();
+    assert_eq!(order, (scx..scx + 16).collect::<Vec<_>>(), "in the order asked");
+
+    // ---- /v1/map/coarse
+    let (code, _, bytes) = w.get_raw(&format!("/v1/map/coarse?cx0={}&cy0={}&w=3&h=2", scx - 1, scy - 1)).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        (i32_at(&bytes, 8), i32_at(&bytes, 12), u16_at(&bytes, 16), u16_at(&bytes, 18)),
+        (scx - 1, scy - 1, 3, 2)
+    );
+    let coarse = parse_coarse(&bytes);
+    assert_eq!(coarse.len(), 6);
+    for (cx, cy, presence, blocks) in &coarse {
+        let seen = keys.contains(&(i64::from(*cy), i64::from(*cx)));
+        assert_eq!((*presence, blocks.len()), if seen { (1, 256) } else { (0, 0) }, "chunk {cx}:{cy}");
+    }
+    // A full tile is the chunk reduced to 8 × 8 blocks: mean height in
+    // metres, basin patches (0..=64), the commonest plant.
+    let tile = CoarseTile::reduce(&base);
+    let (_, _, _, blocks) = coarse.iter().find(|c| (c.0, c.1) == (scx, scy)).unwrap();
+    for (b, block) in tile.0.iter().enumerate() {
+        assert_eq!(i16::from_le_bytes([blocks[4 * b], blocks[4 * b + 1]]), block.elevation_m);
+        assert_eq!((blocks[4 * b + 2], blocks[4 * b + 3]), (block.water, block.species));
+        assert!(block.water <= 64);
+    }
+    // The largest rectangle, all of it shown to the owner: 20 + 256 × 257 bytes.
+    let (code, _, bytes) = w.get_owner(&format!("/v1/map/coarse?cx0={scx}&cy0={scy}&w=16&h=16&reveal=1")).await;
+    assert_eq!((code, bytes.len()), (StatusCode::OK, 20 + 256 * 257));
+    assert!(parse_coarse(&bytes).iter().all(|c| c.2 == 1 || c.2 == 2));
+
+    // ---- what is not a request of the contract is 400, in words
+    let seventeen: Vec<String> = (0..17).map(|i| format!("{i}:0")).collect();
+    let bad = [
+        "/v1/map/live".to_string(),
+        "/v1/map/live?chunks=".to_string(),
+        "/v1/map/live?chunks=1".to_string(),
+        "/v1/map/live?chunks=1:2,".to_string(),
+        "/v1/map/live?chunks=1:2;3:4".to_string(),
+        "/v1/map/live?chunks=a:b".to_string(),
+        "/v1/map/live?chunks=1.5:2".to_string(),
+        "/v1/map/live?chunks=%2B1:2".to_string(),
+        format!("/v1/map/live?chunks={}", seventeen.join(",")),
+        "/v1/map/live?chunks=0:0,262145:0".to_string(),
+        "/v1/map/chunk/x/0".to_string(),
+        "/v1/map/chunk/0/1.5".to_string(),
+        "/v1/map/chunk/262145/0".to_string(),
+        "/v1/map/chunk/0/-262145".to_string(),
+        "/v1/map/chunk/99999999999999999999/0".to_string(),
+        "/v1/map/coarse".to_string(),
+        "/v1/map/coarse?cx0=0&cy0=0&w=17&h=1".to_string(),
+        "/v1/map/coarse?cx0=0&cy0=0&w=1&h=0".to_string(),
+        "/v1/map/coarse?cx0=0&cy0=0&w=1".to_string(),
+        "/v1/map/coarse?cx0=a&cy0=0&w=1&h=1".to_string(),
+        "/v1/map/coarse?cx0=262144&cy0=0&w=2&h=1".to_string(),
+        "/v1/map/coarse?cx0=0&cy0=-262150&w=1&h=1".to_string(),
+        "/v1/map/discovered?since=-1".to_string(),
+        "/v1/map/discovered?since=abc".to_string(),
+        "/v1/map/discovered?after=1".to_string(),
+        "/v1/map/discovered?after=1:b".to_string(),
+    ];
+    for path in &bad {
+        let (code, v) = w.get(path).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{path}");
+        assert!(v["error"].as_str().is_some_and(|e| e.chars().any(|c| ('а'..='я').contains(&c))), "{path}: {v}");
+    }
+    assert_eq!(w.get("/v1/map/live?chunks=0:0,262145:0").await.1["error"], "кусок слишком далеко от старта");
+    // The furthest chunk there is: the ground goes on to the limit of coordinates.
+    let (code, _, bytes) = w.get_owner("/v1/map/chunk/262144/-262144?reveal=1").await;
+    assert_eq!((code, bytes.len()), (StatusCode::OK, 40_976));
+    let (code, _, bytes) = w.get_owner("/v1/map/coarse?cx0=262144&cy0=-262144&w=1&h=1&reveal=1").await;
+    assert_eq!((code, bytes.len()), (StatusCode::OK, 20 + 257));
+
+    // ---- new ground in the feed: out of the default list
+    let (_, e) = w.get("/v1/events?min_importance=0&limit=1000").await;
+    let found: Vec<&Value> =
+        e["events"].as_array().unwrap().iter().filter(|e| e["kind"] == "chunk_discovered").collect();
+    assert_eq!(found.len(), chunks.len(), "one event for each chunk seen");
+    for e in &found {
+        assert_eq!(e["importance"], 0, "{e}");
+        assert!(e["agent"].is_u64() && e["cx"].is_i64() && e["cy"].is_i64(), "{e}");
+        assert!(keys.contains(&(e["cy"].as_i64().unwrap(), e["cx"].as_i64().unwrap())), "{e}");
+        let text = e["text"].as_str().unwrap();
+        assert!(text.contains("новые места") && (text.contains("от старта") || text.contains("у старта")), "{text}");
+    }
+    let (_, e) = w.get("/v1/events?limit=1000").await;
+    let listed = e["events"].as_array().unwrap();
+    assert!(!listed.is_empty() && listed.iter().all(|e| e["kind"] != "chunk_discovered" && e.get("cx").is_none()));
+    // The camp of brain v16: the field is there, empty with today's brain.
+    let (_, a) = w.get(&format!("/v1/agents/{}", f["agents"][0]["id"])).await;
+    assert!(a.as_object().unwrap().contains_key("camp") && a["camp"].is_null(), "{a}");
+    assert!(a["recent_events"].as_array().unwrap().iter().all(|e| e["kind"] != "chunk_discovered"));
+    w.finish();
+}
+
+/// What the three map routes give of a chunk nobody has seen (`far`) and
+/// of the start chunk, to a caller with these headers: the status and the
+/// error type of the chunk route, the chunks of the live answer, and the
+/// presence bytes of the coarse answer.
+async fn fog<B: Brain + Send + 'static>(
+    w: &World<B>,
+    far: (i32, i32),
+    reveal: bool,
+    with: &[(&str, &str)],
+) -> (StatusCode, Option<String>, Vec<(i32, i32)>, Vec<u8>) {
+    let (scx, scy) = (chunk(w.shared.start.x), chunk(w.shared.start.y));
+    let ask = if reveal { "reveal=1" } else { "reveal=0" };
+    let (code, _, bytes) = w.get_as(&format!("/v1/map/chunk/{}/{}?{ask}", far.0, far.1), with).await;
+    let kind = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["type"].as_str().map(str::to_string));
+    assert!(code != StatusCode::OK || bytes.len() == 40_976);
+    // The start chunk is seen: it is served whoever asks.
+    let (seen, _, bytes) = w.get_as(&format!("/v1/map/chunk/{scx}/{scy}?{ask}"), with).await;
+    assert_eq!((seen, bytes.len()), (StatusCode::OK, 40_976));
+    let path = format!("/v1/map/live?chunks={}:{},{scx}:{scy}&{ask}", far.0, far.1);
+    let (ok, _, bytes) = w.get_as(&path, with).await;
+    assert_eq!(ok, StatusCode::OK);
+    let live = parse_live(&bytes).chunks.iter().map(|c| (c.0, c.1)).collect();
+    for (cx, cy) in [far, (scx, scy)] {
+        let (ok, _, bytes) = w.get_as(&format!("/v1/map/coarse?cx0={cx}&cy0={cy}&w=1&h=1&{ask}"), with).await;
+        assert_eq!(ok, StatusCode::OK);
+        if (cx, cy) == (scx, scy) {
+            assert_eq!(parse_coarse(&bytes)[0].2, 1, "seen ground is full");
+        }
+    }
+    let path = format!("/v1/map/coarse?cx0={}&cy0={}&w=2&h=2&{ask}", far.0, far.1);
+    let (_, _, bytes) = w.get_as(&path, with).await;
+    (code, kind, live, parse_coarse(&bytes).iter().map(|c| c.2).collect())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fog_rule_is_the_same_on_the_three_map_routes() {
+    let owner: &[(&str, &str)] = &[("x-genesis-token", TOKEN)];
+    let undiscovered = Some("undiscovered".to_string());
+    let by_profile = Some("disabled-by-publication-profile".to_string());
+    for public in [true, false] {
+        let profile = if public { Profile::public() } else { Profile::personal() };
+        let w = start_with(profile, BrainV0::new(5, 0), Pace::Speed(600.0), None);
+        w.wait_for("ticks", |v| v["tick"].as_u64().unwrap_or(0) > 2, "/v1/state").await;
+        w.pause().await;
+        let start = (chunk(w.shared.start.x), chunk(w.shared.start.y));
+        let far = (start.0 + 40, start.1 - 40);
+        let before = w.get("/v1/map/discovered").await.1;
+        assert!(seen_keys(&before).iter().all(|k| (k.1 - i64::from(far.0)).abs() > 2), "nobody has been there");
+
+        // Without the key: no ground nobody has seen, asked or not.
+        for reveal in [false, true] {
+            let (code, kind, live, coarse) = fog(&w, far, reveal, &[]).await;
+            if reveal {
+                // Asking needs the key of the launch.
+                assert_eq!((code, kind), (StatusCode::UNAUTHORIZED, None));
+            } else {
+                assert_eq!((code, kind), (StatusCode::FORBIDDEN, undiscovered.clone()));
+            }
+            assert_eq!((live, coarse), (vec![start], vec![0, 0, 0, 0]), "public {public}, reveal {reveal}");
+        }
+        assert_eq!(w.get("/v1/world").await.1["map"]["reveal"], false);
+        // The owner who does not ask sees what everyone sees.
+        let (code, kind, live, coarse) = fog(&w, far, false, owner).await;
+        assert_eq!((code, kind), (StatusCode::FORBIDDEN, undiscovered.clone()));
+        assert_eq!((live, coarse), (vec![start], vec![0, 0, 0, 0]));
+
+        let (code, kind, live, coarse) = fog(&w, far, true, owner).await;
+        let (_, _, world) = w.get_owner("/v1/world").await;
+        let world: Value = serde_json::from_slice(&world).unwrap();
+        if public {
+            // «Показать всю местность» is off in a public world, for its owner too.
+            assert_eq!((code, kind), (StatusCode::FORBIDDEN, by_profile.clone()));
+            assert_eq!((live, coarse), (vec![start], vec![0, 0, 0, 0]));
+            assert_eq!(world["map"]["reveal"], false);
+            assert_eq!(world["profile"]["class"], "public");
+        } else {
+            // A personal world shows its owner everything: the chunk, its
+            // live planes, and relief without plants in the coarse map.
+            assert_eq!((code, kind), (StatusCode::OK, None));
+            assert_eq!((live, coarse), (vec![far, start], vec![2, 2, 2, 2]));
+            assert_eq!(world["map"]["reveal"], true);
+        }
+        // Looking is not seeing: the discovery map did not change.
+        let after = w.get("/v1/map/discovered").await.1;
+        assert_eq!((&after["version"], &after["chunks"]), (&before["version"], &before["chunks"]));
+        let (root, _guard) = w.finish();
+        assert!(verify(&root).unwrap().ok());
+    }
+}
+
+/// Acceptance item 18: a page that keeps asking for ground (seen and
+/// unseen, near and far, with `reveal=1`) changes no hash of the run.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_looking_at_the_map_changes_no_hash() {
+    let until = 2 * TICKS_PER_DAY;
+    let opts = || Options { durability: Durability::Hour, ..Options::default() };
+    // Without a page: the runtime alone.
+    let alone = tempfile::tempdir().unwrap();
+    let mut rt =
+        Runtime::create(alone.path(), "test", genesis_pack::mvp(5), Profile::personal(), BrainV0::new(5, 0), opts())
+            .unwrap();
+    let mut plain: Vec<StateHash> = Vec::new();
+    while rt.world().tick() < until {
+        rt.step().unwrap();
+        plain.push(rt.world().state_hash());
+    }
+    rt.close().unwrap();
+
+    // With a page.
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Runtime::create(dir.path(), "test", genesis_pack::mvp(5), Profile::personal(), BrainV0::new(5, 0), opts())
+        .unwrap();
+    let hashes: Arc<Mutex<Vec<StateHash>>> = Arc::default();
+    let sink = hashes.clone();
+    let w = serve_watched(dir, rt, Pace::Speed(30_000.0), Some(until), move |rt| {
+        sink.lock().unwrap().push(rt.world().state_hash())
+    });
+    let (mut rounds, mut bytes) = (0i32, 0usize);
+    loop {
+        let f = w.get("/v1/state").await.1;
+        if f["tick"].as_u64().unwrap_or(0) >= until {
+            break;
+        }
+        // Around an agent, and further away with every round.
+        let agents = f["agents"].as_array().unwrap();
+        let Some(a) = agents.get(rounds as usize % agents.len().max(1)) else { continue };
+        let (cx, cy) = (chunk(a["x"].as_i64().unwrap() as i32), chunk(a["y"].as_i64().unwrap() as i32));
+        let reach = rounds % 7;
+        let (code, _, b) = w.get_owner(&format!("/v1/map/chunk/{}/{}?reveal=1", cx + reach, cy - reach)).await;
+        assert_eq!(code, StatusCode::OK);
+        bytes += b.len();
+        let list: Vec<String> = (0..16).map(|i| format!("{}:{}", cx - 2 + i % 4 + reach, cy - 2 + i / 4)).collect();
+        let (code, _, b) = w.get_owner(&format!("/v1/map/live?chunks={}&reveal=1", list.join(","))).await;
+        assert_eq!((code, b.len()), (StatusCode::OK, 262_296));
+        bytes += b.len();
+        let path = format!("/v1/map/coarse?cx0={}&cy0={}&w=16&h=16&reveal=1", cx - 8 - reach, cy - 8 + reach);
+        let (code, _, b) = w.get_owner(&path).await;
+        assert_eq!((code, b.len()), (StatusCode::OK, 20 + 256 * 257));
+        bytes += b.len();
+        assert_eq!(w.get("/v1/map/discovered").await.0, StatusCode::OK);
+        rounds += 1;
+    }
+    assert!(rounds >= 3, "the page asked {rounds} times ({bytes} bytes) while the world ran");
+    let (root, _guard) = w.finish();
+    let seen = hashes.lock().unwrap().clone();
+    assert_eq!(seen.len(), plain.len());
+    assert!(seen == plain, "a hash differs at tick {:?}", seen.iter().zip(&plain).position(|(a, b)| a != b));
+    assert!(verify(&root).unwrap().ok() && verify(alone.path()).unwrap().ok());
 }

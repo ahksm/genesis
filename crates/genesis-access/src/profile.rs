@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Feature names a profile can switch. Profiles may name only these.
-pub const FEATURES: [&str; 12] = [
+pub const FEATURES: [&str; 13] = [
     "console.add_food",
     "console.clear_food",
     "console.set_regrowth",
@@ -20,6 +20,8 @@ pub const FEATURES: [&str; 12] = [
     "preset.P2",
     "preset.P3",
     "ui.agent_faces",
+    // «Показать всю местность»: ground nobody has seen yet, on the map routes.
+    "ui.reveal_terrain",
 ];
 
 /// Scenario presets a profile can allow.
@@ -174,7 +176,7 @@ impl Profile {
 
     /// Worlds meant to be shown to others.
     pub fn public() -> Profile {
-        let off = ["preset.P2", "console.give_ideas", "console.infect_agent", "ui.agent_faces"];
+        let off = ["preset.P2", "console.give_ideas", "console.infect_agent", "ui.agent_faces", "ui.reveal_terrain"];
         Self::builtin("public", ProfileClass::Public, &off, &["P1", "P3"])
     }
 
@@ -265,6 +267,7 @@ mod tests {
         assert_eq!(public.feature("preset.P2"), FeatureState::Off);
         assert_eq!(public.feature("console.give_ideas"), FeatureState::Off);
         assert_eq!(public.feature("ui.agent_faces"), FeatureState::Off);
+        assert_eq!(public.feature("ui.reveal_terrain"), FeatureState::Off);
         assert_eq!(public.feature("console.add_food"), FeatureState::On);
         assert_eq!(public.feature("console.infect_agent"), FeatureState::Off);
         assert_eq!(public.feature("console.heal_agent"), FeatureState::On);

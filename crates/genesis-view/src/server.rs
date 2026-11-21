@@ -8,6 +8,7 @@ use crate::live::{
     CHRONICLE_DEFAULT, CHRONICLE_LIMIT, Confirmed, LAYER_DAYS, LAYER_INFECTIONS, LAYER_MAX_DAYS, Live, MAX_STATS_DAYS,
     MAX_STEP_TICKS, PROPOSALS_KEPT, Shared, TRACK_ABSENT,
 };
+use crate::map::{COARSE_ABSENT, COARSE_FULL, COARSE_MAX_SIDE, COARSE_RELIEF, LIVE_MAX_CHUNKS, Reader, chunk_in_world};
 use crate::model::*;
 use crate::text;
 use axum::body::{Body, Bytes};
@@ -23,12 +24,12 @@ use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
 use genesis_access::{Action, Actor, Denied, DenyCode, authorize};
 use genesis_core::{
-    DEATH_BANDS, DayStats, DeathCause, EntityId, Health, LifeStage, MAX_AGENTS, PYRAMID_BANDS, RejectReason, SimTime,
-    Stage, TICKS_PER_DAY, WorldCommand,
+    ChunkPos, DEATH_BANDS, DayStats, DeathCause, EntityId, Health, LifeStage, MAX_AGENTS, MAX_COORD, Now,
+    PYRAMID_BANDS, RejectReason, SimTime, Stage, TICKS_PER_DAY, WorldCommand,
 };
 use genesis_runtime::Pace;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -53,11 +54,10 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/world", Method::GET, get(world)),
         ("/v1/manifest", Method::GET, get(manifest)),
         ("/v1/openapi.json", Method::GET, get(openapi)),
-        ("/v1/terrain", Method::GET, get(terrain)),
-        ("/v1/layers/food", Method::GET, get(layer_food)),
-        ("/v1/layers/water", Method::GET, get(layer_water)),
-        ("/v1/layers/plants", Method::GET, get(layer_plants)),
-        ("/v1/layers/trail", Method::GET, get(layer_trail)),
+        ("/v1/map/discovered", Method::GET, get(map_discovered)),
+        ("/v1/map/chunk/{cx}/{cy}", Method::GET, get(map_chunk)),
+        ("/v1/map/live", Method::GET, get(map_live)),
+        ("/v1/map/coarse", Method::GET, get(map_coarse)),
         ("/v1/layers/disease", Method::GET, get(layer_disease)),
         ("/v1/state", Method::GET, get(state)),
         ("/v1/stream", Method::GET, get(stream_handler)),
@@ -98,7 +98,8 @@ pub fn router(shared: AppState) -> Router {
 }
 
 /// An error answer: `{"error": "<text>"}`; a refusal by the publication
-/// profile also says `"type": "disabled-by-publication-profile"`.
+/// profile also says `"type": "disabled-by-publication-profile"`, and a
+/// chunk nobody has seen `"type": "undiscovered"`.
 #[derive(Debug)]
 struct Fail {
     status: StatusCode,
@@ -113,6 +114,16 @@ impl Fail {
 
     fn bad(message: impl Into<String>) -> Self {
         Fail::new(StatusCode::UNPROCESSABLE_ENTITY, message)
+    }
+
+    /// A wrong address or query parameter.
+    fn request(message: impl Into<String>) -> Self {
+        Fail::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    /// A handler's worker stopped before it answered.
+    fn broken() -> Self {
+        Fail::new(StatusCode::INTERNAL_SERVER_ERROR, "не удалось построить ответ")
     }
 
     fn denied(d: Denied) -> Self {
@@ -183,7 +194,25 @@ async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response 
     resp
 }
 
-fn asset(content_type: &'static str, bytes: &'static [u8]) -> Response {
+/// Does the caller take a gzip answer (`Accept-Encoding`)? Every browser
+/// does; a tool that does not say so gets the plain file.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let listed = headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok());
+    listed.flat_map(|v| v.split(',')).any(|item| {
+        let mut parts = item.split(';').map(str::trim);
+        let name = parts.next().unwrap_or("");
+        // `gzip;q=0` refuses it.
+        let refused = parts.any(|p| {
+            p.strip_prefix("q=").or_else(|| p.strip_prefix("Q=")).and_then(|q| q.trim().parse::<f32>().ok())
+                == Some(0.0)
+        });
+        (name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip")) && !refused
+    })
+}
+
+/// A file of the page. `packed` is the same file compressed with gzip,
+/// for a caller that accepts it.
+fn asset(content_type: &'static str, bytes: &'static [u8], packed: Option<(&'static [u8], &HeaderMap)>) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     // Pixi compiles shader helpers at run time, hence 'unsafe-eval'.
@@ -194,22 +223,32 @@ fn asset(content_type: &'static str, bytes: &'static [u8]) -> Response {
              img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'",
         ),
     );
-    (headers, Body::from(bytes)).into_response()
+    let mut body = bytes;
+    if let Some((gz, asked)) = packed {
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        if accepts_gzip(asked) {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            body = gz;
+        }
+    }
+    (headers, Body::from(body)).into_response()
 }
 
 async fn index(State(s): State<AppState>, who: Caller) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    Ok(asset("text/html; charset=utf-8", crate::assets::INDEX_HTML))
+    Ok(asset("text/html; charset=utf-8", crate::assets::INDEX_HTML, None))
 }
 
-async fn app_js(State(s): State<AppState>, who: Caller) -> Reply {
+async fn app_js(State(s): State<AppState>, who: Caller, headers: HeaderMap) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    Ok(asset("text/javascript; charset=utf-8", crate::assets::APP_JS))
+    let packed = Some((crate::assets::APP_JS_GZ, &headers));
+    Ok(asset("text/javascript; charset=utf-8", crate::assets::APP_JS, packed))
 }
 
-async fn app_css(State(s): State<AppState>, who: Caller) -> Reply {
+async fn app_css(State(s): State<AppState>, who: Caller, headers: HeaderMap) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    Ok(asset("text/css; charset=utf-8", crate::assets::APP_CSS))
+    let packed = Some((crate::assets::APP_CSS_GZ, &headers));
+    Ok(asset("text/css; charset=utf-8", crate::assets::APP_CSS, packed))
 }
 
 async fn favicon(State(s): State<AppState>, who: Caller) -> Reply {
@@ -228,7 +267,11 @@ fn binary(bytes: Vec<u8>) -> Response {
 
 async fn world(State(s): State<AppState>, who: Caller) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    Ok(Json(s.info.clone()).into_response())
+    // `map.reveal` is this caller's own: the owner, where the profile
+    // leaves «Показать всю местность» on.
+    let mut info = s.info.clone();
+    info.map.reveal = who.may(&s, &Action::RevealTerrain).is_ok();
+    Ok(Json(info).into_response())
 }
 
 async fn manifest(State(s): State<AppState>, who: Caller) -> Reply {
@@ -241,44 +284,165 @@ async fn openapi(State(s): State<AppState>, who: Caller) -> Reply {
     Ok(([(header::CONTENT_TYPE, "application/json")], OPENAPI).into_response())
 }
 
-async fn terrain(State(s): State<AppState>, who: Caller) -> Reply {
-    who.may(&s, &Action::ViewWorld)?;
-    Ok(binary(s.terrain_bin.clone()))
+/// An integer as addresses and queries of the map write it: `-?\d+`.
+/// One too long for a number is as far away as a number can be.
+fn int(text: &str) -> Option<i64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(text.parse().unwrap_or(if text.starts_with('-') { i64::MIN } else { i64::MAX }))
 }
 
-/// A layer with a number that tells which state of the world it shows.
-fn binary_with(bytes: Vec<u8>, name: &'static str, value: u64) -> Response {
-    let mut resp = binary(bytes);
-    resp.headers_mut().insert(name, HeaderValue::from(value));
-    resp
+/// `cx:cy`.
+fn chunk_pair(text: &str) -> Option<(i64, i64)> {
+    let (cx, cy) = text.split_once(':')?;
+    Some((int(cx)?, int(cy)?))
 }
 
-async fn layer_food(State(s): State<AppState>, who: Caller) -> Reply {
+/// A chunk of the world, or 400: chunks further than `MAX_COORD` patches
+/// from the origin do not exist.
+fn chunk_at(cx: i64, cy: i64) -> Result<ChunkPos, Fail> {
+    if !chunk_in_world(cx, cy) {
+        return Err(Fail::request("кусок слишком далеко от старта"));
+    }
+    Ok(ChunkPos { cy: cy as i32, cx: cx as i32 })
+}
+
+/// The caller asked for ground nobody has seen yet (`reveal=1`).
+fn asked_reveal(q: &HashMap<String, String>) -> bool {
+    q.get("reveal").is_some_and(|v| v == "1")
+}
+
+/// The fog rule of the live and coarse routes: ground nobody has seen is
+/// served to a caller who asks `reveal=1` and may ([`Action::RevealTerrain`]).
+/// Asking without the right is not an error there: the chunk is left out.
+fn reveals(s: &Shared, who: &Caller, q: &HashMap<String, String>) -> bool {
+    asked_reveal(q) && who.may(s, &Action::RevealTerrain).is_ok()
+}
+
+/// Runs `f` where making a chunk (about a millisecond each) does not hold
+/// up other requests.
+async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Fail> {
+    tokio::task::spawn_blocking(f).await.map_err(|_| Fail::broken())
+}
+
+/// `GET /v1/map/discovered`: what has been seen, by chunk.
+async fn map_discovered(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    let (bytes, tick) = {
-        let live = s.live();
-        (live.food.clone(), live.food_tick)
+    let since = match q.get("since") {
+        None => None,
+        // A version too long for a number is a version from the future.
+        Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => Some(v.parse().unwrap_or(u64::MAX)),
+        Some(_) => return Err(Fail::request("неверный параметр since")),
     };
-    Ok(binary_with(bytes, "x-genesis-tick", tick))
-}
-
-async fn layer_water(State(s): State<AppState>, who: Caller) -> Reply {
-    who.may(&s, &Action::ViewWorld)?;
-    let (bytes, version) = {
-        let live = s.live();
-        (live.water.clone(), live.frame.water.version)
+    let after = match q.get("after") {
+        None => None,
+        Some(v) => {
+            let (cx, cy) = chunk_pair(v).ok_or_else(|| Fail::request("неверный параметр after"))?;
+            let near = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            Some(ChunkPos { cy: near(cy), cx: near(cx) })
+        }
     };
-    Ok(binary_with(bytes, "x-genesis-water-version", version))
+    let out = s.live().ground.discovered(since, after);
+    Ok(Json(out).into_response())
 }
 
-async fn layer_plants(State(s): State<AppState>, who: Caller) -> Reply {
+/// `GET /v1/map/chunk/{cx}/{cy}`: the untouched ground of one chunk.
+async fn map_chunk(
+    State(s): State<AppState>,
+    who: Caller,
+    at: Result<Path<(String, String)>, PathRejection>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    Ok(binary(s.plants_bin.clone()))
+    let (cx, cy) = at
+        .ok()
+        .and_then(|Path((cx, cy))| Some((int(&cx)?, int(&cy)?)))
+        .ok_or_else(|| Fail::request("номер куска должен быть целым числом"))?;
+    let pos = chunk_at(cx, cy)?;
+    // The fog rule: a chunk nobody has seen is for a caller who asks
+    // `reveal=1` and may see it.
+    if !s.live().discovered(pos) {
+        if !asked_reveal(&q) {
+            let message = "эту местность ещё никто не видел".to_string();
+            return Err(Fail { status: StatusCode::FORBIDDEN, message, kind: Some("undiscovered") });
+        }
+        who.may(&s, &Action::RevealTerrain)?;
+    }
+    // The untouched ground of a world never changes: a page that has the
+    // chunk asks only whether it is still the same.
+    let etag = s.ground.etag(pos);
+    let tag = HeaderValue::from_str(&etag).map_err(|_| Fail::broken())?;
+    let no_cache = HeaderValue::from_static("no-cache");
+    let same = headers.get_all(header::IF_NONE_MATCH).iter().filter_map(|v| v.to_str().ok()).any(|v| {
+        v.split(',').map(str::trim).any(|t| t == etag || t.strip_prefix("W/") == Some(etag.as_str()) || t == "*")
+    });
+    if same {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag), (header::CACHE_CONTROL, no_cache)]).into_response());
+    }
+    let ground = s.clone();
+    let mut resp = binary(off_thread(move || ground.ground.encode_chunk(pos)).await?);
+    resp.headers_mut().insert(header::ETAG, tag);
+    resp.headers_mut().insert(header::CACHE_CONTROL, no_cache);
+    Ok(resp)
 }
 
-async fn layer_trail(State(s): State<AppState>, who: Caller) -> Reply {
+/// `GET /v1/map/live?chunks=cx:cy,…`: food, water and trails of up to 16
+/// chunks at one tick.
+async fn map_live(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    Ok(binary(s.live().trail.clone()))
+    let wrong = || Fail::request(format!("chunks — от 1 до {LIVE_MAX_CHUNKS} кусков вида cx:cy через запятую"));
+    let raw = q.get("chunks").map_or("", String::as_str);
+    let items: Vec<&str> = raw.split(',').collect();
+    if raw.is_empty() || items.len() > LIVE_MAX_CHUNKS {
+        return Err(wrong());
+    }
+    let pairs = items.into_iter().map(chunk_pair).collect::<Option<Vec<_>>>().ok_or_else(wrong)?;
+    let asked = pairs.into_iter().map(|(cx, cy)| chunk_at(cx, cy)).collect::<Result<Vec<_>, _>>()?;
+    let reveal = reveals(&s, &who, &q);
+    // One tick for the whole answer: the handed-over state is read once.
+    let ask = {
+        let live = s.live();
+        let served: Vec<ChunkPos> = asked.into_iter().filter(|pos| reveal || live.discovered(*pos)).collect();
+        live.live_ask(&served)
+    };
+    let ground = s.clone();
+    Ok(binary(off_thread(move || ground.ground.encode_live(&ask)).await?))
+}
+
+/// `GET /v1/map/coarse?cx0=&cy0=&w=&h=`: relief, water and plants of a
+/// rectangle of chunks by blocks of 8 × 8 patches.
+async fn map_coarse(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let wrong = || Fail::request(format!("нужны cx0, cy0 и w, h от 1 до {COARSE_MAX_SIDE}"));
+    let num = |key: &str| q.get(key).and_then(|v| int(v));
+    let (Some(cx0), Some(cy0), Some(w), Some(h)) = (num("cx0"), num("cy0"), num("w"), num("h")) else {
+        return Err(wrong());
+    };
+    if !(1..=COARSE_MAX_SIDE).contains(&w) || !(1..=COARSE_MAX_SIDE).contains(&h) {
+        return Err(wrong());
+    }
+    // Both corners: every chunk of the rectangle exists.
+    let first = chunk_at(cx0, cy0)?;
+    chunk_at(cx0.saturating_add(w - 1), cy0.saturating_add(h - 1))?;
+    let reveal = reveals(&s, &who, &q);
+    let (w, h) = (w as u16, h as u16);
+    let seen: BTreeSet<ChunkPos> = {
+        let live = s.live();
+        let rows = first.cy..first.cy + i32::from(h);
+        rows.flat_map(|cy| (first.cx..first.cx + i32::from(w)).map(move |cx| ChunkPos { cy, cx }))
+            .filter(|pos| live.discovered(*pos))
+            .collect()
+    };
+    let ground = s.clone();
+    let presence = move |pos: ChunkPos| match (seen.contains(&pos), reveal) {
+        (true, _) => COARSE_FULL,
+        (false, true) => COARSE_RELIEF,
+        (false, false) => COARSE_ABSENT,
+    };
+    Ok(binary(off_thread(move || ground.ground.encode_coarse(first.cx, first.cy, w, h, presence)).await?))
 }
 
 async fn state(State(s): State<AppState>, who: Caller) -> Reply {
@@ -540,6 +704,18 @@ pub fn stats_out(
         prev = Some(d.eaten.clone());
         out.water_cells.push(d.water_cells);
         out.frozen_cells.push(d.frozen_cells);
+        // The census window of the day and the shares that do not jump
+        // when it moves.
+        let permille = |part: u64, whole: u64| (part * 1000).checked_div(whole).unwrap_or(0) as u32;
+        let peak: u64 = d.food_peak.iter().sum();
+        out.area.push([d.area.cx, d.area.cy]);
+        out.food_peak.push(peak);
+        out.basin_cells.push(d.basin_cells);
+        out.food_share.push(permille(d.food.iter().sum(), peak));
+        out.water_share.push(permille(u64::from(d.water_cells), u64::from(d.basin_cells)));
+        out.stored_chunks.push(d.stored_chunks);
+        out.discovered_chunks.push(d.discovered_chunks);
+        out.records.push(d.records);
         out.snow_cover.push(d.snow_cover);
         out.temp_min.push(d.temp_min);
         out.temp_mean.push(d.temp_mean);
@@ -752,52 +928,94 @@ async fn control(State(s): State<AppState>, who: Caller, body: Bytes) -> Reply {
     Ok(Json(ControlOut { paused: c.paused, speed: ControlSpeed { requested, max } }).into_response())
 }
 
-/// A cell on the map, or a message saying it is not.
-fn cell(s: &Shared, x: i64, y: i64) -> Result<(i32, i32), String> {
-    let t = &s.terrain;
-    match (i32::try_from(x), i32::try_from(y)) {
-        (Ok(xi), Ok(yi)) if t.in_bounds(xi, yi) => Ok((xi, yi)),
-        _ => Err(format!("место ({x}, {y}) вне карты {}×{}", t.width(), t.height())),
+/// A patch of the world, or the core's refusal in words: commands are
+/// accepted at any place within `MAX_COORD` patches of the origin, seen
+/// by somebody or not.
+fn cell(x: i64, y: i64) -> Result<(i32, i32), String> {
+    let limit = u64::from(MAX_COORD.unsigned_abs());
+    if x.unsigned_abs() > limit || y.unsigned_abs() > limit {
+        return Err(text::reject_reason(RejectReason::OutOfBounds));
     }
+    Ok((x as i32, y as i32))
 }
 
-/// Water on a cell today (frozen or not), as the core sees it now.
-fn wet_today(s: &Shared, live: &Live, x: i32, y: i32) -> bool {
-    live.water.get(s.terrain.idx(x, y)).is_some_and(|d| *d > 0)
+/// What a command with a place needs to know of the ground there today.
+#[derive(Clone, Copy, Debug)]
+struct PlaceFacts {
+    /// Patches without water today in the square of the command's radius
+    /// around the place, as the core counts them.
+    land: u64,
+    /// Water (frozen or not) on the place itself.
+    wet: bool,
 }
 
-/// Land cells in the square of `radius` around a cell, as the core counts
-/// them: cells without water today.
-fn land_around(s: &Shared, live: &Live, x: i32, y: i32, radius: i64) -> Result<u64, String> {
-    if !(0..=16).contains(&radius) {
-        return Err("радиус должен быть от 0 до 16 клеток".into());
+/// Looks at the ground a command names, through the view's own cache.
+/// A chunk may have to be made: handlers call this off the server's
+/// threads and without the lock of the live state.
+fn place_facts(s: &Shared, now: &Now, c: &CommandIn) -> Result<Option<PlaceFacts>, String> {
+    let (x, y, radius) = match *c {
+        CommandIn::AddFood { x, y, radius, .. } | CommandIn::ClearFood { x, y, radius } => (x, y, Some(radius)),
+        CommandIn::SpawnAgent { x, y, .. } => (x, y, None),
+        _ => return Ok(None),
+    };
+    let (x, y) = cell(x, y)?;
+    let r = match radius {
+        None => 0,
+        Some(r) if (0..=16).contains(&r) => r as i32,
+        Some(_) => return Err("радиус должен быть от 0 до 16 участков (до 1,2\u{a0}км)".into()),
+    };
+    let mut ground = s.ground.reader();
+    Ok(Some(s.ground.with_env(now.day, |env| {
+        let dry = |g: &mut Reader<'_>, x: i32, y: i32| env.water_depth(now, &g.patch(x, y)) == 0;
+        let wet = !dry(&mut ground, x, y);
+        let square = (y - r..=y + r).flat_map(|cy| (x - r..=x + r).map(move |cx| (cx, cy)));
+        let land = square.filter(|(cx, cy)| dry(&mut ground, *cx, *cy)).count() as u64;
+        PlaceFacts { land, wet }
+    })))
+}
+
+/// [`place_facts`] for a handler: off the server's threads.
+async fn place_of(s: &AppState, c: &CommandIn) -> Result<Option<PlaceFacts>, Fail> {
+    if !matches!(c, CommandIn::AddFood { .. } | CommandIn::ClearFood { .. } | CommandIn::SpawnAgent { .. }) {
+        return Ok(None);
     }
-    let (t, r) = (&s.terrain, radius as i32);
-    let land = (y - r..=y + r)
-        .flat_map(|cy| (x - r..=x + r).map(move |cx| (cx, cy)))
-        .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && !wet_today(s, live, *cx, *cy))
-        .count();
-    if land == 0 {
-        return Err("в этом месте нет суши: еда бывает только на суше".into());
+    let now = s.live().ground.now;
+    let (shared, command) = (s.clone(), c.clone());
+    off_thread(move || place_facts(&shared, &now, &command)).await?.map_err(Fail::bad)
+}
+
+/// Land in the square of a food command: the core puts food on land only.
+fn land_of(place: Option<PlaceFacts>) -> Result<u64, String> {
+    match place.map_or(0, |p| p.land) {
+        0 => Err("в этом месте нет суши: еда бывает только на суше".into()),
+        land => Ok(land),
     }
-    Ok(land as u64)
 }
 
 /// Checks a command against the core's limits and describes it.
-fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand, String), String> {
+///
+/// `place` is what [`place_facts`] found for a command with a place.
+/// Places are told in metres and kilometres from the start.
+fn check_command(
+    s: &Shared,
+    live: &Live,
+    c: &CommandIn,
+    place: Option<PlaceFacts>,
+) -> Result<(WorldCommand, String), String> {
     match *c {
         CommandIn::AddFood { x, y, radius, units } => {
-            let (xi, yi) = cell(s, x, y)?;
-            let land = land_around(s, live, xi, yi, radius)?;
+            let (xi, yi) = cell(x, y)?;
+            let land = land_of(place)?;
             if !(1..=250).contains(&units) {
                 return Err("количество еды должно быть от 1 до 250 единиц".into());
             }
             let cmd = WorldCommand::AddFood { x: xi, y: yi, radius: radius as u8, units: units as u16 };
+            let at = text::place(xi, yi, s.start);
             if radius == 0 {
-                return Ok((cmd, format!("Добавить {units} ед. еды на клетку ({x}, {y})")));
+                return Ok((cmd, format!("Добавить {units} ед. еды на участок: {at}")));
             }
-            let cells = text::plural(land, "клетку", "клетки", "клеток");
-            Ok((cmd, format!("Добавить по {units} ед. еды на {land} {cells} суши вокруг ({x}, {y})")))
+            let cells = text::plural(land, "участок", "участка", "участков");
+            Ok((cmd, format!("Добавить по {units} ед. еды на {land} {cells} суши вокруг места: {at}")))
         }
         CommandIn::SetRegrowth { percent } => {
             if !(0..=1000).contains(&percent) {
@@ -813,19 +1031,20 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
             Ok((cmd, format!("Рост растений: {percent}\u{a0}% от обычного, сейчас {now}\u{a0}%{what}")))
         }
         CommandIn::ClearFood { x, y, radius } => {
-            let (xi, yi) = cell(s, x, y)?;
-            let land = land_around(s, live, xi, yi, radius)?;
+            let (xi, yi) = cell(x, y)?;
+            let land = land_of(place)?;
             let cmd = WorldCommand::ClearFood { x: xi, y: yi, radius: radius as u8 };
+            let at = text::place(xi, yi, s.start);
             if radius == 0 {
-                return Ok((cmd, format!("Убрать еду с клетки ({x}, {y})")));
+                return Ok((cmd, format!("Убрать еду с участка: {at}")));
             }
-            // «с 1 клетки», «с 3 клеток», «с 21 клетки».
-            let cells = text::plural(land, "клетки", "клеток", "клеток");
-            Ok((cmd, format!("Убрать еду с {land} {cells} суши вокруг ({x}, {y})")))
+            // «с 1 участка», «с 3 участков», «с 21 участка».
+            let cells = text::plural(land, "участка", "участков", "участков");
+            Ok((cmd, format!("Убрать еду с {land} {cells} суши вокруг места: {at}")))
         }
         CommandIn::SpawnAgent { x, y, sex, age_years } => {
-            let (xi, yi) = cell(s, x, y)?;
-            if wet_today(s, live, xi, yi) {
+            let (xi, yi) = cell(x, y)?;
+            if place.is_none_or(|p| p.wet) {
                 return Err(text::reject_reason(RejectReason::NotLand));
             }
             if live.frame.alive >= MAX_AGENTS {
@@ -852,7 +1071,7 @@ fn check_command(s: &Shared, live: &Live, c: &CommandIn) -> Result<(WorldCommand
                 (None, None) => String::new(),
             };
             let cmd = WorldCommand::SpawnAgent { x: xi, y: yi, sex, age_years: age };
-            Ok((cmd, format!("Новый агент в клетке ({x}, {y}){who}")))
+            Ok((cmd, format!("Новый агент: {}{who}", text::place(xi, yi, s.start))))
         }
         CommandIn::TendAgent { agent, need } => {
             let alive = u64::try_from(agent).ok().and_then(|id| live.agents.get(&id)).is_some_and(|a| a.alive);
@@ -906,8 +1125,9 @@ fn living(live: &Live, agent: i64) -> Result<(EntityId, Health), String> {
 async fn create_proposal(State(s): State<AppState>, who: Caller, body: Bytes) -> Reply {
     let p: ProposalIn = parse_json(&body)?;
     who.may(&s, &Action::Propose(p.command.kind()))?;
+    let place = place_of(&s, &p.command).await?;
     let mut live = s.live();
-    let (_, summary) = check_command(&s, &live, &p.command).map_err(Fail::bad)?;
+    let (_, summary) = check_command(&s, &live, &p.command, place).map_err(Fail::bad)?;
     let id = live.next_proposal;
     live.next_proposal += 1;
     let out = ProposalOut { id, command: p.command, summary, status: "pending", command_id: None, result: None };
@@ -927,8 +1147,7 @@ async fn list_proposals(State(s): State<AppState>, who: Caller) -> Reply {
 
 async fn confirm(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathRejection>) -> Reply {
     let id = path_id(id)?;
-    let rx = {
-        let mut live = s.live();
+    let pending = |live: &Live| -> Result<ProposalOut, Fail> {
         let Some(p) = live.proposals.iter().find(|p| p.id == id).cloned() else {
             return Err(Fail::new(StatusCode::NOT_FOUND, "такого предложения нет"));
         };
@@ -936,7 +1155,16 @@ async fn confirm(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, P
         if p.status != "pending" {
             return Err(Fail::new(StatusCode::CONFLICT, "предложение уже подтверждено или отменено"));
         }
-        let (command, _) = check_command(&s, &live, &p.command).map_err(Fail::bad)?;
+        Ok(p)
+    };
+    // The ground of the place is looked at without the lock; the proposal
+    // is then checked again, as another request may have settled it.
+    let first = pending(&s.live())?;
+    let place = place_of(&s, &first.command).await?;
+    let rx = {
+        let mut live = s.live();
+        let p = pending(&live)?;
+        let (command, _) = check_command(&s, &live, &p.command, place).map_err(Fail::bad)?;
         if let Some(p) = live.proposals.iter_mut().find(|p| p.id == id) {
             p.status = "queued";
         }
@@ -1042,6 +1270,12 @@ mod tests {
             first_birth_age_days: 0,
             birth_intervals: 0,
             birth_interval_days: 0,
+            area: ChunkPos { cy: -3, cx: 2 },
+            food_peak: vec![200_000; n],
+            basin_cells: 2000,
+            stored_chunks: 31,
+            records: 4500,
+            discovered_chunks: 33,
         };
         let days: Vec<DayStats> = (0..MAX_STATS_DAYS).map(|i| day(100 + i, 1000 + 40 * i)).collect();
         let before = day(99, 990);
@@ -1056,6 +1290,14 @@ mod tests {
         assert_eq!(out.date_text[0], "11 апреля, 1-й год");
         assert_eq!(out.weather[0], "storm");
         assert_eq!((out.from_day, out.to_day), (Some(100), Some(100 + MAX_STATS_DAYS - 1)));
+        // The census window, and food and water as shares of what it can hold.
+        assert_eq!(out.area[0], [2, -3]);
+        assert_eq!(out.food_peak[0], 200_000 * n as u64);
+        assert_eq!((out.food_share[0], out.water_share[0]), (617, 650));
+        assert_eq!(
+            (out.basin_cells[0], out.stored_chunks[0], out.discovered_chunks[0], out.records[0]),
+            (2000, 31, 33, 4500)
+        );
         // The documented size of a full answer.
         let bytes = serde_json::to_vec(&out).unwrap().len();
         assert!(bytes < 420_000, "{bytes} bytes");

@@ -542,7 +542,8 @@ fn run(
         };
         for e in events.iter().filter(|e| e.kind.importance() >= 2 && (!quiet || command(e))) {
             let sex = e.agent.and_then(|a| genesis_view::live::sex_in(rt.world(), a));
-            println!("{}", text::event(&cal, &rt.world().config().catalog, e, sex));
+            let from = rt.world().state().start;
+            println!("{}", text::event(&cal, &rt.world().config().catalog, e, sex, from));
         }
         let tick = rt.world().tick();
         if tick.is_multiple_of(report_every) {
@@ -739,7 +740,9 @@ fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
         .collect();
     for e in &list[list.len().saturating_sub(last)..] {
         let sex = world.as_ref().and_then(|w| e.agent.and_then(|a| genesis_view::live::sex_in(w, a)));
-        println!("{}", text::event(&cal, &config.catalog, e, sex));
+        // Places are told from the start of the world.
+        let from = world.as_ref().map_or(genesis_core::Pos { x: 0, y: 0 }, |w| w.state().start);
+        println!("{}", text::event(&cal, &config.catalog, e, sex, from));
     }
     Ok(())
 }

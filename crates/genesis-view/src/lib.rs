@@ -1,5 +1,5 @@
 //! Live view of a running world: a local HTTP API (v1) and the browser
-//! page that shows the map, the agents and the events.
+//! page that shows the ground, the agents and the events.
 //!
 //! The simulation keeps running on the calling thread; the server runs
 //! on its own thread and listens only on 127.0.0.1.
@@ -10,9 +10,9 @@ mod assets;
 pub mod family;
 pub mod history;
 pub mod live;
+pub mod map;
 pub mod model;
 pub mod server;
-pub mod terrain;
 pub mod text;
 
 use genesis_brain::Brain;

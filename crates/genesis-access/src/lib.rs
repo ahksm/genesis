@@ -15,6 +15,6 @@ pub mod access;
 pub mod canonical;
 pub mod profile;
 
-pub use access::{Action, Actor, CommandKind, Denied, DenyCode, FORBIDDABLE, authorize};
+pub use access::{Action, Actor, CommandKind, Denied, DenyCode, FORBIDDABLE, REVEAL_TERRAIN, authorize};
 pub use canonical::{CanonicalError, MAX_SAFE_INTEGER, canonical_json, hash_hex};
 pub use profile::{FEATURES, FeatureState, PRESETS, Profile, ProfileClass, ProfileError};
