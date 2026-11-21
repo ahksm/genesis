@@ -111,6 +111,8 @@ export class WorldData extends Emitter<DataEvents> {
   readonly map: MapInfo;
   /** Туман снят («Показать всю местность»). */
   reveal = false;
+  /** Карта открытий пришла целиком: границы открытой местности известны. */
+  loaded = false;
   /** Версия карты открытий, что лежит здесь; −1 — ещё не загружена. */
   version = -1;
   private wantedVersion = -1;
@@ -171,6 +173,7 @@ export class WorldData extends Emitter<DataEvents> {
     } while (after);
     this.version = version;
     if (this.wantedVersion < 0) this.wantedVersion = version;
+    this.loaded = true;
     this.emit('discovered', changed);
     this.pump();
   }

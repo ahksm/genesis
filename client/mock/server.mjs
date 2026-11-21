@@ -19,8 +19,9 @@
 // Болезни, раны и старость — как в правилах v3, но чаще: заражения друг от
 // друга, первые случаи и падения здесь в несколько раз вероятнее, чтобы за
 // несколько минут показа были видны болезни, эпидемия и раны. В прошлом мира
-// GENESIS_MARCH=40 — мир открывается после перехода группы на 40 км: длинная
-// открытая полоса от старта (как после «genesis bench --march 40»).
+// GENESIS_MARCH=40 — мир открывается после перехода группы на 40 км к востоку
+// и обратно: длинная открытая полоса от старта (как после «genesis bench
+// --march 40»). GENESIS_MARCH_STAY=1 — группа осталась в конце пути.
 // GENESIS_ROAM — на сколько участков в день сдвигается стоянка группы (4).
 // Свежий мир: GENESIS_PAST_DAYS=0 GENESIS_HISTORY_YEARS=0.
 // У земли нет края: она создаётся кусками 64 × 64 участка по мере надобности;
@@ -1202,6 +1203,8 @@ function newSeason(cd) {
 const ROAM = Math.max(0, Number.parseFloat(process.env.GENESIS_ROAM ?? '4') || 0);
 /** GENESIS_MARCH=40: мир открывается после перехода на столько километров (как «bench --march 40»). */
 const MARCH_KM = Math.max(0, Number.parseFloat(process.env.GENESIS_MARCH ?? '0') || 0);
+/** GENESIS_MARCH_STAY=1: после перехода группа осталась в его конце, а не вернулась к старту. */
+const MARCH_STAY = process.env.GENESIS_MARCH_STAY === '1';
 const camp = { x: START.x, y: START.y, dir: 0.35 };
 
 /** Годится ли место для стоянки: суша, вода не дальше 14 участков. */
@@ -1243,15 +1246,32 @@ function pastDiscovery() {
   seeBlocks(1, START.x, START.y, SIGHT_DAY + 4, 0);
   const pastSteps = Math.min(900, PAST_DAYS * 6 + HISTORY_YEARS * 8);
   if (pastSteps > 0) for (let id = 1; id <= 12; id++) wander(id, START.x, START.y, pastSteps, 70);
-  // Переход: полоса вдоль пути группы с вылазками в стороны.
+  // Переход: длинная полоса на восток от старта с вылазками в стороны. Как в
+  // «genesis bench --march 40», группа доходит до конца и возвращается к старту;
+  // GENESIS_MARCH_STAY=1 — остаётся в конце пути (тогда старт далеко от группы).
   const total = Math.round((MARCH_KM * 1000) / CELL_M);
+  let mx = camp.x;
+  let my = camp.y;
   for (let done = 0; done < total; ) {
-    const before = { x: camp.x, y: camp.y };
-    roamCamp(6);
-    if (camp.x === before.x && camp.y === before.y) camp.dir += 0.9;
+    // Озеро на пути обходим стороной и понемногу возвращаемся на широту старта.
+    const back = Math.abs(START.y - my) > 12 ? Math.sign(START.y - my) * 2 : 0;
+    let dy = back;
+    for (const d of [back, back + 3, back - 3, back + 6, back - 6, back + 9, back - 9]) {
+      if (atXY(mx + 6, my + d).basin[LI] !== 0) continue;
+      dy = d;
+      break;
+    }
+    mx += 6;
+    my += dy;
     done += 6;
-    seeBlocks(1 + (done % 12), camp.x, camp.y, SIGHT_DAY + 2, 0);
-    if (done % 48 === 0) wander(1 + (done % 12), camp.x, camp.y, 80, 40);
+    const id = 1 + ((done / 6) % 10);
+    seeBlocks(id, mx, my, SIGHT_DAY + 2, 0);
+    if (done % 48 === 0) wander(id, mx, my, 60, 30);
+  }
+  if (total > 0 && MARCH_STAY) {
+    [camp.x, camp.y] = landCellNear(mx, my);
+    camp.dir = 0;
+    seeBlocks(1, camp.x, camp.y, SIGHT_DAY + 4, 0);
   }
   discNew = [];
 }

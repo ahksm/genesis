@@ -574,6 +574,17 @@ export class SceneView {
       this.markOverlays(cx, cy);
     }
     this.updateBounds();
+    if (!this.focused && this.data.loaded) {
+      // Агенты пришли раньше карты открытий: к группе встаём теперь.
+      const list: Array<{ x: number; y: number }> = [];
+      this.beings.each((_id, x, y, _colour, hidden) => {
+        if (!hidden) list.push({ x, y });
+      });
+      if (list.length > 0) {
+        this.focused = true;
+        this.focusAgents(list);
+      }
+    }
     this.refreshTalls();
     if (!this.camera.overview) this.cullChunks();
     this.tallsDirty = true;
@@ -921,7 +932,9 @@ export class SceneView {
 
   updateAgents(agents: MapAgent[], snap: boolean): void {
     this.beings.update(agents, snap);
-    if (!this.focused && agents.length > 0) {
+    // Пока карта открытий не пришла, камеру держат границы одного стартового
+    // куска: к группе, ушедшей далеко, она встала бы мимо. Ждём границ.
+    if (!this.focused && agents.length > 0 && this.data.loaded) {
       this.focused = true;
       this.focusAgents(agents);
     }
