@@ -305,13 +305,16 @@ pub(crate) fn scan_wal(dir: &RunDir, mark: &[Tick]) -> Result<WalScan> {
     Ok(WalScan { header, header_bytes, end_tick, valid_len, torn_bytes, next_command_id, marks })
 }
 
+/// Snapshots that could not be used: tick and reason.
+pub(crate) type Unreadable = Vec<(Tick, String)>;
+
 /// The newest usable snapshot not beyond `end_tick`, and every snapshot
 /// that was tried before it and could not be read (tick and reason).
 pub(crate) fn newest_snapshot(
     dir: &RunDir,
     config: &WorldConfig,
     end_tick: Tick,
-) -> (Option<(Snapshot, World)>, Vec<(Tick, String)>) {
+) -> (Option<(Snapshot, World)>, Unreadable) {
     let mut unreadable = Vec::new();
     for (tick, path) in dir.list_snapshots().into_iter().rev() {
         if tick > end_tick {
