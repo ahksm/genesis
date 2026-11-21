@@ -134,6 +134,50 @@ fn sleeping_stored(w: &World) -> usize {
 }
 
 // ---------------------------------------------------------------------------
+// What is kept of seen ground between observations is invisible.
+// ---------------------------------------------------------------------------
+
+/// `observations` keeps for the day what untouched ground shows and works
+/// out only the patches with a plant record; `observe` works everything
+/// out anew. Runs a world and compares the two for every agent at every
+/// tick; `reload_at` puts the world through its state once on the way.
+fn perceive_both_ways(config: WorldConfig, days: u64, reload_at: Option<u64>) -> Vec<CellObs> {
+    let mut w = World::genesis(config.clone()).unwrap().0;
+    let mut seen = Vec::new();
+    for tick in 0..days * TICKS_PER_DAY {
+        if reload_at == Some(tick) {
+            w = World::from_state(config.clone(), w.state().clone()).unwrap();
+        }
+        let obs = w.observations();
+        let anew: Vec<Observation> = w.state().body.ids().filter_map(|id| w.observe(id)).collect();
+        assert_eq!(obs, anew, "tick {tick}");
+        if tick % 7 == 0 {
+            assert_eq!(w.observations(), anew, "tick {tick}: asked twice");
+        }
+        seen.extend(obs.iter().flat_map(|o| o.cells.iter().copied()));
+        w.step(&script(&w, &obs, 90)).unwrap();
+    }
+    seen
+}
+
+#[test]
+fn what_is_kept_of_seen_ground_changes_nothing_perceived() {
+    // Spring: eating, regrowth, operator food and growth commands, nights,
+    // squares over one, two and four chunks (the start is at a corner).
+    let seen = perceive_both_ways(foragers(7), 7, Some(4 * TICKS_PER_DAY + 333));
+    let corner = |c: &&CellObs| c.food > 0 && c.species != NO_SPECIES;
+    assert!(seen.iter().any(|c| c.water) && seen.iter().filter(corner).count() > 1000);
+    // Winter: frost and snow come and go with the days.
+    let mut config = foragers(7);
+    config.climate = "harsh".into();
+    config.start.day_of_year = 300;
+    let seen = perceive_both_ways(config, 20, None);
+    let count = |what: fn(&CellObs) -> bool| seen.iter().filter(|c| what(c)).count();
+    let (snow, ice, bare) = (count(|c| c.snow), count(|c| c.frozen), count(|c| !c.snow && !c.water));
+    assert!(snow > 0 && ice > 0 && bare > 0, "the winter leg: snow {snow}, ice {ice}, bare land {bare}");
+}
+
+// ---------------------------------------------------------------------------
 // Acceptance item 15: the cache is invisible.
 // ---------------------------------------------------------------------------
 

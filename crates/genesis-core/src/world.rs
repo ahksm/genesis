@@ -27,6 +27,7 @@ use crate::time::{Calendar, SimTime, TICKS_PER_DAY, TICKS_PER_YEAR, Tick};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 pub use crate::env::WADE_DEPTH_DM;
 
@@ -332,6 +333,9 @@ pub struct World {
     dead_digest: [u8; 32],
     dead_hashed: usize,
     scratch: Scratch,
+    /// What the untouched ground shows today, kept between observations
+    /// (a cache of a pure function of the config and the day: not state).
+    seen_ground: Mutex<GroundMemo>,
 }
 
 fn config_digest(config: &WorldConfig) -> [u8; 32] {
@@ -439,6 +443,7 @@ impl World {
             now,
             state,
             scratch: Scratch::default(),
+            seen_ground: Mutex::default(),
         };
         world.sync_hashes();
         world.wake();
@@ -1022,7 +1027,7 @@ impl World {
     /// What one agent perceives now.
     pub fn observe(&self, id: EntityId) -> Option<Observation> {
         let seen = self.seen_agents();
-        self.observe_with(id, &seen, &CellCache::default())
+        self.observe_with(id, &seen, None)
     }
 
     /// Sight radius of an agent now: its daylight sight, the light, and
@@ -1064,11 +1069,9 @@ impl World {
     }
 
     /// What one patch shows now (offsets left at zero).
-    fn cell_now(&self, base: &ChunkBase, li: usize, record: Option<&PlantRecord>) -> CellObs {
-        let env = self.env();
+    fn cell_now(&self, env: &Env<'_>, patch: &Patch, record: Option<&PlantRecord>) -> CellObs {
         let now = &self.now;
-        let patch = Patch::of(base, li);
-        let depth = env.water_depth(now, &patch);
+        let depth = env.water_depth(now, patch);
         CellObs {
             dx: 0,
             dy: 0,
@@ -1079,9 +1082,9 @@ impl World {
             frozen: frozen_at(now, depth),
             stagnant: stagnant_at(now, depth),
             snow: snow_at(now, depth),
-            shade: env.shade(&patch) > 0,
+            shade: env.shade(patch) > 0,
             species: patch.species,
-            food: env.food_with(record, self.state.regrowth_percent, now, &patch),
+            food: env.food_with(record, self.state.regrowth_percent, now, patch),
         }
     }
 
@@ -1101,6 +1104,7 @@ impl World {
 
     /// What the patches `x0..=x1` of row `y` show now, in order.
     fn row_cells(&self, under: &Under<'_>, x0: i32, x1: i32, y: i32, mut put: impl FnMut(i32, CellObs)) {
+        let env = self.env();
         let (cy, ly) = (y.div_euclid(CHUNK), y.rem_euclid(CHUNK));
         let mut x = x0;
         while x <= x1 {
@@ -1113,44 +1117,112 @@ impl World {
             let mut records = delta.map(|d| d.plants.range(lo..=hi).peekable());
             for (li, px) in (lo..=hi).zip(x..=end) {
                 let record = records.as_mut().and_then(|r| r.next_if(|(i, _)| **i == li)).map(|(_, r)| r);
-                put(px, self.cell_now(base, usize::from(li), record));
+                put(px, self.cell_now(&env, &Patch::of(base, usize::from(li)), record));
             }
             x = end + 1;
         }
     }
 
-    /// The patches every awake agent sees this tick, worked out once: agents
-    /// keep together, so most patches are seen by several. Empty when they
-    /// are spread too far for a shared box to pay.
-    fn cell_cache(&self) -> CellCache {
-        let mut seen = 0i64;
-        let mut bbox: Option<(i32, i32, i32, i32)> = None;
-        for (id, pos) in self.state.pos.iter() {
-            if matches!(self.state.activity.get(id), Some(Activity::Asleep { .. })) {
-                continue;
+    /// The memo entry of a chunk with its rows `ly0..=ly1` worked out:
+    /// what each patch of them shows today while it has no plant record.
+    fn memo_rows(&self, memo: &mut GroundMemo, pos: ChunkPos, ly0: i32, ly1: i32) -> usize {
+        let slot = match memo.index.get(&pos) {
+            Some(slot) => *slot,
+            None => {
+                memo.chunks.push(ChunkCells { rows: 0, cells: vec![BLANK_CELL; CHUNK_CELLS].into_boxed_slice() });
+                memo.index.insert(pos, memo.chunks.len() - 1);
+                memo.chunks.len() - 1
             }
-            let Some(life) = self.state.life.get(id) else { continue };
-            let r = self.sight_of(id, life);
-            let (x0, x1, y0, y1) = (pos.x - r, pos.x + r, pos.y - r, pos.y + r);
-            seen += i64::from(2 * r + 1) * i64::from(2 * r + 1);
-            bbox = Some(bbox.map_or((x0, x1, y0, y1), |(a, b, c, d)| (a.min(x0), b.max(x1), c.min(y0), d.max(y1))));
+        };
+        let want = (u64::MAX >> (63 - (ly1 - ly0))) << ly0;
+        let held = &mut memo.chunks[slot];
+        if held.rows & want != want {
+            let base = self.chunk_base(pos);
+            let env = self.env();
+            for ly in ly0..=ly1 {
+                if held.rows >> ly & 1 == 0 {
+                    let start = (ly * CHUNK) as usize;
+                    for li in start..start + CHUNK as usize {
+                        held.cells[li] = self.cell_now(&env, &Patch::of(&base, li), None);
+                    }
+                    // Marked once it is whole.
+                    held.rows |= 1 << ly;
+                }
+            }
         }
-        let Some((x0, x1, y0, y1)) = bbox else { return CellCache::default() };
-        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
-        if i64::from(w) * i64::from(h) > seen {
-            return CellCache::default();
+        slot
+    }
+
+    /// The square of radius `r` around `pos`, row by row, from the memo of
+    /// the day; the patches that store a plant record get their food
+    /// worked out now. `false` (nothing pushed) when the square lies over
+    /// more chunks than two by two.
+    fn square_from_memo(&self, memo: &mut GroundMemo, pos: Pos, r: i32, cells: &mut Vec<CellObs>) -> bool {
+        let (x0, x1, y0, y1) = (pos.x - r, pos.x + r, pos.y - r, pos.y + r);
+        let (cx0, cx1) = (x0.div_euclid(CHUNK), x1.div_euclid(CHUNK));
+        let (cy0, cy1) = (y0.div_euclid(CHUNK), y1.div_euclid(CHUNK));
+        if cx1 - cx0 > 1 || cy1 - cy0 > 1 {
+            return false;
         }
-        let under = self.under(x0, x1, y0, y1);
-        let mut cells = Vec::with_capacity((w * h) as usize);
+        // The part of the square inside a chunk, in the chunk's own patches.
+        let part =
+            |c: i32, lo: i32, hi: i32| (lo.max(c * CHUNK) - c * CHUNK, hi.min(c * CHUNK + CHUNK - 1) - c * CHUNK);
+        let at = |cx: i32, cy: i32| ((cy - cy0) * 2 + cx - cx0) as usize;
+        let mut slots = [0usize; 4];
+        for cy in cy0..=cy1 {
+            let (ly0, ly1) = part(cy, y0, y1);
+            for cx in cx0..=cx1 {
+                slots[at(cx, cy)] = self.memo_rows(memo, ChunkPos { cy, cx }, ly0, ly1);
+            }
+        }
+        let w = (2 * r + 1) as usize;
+        cells.reserve(w * w);
         for y in y0..=y1 {
-            self.row_cells(&under, x0, x1, y, |_, cell| cells.push(cell));
+            let (cy, ly) = (y.div_euclid(CHUNK), y.rem_euclid(CHUNK));
+            let dy = (y - pos.y) as i8;
+            for cx in cx0..=cx1 {
+                let (lx0, lx1) = part(cx, x0, x1);
+                let row = (ly * CHUNK) as usize;
+                let held = &memo.chunks[slots[at(cx, cy)]].cells[row + lx0 as usize..=row + lx1 as usize];
+                let dx0 = cx * CHUNK + lx0 - pos.x;
+                cells.extend(held.iter().zip(dx0..).map(|(c, dx)| CellObs { dx: dx as i8, dy, ..*c }));
+            }
         }
-        CellCache { x0, y0, w, h, cells }
+        let env = self.env();
+        for cy in cy0..=cy1 {
+            let (ly0, ly1) = part(cy, y0, y1);
+            for cx in cx0..=cx1 {
+                let chunk = ChunkPos { cy, cx };
+                let Some(delta) = self.state.chunks.get(&chunk) else { continue };
+                let (lx0, lx1) = part(cx, x0, x1);
+                // One pass over the records of the rows; those beside the
+                // square are stepped over.
+                let rows = (ly0 * CHUNK + lx0) as u16..=(ly1 * CHUNK + lx1) as u16;
+                let mut base = None;
+                for (li, record) in delta.plants.range(rows) {
+                    let (lx, ly) = (i32::from(*li) % CHUNK, i32::from(*li) / CHUNK);
+                    if lx < lx0 || lx > lx1 {
+                        continue;
+                    }
+                    let base = base.get_or_insert_with(|| self.chunk_base(chunk));
+                    let patch = Patch::of(base, usize::from(*li));
+                    let (x, y) = (cx * CHUNK + lx, cy * CHUNK + ly);
+                    cells[(y - y0) as usize * w + (x - x0) as usize].food =
+                        env.food_with(Some(record), self.state.regrowth_percent, &self.now, &patch);
+                }
+            }
+        }
+        true
     }
 
     /// What one agent perceives now, from what all agents look like and
     /// the cells seen this tick.
-    fn observe_with(&self, id: EntityId, seen: &[(Pos, AgentObs)], cache: &CellCache) -> Option<Observation> {
+    fn observe_with(
+        &self,
+        id: EntityId,
+        seen: &[(Pos, AgentObs)],
+        memo: Option<&mut GroundMemo>,
+    ) -> Option<Observation> {
         let pos = *self.state.pos.get(id)?;
         let body = self.state.body.get(id)?;
         let life = self.state.life.get(id)?;
@@ -1166,27 +1238,22 @@ impl World {
         let cry = i32::from(lh.cry_radius);
         let mut cells = Vec::new();
         let mut others = Vec::new();
-        if !asleep {
-            // The full square: the ground has no edge.
+        // The full square: the ground has no edge.
+        if !asleep && !memo.is_some_and(|memo| self.square_from_memo(memo, pos, r, &mut cells)) {
             let (x0, x1) = (pos.x - r, pos.x + r);
             cells.reserve(((2 * r + 1) * (2 * r + 1)) as usize);
-            let mut under: Option<Under<'_>> = None;
+            let under = self.under(x0, x1, pos.y - r, pos.y + r);
             for dy in -r..=r {
-                let y = pos.y + dy;
-                if let Some(row) = cache.row(x0, x1, y) {
-                    cells.extend(row.iter().zip(x0..=x1).map(|(c, x)| CellObs {
-                        dx: (x - pos.x) as i8,
-                        dy: dy as i8,
-                        ..*c
-                    }));
-                    continue;
-                }
-                let under = under.get_or_insert_with(|| self.under(x0, x1, pos.y - r, pos.y + r));
-                self.row_cells(under, x0, x1, y, |x, cell| {
+                self.row_cells(&under, x0, x1, pos.y + dy, |x, cell| {
                     cells.push(CellObs { dx: (x - pos.x) as i8, dy: dy as i8, ..cell });
                 });
             }
         }
+        // An awake agent stands in the middle of what it sees.
+        let elevation = match cells.get((r * (2 * r + 1) + r) as usize) {
+            Some(own) => own.elevation,
+            None => self.patch(pos.x, pos.y).elevation,
+        };
         // O(n²) is fine for tens of agents; a spatial grid comes with crowds.
         // Awake, the agent sees those in sight and hears young children
         // crying within the cry radius; asleep, it only hears the crying.
@@ -1207,7 +1274,7 @@ impl World {
             tick: self.state.tick,
             x: pos.x,
             y: pos.y,
-            elevation: self.patch(pos.x, pos.y).elevation,
+            elevation,
             hunger: body.hunger,
             thirst: body.thirst,
             energy: body.energy,
@@ -1242,10 +1309,21 @@ impl World {
     }
 
     /// Observations of all living agents, in ascending id order.
+    ///
+    /// Agents keep together and stay for days, so most patches are seen
+    /// many times: what a patch without a plant record shows is worked out
+    /// once a day ([`GroundMemo`]); [`World::observe`] works everything
+    /// out anew and gives the same.
     pub fn observations(&self) -> Vec<Observation> {
         let seen = self.seen_agents();
-        let cache = self.cell_cache();
-        self.state.body.ids().filter_map(|id| self.observe_with(id, &seen, &cache)).collect()
+        let mut memo = self.seen_ground.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let key = GroundKey::of(&self.now);
+        if memo.key != Some(key) || memo.chunks.len() > MEMO_CHUNKS.max(4 * self.state.pos.len()) {
+            memo.index.clear();
+            memo.chunks.clear();
+            memo.key = Some(key);
+        }
+        self.state.body.ids().filter_map(|id| self.observe_with(id, &seen, Some(&mut memo))).collect()
     }
 
     /// Statistics of the calendar day of the last tick run, with body and
@@ -1366,25 +1444,65 @@ struct Under<'a> {
     chunks: Vec<(Cow<'a, ChunkBase>, Option<&'a ChunkDelta>)>,
 }
 
-/// Patches seen this tick, in a box over all awake agents' sight (empty: not
-/// worked out).
-#[derive(Default)]
-struct CellCache {
-    x0: i32,
-    y0: i32,
-    w: i32,
-    h: i32,
-    cells: Vec<CellObs>,
+/// The part of [`Now`] that a patch without a plant record shows: its
+/// water, ice and snow, and the day of its plant. While these stay, such a
+/// patch looks the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GroundKey {
+    day: u64,
+    day_mean: i16,
+    water_drop: u8,
+    frost: bool,
+    snow_cover: bool,
 }
 
-impl CellCache {
-    /// Cells `x0..=x1` of row `y`, if the box holds them.
-    fn row(&self, x0: i32, x1: i32, y: i32) -> Option<&[CellObs]> {
-        let (rx, ry) = (x0 - self.x0, y - self.y0);
-        if self.cells.is_empty() || rx < 0 || ry < 0 || ry >= self.h || x1 - self.x0 >= self.w {
-            return None;
+impl GroundKey {
+    fn of(now: &Now) -> Self {
+        Self {
+            day: now.day,
+            day_mean: now.day_mean,
+            water_drop: now.water_drop,
+            frost: now.frost,
+            snow_cover: now.snow_cover,
         }
-        let start = (ry * self.w + rx) as usize;
-        self.cells.get(start..start + (x1 - x0 + 1) as usize)
     }
 }
+
+/// What the patches of one chunk show under one [`GroundKey`] while they
+/// have no plant record; a row is worked out when it is first looked at.
+struct ChunkCells {
+    /// Bit `ly`: row `ly` is worked out.
+    rows: u64,
+    cells: Box<[CellObs]>,
+}
+
+/// What untouched ground shows, for [`World::observations`]: a pure
+/// function of the config, the chunk and the key, so nothing that happens
+/// depends on what is held here. Emptied when the key changes (once a day)
+/// or when more than [`MEMO_CHUNKS`] chunks (four per agent, if that is
+/// more) are held.
+#[derive(Default)]
+struct GroundMemo {
+    key: Option<GroundKey>,
+    index: BTreeMap<ChunkPos, usize>,
+    chunks: Vec<ChunkCells>,
+}
+
+/// Chunks the memo of seen ground may hold (64 KB each).
+const MEMO_CHUNKS: usize = 64;
+
+/// A memo cell that is not worked out yet.
+const BLANK_CELL: CellObs = CellObs {
+    dx: 0,
+    dy: 0,
+    elevation: 0,
+    rugged: 0,
+    water: false,
+    water_depth_dm: 0,
+    frozen: false,
+    stagnant: false,
+    snow: false,
+    shade: false,
+    species: crate::catalog::NO_SPECIES,
+    food: 0,
+};
