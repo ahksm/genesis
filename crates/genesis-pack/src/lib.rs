@@ -985,7 +985,7 @@ mod tests {
     #[test]
     fn the_base_pack_parses() {
         let c = try_base().unwrap();
-        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 3 }]);
+        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 4 }]);
         let plants = [
             "grass",
             "berry_bush",

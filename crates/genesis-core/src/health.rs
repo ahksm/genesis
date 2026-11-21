@@ -520,8 +520,10 @@ impl RuleSystem for HealthRules {
         "genesis.health"
     }
     fn version(&self) -> u32 {
+        // 3: a fall is judged by the drop of the step (broken ground of the
+        // patch entered, or the steepness between two patches).
         // 2: the immunity gene, frailty from the catalog's elder age.
-        2
+        3
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let ids: Vec<EntityId> = w.state.health.ids().collect();
@@ -622,8 +624,9 @@ fn own_course(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
         }
     }
 
-    // A step down a steep drop in the dark or while exhausted.
-    if act.descent >= phys.fall_drop && (light < phys.fall_light || body.energy < phys.fall_energy) {
+    // A step down a steep drop or onto broken ground, in the dark or while
+    // exhausted.
+    if act.drop >= phys.fall_drop && (light < phys.fall_light || body.energy < phys.fall_energy) {
         let mut fall = rng(c, Subsystem::Injury, id.0, KEY_TICK, t);
         if chance(&mut fall, u32::from(phys.fall_chance)) {
             let severity = between(&mut fall, u32::from(phys.fall_severity.0), u32::from(phys.fall_severity.1));

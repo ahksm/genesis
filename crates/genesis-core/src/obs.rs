@@ -15,7 +15,8 @@ pub struct Observation {
     /// one's own position), until agents build their own maps.
     pub x: i32,
     pub y: i32,
-    pub elevation: i16,
+    /// Height of the patch it stands on, dm above sea level.
+    pub elevation: i32,
     pub hunger: u32,
     pub thirst: u32,
     pub energy: u32,
@@ -59,7 +60,7 @@ pub struct Observation {
     pub mated: bool,
     /// Temperament from its genes (0..=1000, 500 average), for the brain.
     pub temperament: Temperament,
-    /// Cells in sight, row by row. Empty while asleep.
+    /// Patches in sight, row by row: always the full square. Empty while asleep.
     pub cells: Vec<CellObs>,
     /// Other agents in sight. While asleep only young children crying
     /// within the cry radius (they wake a sleeper who hears them).
@@ -92,7 +93,11 @@ impl Default for Temperament {
 pub struct CellObs {
     pub dx: i8,
     pub dy: i8,
-    pub elevation: i16,
+    /// Height of the patch, dm above sea level.
+    pub elevation: i32,
+    /// How broken the ground of the patch is: the largest abrupt drop a
+    /// walker meets inside it, dm (255: 25.5 m or more).
+    pub rugged: u8,
     /// There is water here today (`water_depth_dm > 0`), frozen or not.
     pub water: bool,
     /// Depth of today's water, dm; 0 is dry. Up to 3 dm can be waded,

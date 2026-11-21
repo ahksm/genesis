@@ -187,12 +187,17 @@ fn contact_passes_an_infection_on_with_its_source_as_cause() {
     assert!(w.state().health.iter().filter(|(id, _)| id.0 > 2).all(|(_, h)| h.illnesses.is_empty()));
 }
 
+/// The patches of the start window, row by row.
+fn window(w: &World) -> impl Iterator<Item = (i32, i32)> {
+    let c = w.state().census;
+    let (x0, y0) = (c.cx * CHUNK, c.cy * CHUNK);
+    (y0..y0 + START_SIDE).flat_map(move |y| (x0..x0 + START_SIDE).map(move |x| (x, y)))
+}
+
 /// A land cell with a plant of `species` that has at least `units` now.
 fn cell_with(w: &World, species: &str, units: u16) -> (i32, i32) {
     let sp = w.config().catalog.plant_index(species).unwrap();
-    let t = w.terrain();
-    (0..t.height() as i32)
-        .flat_map(|y| (0..t.width() as i32).map(move |x| (x, y)))
+    window(w)
         .find(|(x, y)| w.plant_at(*x, *y).0 == sp && w.plant_at(*x, *y).1 >= units)
         .unwrap_or_else(|| panic!("no {species} with {units} units"))
 }
@@ -262,22 +267,20 @@ fn stagnant_water_gives_a_gut_infection() {
     let (mut w, _) = World::genesis(config).unwrap();
     let env = w.env();
     let now = *w.now();
-    let t = w.terrain();
     // Dry land whose deepest drinkable neighbour is stagnant.
-    let (x, y) = (1..t.height() as i32 - 1)
-        .flat_map(|y| (1..t.width() as i32 - 1).map(move |x| (x, y)))
+    let (x, y) = window(&w)
         .find(|&(x, y)| {
-            if env.water_depth(&now, t.idx(x, y)) > 0 {
+            if env.water_depth(&now, &w.patch(x, y)) > 0 {
                 return false;
             }
-            let mut deepest: Option<(u8, usize)> = None;
+            let mut deepest: Option<(u8, Patch)> = None;
             for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
-                let idx = t.idx(x + dx, y + dy);
-                if env.drinkable(&now, idx) && deepest.is_none_or(|(d, _)| env.water_depth(&now, idx) > d) {
-                    deepest = Some((env.water_depth(&now, idx), idx));
+                let patch = w.patch(x + dx, y + dy);
+                if env.drinkable(&now, &patch) && deepest.is_none_or(|(d, _)| env.water_depth(&now, &patch) > d) {
+                    deepest = Some((env.water_depth(&now, &patch), patch));
                 }
             }
-            deepest.is_some_and(|(_, idx)| env.stagnant(&now, idx))
+            deepest.is_some_and(|(_, patch)| env.stagnant(&now, &patch))
         })
         .expect("shallow warm water in July");
     w.step(&command(&w, 1, WorldCommand::SpawnAgent { x, y, sex: None, age_years: None })).unwrap();
@@ -543,10 +546,10 @@ fn a_steep_step_in_the_dark_or_exhausted_can_injure() {
     let mut injured = None;
     for _ in 0..200 {
         let p = *w.state().pos.get(a).unwrap();
-        let here = w.terrain().elevation(p.x, p.y);
+        let here = w.patch(p.x, p.y).elevation;
         let down = Dir::ALL.into_iter().find(|d| {
             let (dx, dy) = d.delta();
-            w.passable(p.x + dx, p.y + dy) && w.terrain().elevation(p.x + dx, p.y + dy) < here
+            w.passable(p.x + dx, p.y + dy) && w.patch(p.x + dx, p.y + dy).elevation < here
         });
         let Some(dir) = down else { break };
         let events = w.step(&decide(&w, a, Action::Move(dir))).unwrap();

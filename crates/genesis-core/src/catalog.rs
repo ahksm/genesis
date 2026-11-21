@@ -173,7 +173,7 @@ pub struct Placement {
     /// field would change the catalog digest and with it every state hash.
     /// It becomes an ordinary field when the world moves to chunks (see the
     /// check below).
-    #[serde(skip, default = "richness_as_placed")]
+    #[serde(default = "richness_as_placed")]
     pub richness_scale: u16,
     /// Index of an earlier species whose patch noise this one uses, so
     /// that it grows in and around the same patches (look-alikes).
@@ -186,15 +186,6 @@ pub const RICHNESS_AS_PLACED: u16 = 1000;
 fn richness_as_placed() -> u16 {
     RICHNESS_AS_PLACED
 }
-
-// The world on chunks reads `richness_scale`, so from then on it must be
-// stored with the config and hashed: remove `serde(skip)` from the field in
-// the same change that bumps the rules version (the golden hash moves there
-// anyway), then delete this check.
-const _: () = assert!(
-    crate::RULES_VERSION == 4,
-    "Placement::richness_scale must be serialized once the world runs on chunks: remove its serde(skip)"
-);
 
 /// Map area to which [`Placement::richness_total`] refers, cells.
 pub const RICHNESS_AREA: u64 = 128 * 128;

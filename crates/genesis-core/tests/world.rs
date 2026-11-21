@@ -30,9 +30,17 @@ fn applied_cells(events: &[Event], id: u64) -> Option<u32> {
     })
 }
 
+/// The patches of the census window (at the start: the start window of
+/// 2 × 2 chunks), row by row.
 fn cells(w: &World) -> Vec<(i32, i32)> {
-    let t = w.terrain();
-    (0..t.height() as i32).flat_map(|y| (0..t.width() as i32).map(move |x| (x, y))).collect()
+    let c = w.state().census;
+    let (x0, y0) = (c.cx * CHUNK, c.cy * CHUNK);
+    (y0..y0 + START_SIDE).flat_map(|y| (x0..x0 + START_SIDE).map(move |x| (x, y))).collect()
+}
+
+/// A world on flat dry land without plants.
+fn flat_world() -> World {
+    World::with_source(mvp(5), Box::new(FlatSource::new(120)), ChunkPos { cy: -1, cx: -1 }).unwrap().0
 }
 
 fn land_and_water(w: &World) -> ((i32, i32), (i32, i32)) {
@@ -118,8 +126,8 @@ fn plant_records_are_part_of_the_state_hash() {
     let (mut a, _) = World::genesis(mvp(9)).unwrap();
     a.step(&idle(&a)).unwrap();
     let mut state = a.state().clone();
-    let idx = state.plants.keys().next().map_or(0, |k| k + 1);
-    state.plants.insert(idx, genesis_core::flora::PlantRecord { eaten: None, extra: 3 });
+    let chunk = state.census;
+    state.chunks.entry(chunk).or_default().plants.insert(7, PlantRecord { eaten: None, extra: 3 });
     let b = World::from_state(a.config().clone(), state).unwrap();
     assert_ne!(a.state_hash(), b.state_hash());
 }
@@ -161,7 +169,7 @@ fn eating_a_plant_takes_from_it_and_it_comes_back() {
     let (x, y) = cells(&w)
         .into_iter()
         .filter(|(x, y)| w.plant_at(*x, *y).0 == sp)
-        .max_by_key(|(x, y)| (w.terrain().richness_at(w.terrain().idx(*x, *y)), *y, *x))
+        .max_by_key(|(x, y)| (w.patch(*x, *y).richness, *y, *x))
         .expect("greens in April");
     w.step(&with_command(&w, 1, WorldCommand::SpawnAgent { x, y, sex: None, age_years: None })).unwrap();
     let id = EntityId(w.state().next_entity - 1);
@@ -171,7 +179,9 @@ fn eating_a_plant_takes_from_it_and_it_comes_back() {
     }
     assert!(w.plant_at(x, y).1 < full);
     assert_eq!(w.state().eaten[usize::from(sp)], u64::from(full - w.plant_at(x, y).1));
-    assert!(w.state().plants.contains_key(&(w.terrain().idx(x, y) as u32)));
+    assert!(w.record_at(x, y).is_some());
+    let (chunk, li) = chunk_of(Pos { x, y });
+    assert!(w.state().chunks[&chunk].plants.contains_key(&li));
     // Regrows over days.
     let low = w.plant_at(x, y).1;
     for _ in 0..5 * TICKS_PER_DAY {
@@ -195,15 +205,61 @@ fn roots_are_dug_slowly_by_hand() {
 }
 
 #[test]
-fn deep_water_and_the_map_edge_block_walking() {
+fn deep_water_blocks_walking_and_the_ground_has_no_edge() {
     let (mut w, _) = World::genesis(mvp(5)).unwrap();
     let id = EntityId(1);
     for _ in 0..300 {
         w.step(&with_decision(&w, id, Action::Move(Dir::W))).unwrap();
         let p = *w.state().pos.get(id).unwrap();
-        assert!(w.terrain().in_bounds(p.x, p.y));
         assert!(w.water_depth(p.x, p.y) <= WADE_DEPTH);
     }
+    // On dry land nothing stops a walker: it leaves the start window and
+    // three more chunks behind, and what it sees is always the full square.
+    let mut w = flat_world();
+    let from = *w.state().pos.get(id).unwrap();
+    for _ in 0..400 {
+        w.step(&with_decision(&w, id, Action::Move(Dir::NW))).unwrap();
+        let seen = w.observe(id).unwrap();
+        assert!([9, 25, 81].contains(&seen.cells.len()), "{} patches in sight", seen.cells.len());
+    }
+    let p = *w.state().pos.get(id).unwrap();
+    assert_eq!((p.x, p.y), (from.x - 400, from.y - 400));
+    assert!(p.x < -CHUNK && p.y < -CHUNK);
+}
+
+#[test]
+fn nothing_goes_beyond_the_coordinate_limit() {
+    let mut w = flat_world();
+    let spawn = |x, y| WorldCommand::SpawnAgent { x, y, sex: None, age_years: None };
+    let events = w.step(&with_command(&w, 1, spawn(MAX_COORD, -MAX_COORD))).unwrap();
+    assert_eq!(rejected(&events, 1), None);
+    let id = EntityId(w.state().next_entity - 1);
+    for dir in [Dir::E, Dir::N, Dir::NE] {
+        w.step(&with_decision(&w, id, Action::Move(dir))).unwrap();
+        assert_eq!(*w.state().pos.get(id).unwrap(), Pos { x: MAX_COORD, y: -MAX_COORD }, "{dir:?}");
+    }
+    w.step(&with_decision(&w, id, Action::Move(Dir::SW))).unwrap();
+    assert_eq!(*w.state().pos.get(id).unwrap(), Pos { x: MAX_COORD - 1, y: -MAX_COORD + 1 });
+    let commands = [
+        spawn(MAX_COORD + 1, 0),
+        spawn(0, -MAX_COORD - 1),
+        WorldCommand::AddFood { x: i32::MIN, y: 0, radius: 1, units: 5 },
+        WorldCommand::ClearFood { x: 0, y: i32::MAX, radius: 1 },
+    ];
+    for (i, command) in commands.into_iter().enumerate() {
+        let events = w.step(&with_command(&w, 10 + i as u64, command)).unwrap();
+        assert_eq!(rejected(&events, 10 + i as u64), Some(RejectReason::OutOfBounds));
+    }
+    // A command at the limit works, and reaches a little beyond it.
+    let add = WorldCommand::AddFood { x: -MAX_COORD, y: MAX_COORD, radius: 2, units: 5 };
+    let events = w.step(&with_command(&w, 20, add)).unwrap();
+    assert_eq!(applied_cells(&events, 20), Some(25));
+    assert_eq!(w.food_at(-MAX_COORD - 2, MAX_COORD + 2), 5);
+    // The saved state comes back, the far chunks included.
+    let state: WorldState = postcard::from_bytes(&postcard::to_allocvec(w.state()).unwrap()).unwrap();
+    let source = Box::new(FlatSource::new(120));
+    let again = World::from_state_with_source(w.config().clone(), source, state).unwrap();
+    assert_eq!(again.state_hash(), w.state_hash());
 }
 
 #[test]
@@ -214,7 +270,7 @@ fn clear_food_empties_land_cells() {
     let events = w.step(&with_command(&w, 2, WorldCommand::ClearFood { x: p.x, y: p.y, radius: 3 })).unwrap();
     let land: Vec<(i32, i32)> = (-3..=3)
         .flat_map(|dy| (-3..=3).map(move |dx| (p.x + dx, p.y + dy)))
-        .filter(|(x, y)| w.terrain().in_bounds(*x, *y) && !w.is_water(*x, *y))
+        .filter(|(x, y)| !w.is_water(*x, *y))
         .collect();
     assert!(!land.is_empty());
     assert_eq!(applied_cells(&events, 2), Some(land.len() as u32));
@@ -223,7 +279,7 @@ fn clear_food_empties_land_cells() {
     }
     let events = w.step(&with_command(&w, 3, WorldCommand::ClearFood { x: p.x, y: p.y, radius: 17 })).unwrap();
     assert_eq!(rejected(&events, 3), Some(RejectReason::OutOfRange));
-    let events = w.step(&with_command(&w, 4, WorldCommand::ClearFood { x: 999, y: 0, radius: 1 })).unwrap();
+    let events = w.step(&with_command(&w, 4, WorldCommand::ClearFood { x: MAX_COORD + 1, y: 0, radius: 1 })).unwrap();
     assert_eq!(rejected(&events, 4), Some(RejectReason::OutOfBounds));
 }
 
@@ -263,8 +319,9 @@ fn spawn_agent_adds_a_founder_like_body() {
         .step(&with_command(&w, 2, WorldCommand::SpawnAgent { x: water.0, y: water.1, sex: None, age_years: None }))
         .unwrap();
     assert_eq!(rejected(&events, 2), Some(RejectReason::NotLand));
-    let events =
-        w.step(&with_command(&w, 3, WorldCommand::SpawnAgent { x: -1, y: 5, sex: None, age_years: None })).unwrap();
+    let events = w
+        .step(&with_command(&w, 3, WorldCommand::SpawnAgent { x: -MAX_COORD - 1, y: 5, sex: None, age_years: None }))
+        .unwrap();
     assert_eq!(rejected(&events, 3), Some(RejectReason::OutOfBounds));
     assert_eq!(w.alive(), 11);
     assert_eq!(w.state().next_entity, id.0 + 1);
@@ -335,47 +392,74 @@ fn tend_agent_relieves_a_need() {
 }
 
 #[test]
-fn commands_out_of_bounds_are_rejected() {
-    let (mut w, _) = World::genesis(mvp(5)).unwrap();
-    let events = w.step(&with_command(&w, 7, WorldCommand::AddFood { x: -1, y: 0, radius: 1, units: 5 })).unwrap();
-    assert_eq!(rejected(&events, 7), Some(RejectReason::OutOfBounds));
+fn commands_work_on_ground_nobody_is_near_and_neither_wake_nor_discover_it() {
+    let mut w = flat_world();
+    let far = ChunkPos { cy: -40, cx: 70 };
+    let (x, y) = (far.cx * CHUNK + 5, far.cy * CHUNK + 60);
+    let discovered = w.state().discovered.clone();
+    let active: Vec<ChunkPos> = w.active_chunks().collect();
+    let events = w.step(&with_command(&w, 7, WorldCommand::AddFood { x, y, radius: 5, units: 9 })).unwrap();
+    assert_eq!(applied_cells(&events, 7), Some(121));
+    assert_eq!(w.food_at(x, y), 9);
+    // Negative coordinates are ground like any other.
+    let events = w.step(&with_command(&w, 8, WorldCommand::AddFood { x: -1, y: -700, radius: 0, units: 5 })).unwrap();
+    assert_eq!(applied_cells(&events, 8), Some(1));
+    assert_eq!(w.food_at(-1, -700), 5);
+    // The square of the first command lies across two chunks.
+    assert!(w.state().chunks.contains_key(&far) && w.state().chunks.contains_key(&ChunkPos { cy: far.cy + 1, ..far }));
+    assert_eq!(w.state().chunks.len(), 3);
+    assert_eq!(w.state().discovered, discovered);
+    assert_eq!(w.active_chunks().collect::<Vec<_>>(), active);
+    assert!(events.iter().all(|e| !matches!(e.kind, EventKind::ChunkDiscovered { .. })));
 }
 
 #[test]
-fn terrain_is_a_pure_function_of_the_config() {
-    let cfg = mvp(7);
-    let a = Terrain::generate(&cfg);
-    let b = Terrain::generate(&cfg);
-    let n = a.cells();
-    let basin = (0..n).filter(|i| a.is_basin_at(*i)).count() * 100 / n;
-    assert!((5..=12).contains(&basin), "basin share {basin}%");
-    assert!((0..n).all(|i| a.elevation_at(i) == b.elevation_at(i) && a.species_at(i) == b.species_at(i)));
-    assert!((0..n).all(|i| (0..=terrain::MAX_ELEVATION).contains(&a.elevation_at(i))));
+fn the_ground_is_a_pure_function_of_the_config_and_the_start_is_like_the_old_map() {
+    let (w, _) = World::genesis(mvp(7)).unwrap();
+    let (again, _) = World::genesis(mvp(7)).unwrap();
+    let all = cells(&w);
+    let patches: Vec<Patch> = all.iter().map(|(x, y)| w.patch(*x, *y)).collect();
+    assert!(all.iter().zip(&patches).all(|((x, y), p)| again.patch(*x, *y) == *p));
+    let n = patches.len();
+    let basin = patches.iter().filter(|p| p.basin > 0).count() * 100 / n;
+    assert!((4..=14).contains(&basin), "basin share {basin}%");
     // Every species of the pack grows somewhere; grass covers the most land.
-    let count = |sp: u16| (0..n).filter(|i| a.species_at(*i) == sp).count();
-    for (i, p) in cfg.catalog.plants.iter().enumerate() {
+    let catalog = &w.config().catalog;
+    let count = |sp: u16| patches.iter().filter(|p| p.species == sp).count();
+    for (i, p) in catalog.plants.iter().enumerate() {
         assert!(count(i as u16) > 20, "{}: {}", p.id, count(i as u16));
     }
-    let grass = count(cfg.catalog.plant_index("grass").unwrap());
-    assert!(cfg.catalog.plants.iter().enumerate().all(|(i, _)| count(i as u16) <= grass));
-    assert!((0..n).all(|i| !a.is_basin_at(i) || a.species_at(i) == NO_SPECIES));
-    let other = Terrain::generate(&mvp(8));
-    assert!((0..n).any(|i| a.elevation_at(i) != other.elevation_at(i)));
+    let grass = count(catalog.plant_index("grass").unwrap());
+    assert!(catalog.plants.iter().enumerate().all(|(i, _)| count(i as u16) <= grass));
+    assert!(patches.iter().all(|p| p.basin == 0 || p.species == NO_SPECIES));
+    let (other, _) = World::genesis(mvp(8)).unwrap();
+    assert!(all.iter().zip(&patches).any(|((x, y), p)| other.patch(*x, *y).elevation != p.elevation));
+    // The founders stand around the start, on land, inside the window.
+    for (w, max) in [(w, 6), (World::genesis(mvp(7).with_preset(Preset::Pair)).unwrap().0, 1)] {
+        let (start, window) = (w.state().start, w.state().census);
+        assert_eq!(w.alive(), w.config().agent_count as usize);
+        for (id, p) in w.state().pos.iter() {
+            assert!((p.x - start.x).abs() <= max && (p.y - start.y).abs() <= max, "{id}: {p:?} from {start:?}");
+            assert!(!w.is_water(p.x, p.y));
+        }
+        assert!((0..START_SIDE).contains(&(start.x - window.cx * CHUNK)));
+        assert!((0..START_SIDE).contains(&(start.y - window.cy * CHUNK)));
+    }
 }
 
 #[test]
-fn every_seed_gets_about_the_same_richness_of_each_species() {
-    // Where a species grows depends on the seed; how much of it, on the
-    // catalog's richness total.
+fn every_seed_starts_with_about_the_same_richness_of_each_species() {
+    // Where a species grows depends on the seed; how much of it there is
+    // on the ground as a whole, on the catalog. A start window is chosen
+    // to hold 75–125 % of every species' target.
     for seed in [1, 3, 42] {
-        let cfg = mvp(seed);
-        let t = Terrain::generate(&cfg);
-        for (s, p) in cfg.catalog.plants.iter().enumerate() {
+        let (w, _) = World::genesis(mvp(seed)).unwrap();
+        let patches: Vec<Patch> = cells(&w).iter().map(|(x, y)| w.patch(*x, *y)).collect();
+        for (s, p) in w.config().catalog.plants.iter().enumerate() {
             let Some(total) = p.placement.richness_total else { continue };
-            let sum: u64 =
-                (0..t.cells()).filter(|i| t.species_at(*i) == s as u16).map(|i| u64::from(t.richness_at(i))).sum();
-            let off = sum.abs_diff(u64::from(total)) * 100 / u64::from(total);
-            assert!(off <= 3, "seed {seed}, {}: richness {sum}, target {total}", p.id);
+            let sum: u64 = patches.iter().filter(|c| c.species == s as u16).map(|c| u64::from(c.richness)).sum();
+            let share = sum * 100 / u64::from(total);
+            assert!((75..=125).contains(&share), "seed {seed}, {}: richness {sum}, target {total}", p.id);
         }
     }
 }
@@ -476,14 +560,14 @@ fn cold_nights_chill_and_huddling_warms() {
 #[test]
 fn seasons_change_water() {
     let (w, _) = World::genesis(mvp(42)).unwrap();
-    let t = w.terrain();
+    let basins: Vec<u8> = cells(&w).iter().map(|(x, y)| w.patch(*x, *y).basin).collect();
     let mut table = w.climate().clone();
     // Calendar days of year 2: late February and late August.
     let (late_winter, late_summer) = (365 + 55, 365 + 235);
     table.ensure(late_summer + 1);
     let water_on = |day: u64| {
         let drop = table.day(day as i64).water_drop;
-        (0..t.cells()).filter(|i| t.basin_depth_at(*i) > drop).count()
+        basins.iter().filter(|depth| **depth > drop).count()
     };
     let (winter, summer) = (water_on(late_winter), water_on(late_summer));
     assert!(summer * 100 <= winter * 75, "summer {summer} vs winter {winter}");
@@ -505,7 +589,13 @@ fn day_stats_describe_the_day() {
     assert!(s.deaths.is_empty());
     assert_eq!(s.food.len(), w.config().catalog.plants.len());
     assert!(s.food.iter().sum::<u64>() > 0);
-    assert!(s.water_cells > 0);
+    assert!(s.water_cells > 0 && s.water_cells <= s.basin_cells);
+    assert_eq!(s.area, w.state().census);
+    assert_eq!(s.food_peak.len(), s.food.len());
+    assert!(s.food.iter().zip(&s.food_peak).all(|(now, peak)| now <= peak || *peak == 0));
+    assert_eq!((s.stored_chunks, s.records), (0, 0));
+    assert_eq!(s.discovered_chunks as usize, w.state().discovered.len());
+    assert!(s.discovered_chunks >= 1);
     assert!(s.temp_min < s.temp_mean && s.temp_mean < s.temp_max);
     assert_eq!(s.core_temp.mean / 10, 37);
     assert_eq!(s.eaten.len(), s.food.len() + 1);
@@ -540,12 +630,13 @@ fn the_rule_systems_are_listed_in_order() {
         [
             ("genesis.commands", 3),
             ("genesis.climate", 1),
-            ("genesis.actions", 4),
+            ("genesis.actions", 5),
             ("genesis.thermo", 3),
             ("genesis.metabolism", 5),
-            ("genesis.health", 2),
+            ("genesis.health", 3),
             ("genesis.lifecycle", 2),
-            ("genesis.flora", 1)
+            ("genesis.flora", 2),
+            ("genesis.chunks", 1)
         ]
     );
 }
