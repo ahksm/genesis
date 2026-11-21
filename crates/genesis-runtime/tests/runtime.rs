@@ -520,6 +520,181 @@ fn a_world_with_old_rules_gets_a_clear_message() {
 }
 
 #[test]
+fn a_world_of_the_bounded_map_is_refused_in_russian() {
+    // The first fields of a header as rules v4 (format 5, the last version
+    // with a map of 128 × 128 cells) wrote it; the rest is not read.
+    #[derive(serde::Serialize)]
+    struct HeaderStart {
+        format_version: u32,
+        rules_version: u32,
+        rest: Vec<u8>,
+    }
+    #[derive(serde::Serialize)]
+    enum Record {
+        Header(HeaderStart),
+    }
+    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (6, 5));
+    let dir = tempfile::tempdir().unwrap();
+    let header = Record::Header(HeaderStart { format_version: 5, rules_version: 4, rest: vec![1, 2, 3] });
+    let mut bytes = WAL_MAGIC.to_vec();
+    bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
+    fs::write(dir.path().join("input.wal"), bytes).unwrap();
+
+    let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
+    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 5 }), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "мир создан старой версией правил (v4); создайте новый мир командой genesis new (эта версия программы \
+         считает по правилам v5)"
+    );
+    assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { found: 4, .. })));
+    assert!(matches!(inspect(dir.path()).err(), Some(RuntimeError::OldRules { found: 4, .. })));
+    assert!(matches!(read_run_header(dir.path()), Err(RuntimeError::OldRules { found: 4, .. })));
+    // Nothing was written into the old folder.
+    let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(names.iter().all(|n| n == "input.wal" || n == "genesis.lock"), "{names:?}");
+
+    // A snapshot of the old format inside a world of today is named, not used.
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = create(dir.path());
+    run_to(&mut rt, TICKS_PER_DAY + 60);
+    rt.close().unwrap();
+    let snap = dir.path().join("snapshots").join(format!("snap-{:012}.bin", TICKS_PER_DAY));
+    rewrite_frames(&snap, genesis_runtime::records::SNAPSHOT_MAGIC, |_, mut frame| {
+        assert_eq!(frame[0], 6, "a snapshot begins with its format version");
+        frame[0] = 5;
+        frame
+    });
+    let (rt, report) = Runtime::open(dir.path(), brain(), opts()).unwrap();
+    assert_eq!(report.snapshot, None);
+    assert_eq!(report.bad_snapshots, 1);
+    assert_eq!(report.unreadable.len(), 1);
+    assert_eq!(report.unreadable[0].0, TICKS_PER_DAY);
+    assert!(report.unreadable[0].1.contains("v5"), "{:?}", report.unreadable);
+    assert_eq!(rt.world().tick(), TICKS_PER_DAY + 60);
+    rt.close().unwrap();
+    let seen = inspect(dir.path()).unwrap();
+    assert_eq!(seen.unreadable.len(), 1);
+    assert_eq!(seen.world.tick(), TICKS_PER_DAY + 60);
+}
+
+/// A patch of a far chunk whose plant has food today.
+fn far_food(rt: &Runtime<BrainV0>, chunk: genesis_core::ChunkPos) -> (i32, i32) {
+    use genesis_core::{CHUNK, Patch};
+    let w = rt.world();
+    let base = w.chunk_base(chunk);
+    let env = w.env();
+    let li = (0..genesis_core::chunk::CHUNK_CELLS)
+        .find(|li| env.food_with(None, 100, w.now(), &Patch::of(&base, *li)) >= 3)
+        .expect("a far chunk with food in April");
+    (chunk.cx * CHUNK + li as i32 % CHUNK, chunk.cy * CHUNK + li as i32 / CHUNK)
+}
+
+/// A world whose operator changes ground far from everybody at tick 10:
+/// food is laid out in one chunk and cleared in two others. Stopped at
+/// `stop_at`.
+fn run_with_far_changes(root: &Path, stop_at: Tick) -> (Runtime<BrainV0>, [genesis_core::ChunkPos; 3]) {
+    use genesis_core::{CHUNK, ChunkPos};
+    let far = [ChunkPos { cy: -47, cx: 94 }, ChunkPos { cy: 64, cx: -78 }, ChunkPos { cy: 3, cx: 300 }];
+    let mut rt = create(root);
+    run_to(&mut rt, 10);
+    rt.queue_command(WorldCommand::AddFood {
+        x: far[0].cx * CHUNK + 20,
+        y: far[0].cy * CHUNK + 20,
+        radius: 3,
+        units: 30,
+    });
+    for chunk in &far[1..] {
+        let (x, y) = far_food(&rt, *chunk);
+        rt.queue_command(WorldCommand::ClearFood { x, y, radius: 6 });
+    }
+    run_to(&mut rt, stop_at);
+    (rt, far)
+}
+
+/// Acceptance item 16 of «Планета», stage 1: a world resumed from a
+/// snapshot taken while chunks with stored differences are asleep goes
+/// through the same states as one that never stopped.
+#[test]
+fn resume_while_changed_ground_sleeps_continues_exactly() {
+    use std::collections::BTreeSet;
+    let target = 3 * TICKS_PER_DAY + 120;
+    let whole = tempfile::tempdir().unwrap();
+    let (rt, far) = run_with_far_changes(whole.path(), target);
+    let expected = rt.world().state_hash();
+    rt.close().unwrap();
+
+    // Stopped cleanly after the first snapshot, and by a power cut after the second.
+    let cut = tempfile::tempdir().unwrap();
+    let (rt, _) = run_with_far_changes(cut.path(), TICKS_PER_DAY + 437);
+    {
+        // The far chunks hold records and nobody is near them; nobody has seen them either.
+        let w = rt.world();
+        let active: BTreeSet<_> = w.active_chunks().collect();
+        for chunk in &far {
+            assert!(w.state().chunks.contains_key(chunk), "no record in {chunk:?}");
+            assert!(!active.contains(chunk) && !w.state().discovered.contains_key(chunk));
+        }
+        assert!(w.state().chunks.keys().any(|c| active.contains(c)), "the group has eaten nothing");
+    }
+    rt.close().unwrap();
+    let (mut rt, report) = Runtime::open(cut.path(), brain(), opts()).unwrap();
+    assert_eq!(report.snapshot, Some(TICKS_PER_DAY));
+    assert_eq!(report.replayed, 437);
+    assert_eq!((report.brain_divergences, report.bad_snapshots), (0, 0), "{report:?}");
+    // What the snapshot stored of sleeping ground is what the world held.
+    for chunk in &far {
+        assert!(rt.world().state().chunks.contains_key(chunk));
+    }
+    run_to(&mut rt, 2 * TICKS_PER_DAY + 700);
+    rt.simulate_crash();
+    let (mut rt, report) = Runtime::open(cut.path(), brain(), opts()).unwrap();
+    assert_eq!(report.snapshot, Some(2 * TICKS_PER_DAY));
+    assert_eq!(report.brain_divergences, 0, "{report:?}");
+    run_to(&mut rt, target);
+    assert_eq!(rt.world().state_hash(), expected);
+    rt.close().unwrap();
+
+    // Every hash, link, event and daily record after the resumes equals the uninterrupted run.
+    for log in ["state_hashes.log", "chain.log", "events.log", "stats.log", "input.wal"] {
+        assert!(fs::read(whole.path().join(log)).unwrap() == fs::read(cut.path().join(log)).unwrap(), "{log} differs");
+    }
+    for dir in [whole.path(), cut.path()] {
+        let report = verify(dir).unwrap();
+        assert!(report.ok(), "{:?}", report.problem);
+        assert_eq!(report.hashes_checked, target);
+        assert_eq!(report.snapshots_checked, 3);
+    }
+    // The records of sleeping ground are in the daily numbers.
+    let stats = read_stats(cut.path()).unwrap();
+    assert!(stats.iter().all(|d| d.stored_chunks >= 3 && d.records > 0), "{:?}", stats.last());
+}
+
+/// Acceptance item 19: the brain gets `rugged` in what it sees and does
+/// nothing with it (no innate reaction).
+#[test]
+fn the_brain_is_blind_to_how_broken_the_ground_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = create(dir.path());
+    let (mut plain, mut other) = (brain(), brain());
+    let mut differed = 0u64;
+    for _ in 0..TICKS_PER_DAY {
+        let tick = rt.world().tick();
+        let seen = rt.world().observations();
+        let mut changed = seen.clone();
+        for cell in changed.iter_mut().flat_map(|o| o.cells.iter_mut()) {
+            cell.rugged = cell.rugged.wrapping_mul(7).wrapping_add(tick as u8 | 1);
+        }
+        differed += u64::from(changed != seen);
+        assert_eq!(plain.decide_batch(tick, &seen), other.decide_batch(tick, &changed), "tick {tick}");
+        rt.step().unwrap();
+    }
+    // Sleepers see nothing; whoever is awake saw other numbers all day.
+    assert!(differed > TICKS_PER_DAY / 3, "{differed}");
+    assert!(plain.checkpoint() == other.checkpoint());
+}
+
+#[test]
 fn edited_stats_are_detected() {
     let dir = tempfile::tempdir().unwrap();
     let mut rt = create(dir.path());

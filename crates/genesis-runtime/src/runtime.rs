@@ -123,6 +123,8 @@ pub struct RecoveryReport {
     pub dropped_entries: u64,
     /// Snapshots that could not be used.
     pub bad_snapshots: u32,
+    /// Each of them: its tick and why it could not be read.
+    pub unreadable: Vec<(Tick, String)>,
     /// Ticks where the brain, replayed, decided differently than logged.
     pub brain_divergences: u64,
     /// True when the brain's memory came from a snapshot.
@@ -249,6 +251,80 @@ pub(crate) fn load_snapshot(path: &Path, config: &WorldConfig) -> Result<(Snapsh
     Ok((snap, world))
 }
 
+/// What one pass over the input log found.
+pub(crate) struct WalScan {
+    pub header: RunHeader,
+    pub header_bytes: Vec<u8>,
+    /// The first tick not in the log.
+    pub end_tick: Tick,
+    /// Where the valid records end (a torn tail begins).
+    pub valid_len: u64,
+    pub torn_bytes: u64,
+    /// One more than the largest command id in the log.
+    pub next_command_id: u64,
+    /// Where the record of each tick asked for begins (for the last tick
+    /// plus one: where the log ends).
+    pub marks: std::collections::BTreeMap<Tick, u64>,
+}
+
+/// Reads the input log once: checks that the ticks follow each other and
+/// notes where the records of the ticks in `mark` begin, so that a replay
+/// from a snapshot starts there instead of reading the history before it
+/// a second time.
+pub(crate) fn scan_wal(dir: &RunDir, mark: &[Tick]) -> Result<WalScan> {
+    let mut reader = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
+    let (header, header_bytes) = read_header(&mut reader)?;
+    let wanted: std::collections::BTreeSet<Tick> = mark.iter().copied().collect();
+    let mut marks = std::collections::BTreeMap::new();
+    let mut end_tick: Tick = 0;
+    let mut next_command_id = 1;
+    let mut bytes = Vec::new();
+    loop {
+        if wanted.contains(&end_tick) {
+            marks.insert(end_tick, reader.offset());
+        }
+        if !reader.next_into(&mut bytes)? {
+            break;
+        }
+        let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else {
+            return Err(RuntimeError::NoHeader);
+        };
+        if inputs.tick != end_tick {
+            return Err(RuntimeError::Gap { expected: end_tick, found: inputs.tick });
+        }
+        for c in &inputs.commands {
+            next_command_id = next_command_id.max(c.id + 1);
+        }
+        end_tick += 1;
+    }
+    let valid_len = reader.offset();
+    let torn_bytes = match reader.outcome() {
+        Some(ReadOutcome::TornTail { bytes, .. }) => bytes,
+        _ => 0,
+    };
+    Ok(WalScan { header, header_bytes, end_tick, valid_len, torn_bytes, next_command_id, marks })
+}
+
+/// The newest usable snapshot not beyond `end_tick`, and every snapshot
+/// that was tried before it and could not be read (tick and reason).
+pub(crate) fn newest_snapshot(
+    dir: &RunDir,
+    config: &WorldConfig,
+    end_tick: Tick,
+) -> (Option<(Snapshot, World)>, Vec<(Tick, String)>) {
+    let mut unreadable = Vec::new();
+    for (tick, path) in dir.list_snapshots().into_iter().rev() {
+        if tick > end_tick {
+            continue;
+        }
+        match load_snapshot(&path, config) {
+            Ok(loaded) => return (Some(loaded), unreadable),
+            Err(e) => unreadable.push((tick, e.to_string())),
+        }
+    }
+    (None, unreadable)
+}
+
 impl<B: Brain> Runtime<B> {
     /// Creates a new world in an empty (or missing) folder. `name` goes
     /// into the passport; the profile says what the world may use.
@@ -336,40 +412,19 @@ impl<B: Brain> Runtime<B> {
         let lock = lock(&dir)?;
         let mut report = RecoveryReport::default();
 
-        // Pass 1: how far does the input log go?
-        let mut reader = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
-        let (header, header_bytes) = read_header(&mut reader)?;
+        // Pass 1: how far does the input log go, and where do the records
+        // after each snapshot begin?
+        let snapshot_ticks: Vec<Tick> = dir.list_snapshots().into_iter().map(|(tick, _)| tick).collect();
+        let WalScan { header, header_bytes, end_tick, valid_len, torn_bytes, next_command_id, marks } =
+            scan_wal(&dir, &snapshot_ticks)?;
+        report.torn_bytes = torn_bytes;
         // The profile decides what may happen in the world: a changed one is not trusted.
         let passport = passport::open(&dir, &header)?;
-        let mut end_tick: Tick = 0; // first tick not in the log
-        while let Some(bytes) = reader.next_frame()? {
-            let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else {
-                return Err(RuntimeError::NoHeader);
-            };
-            if inputs.tick != end_tick {
-                return Err(RuntimeError::Gap { expected: end_tick, found: inputs.tick });
-            }
-            end_tick += 1;
-        }
-        let valid_len = reader.offset();
-        if let Some(ReadOutcome::TornTail { bytes, .. }) = reader.outcome() {
-            report.torn_bytes = bytes;
-        }
 
         // The newest usable snapshot not beyond the log.
-        let mut start: Option<(Snapshot, World)> = None;
-        for (tick, path) in dir.list_snapshots().into_iter().rev() {
-            if tick > end_tick {
-                continue;
-            }
-            match load_snapshot(&path, &header.config) {
-                Ok(loaded) => {
-                    start = Some(loaded);
-                    break;
-                }
-                Err(_) => report.bad_snapshots += 1,
-            }
-        }
+        let (start, unreadable) = newest_snapshot(&dir, &header.config, end_tick);
+        report.bad_snapshots = unreadable.len() as u32;
+        report.unreadable = unreadable;
         let (world, segment_events, prev_link, from) = match start {
             Some((snap, world)) => {
                 report.snapshot = Some(snap.tick);
@@ -412,7 +467,7 @@ impl<B: Brain> Runtime<B> {
             prev_link,
             last_link: None,
             inbox: Vec::new(),
-            next_command_id: 1,
+            next_command_id,
             opts: check(opts),
             replaying: true,
             brain_divergences: 0,
@@ -420,17 +475,22 @@ impl<B: Brain> Runtime<B> {
             last_commands: Vec::new(),
         };
 
-        // Pass 2: replay the log from the snapshot on.
-        let mut reader = FrameReader::open(&rt.dir.wal(), WAL_MAGIC)?;
-        read_header(&mut reader)?;
-        while let Some(bytes) = reader.next_frame()? {
+        // Pass 2: replay the log from the snapshot on. The history before
+        // it is not read again.
+        let mut reader = match marks.get(&from) {
+            Some(offset) if from > 0 => FrameReader::open_at(&rt.dir.wal(), WAL_MAGIC, *offset)?,
+            _ => {
+                let mut reader = FrameReader::open(&rt.dir.wal(), WAL_MAGIC)?;
+                read_header(&mut reader)?;
+                reader
+            }
+        };
+        let mut bytes = Vec::new();
+        while reader.next_into(&mut bytes)? {
             if reader.offset() > valid_len {
                 break;
             }
             let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else { continue };
-            for c in &inputs.commands {
-                rt.next_command_id = rt.next_command_id.max(c.id + 1);
-            }
             if inputs.tick < from {
                 continue;
             }
@@ -619,6 +679,10 @@ impl<B: Brain> Runtime<B> {
         if path.exists() {
             return Ok(());
         }
+        // A sum kept up to date does not heal by itself: the hashes of the
+        // stored ground are worked out anew before a snapshot vouches for
+        // them, and a difference stops the run.
+        self.world.check_roots()?;
         // Never let a snapshot get ahead of the logs on disk.
         self.wal.sync()?;
         self.hashes.sync()?;
@@ -634,8 +698,16 @@ impl<B: Brain> Runtime<B> {
             brain: self.brain.describe(),
             brain_checkpoint: self.brain.checkpoint(),
         };
+        let payload = encode(&snap);
+        // A snapshot above the frame limit is a file no reader accepts:
+        // the run stops instead of writing it.
+        genesis_log::frame::check_len(&path, payload.len()).map_err(|_| RuntimeError::SnapshotTooLarge {
+            tick,
+            bytes: payload.len() as u64,
+            limit: u64::from(genesis_log::frame::MAX_FRAME),
+        })?;
         let mut bytes = SNAPSHOT_MAGIC.to_vec();
-        bytes.extend(genesis_log::frame::encode(&encode(&snap)));
+        bytes.extend(genesis_log::frame::encode(&payload));
         atomic::write(&path, &bytes)?;
         let all = self.dir.list_snapshots();
         if all.len() > self.opts.keep_snapshots {
