@@ -34,6 +34,8 @@ pub struct MemorySummary {
     pub food_places: u32,
     /// Where the agent last fell asleep.
     pub home: Option<(i32, i32)>,
+    /// Its camp: the place it comes back to for the night.
+    pub camp: Option<CampMemory>,
     /// Remembered water places the agent later saw dry, since birth.
     pub water_dried: u32,
     /// What the agent learned about foods, the most filling first.
@@ -53,6 +55,54 @@ pub struct MemorySummary {
     pub care: Option<CareNow>,
     /// As a child: the one who nursed and carried it most, if anyone.
     pub attached_to: Option<EntityId>,
+}
+
+/// The camp of an agent: the place where it sleeps at night (its own
+/// experience: nobody tells it where the camp is).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CampMemory {
+    pub x: i32,
+    pub y: i32,
+    /// Since when this place is the camp.
+    pub since: Tick,
+    /// Nights slept at the camp since then.
+    pub nights: u32,
+    /// Nights among the last 30 on which it lay down hungry.
+    pub lean_nights: u32,
+    /// Why the camp does not hold it for now, if it does not.
+    pub released: Option<CampRelease>,
+    /// A child's camp is where it slept last night, beside its carer.
+    pub child: bool,
+    /// Times its camp moved after a hungry month, and for other reasons
+    /// (nights slept elsewhere, looking for the others), since birth.
+    pub moved_lean: u32,
+    pub moved_other: u32,
+}
+
+/// Why a camp does not hold its agent. Only append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CampRelease {
+    /// After a hungry month it looks for a place with food.
+    Lean,
+    /// After nights alone at the camp it looks for the others.
+    Alone,
+}
+
+impl CampMemory {
+    /// One line for the observer.
+    pub fn describe(&self) -> String {
+        let place = if self.child { "ночевал" } else { "стоянка" };
+        let mut text = format!(
+            "{place}: клетка ({}, {}); ночей там — {}; голодных ночей из последних 30 — {}",
+            self.x, self.y, self.nights, self.lean_nights
+        );
+        match self.released {
+            Some(CampRelease::Lean) => text.push_str("; после голодного месяца ищет новое место"),
+            Some(CampRelease::Alone) => text.push_str("; остался один и ищет своих"),
+            None => {}
+        }
+        text
+    }
 }
 
 /// A possible partner and why the agent prefers it (learned).

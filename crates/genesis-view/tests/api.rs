@@ -1743,6 +1743,7 @@ fn aversions_name_what_made_the_agent_sick() {
         food_places: 2,
         home: None,
         water_dried: 0,
+        camp: None,
         foods: vec![],
         aversions: vec![
             FoodAversion { species: berries, since: t + 1, until: t + 180 * TICKS_PER_DAY, meals: 4, sick: 2 },
@@ -1784,6 +1785,7 @@ fn partners_kin_and_care_are_told_in_words() {
         food_places: 0,
         home: None,
         water_dried: 0,
+        camp: None,
         foods: vec![],
         aversions: vec![],
         bad_water: vec![],

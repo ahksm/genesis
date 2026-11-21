@@ -1285,6 +1285,20 @@ impl Mind {
         Some(Action::Rest)
     }
 
+    /// A child of its own (under [`STAY_NEAR_AGE`]) is in sight and neither
+    /// beside it nor in its arms: no time to walk off to the camp.
+    pub(super) fn dependant_astray(&self, obs: &Observation) -> bool {
+        self.cares
+            && obs.others.iter().any(|o| {
+                reach(o.dx, o.dy) > 1
+                    && obs.carrying != Some(o.id)
+                    && self
+                        .bonds
+                        .get(&o.id)
+                        .is_some_and(|b| b.in_my_care() && !b.gone && b.age(obs.tick).is_none_or(|a| a < STAY_NEAR_AGE))
+            })
+    }
+
     /// The carer in sight, for a child going to sleep.
     pub(super) fn carer_in_sight<'a>(&self, obs: &'a Observation) -> Option<&'a AgentObs> {
         if obs.size >= CHILD_SIZE {
