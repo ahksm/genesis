@@ -1285,6 +1285,11 @@ impl Mind {
         Some(Action::Rest)
     }
 
+    /// `id` is a child in its care.
+    pub(super) fn in_care(&self, id: EntityId) -> bool {
+        self.bonds.get(&id).is_some_and(|b| b.in_my_care() && !b.gone)
+    }
+
     /// A child of its own (under [`STAY_NEAR_AGE`]) is in sight and neither
     /// beside it nor in its arms: no time to walk off to the camp.
     pub(super) fn dependant_astray(&self, obs: &Observation) -> bool {
