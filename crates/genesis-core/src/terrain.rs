@@ -540,6 +540,64 @@ impl Patch {
     }
 }
 
+impl Patch {
+    /// Dry bare land at a height, dm.
+    pub fn land(elevation: i32) -> Self {
+        Self { elevation, basin: 0, rugged: 0, species: NO_SPECIES, richness: 0 }
+    }
+
+    /// A basin patch: its bed at `elevation`, `depth` dm of water at the
+    /// wettest level.
+    pub fn water(elevation: i32, depth: u8) -> Self {
+        Self { basin: depth.max(1), ..Self::land(elevation) }
+    }
+
+    /// The same patch with a plant on it.
+    pub fn with_plant(self, species: u16, richness: u8) -> Self {
+        Self { species, richness, ..self }
+    }
+}
+
+/// Ground for tests: flat bare land of one height, or any ground given
+/// patch by patch as a function of the coordinates (so it is pure by
+/// construction, like every source).
+pub struct FlatSource {
+    spec: TerrainSpec,
+    patch: Box<dyn Fn(i32, i32) -> Patch + Send + Sync>,
+}
+
+impl FlatSource {
+    /// Dry bare land at one height everywhere.
+    pub fn new(elevation: i32) -> Self {
+        Self::with(move |_, _| Patch::land(elevation))
+    }
+
+    /// The ground `patch(x, y)` gives.
+    pub fn with(patch: impl Fn(i32, i32) -> Patch + Send + Sync + 'static) -> Self {
+        Self { spec: TerrainSpec::default(), patch: Box::new(patch) }
+    }
+}
+
+impl ChunkSource for FlatSource {
+    fn spec(&self) -> &TerrainSpec {
+        &self.spec
+    }
+
+    fn generate(&self, pos: ChunkPos, _: &Catalog) -> ChunkBase {
+        let (x0, y0) = chunk_origin(pos);
+        let patches: Vec<Patch> =
+            (0..CHUNK_CELLS as i32).map(|li| (self.patch)(x0 + li % CHUNK, y0 + li / CHUNK)).collect();
+        ChunkBase {
+            pos,
+            elevation: patches.iter().map(|p| p.elevation).collect(),
+            basin: patches.iter().map(|p| p.basin).collect(),
+            rugged: patches.iter().map(|p| p.rugged).collect(),
+            species: patches.iter().map(|p| p.species).collect(),
+            richness: patches.iter().map(|p| p.richness).collect(),
+        }
+    }
+}
+
 /// Invented ground made from the seed alone: relief from three octaves of
 /// value noise, water below a fixed level, plants by the catalog's rules.
 #[derive(Clone, Debug)]

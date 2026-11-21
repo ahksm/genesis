@@ -4,8 +4,8 @@
 
 use genesis_core::chunk::{BASE_CACHE_EXTRA, BaseCache};
 use genesis_core::terrain::{
-    Patch, ProceduralSource, START_RINGS, START_SIDE, StartSearch, WATER_DIST_CAP, find_start, peak_units, source_of,
-    start_windows,
+    FlatSource, Patch, ProceduralSource, START_RINGS, START_SIDE, StartSearch, WATER_DIST_CAP, find_start, peak_units,
+    source_of, start_windows,
 };
 use genesis_core::{
     CHUNK, CHUNK_CELLS, COARSE_NO_SPECIES, COARSE_WATER_FULL, Catalog, ChunkBase, ChunkPos, ChunkSource, CoarseTile,
@@ -345,6 +345,45 @@ fn water_and_richness_are_near_their_targets() {
         // (within 2 % on the 32 × 32 chunks of the calibration).
         assert!((75 * total..=125 * total).contains(&(per_map * 100)), "{}: {per_map} of {total}", p.id);
     }
+}
+
+#[test]
+fn a_flat_source_is_the_ground_its_function_gives() {
+    let catalog = mvp(1).catalog;
+    let flat: Box<dyn ChunkSource> = Box::new(FlatSource::new(420));
+    for pos in [at(0, 0), at(-3, 5)] {
+        let base = flat.generate(pos, &catalog);
+        assert_eq!(base.pos, pos);
+        assert!((0..CHUNK_CELLS).all(|li| Patch::of(&base, li) == Patch::land(420)));
+        assert!(flat.sketch(pos, &catalog).0.iter().all(|b| (b.elevation_m, b.water, b.species) == (42, 0, 255)));
+    }
+    // A pond west of zero, berries east of it, a ledge at x = 40.
+    let ground = FlatSource::with(|x, y| {
+        if (-6..0).contains(&x) && (0..4).contains(&y) {
+            Patch::water(289, 12)
+        } else if x >= 40 {
+            Patch { rugged: 35, ..Patch::land(360) }
+        } else {
+            Patch::land(400).with_plant(0, 200)
+        }
+    });
+    let west = ground.generate(at(-1, 0), &catalog);
+    let east = ground.generate(at(0, 0), &catalog);
+    let li = |x: i32, y: i32| (y * CHUNK + x.rem_euclid(CHUNK)) as usize;
+    assert_eq!(
+        Patch::of(&west, li(-6, 3)),
+        Patch { elevation: 289, basin: 12, rugged: 0, species: NO_SPECIES, richness: 0 }
+    );
+    assert_eq!(Patch::of(&west, li(-7, 3)), Patch::land(400).with_plant(0, 200));
+    assert_eq!(Patch::of(&west, li(-1, 4)).basin, 0);
+    assert_eq!(Patch::of(&east, li(0, 0)), Patch::land(400).with_plant(0, 200));
+    assert_eq!(
+        Patch::of(&east, li(40, 63)),
+        Patch { elevation: 360, basin: 0, rugged: 35, species: NO_SPECIES, richness: 0 }
+    );
+    assert_eq!(west, ground.generate(at(-1, 0), &catalog));
+    // A basin patch always holds some water at the wettest level.
+    assert_eq!(Patch::water(300, 0).basin, 1);
 }
 
 /// Dry flat ground with one plant, and how many chunks were asked for.
