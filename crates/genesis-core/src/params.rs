@@ -54,6 +54,38 @@ impl Preset {
     }
 }
 
+/// Where the untouched ground of the world comes from. Part of the stored
+/// format and of the config digest: only append. It replaces `width`,
+/// `height` and `water_percent` when the world loses its edge; until then
+/// nothing reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerrainSpec {
+    /// Ground made from the seed alone.
+    Procedural(ProcParams),
+}
+
+impl Default for TerrainSpec {
+    fn default() -> Self {
+        TerrainSpec::Procedural(ProcParams::default())
+    }
+}
+
+/// Numbers of the procedural ground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcParams {
+    /// Ground at or below this height (dm) is a basin that can hold water.
+    pub water_level_dm: i32,
+    /// How rugged the ground is, ‰ of the noise: it sets how often a step
+    /// drops far enough to fall.
+    pub rugged_permille: u16,
+}
+
+impl Default for ProcParams {
+    fn default() -> Self {
+        Self { water_level_dm: 300, rugged_permille: 790 }
+    }
+}
+
 /// Settings fixed when a world is created.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldConfig {

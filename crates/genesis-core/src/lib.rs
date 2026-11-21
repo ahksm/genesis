@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod chunk;
 pub mod climate;
 pub mod ecs;
 pub mod env;
@@ -42,6 +43,10 @@ pub use catalog::{
     Catalog, ClimatePreset, Disease, DiseaseKind, FoodProps, FoodSource, Growth, NO_SPECIES, PackRef, PlantSpecies,
     Symptoms,
 };
+pub use chunk::{
+    ACTIVE_RADIUS, BLOCK, CHUNK, CHUNK_CELLS, COARSE_NO_SPECIES, COARSE_WATER_FULL, ChunkBase, ChunkPos, ChunkSource,
+    CoarseBlock, CoarseTile, MAX_COORD, chunk_of, pack2,
+};
 pub use climate::{ClimateTable, DayClimate, Now, WeatherKind};
 pub use ecs::Store;
 pub use event::{DeathCause, Event, EventKind, Need, RejectReason, Transmission};
@@ -51,7 +56,7 @@ pub use input::{Action, CommandEnvelope, Decision, Dir, TickInputs, WorldCommand
 pub use life::{Gene, GeneEffect, Genome, LifeHistory, LifeStages, Sex};
 pub use lifecycle::LifeStage;
 pub use obs::{AgentObs, CellObs, FedObs, Observation, Temperament};
-pub use params::{CORE_NORMAL, NEED_MAX, Physiology, Preset, WorldConfig};
+pub use params::{CORE_NORMAL, NEED_MAX, Physiology, Preset, ProcParams, TerrainSpec, WorldConfig};
 pub use reproduction::{Lactation, Pregnancy, Reproduction};
 pub use stats::{DEATH_BANDS, DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
 pub use systems::{RuleSystem, system_list};
