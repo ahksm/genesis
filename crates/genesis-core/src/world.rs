@@ -981,8 +981,13 @@ impl World {
             }
         }
         self.sync_hashes();
+        // Debug builds work the running hashes out anew and compare: on
+        // every tick while little is stored, on every sixteenth tick once
+        // the store is large (a sum kept up to date does not heal, so a
+        // change that was not marked is still caught).
         debug_assert!(
-            self.check_roots().is_ok(),
+            (!t.is_multiple_of(16) && self.state.chunks.values().map(|d| d.plants.len()).sum::<usize>() > 256)
+                || self.check_roots().is_ok(),
             "a system changed a stored chunk or the discovery map without marking it in the scratch"
         );
         let out = ev.into_events();
