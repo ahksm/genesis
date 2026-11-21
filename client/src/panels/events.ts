@@ -21,6 +21,8 @@ function passes(e: WorldEvent, f: Filter): boolean {
   // Пару образуют двое, событие есть у каждого: в общей ленте — один раз, у меньшего номера.
   const partner = e.related?.[0];
   if (e.kind === 'mated' && e.agent !== null && partner !== undefined && e.agent > partner) return false;
+  // Открытие нового куска местности — служебное событие: в ленте его нет (о дальних переходах говорит летопись).
+  if (e.kind === 'chunk_discovered') return false;
   switch (f) {
     case 'all':
       return e.importance >= 1;

@@ -1,60 +1,18 @@
-// Разбор двоичного рельефа (/v1/terrain) и раскраска слоёв поверх карты.
+// Раскраска слоёв поверх карты. Слой красится по куску мира 64 × 64 участка:
+// на вход — данные куска (`mapapi.ts`: `parseChunk`, `parseLive`,
+// `parseCoarse`), на выход — картинка 64 × 64 в RGBA с умноженной альфой.
 
+import { BLOCK_N, BLOCKS, CHUNK_N, type StaticChunk } from './mapapi';
 import type { RGB } from './palette';
 
-export interface Terrain {
-  width: number;
-  height: number;
-  /** Высота клетки, дециметры. */
-  elevation: Int16Array;
-  /** Котловина: 1 — под водой в самый влажный день, 0 — всегда суша. */
-  water: Uint8Array;
-  /** Отмывка рельефа 0..255. */
-  hillshade: Uint8Array;
-  /** Сколько еды держит растение клетки в разгар своего сезона в обычный год. */
-  foodCap: Uint8Array;
-}
+export { parseChunk, parseCoarse, parseLive } from './mapapi';
 
-export class TerrainError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'TerrainError';
-  }
-}
-
-const HEADER = 10;
-
-/** Разбирает ответ строго по таблице договора: GNTR, версия 1, little-endian. */
-export function parseTerrain(buf: ArrayBuffer): Terrain {
-  if (buf.byteLength < HEADER) {
-    throw new TerrainError(`ответ слишком короткий (${buf.byteLength} байт)`);
-  }
-  const dv = new DataView(buf);
-  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
-  if (magic !== 'GNTR') throw new TerrainError('нет метки GNTR в начале');
-  const version = dv.getUint16(4, true);
-  if (version !== 1) throw new TerrainError(`неизвестная версия ${version}, ожидалась 1`);
-  const width = dv.getUint16(6, true);
-  const height = dv.getUint16(8, true);
-  const cells = width * height;
-  if (cells === 0) throw new TerrainError('пустая карта (ширина или высота 0)');
-  const expected = HEADER + 5 * cells;
-  if (buf.byteLength !== expected) {
-    throw new TerrainError(`размер ${buf.byteLength} байт, а для ${width}×${height} нужно ${expected}`);
-  }
-  const elevation = new Int16Array(cells);
-  for (let i = 0; i < cells; i++) elevation[i] = dv.getInt16(HEADER + 2 * i, true);
-  const water = new Uint8Array(buf.slice(HEADER + 2 * cells, HEADER + 3 * cells));
-  const hillshade = new Uint8Array(buf.slice(HEADER + 3 * cells, HEADER + 4 * cells));
-  const foodCap = new Uint8Array(buf.slice(HEADER + 4 * cells, HEADER + 5 * cells));
-  return { width, height, elevation, water, hillshade, foodCap };
-}
+/** Байт в картинке слоя одного куска. */
+export const LAYER_BYTES = CHUNK_N * CHUNK_N * 4;
 
 function clamp255(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
 }
-
-// ---- слои (RGBA с уже умноженной альфой) ----
 
 function putPremul(out: Uint8Array, o: number, r: number, g: number, b: number, a: number): void {
   out[o] = clamp255(r * a);
@@ -64,11 +22,29 @@ function putPremul(out: Uint8Array, o: number, r: number, g: number, b: number, 
 }
 
 /**
- * Еда по видам: цвет — вид растения клетки (как в легенде и на графиках),
- * прозрачность — сколько единиц на клетке (от 0 до cap). Еда оператора на
- * клетке без растения — своим цветом.
+ * Прячет на картинке слоя участки, которых группа ещё не видела: под туманом
+ * слой ничего не показывает. `mask` — блоки 8 × 8 (байт — ряд с севера, бит
+ * 0 — запад); null — в куске не открыто ничего.
  */
-/** Еда: цвет вида (или оператора), плотность — сколько единиц. Вид без цвета (null) не рисуется. */
+export function hideUnseen(out: Uint8Array, mask: Uint8Array | null): void {
+  for (let by = 0; by < BLOCKS; by++) {
+    const row = mask ? (mask[by] ?? 0) : 0;
+    if (row === 255) continue;
+    for (let bx = 0; bx < BLOCKS; bx++) {
+      if ((row >> bx) & 1) continue;
+      for (let ly = 0; ly < BLOCK_N; ly++) {
+        const o = ((by * BLOCK_N + ly) * CHUNK_N + bx * BLOCK_N) * 4;
+        out.fill(0, o, o + BLOCK_N * 4);
+      }
+    }
+  }
+}
+
+/**
+ * Еда по видам: цвет — вид растения участка (как в легенде и на графиках),
+ * плотность — сколько единиц на участке (от 0 до cap). Еда оператора на
+ * участке без растения — своим цветом. Вид без цвета (null) не рисуется.
+ */
 export function colourFood(units: Uint8Array, species: Uint8Array, colours: ReadonlyArray<RGB | null>, operator: RGB | null, cap: number, out: Uint8Array): void {
   const c = Math.max(1, cap);
   for (let i = 0; i < units.length; i++) {
@@ -89,7 +65,7 @@ export function colourFood(units: Uint8Array, species: Uint8Array, colours: Read
   }
 }
 
-/** Растения: цвет вида, плотность — богатство клетки. */
+/** Растения: цвет вида, плотность — богатство участка. */
 export function colourPlants(species: Uint8Array, richness: Uint8Array, colours: ReadonlyArray<RGB | null>, out: Uint8Array): void {
   for (let i = 0; i < species.length; i++) {
     const s = species[i] ?? 255;
@@ -119,19 +95,20 @@ export interface TempRules {
 }
 
 /**
- * Воздух в клетке по правилу из /v1/world: минус высота, в тени растения на
- * ярком солнце прохладнее. Вода — прозрачная. Цвет: синее ниже удобной полосы,
+ * Воздух на участке по правилу из /v1/world: минус высота, в тени растения на
+ * ярком солнце прохладнее. Вода — прозрачная (`depth` — вода этого дня; пока
+ * её нет, водой считается котловина). Цвет: синее ниже удобной полосы,
  * красное выше, серое — удобно.
  */
-export function colourTemp(t: Terrain, water: Uint8Array | null, species: Uint8Array | null, shadeOf: Int16Array, r: TempRules, out: Uint8Array): void {
-  for (let i = 0; i < t.elevation.length; i++) {
+export function colourTemp(c: StaticChunk, depth: Uint8Array | null, shadeOf: Int16Array, r: TempRules, out: Uint8Array): void {
+  for (let i = 0; i < c.elevation.length; i++) {
     const o = i * 4;
-    const wet = water ? (water[i] ?? 0) > 0 : t.water[i] === 1;
+    const wet = depth ? (depth[i] ?? 0) > 0 : (c.basin[i] ?? 0) > 0;
     if (wet) {
       out[o] = out[o + 1] = out[o + 2] = out[o + 3] = 0;
       continue;
     }
-    const temp = cellAir(t.elevation[i] ?? 0, species ? (species[i] ?? 255) : 255, shadeOf, r);
+    const temp = cellAir(c.elevation[i] ?? 0, c.species[i] ?? 255, shadeOf, r);
     if (temp < r.comfortLow) {
       const k = Math.min(1, (r.comfortLow - temp) / 200);
       putPremul(out, o, TEMP_COLD[0], TEMP_COLD[1], TEMP_COLD[2], 0.42 + 0.43 * k);
@@ -141,14 +118,14 @@ export function colourTemp(t: Terrain, water: Uint8Array | null, species: Uint8A
     } else {
       // Внутри удобного диапазона — лёгкий оттенок к холоду или жаре: склоны и тень всё равно видны.
       const p = (temp - r.comfortLow) / Math.max(1, r.comfortHigh - r.comfortLow) - 0.5;
-      const c = p < 0 ? TEMP_COLD : TEMP_HOT;
+      const col = p < 0 ? TEMP_COLD : TEMP_HOT;
       const m = Math.min(1, Math.abs(p) * 2);
-      putPremul(out, o, TEMP_MID[0] + (c[0] - TEMP_MID[0]) * m, TEMP_MID[1] + (c[1] - TEMP_MID[1]) * m, TEMP_MID[2] + (c[2] - TEMP_MID[2]) * m, 0.14 + 0.18 * m);
+      putPremul(out, o, TEMP_MID[0] + (col[0] - TEMP_MID[0]) * m, TEMP_MID[1] + (col[1] - TEMP_MID[1]) * m, TEMP_MID[2] + (col[2] - TEMP_MID[2]) * m, 0.14 + 0.18 * m);
     }
   }
 }
 
-/** Воздух в клетке, десятые °C (правило temperature из /v1/world). */
+/** Воздух на участке, десятые °C (правило temperature из /v1/world). */
 export function cellAir(elevation: number, species: number, shadeOf: Int16Array, r: TempRules): number {
   let air = r.air - Math.floor((Math.max(0, elevation) * r.lapsePerKm) / 10000);
   const shade = species === 255 ? 0 : (shadeOf[species] ?? 0);

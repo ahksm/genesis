@@ -19,6 +19,13 @@
 // Болезни, раны и старость — как в правилах v3, но чаще: заражения друг от
 // друга, первые случаи и падения здесь в несколько раз вероятнее, чтобы за
 // несколько минут показа были видны болезни, эпидемия и раны. В прошлом мира
+// GENESIS_MARCH=40 — мир открывается после перехода группы на 40 км к востоку
+// и обратно: длинная открытая полоса от старта (как после «genesis bench
+// --march 40»). GENESIS_MARCH_STAY=1 — группа осталась в конце пути.
+// GENESIS_ROAM — на сколько участков в день сдвигается стоянка группы (4).
+// Свежий мир: GENESIS_PAST_DAYS=0 GENESIS_HISTORY_YEARS=0.
+// У земли нет края: она создаётся кусками 64 × 64 участка по мере надобности;
+// неоткрытые куски отдаются только владельцу (ключ) в личном профиле.
 // (GENESIS_PAST_DAYS) уже была эпидемия простуды, отравления ядовитыми
 // ягодами, рана; агент A7 — пожилой; всё это видно в /v1/stats и
 // /v1/chronicle.
@@ -42,11 +49,27 @@ const OPENAPI = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs'
 
 // ---------------------------------------------------------------- мир
 
-const W = 128;
-const H = 128;
-const N = W * H;
-const SEA = 231;
-const MAX_ELEV = 1000;
+// ---- договор карты (зеркало client/src/mapapi.ts: раскладки байтов, пределы, имена параметров)
+const CELL_M = 75;
+const CH = 64;
+const CHN = CH * CH;
+const BLK = 8;
+const BLOCKS = CH / BLK;
+const MAX_COORD = 1 << 24;
+const CHUNK_HEADER = 16;
+const CHUNK_BYTES = CHUNK_HEADER + 10 * CHN;
+const LIVE_HEADER = 24;
+const LIVE_ENTRY = 8 + 4 * CHN;
+const LIVE_MAX_CHUNKS = 16;
+const COARSE_HEADER = 20;
+const COARSE_MAX_SIDE = 16;
+const COARSE_WATER_FULL = 64;
+const DISCOVERED_MAX_ENTRIES = 4096;
+const TRAIL_VISITS_FULL = 24;
+/** С какой неровности участка шаг вниз опасен, дм (physiology.fall_drop). */
+const FALL_DROP_DM = 30;
+const RUGGED_PERMILLE = 790;
+const SOURCE = { kind: 'procedural', version: 1 };
 const MAX_CELL_FOOD = 250;
 const TPH = 60;
 const TPD = 1440;
@@ -560,135 +583,166 @@ function yearFactor(s, cd) {
   return (p.year[0] + r * (p.year[1] - p.year[0])) / 1000;
 }
 
-// ---------------------------------------------------------------- рельеф, котловины, растения
+// ---------------------------------------------------------------- земля без края: шум на решётке, куски 64 × 64
 
-function makeNoise(seed, period) {
-  const r = mulberry32(seed);
-  const gw = Math.ceil(W / period) + 2;
-  const gh = Math.ceil(H / period) + 2;
-  const grid = new Float64Array(gw * gh).map(() => r());
-  const smooth = (t) => t * t * (3 - 2 * t);
-  return (x, y) => {
-    const fx = x / period;
-    const fy = y / period;
-    const ix = Math.floor(fx);
-    const iy = Math.floor(fy);
-    const tx = smooth(fx - ix);
-    const ty = smooth(fy - iy);
-    const g = (i, j) => grid[j * gw + i];
-    const a = g(ix, iy) + (g(ix + 1, iy) - g(ix, iy)) * tx;
-    const b = g(ix, iy + 1) + (g(ix + 1, iy + 1) - g(ix, iy + 1)) * tx;
-    return a + (b - a) * ty;
-  };
+const SEED = 42;
+/** Уровень воды, дм: участки не выше него — котловины (около 9 % земли). */
+const WATER_LEVEL = 300;
+const MAX_ELEV = 1000;
+/** Значение шума на уровне воды. */
+const NOISE_SHORE = 0.3;
+
+function hash3(a, b, c) {
+  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x7f4a7c15, 0xc2b2ae35) ^ Math.imul(c + SEED * 7919 + 1, 0x27d4eb2f);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d);
+  h ^= h >>> 12;
+  h = Math.imul(h, 0x297a2d39);
+  h ^= h >>> 15;
+  return h >>> 0;
+}
+/** Значение узла решётки 0…1: зависит только от слоя и места, поэтому швов между кусками нет. */
+const lat = (layer, ix, iy) => hash3(ix, iy, layer) / 4294967296;
+
+function vnoise(layer, period, x, y) {
+  const fx = x / period;
+  const fy = y / period;
+  const ix = Math.floor(fx);
+  const iy = Math.floor(fy);
+  const tx = fx - ix;
+  const ty = fy - iy;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const a = lat(layer, ix, iy);
+  const b = lat(layer, ix + 1, iy);
+  const c = lat(layer, ix, iy + 1);
+  const d = lat(layer, ix + 1, iy + 1);
+  const top = a + (b - a) * sx;
+  const bottom = c + (d - c) * sx;
+  return top + (bottom - top) * sy;
 }
 
-const octaves = [makeNoise(1, 48), makeNoise(2, 24), makeNoise(3, 12), makeNoise(4, 6)];
-const forestNoise = makeNoise(21, 18);
-const moistNoise = makeNoise(9, 20);
-const patchNoise = PLANTS.map((_, s) => makeNoise(30 + s, [6, 10, 8, 4, 5, 20, 6, 5, 5, 16][s] * 1.2));
-
-const elevation = new Int16Array(N);
-/** Глубина котловины в самый влажный день, дм; 0 — всегда суша. */
-const basin = new Uint8Array(N);
-const hillshade = new Uint8Array(N);
-const foodCap = new Uint8Array(N);
-const species = new Uint8Array(N).fill(NO_PLANT);
-const richness = new Uint8Array(N);
+/** Высота участка, дм: три слоя шума (32, 16 и 8 участков, веса 4 : 2 : 1). */
+function elevAt(x, y) {
+  const v = (4 * vnoise(0, 32, x, y) + 2 * vnoise(1, 16, x, y) + vnoise(2, 8, x, y)) / 7;
+  if (v <= NOISE_SHORE) return Math.round(WATER_LEVEL - (NOISE_SHORE - v) * 900);
+  const k = (v - NOISE_SHORE) / (1 - NOISE_SHORE);
+  return WATER_LEVEL + 1 + Math.round(780 * Math.pow(k, 1.55));
+}
 
 function DIRS() {
   return [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 }
 
-const inBounds = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
-const idx = (x, y) => y * W + x;
+const inBounds = (x, y) => Math.abs(x) < MAX_COORD && Math.abs(y) < MAX_COORD;
+// Участок одним числом (для памяти агентов и списков): координаты бывают отрицательными.
+const SPAN = 0x4000000;
+const HALF = 0x2000000;
+const idx = (x, y) => (y + HALF) * SPAN + (x + HALF);
+const xOf = (i) => (i % SPAN) - HALF;
+const yOf = (i) => Math.floor(i / SPAN) - HALF;
+const ckey = (cx, cy) => (cy + 1048576) * 2097152 + (cx + 1048576);
 
-/** Шаги (по 8 направлениям) до ближайшей клетки, где from(i) истинно; -1 — нет. */
-function distanceTo(from) {
-  const dist = new Int32Array(N).fill(-1);
-  const q = [];
-  for (let i = 0; i < N; i++) if (from(i)) {
-    dist[i] = 0;
-    q.push(i);
-  }
-  for (let qi = 0; qi < q.length; qi++) {
-    const i = q[qi];
-    const x = i % W;
-    const y = (i / W) | 0;
-    for (const [dx, dy] of DIRS()) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (!inBounds(nx, ny)) continue;
-      const j = idx(nx, ny);
-      if (dist[j] !== -1) continue;
-      dist[j] = dist[i] + 1;
-      q.push(j);
-    }
-  }
-  return dist;
-}
+/** Запас вокруг куска при создании: расстояние до воды считается до 16 участков. */
+const HALO = 17;
+const GS = CH + 2 * HALO;
+const gElev = new Int32Array(GS * GS);
+const gDist = new Uint8Array(GS * GS);
+const FAR = 255;
+const PATCH_PERIOD = [6, 10, 8, 4, 5, 20, 6, 5, 5, 16].map((p) => p * 1.2);
 
-{
-  const raw = new Float64Array(N);
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      let v = 0;
-      let amp = 1;
-      let sum = 0;
-      for (const o of octaves) {
-        v += o(x, y) * amp;
-        sum += amp;
-        amp *= 0.5;
+/** Кусок земли: неизменная часть (как отдаёт источник) и состояние учебного мира. */
+function makeChunk(cx, cy) {
+  const x0 = cx * CH - HALO;
+  const y0 = cy * CH - HALO;
+  for (let gy = 0; gy < GS; gy++) for (let gx = 0; gx < GS; gx++) gElev[gy * GS + gx] = elevAt(x0 + gx, y0 + gy);
+  // Шаги (по 8 направлениям) до ближайшей котловины, точно до 16.
+  gDist.fill(FAR);
+  let front = [];
+  for (let g = 0; g < GS * GS; g++) {
+    if (gElev[g] > WATER_LEVEL) continue;
+    gDist[g] = 0;
+    front.push(g);
+  }
+  for (let d = 1; d <= 16 && front.length > 0; d++) {
+    const next = [];
+    for (const g of front) {
+      const gx = g % GS;
+      const gy = (g / GS) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = gx + dx;
+          const ny = gy + dy;
+          if (nx < 0 || ny < 0 || nx >= GS || ny >= GS) continue;
+          const j = ny * GS + nx;
+          if (gDist[j] !== FAR) continue;
+          gDist[j] = d;
+          next.push(j);
+        }
       }
-      // Лёгкий наклон: на юго-западе ниже, там озёра.
-      v = v / sum + 0.18 * ((x / W) - (H - y) / H) * 0.5;
-      raw[idx(x, y)] = v;
     }
+    front = next;
   }
-  const sorted = Float64Array.from(raw).sort();
-  const lo = sorted[0];
-  const hi = sorted[N - 1];
-  const shore = sorted[Math.floor(N * 0.12)];
-  for (let i = 0; i < N; i++) {
-    const v = raw[i];
-    if (v < shore) {
-      const k = (shore - v) / (shore - lo);
-      basin[i] = 1 + Math.round(Math.pow(k, 0.8) * 70);
-      elevation[i] = Math.round(SEA - k * 180) - 1;
-    } else {
-      const k = (v - shore) / (hi - shore);
-      elevation[i] = Math.round(SEA + Math.pow(k, 1.25) * (MAX_ELEV * 0.92 - SEA));
-    }
-  }
-  // Отмывка по Хорну: азимут 315°, высота солнца 45°, клетка 1 м, высоты в метрах.
+  const c = {
+    cx,
+    cy,
+    key: ckey(cx, cy),
+    elevation: new Int32Array(CHN),
+    /** Глубина котловины в самый влажный день, дм; 0 — всегда суша. */
+    basin: new Uint8Array(CHN),
+    rugged: new Uint8Array(CHN),
+    hillshade: new Uint8Array(CHN),
+    species: new Uint8Array(CHN).fill(NO_PLANT),
+    richness: new Uint8Array(CHN),
+    foodCap: new Uint8Array(CHN),
+    toBasin: new Uint8Array(CHN),
+    // Состояние: вода этого дня, растения, еда оператора, тропы.
+    depth: new Uint8Array(CHN),
+    waterFlags: new Uint8Array(CHN),
+    plant: new Uint8Array(CHN),
+    opFood: new Uint8Array(CHN),
+    eatenSeason: new Uint8Array(CHN),
+    growAcc: new Float32Array(CHN),
+    food: new Uint8Array(CHN),
+    trail: new Uint16Array(CHN),
+    waterKey: '',
+    plantsAt: -1e9,
+    touched: false,
+    used: 0,
+  };
+  // Отмывка по Хорну: азимут 315°, высота солнца 45°, прежний вертикальный масштаб.
   const zen = ((90 - 45) * Math.PI) / 180;
   const az = ((360 - 315 + 90) * Math.PI) / 180;
-  const z = (x, y) => elevation[clamp(y, 0, H - 1) * W + clamp(x, 0, W - 1)] / 10;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const a = z(x - 1, y - 1), b = z(x, y - 1), c = z(x + 1, y - 1);
-      const d = z(x - 1, y), f = z(x + 1, y);
-      const g = z(x - 1, y + 1), h = z(x, y + 1), i = z(x + 1, y + 1);
-      const dzdx = (c + 2 * f + i - (a + 2 * d + g)) / 8;
-      const dzdy = (g + 2 * h + i - (a + 2 * b + c)) / 8;
+  const patch = (s, x, y, thr) => {
+    const v = vnoise(30 + s, PATCH_PERIOD[s], x, y);
+    return v >= thr ? 55 + Math.round(((v - thr) / (1 - thr)) * 200) : 0;
+  };
+  for (let ly = 0; ly < CH; ly++) {
+    for (let lx = 0; lx < CH; lx++) {
+      const g = (ly + HALO) * GS + lx + HALO;
+      const i = ly * CH + lx;
+      const x = cx * CH + lx;
+      const y = cy * CH + ly;
+      const e = gElev[g];
+      c.elevation[i] = e;
+      c.basin[i] = e <= WATER_LEVEL ? Math.min(WATER_LEVEL - e + 1, 255) : 0;
+      c.toBasin[i] = gDist[g];
+      // Неровность: насколько участок ниже самого высокого из восьми соседей.
+      let top = e;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) top = Math.max(top, gElev[g + dy * GS + dx]);
+      c.rugged[i] = Math.min(255, Math.floor(((top - e) * RUGGED_PERMILLE) / 1000));
+      const z = (dx, dy) => gElev[g + dy * GS + dx] / 10;
+      const dzdx = (z(1, -1) + 2 * z(1, 0) + z(1, 1) - (z(-1, -1) + 2 * z(-1, 0) + z(-1, 1))) / 8;
+      const dzdy = (z(-1, 1) + 2 * z(0, 1) + z(1, 1) - (z(-1, -1) + 2 * z(0, -1) + z(1, -1))) / 8;
       const slope = Math.atan(0.6 * Math.hypot(dzdx, dzdy));
       const aspect = Math.atan2(dzdy, -dzdx);
       const hs = Math.cos(zen) * Math.cos(slope) + Math.sin(zen) * Math.sin(slope) * Math.cos(az - aspect);
-      hillshade[idx(x, y)] = clamp(Math.round(255 * hs), 0, 255);
-    }
-  }
-  // Растения по местам: лес, берега, склоны; остальное — трава.
-  const toBasin = distanceTo((i) => basin[i] > 0);
-  const patch = (s, x, y, thr) => {
-    const v = patchNoise[s](x, y);
-    return v >= thr ? 55 + Math.round(((v - thr) / (1 - thr)) * 200) : 0;
-  };
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const i = idx(x, y);
-      if (basin[i] > 0) continue;
-      const forest = forestNoise(x, y) * 1000;
-      const wd = toBasin[i];
-      const high = (elevation[i] - SEA) / (MAX_ELEV - SEA);
+      c.hillshade[i] = clamp(Math.round(255 * hs), 0, 255);
+      if (c.basin[i] > 0) continue;
+      // Растения по местам: лес, берега, склоны; остальное — трава.
+      const forest = vnoise(21, 18, x, y) * 1000;
+      const wd = gDist[g];
+      const high = (e - WATER_LEVEL) / (MAX_ELEV - WATER_LEVEL);
       let s = GRASS;
       let rich = 0;
       if (forest >= 650) {
@@ -703,20 +757,179 @@ function distanceTo(from) {
       else if (forest >= 450 && wd >= 2 && wd <= 10 && (rich = patch(TOADSTOOL, x, y, 0.66))) s = TOADSTOOL;
       else if (wd >= 1 && wd <= 12 && (rich = patch(GREENS, x, y, 0.6))) s = GREENS;
       else if ((rich = patch(ROOTS, x, y, 0.64))) s = ROOTS;
-      else rich = 20 + Math.round(moistNoise(x, y) * 120);
-      species[i] = s;
-      richness[i] = clamp(rich, 1, 255);
-      foodCap[i] = Math.round((PLANTS[s].cap * richness[i]) / 255);
+      else rich = 20 + Math.round(vnoise(9, 20, x, y) * 120);
+      c.species[i] = s;
+      c.richness[i] = clamp(rich, 1, 255);
+      c.foodCap[i] = Math.round((PLANTS[s].cap * c.richness[i]) / 255);
+    }
+  }
+  return c;
+}
+
+/** Самое большое, что может дать участок: постоянная каталога, а не обход карты. */
+const MAX_FOOD_CAP = PLANTS.reduce((m, p) => Math.max(m, p.cap), 0);
+
+// Куски в памяти. Нетронутые и давно не нужные выбрасываются: их всегда можно создать заново.
+const chunks = new Map();
+const CHUNKS_KEPT = 1200;
+let chunkClock = 0;
+/** Мир запущен: у кусков есть вода этого дня и растения (до того — только рельеф). */
+let ready = false;
+let waterKey = '';
+let waterVersion = 0;
+
+function getChunk(cx, cy) {
+  const k = ckey(cx, cy);
+  let c = chunks.get(k);
+  if (!c) {
+    c = makeChunk(cx, cy);
+    chunks.set(k, c);
+    if (chunks.size > CHUNKS_KEPT) dropChunks();
+  }
+  c.used = ++chunkClock;
+  if (ready) {
+    if (c.waterKey !== waterKey) waterChunk(c);
+    // Спавший кусок догоняет время: растения — как будто росли всё это время.
+    if (tick - c.plantsAt > 90) settlePlants(c);
+  }
+  return c;
+}
+
+function dropChunks() {
+  const old = [...chunks.values()].filter((c) => !c.touched && !disc.has(c.key)).sort((a, b) => a.used - b.used);
+  for (const c of old.slice(0, 300)) chunks.delete(c.key);
+  lastKey = -1;
+}
+
+// Участок по числу или по координатам: кусок и место в нём (LI). Чтение идёт
+// как `at(i).depth[LI]`: сначала вызов (он ставит LI), потом индекс.
+let LI = 0;
+let lastKey = -1;
+let lastChunk = null;
+function atXY(x, y) {
+  const cx = x >> 6;
+  const cy = y >> 6;
+  LI = ((y & 63) << 6) | (x & 63);
+  const k = ckey(cx, cy);
+  if (k !== lastKey) {
+    lastChunk = getChunk(cx, cy);
+    lastKey = k;
+  }
+  return lastChunk;
+}
+const at = (i) => atXY(xOf(i), yOf(i));
+
+// ---- слова о расстояниях: участок — 75 м (как mapapi.ts на странице)
+
+const ruNum = (v, digits) => v.toFixed(digits).replace('.', ',');
+/** «450 м», «3,2 км», «57 км»: расстояние в участках словами. */
+function distText(cells) {
+  const m = Math.abs(cells) * CELL_M;
+  if (m < 1000) return `${Math.round(m / 5) * 5} м`;
+  const km = m / 1000;
+  return km < 100 ? `${ruNum(km, 1)} км` : `${Math.round(km)} км`;
+}
+
+/** «3,2 км к востоку, 1,1 км к северу от старта»; у самого старта — «у старта». */
+function placeText(x, y) {
+  const dx = x - START.x;
+  const dy = y - START.y;
+  const parts = [];
+  if (dx !== 0) parts.push(`${distText(dx)} к ${dx > 0 ? 'востоку' : 'западу'}`);
+  if (dy !== 0) parts.push(`${distText(dy)} к ${dy > 0 ? 'югу' : 'северу'}`);
+  return parts.length === 0 ? 'у старта' : `${parts.join(', ')} от старта`;
+}
+
+/** Старт: участок суши у воды ближе всего к началу координат. */
+function findStart() {
+  for (let r = 0; r < 400; r++) {
+    for (let y = -r; y <= r; y++) {
+      for (let x = -r; x <= r; x++) {
+        if (Math.max(Math.abs(x), Math.abs(y)) !== r) continue;
+        const c = atXY(x, y);
+        const d = c.toBasin[LI];
+        if (c.basin[LI] === 0 && d >= 3 && d <= 6 && c.species[LI] !== TREE) return { x, y };
+      }
+    }
+  }
+  return { x: 0, y: 0 };
+}
+const START = findStart();
+
+// ---- карта открытий: куски и блоки 8 × 8 участков, которые видел хоть один агент
+
+/** Ключ куска → { cx, cy, tick, by, mask (8 байт: ряд с севера, бит 0 — запад), changed }. */
+const disc = new Map();
+/** Версия карты открытий — число открытых блоков. */
+let discVersion = 0;
+let discBounds = null;
+/** Куски, открытые за этот такт: о них выйдут события. */
+let discNew = [];
+
+function seeBlocks(agentId, x, y, r, t) {
+  const bx1 = (x + r) >> 3;
+  const by1 = (y + r) >> 3;
+  for (let by = (y - r) >> 3; by <= by1; by++) {
+    for (let bx = (x - r) >> 3; bx <= bx1; bx++) {
+      const cx = bx >> 3;
+      const cy = by >> 3;
+      const k = ckey(cx, cy);
+      let e = disc.get(k);
+      if (!e) {
+        e = { cx, cy, tick: t, by: agentId, mask: new Uint8Array(BLOCKS), changed: 0 };
+        disc.set(k, e);
+        discBounds = discBounds
+          ? { cx0: Math.min(discBounds.cx0, cx), cy0: Math.min(discBounds.cy0, cy), cx1: Math.max(discBounds.cx1, cx), cy1: Math.max(discBounds.cy1, cy) }
+          : { cx0: cx, cy0: cy, cx1: cx, cy1: cy };
+        discNew.push(e);
+      }
+      const bit = 1 << (bx & 7);
+      if (e.mask[by & 7] & bit) continue;
+      e.mask[by & 7] |= bit;
+      discVersion++;
+      e.changed = discVersion;
     }
   }
 }
 
-const MAX_FOOD_CAP = foodCap.reduce((m, v) => Math.max(m, v), 0);
-const cellsOf = PLANTS.map(() => []);
-for (let i = 0; i < N; i++) if (species[i] !== NO_PLANT) cellsOf[species[i]].push(i);
-/** Сколько клеток с котловиной глубже k дм. */
-const deeper = new Int32Array(256);
-for (let i = 0; i < N; i++) for (let k = 0; k < basin[i]; k++) deeper[k]++;
+/** Как далеко видит агент: днём — восемь участков, в темноте — три. */
+const SIGHT_DAY = 8;
+const SIGHT_DARK = 3;
+
+// ---- окно переписи: квадрат 2 × 2 куска вокруг группы; по нему считается сводка по дням
+
+let census = null;
+let cellsOf = PLANTS.map(() => []);
+/** Сколько участков окна с котловиной глубже k дм. */
+let deeper = new Int32Array(256);
+let foodPeak = 0;
+
+function setCensus(mx, my) {
+  const cx = Math.round(mx / CH) - 1;
+  const cy = Math.round(my / CH) - 1;
+  if (census && census.cx === cx && census.cy === cy) return;
+  census = { cx, cy };
+  cellsOf = PLANTS.map(() => []);
+  deeper = new Int32Array(256);
+  foodPeak = 0;
+  for (const c of censusChunks()) {
+    for (let li = 0; li < CHN; li++) {
+      const s = c.species[li];
+      if (s !== NO_PLANT) {
+        cellsOf[s].push(idx(c.cx * CH + (li & 63), c.cy * CH + (li >> 6)));
+        foodPeak += c.foodCap[li];
+      }
+      for (let k = 0; k < c.basin[li]; k++) deeper[k]++;
+    }
+  }
+}
+
+function censusChunks() {
+  const out = [];
+  for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) out.push(getChunk(census.cx + dx, census.cy + dy));
+  return out;
+}
+setCensus(START.x, START.y);
 
 // ---------------------------------------------------------------- профиль и паспорт
 
@@ -733,10 +946,11 @@ const FEATURES = [
   'preset.P2',
   'preset.P3',
   'ui.agent_faces',
+  'ui.reveal_terrain',
 ];
 const PROFILE_ID = process.env.GENESIS_PROFILE === 'public' ? 'public' : 'personal';
 const OFF = new Set((process.env.GENESIS_OFF || '').split(',').map((f) => f.trim()).filter(Boolean));
-if (PROFILE_ID === 'public') for (const f of ['preset.P2', 'console.give_ideas', 'console.infect_agent', 'ui.agent_faces']) OFF.add(f);
+if (PROFILE_ID === 'public') for (const f of ['preset.P2', 'console.give_ideas', 'console.infect_agent', 'ui.agent_faces', 'ui.reveal_terrain']) OFF.add(f);
 const PROFILE = {
   profile_id: PROFILE_ID,
   class: PROFILE_ID,
@@ -763,7 +977,7 @@ const MANIFEST = {
   mode: 'C',
   core: { version: '0.1.0', rules_version: 3, format_version: 4, det_profile: 'det-v1', target: 'mock' },
   systems: [{ id: 'genesis.commands', version: 2 }],
-  scenario: { preset: null, config: { seed: '42', rng_salt: '0', width: W, height: H, agent_count: 12, climate: CLIMATE_ID } },
+  scenario: { preset: null, config: { seed: '42', rng_salt: '0', agent_count: 12, climate: CLIMATE_ID } },
   innate_package: [],
   seed: '42',
   rng: 'chacha8/rand_chacha-0.10/derive-v1',
@@ -778,11 +992,8 @@ const WORLD = {
   name: 'first',
   seed: 42,
   salt: 0,
-  width: W,
-  height: H,
-  sea_level: SEA,
-  max_elevation: MAX_ELEV,
-  max_food_cap: MAX_FOOD_CAP,
+  // reveal здесь — для посетителя без ключа; владельцу ответ собирается заново (см. /v1/world).
+  map: { cell_m: CELL_M, chunk: CH, block: BLK, start: START, source: SOURCE, fall_drop_dm: FALL_DROP_DM, max_food_cap: MAX_FOOD_CAP, reveal: false },
   rules_version: 3,
   brain: BRAIN,
   created_by: 'genesis mock 0.1.0',
@@ -848,60 +1059,91 @@ let nextEventId = 1;
 let nextCommandId = 1;
 let nextProposalId = 1;
 
-// Вода этого дня: глубина и отметки, как /v1/layers/water.
-const depth = new Uint8Array(N);
-const waterFlags = new Uint8Array(N);
-let waterKey = '';
-let waterVersion = 0;
-let distWater = new Int32Array(N);
+ready = true;
 
+// Вода этого дня: глубина и отметки куска, как в /v1/map/live.
 const frozenAt = (d, dep) => d.frost && dep > 0 && dep < FREEZE_DEPTH;
-const passable = (i) => depth[i] <= WADE_DEPTH && !(waterFlags[i] & 1);
-const drinkable = (i) => depth[i] > 0 && !(waterFlags[i] & 1);
+const passable = (i) => at(i).depth[LI] <= WADE_DEPTH && !(at(i).waterFlags[LI] & 1);
+const drinkable = (i) => at(i).depth[LI] > 0 && !(at(i).waterFlags[LI] & 1);
 
+function waterChunk(c) {
+  const d = now.day;
+  for (let i = 0; i < CHN; i++) {
+    const dep = Math.max(0, c.basin[i] - d.drop);
+    c.depth[i] = dep;
+    const frozen = frozenAt(d, dep);
+    const stagnant = dep > 0 && dep <= STAGNANT_DEPTH && d.mean > STAGNANT_TEMP && !frozen;
+    c.waterFlags[i] = (frozen ? 1 : 0) | (stagnant ? 2 : 0) | (d.snowCover && dep === 0 ? 4 : 0);
+  }
+  c.waterKey = waterKey;
+}
+
+/** Вода нового дня: куски пересчитываются, когда к ним обращаются. */
 function updateWater() {
   const d = now.day;
   const key = `${d.drop}|${d.frost}|${d.snowCover}|${d.mean > STAGNANT_TEMP}`;
   if (key === waterKey) return;
   waterKey = key;
   waterVersion++;
-  for (let i = 0; i < N; i++) {
-    const dep = Math.max(0, basin[i] - d.drop);
-    depth[i] = dep;
-    const frozen = frozenAt(d, dep);
-    const stagnant = dep > 0 && dep <= STAGNANT_DEPTH && d.mean > STAGNANT_TEMP && !frozen;
-    waterFlags[i] = (frozen ? 1 : 0) | (stagnant ? 2 : 0) | (d.snowCover && dep === 0 ? 4 : 0);
-  }
-  distWater = distanceTo(drinkable);
+  lastKey = -1;
 }
 
-// Еда: что даёт растение, еда оператора и сколько съедено с плодовых за сезон.
-const plant = new Uint8Array(N);
-const opFood = new Uint8Array(N);
-const eatenSeason = new Uint8Array(N);
-const growAcc = new Float32Array(N);
-const food = new Uint8Array(N);
+/** Ближайшая вода, которую можно пить, в 48 участках: агент идёт к ней по прямой. */
+function waterGoal(a) {
+  if (a.goal !== undefined && tick - a.goalAt < 30 && (a.goal === null || drinkable(a.goal))) return a.goal;
+  a.goalAt = tick;
+  a.goal = null;
+  for (let r = 0; r <= 48 && a.goal === null; r++) {
+    for (let y = a.y - r; y <= a.y + r && a.goal === null; y++) {
+      const edge = Math.abs(y - a.y) === r;
+      for (let x = a.x - r; x <= a.x + r; x += edge ? 1 : 2 * r || 1) {
+        const c = atXY(x, y);
+        if (c.depth[LI] > 0 && !(c.waterFlags[LI] & 1)) {
+          a.goal = idx(x, y);
+          break;
+        }
+      }
+    }
+  }
+  return a.goal;
+}
 
-/** Растения за `hours` часов: урожай по сезону, злаки и зелень отрастают. */
-function updatePlants(cd, hours) {
-  const doy0 = cd % 365;
-  const mean = dayClimate(cd).mean;
-  const f = PLANTS.map((p, s) => {
-    if (p.kind === 'fruiting') return (curveAt(p, doy0) / 1000) * yearFactor(s, cd);
-    if (p.kind === 'vegetative') return curveAt(p, doy0) / 1000;
-    return 0;
-  });
-  const rate = PLANTS.map((p) => (p.kind === 'vegetative' ? ((p.growth / 1000) * tempFactor(p, mean) * (regrowth / 100) * hours) / 24 : 0));
-  for (let i = 0; i < N; i++) {
+/** Шагов от участка до воды, к которой идёт агент; −1 — воды поблизости нет. */
+function waterDist(a, x, y) {
+  const g = waterGoal(a);
+  return g === null ? -1 : Math.max(Math.abs(xOf(g) - x), Math.abs(yOf(g) - y));
+}
+
+// Еда: что даёт растение, еда оператора и сколько съедено с плодовых за сезон — по кускам.
+let regrowthKey = '';
+let growF = [];
+let growRate = [];
+
+/** Растения куска за `hours` часов: урожай по сезону, злаки и зелень отрастают. */
+function growChunk(c, cd, hours) {
+  const key = `${cd}|${hours}|${regrowth}`;
+  if (key !== regrowthKey) {
+    regrowthKey = key;
+    const doy0 = cd % 365;
+    const mean = dayClimate(cd).mean;
+    growF = PLANTS.map((p, s) => {
+      if (p.kind === 'fruiting') return (curveAt(p, doy0) / 1000) * yearFactor(s, cd);
+      if (p.kind === 'vegetative') return curveAt(p, doy0) / 1000;
+      return 0;
+    });
+    growRate = PLANTS.map((p) => (p.kind === 'vegetative' ? ((p.growth / 1000) * tempFactor(p, mean) * (regrowth / 100) * hours) / 24 : 0));
+  }
+  const { species, foodCap, plant, eatenSeason, growAcc, opFood, food } = c;
+  for (let i = 0; i < CHN; i++) {
     const s = species[i];
     if (s === NO_PLANT || foodCap[i] === 0) continue;
     const p = PLANTS[s];
     if (p.kind === 'fruiting') {
-      plant[i] = clamp(Math.round(foodCap[i] * f[s]) - eatenSeason[i], 0, MAX_CELL_FOOD);
+      plant[i] = clamp(Math.round(foodCap[i] * growF[s]) - eatenSeason[i], 0, MAX_CELL_FOOD);
     } else {
-      const target = Math.round(foodCap[i] * f[s]);
+      const target = Math.round(foodCap[i] * growF[s]);
       if (plant[i] < target) {
-        growAcc[i] += foodCap[i] * rate[s];
+        growAcc[i] += foodCap[i] * growRate[s];
         while (growAcc[i] >= 1 && plant[i] < target) {
           plant[i]++;
           growAcc[i] -= 1;
@@ -914,14 +1156,124 @@ function updatePlants(cd, hours) {
     }
     food[i] = Math.min(MAX_CELL_FOOD, plant[i] + opFood[i]);
   }
+  c.plantsAt = tick;
+}
+
+/** Спавший кусок: растения как будто росли всё это время. */
+function settlePlants(c) {
+  growChunk(c, dayOfTick(tick), 720);
+}
+
+/** Куски, где сейчас идёт жизнь: окно переписи и всё, что рядом с живыми агентами. */
+function activeChunks() {
+  const out = new Map();
+  for (const c of censusChunks()) out.set(c.key, c);
+  for (const a of agents) {
+    if (!a.alive) continue;
+    for (const cy of [(a.y - 16) >> 6, (a.y + 16) >> 6]) {
+      for (const cx of [(a.x - 16) >> 6, (a.x + 16) >> 6]) {
+        const k = ckey(cx, cy);
+        if (!out.has(k)) out.set(k, getChunk(cx, cy));
+      }
+    }
+  }
+  return [...out.values()];
+}
+
+function updatePlants(cd, hours) {
+  for (const c of activeChunks()) growChunk(c, cd, hours);
+  lastKey = -1;
 }
 
 /** Новый сезон плодового вида: съеденное с прошлого урожая забыто. */
 function newSeason(cd) {
   const doy0 = cd % 365;
   PLANTS.forEach((p, s) => {
-    if (p.kind === 'fruiting' && p.startDoy === doy0) for (const i of cellsOf[s]) eatenSeason[i] = 0;
+    if (p.kind !== 'fruiting' || p.startDoy !== doy0) return;
+    for (const c of chunks.values()) {
+      if (!c.touched) continue;
+      for (let i = 0; i < CHN; i++) if (c.species[i] === s) c.eatenSeason[i] = 0;
+    }
   });
+}
+
+// ---- группа кочует: стоянка понемногу сдвигается, и агенты держатся рядом с ней
+
+/** На сколько участков в день сдвигается стоянка (GENESIS_ROAM; 0 — стоит на месте). */
+const ROAM = Math.max(0, Number.parseFloat(process.env.GENESIS_ROAM ?? '4') || 0);
+/** GENESIS_MARCH=40: мир открывается после перехода на столько километров (как «bench --march 40»). */
+const MARCH_KM = Math.max(0, Number.parseFloat(process.env.GENESIS_MARCH ?? '0') || 0);
+/** GENESIS_MARCH_STAY=1: после перехода группа осталась в его конце, а не вернулась к старту. */
+const MARCH_STAY = process.env.GENESIS_MARCH_STAY === '1';
+const camp = { x: START.x, y: START.y, dir: 0.35 };
+
+/** Годится ли место для стоянки: суша, вода не дальше 14 участков. */
+function campOk(x, y) {
+  const c = atXY(x, y);
+  return c.basin[LI] === 0 && c.toBasin[LI] <= 14;
+}
+
+function roamCamp(stepCells) {
+  if (stepCells <= 0) return;
+  for (let k = 0; k < 8; k++) {
+    const turn = k === 0 ? (rand() - 0.5) * 0.5 : ((k + 1) >> 1) * (k % 2 ? 0.7 : -0.7);
+    const dir = camp.dir + turn;
+    const x = Math.round(camp.x + Math.cos(dir) * stepCells);
+    const y = Math.round(camp.y + Math.sin(dir) * stepCells);
+    if (!campOk(x, y)) continue;
+    camp.x = x;
+    camp.y = y;
+    camp.dir = dir;
+    return;
+  }
+}
+
+/** Прошлое мира на карте открытий: где группа уже ходила до открытия страницы. */
+function pastDiscovery() {
+  const wander = (id, x0, y0, steps, reach) => {
+    let x = x0;
+    let y = y0;
+    for (let k = 0; k < steps; k++) {
+      const [dx, dy] = DIRS()[randInt(8)];
+      const nx = x + dx * 2;
+      const ny = y + dy * 2;
+      if (Math.max(Math.abs(nx - x0), Math.abs(ny - y0)) > reach || atXY(nx, ny).basin[LI] > 12) continue;
+      x = nx;
+      y = ny;
+      if (k % 3 === 0) seeBlocks(id, x, y, SIGHT_DAY, 0);
+    }
+  };
+  seeBlocks(1, START.x, START.y, SIGHT_DAY + 4, 0);
+  const pastSteps = Math.min(900, PAST_DAYS * 6 + HISTORY_YEARS * 8);
+  if (pastSteps > 0) for (let id = 1; id <= 12; id++) wander(id, START.x, START.y, pastSteps, 70);
+  // Переход: длинная полоса на восток от старта с вылазками в стороны. Как в
+  // «genesis bench --march 40», группа доходит до конца и возвращается к старту;
+  // GENESIS_MARCH_STAY=1 — остаётся в конце пути (тогда старт далеко от группы).
+  const total = Math.round((MARCH_KM * 1000) / CELL_M);
+  let mx = camp.x;
+  let my = camp.y;
+  for (let done = 0; done < total; ) {
+    // Озеро на пути обходим стороной и понемногу возвращаемся на широту старта.
+    const back = Math.abs(START.y - my) > 12 ? Math.sign(START.y - my) * 2 : 0;
+    let dy = back;
+    for (const d of [back, back + 3, back - 3, back + 6, back - 6, back + 9, back - 9]) {
+      if (atXY(mx + 6, my + d).basin[LI] !== 0) continue;
+      dy = d;
+      break;
+    }
+    mx += 6;
+    my += dy;
+    done += 6;
+    const id = 1 + ((done / 6) % 10);
+    seeBlocks(id, mx, my, SIGHT_DAY + 2, 0);
+    if (done % 48 === 0) wander(id, mx, my, 60, 30);
+  }
+  if (total > 0 && MARCH_STAY) {
+    [camp.x, camp.y] = landCellNear(mx, my);
+    camp.dir = 0;
+    seeBlocks(1, camp.x, camp.y, SIGHT_DAY + 4, 0);
+  }
+  discNew = [];
 }
 
 const allEvents = new Map(); // id -> событие (все важности, последние 20 000)
@@ -967,7 +1319,7 @@ function landCellNear(cx, cy) {
     for (let k = 0; k < 40; k++) {
       const x = cx + randInt(2 * r + 1) - r;
       const y = cy + randInt(2 * r + 1) - r;
-      if (inBounds(x, y) && basin[idx(x, y)] === 0 && distWater[idx(x, y)] >= 0 && distWater[idx(x, y)] <= 12) return [x, y];
+      if (atXY(x, y).basin[LI] === 0 && atXY(x, y).toBasin[LI] <= 12) return [x, y];
     }
   }
   return [cx, cy];
@@ -1068,8 +1420,13 @@ function feelsOf(a) {
 
 const ACTION_TEXT = { move: 'идёт', eat: 'ест', drink: 'пьёт', sleep: 'спит', rest: 'отдыхает' };
 
+/** Где уснул — там стоянка: счёт ночей на одном месте (до 450 м) и ночей впроголодь. */
 const updateHome = (a) => {
-  a.home = { x: a.x, y: a.y };
+  const same = a.home && Math.max(Math.abs(a.home.x - a.x), Math.abs(a.home.y - a.y)) <= 6;
+  if (!same) [a.campNights, a.leanNights] = [0, 0];
+  a.home = same ? a.home : { x: a.x, y: a.y };
+  a.campNights = (a.campNights ?? 0) + 1;
+  if (a.hunger > 500000) a.leanNights = (a.leanNights ?? 0) + 1;
 };
 
 // ---------------------------------------------------------------- болезни, раны, старость (как health.rs и lifecycle.rs)
@@ -1358,7 +1715,7 @@ function avoidIll(a) {
 
 const averse = (a, s) => a.hunger < HUNGER_DESPERATE && aversionUntil(a, s) > 0;
 /** Можно ли агенту есть здесь: еду оператора — всегда, растение — если не помнит, что от него плохо. */
-const canEat = (a, i) => food[i] > 0 && (opFood[i] > 0 || !averse(a, species[i]));
+const canEat = (a, i) => at(i).food[LI] > 0 && (at(i).opFood[LI] > 0 || !averse(a, at(i).species[LI]));
 
 function infectCheck(a, id) {
   const d = DISEASES.findIndex((x) => x.id === id);
@@ -1466,8 +1823,6 @@ const FAMINE_START = 300;
 const FAMINE_END = 100;
 const CHRONICLE_KEPT = 5000;
 const INFECTIONS_FOR = 60 * TPD;
-/** Клеток котловин: столько воды в самый влажный день. */
-const WATER_MAX = deeper[0];
 /** Заражения за последние 60 дней: id события infected → кто, чем, как, от кого. */
 const infections = new Map();
 const chron = {
@@ -1641,11 +1996,11 @@ function chronDay(rec) {
   if (cold && cold.last - cold.first + 1 >= FROST_DAYS) {
     chronAdd(t, 'frost', `Морозы: ${dayRange(cold.first, cold.last)}, ${daysWord(cold.last - cold.first + 1)} подряд ниже нуля, до ${tempText(cold.extreme)}.`);
   }
-  if (WATER_MAX > 0) {
-    const water = Math.floor((rec.water_cells * 1000) / WATER_MAX);
+  if (rec.basin_cells > 0) {
+    const water = rec.water_share;
     if (!chron.drought && water < DROUGHT_START) {
       chron.drought = { first: rec.day, lowest: water };
-      chronAdd(t, 'drought_start', `Засуха: воды на карте осталось меньше половины — ${Math.floor(water / 10)}\u00a0% (${rec.water_cells} из ${WATER_MAX} ${plural(WATER_MAX, 'клетки', 'клеток', 'клеток')}).`);
+      chronAdd(t, 'drought_start', `Засуха: воды вокруг группы осталось меньше половины — ${Math.floor(water / 10)}\u00a0%.`);
     } else if (chron.drought && water >= DROUGHT_END) {
       const dr = chron.drought;
       chron.drought = null;
@@ -2622,22 +2977,22 @@ function pastDay(cd, alive, deaths) {
   const eaten = PLANTS.map(() => 0);
   const firstDay = cd === DAY0;
   const hunger = alive * 374_400 * (firstDay ? 0.75 : 1) * (0.85 + r() * 0.3);
-  const avail = PLANTS.map((p, s) => cellsOf[s].reduce((sum, i) => sum + plant[i], 0) * p.hunger);
+  const avail = PLANTS.map((p, s) => cellsOf[s].reduce((sum, i) => sum + at(i).plant[LI], 0) * p.hunger);
   const total = avail.reduce((s, v) => s + v, 0);
   for (let s = 0; s < PLANTS.length && total > 0; s++) {
     let want = Math.round((hunger * avail[s]) / total / Math.max(1, PLANTS[s].hunger));
     const cells = cellsOf[s];
     for (let k = 0; k < want * 4 && want > 0; k++) {
       const i = cells[Math.floor(r() * cells.length)];
-      if (plant[i] === 0) continue;
-      plant[i]--;
-      food[i] = Math.min(MAX_CELL_FOOD, plant[i] + opFood[i]);
-      if (PLANTS[s].kind === 'fruiting') eatenSeason[i]++;
+      if (at(i).plant[LI] === 0) continue;
+      at(i).plant[LI]--;
+      at(i).food[LI] = Math.min(MAX_CELL_FOOD, at(i).plant[LI] + at(i).opFood[LI]);
+      if (PLANTS[s].kind === 'fruiting') at(i).eatenSeason[LI]++;
       eaten[s]++;
       want--;
     }
   }
-  const relief = PLANTS.reduce((s, p, k) => s + cellsOf[k].reduce((t, i) => t + plant[i], 0) * p.hunger, 0);
+  const relief = PLANTS.reduce((s, p, k) => s + cellsOf[k].reduce((t, i) => t + at(i).plant[LI], 0) * p.hunger, 0);
   const scarcity = clamp(1 - relief / (Math.max(1, alive) * 4_000_000), 0, 1);
   const dry = d.drop / CL.water_table.max_drop;
   const spread = (mean, width) => {
@@ -2660,12 +3015,20 @@ function pastDay(cd, alive, deaths) {
     energy: none ? { mean: 0, min: 0, max: 0 } : spread(firstDay ? 980000 : 860000, 160000),
     health: none ? { mean: 0, min: 0, max: 0 } : { mean: 1000000 - critical * 15000, min: 1000000 - critical * 60000, max: 1000000 },
     core_temp: none ? { mean: 0, min: 0, max: 0 } : { mean: coreMean, min: coreMean - coldDrop, max: Math.max(370, coreMean + heatRise) },
-    food: PLANTS.map((_, s) => cellsOf[s].reduce((t, i) => t + plant[i], 0)),
+    food: PLANTS.map((_, s) => cellsOf[s].reduce((t, i) => t + at(i).plant[LI], 0)),
     food_operator: 0,
     eaten,
     eaten_operator: 0,
     water_cells: deeper[Math.min(255, d.drop)],
     frozen_cells: d.frost ? deeper[Math.min(255, d.drop)] - deeper[Math.min(255, d.drop + FREEZE_DEPTH - 1)] : 0,
+    area: [census.cx, census.cy],
+    food_peak: foodPeak,
+    basin_cells: deeper[0],
+    food_share: foodPeak > 0 ? Math.min(1000, Math.round((PLANTS.reduce((t, _, s) => t + cellsOf[s].reduce((u, i) => u + at(i).plant[LI], 0), 0) * 1000) / foodPeak)) : 0,
+    water_share: deeper[0] > 0 ? Math.round((deeper[Math.min(255, d.drop)] * 1000) / deeper[0]) : 0,
+    stored_chunks: 0,
+    discovered_chunks: disc.size,
+    records: 0,
     snow_cover: d.snowCover,
     temp_min: d.min,
     temp_mean: d.mean,
@@ -2708,11 +3071,13 @@ const CRITICAL_WORD = { hunger: 'критический голод', thirst: 'к
 /** План семей: события годов до сводки в свои такты (их проигрывает прошлое мира). */
 let familyPlan = [];
 {
+  pastDiscovery();
+  setCensus(camp.x, camp.y);
   updateWater();
   const dead = pastDeaths();
   // Первые агенты мира: A1–A12 (A11 и A12 умрут в днях сводки).
   for (let id = 1; id <= FOUNDERS; id++) {
-    const [x, y] = landCellNear(16 + randInt(W - 32), 16 + randInt(H - 32));
+    const [x, y] = landCellNear(camp.x + randInt(25) - 12, camp.y + randInt(25) - 12);
     const body = { hunger: 100000 + randInt(300000), thirst: 100000 + randInt(300000), energy: 600000 + randInt(400000) };
     agents.push(makeAgent(id, x, y, body));
   }
@@ -2749,7 +3114,7 @@ let familyPlan = [];
       if (a.mother === near.id && !(a.weanAt <= WATCH_START)) [a.nursedBy, a.nursedAt] = [near.id, WATCH_START - 60];
       continue;
     }
-    const [cx, cy] = near ? [clamp(near.x + randInt(13) - 6, 16, W - 17), clamp(near.y + randInt(13) - 6, 16, H - 17)] : [16 + randInt(W - 32), 16 + randInt(H - 32)];
+    const [cx, cy] = near ? [near.x + randInt(13) - 6, near.y + randInt(13) - 6] : [camp.x + randInt(25) - 12, camp.y + randInt(25) - 12];
     [a.x, a.y] = landCellNear(cx, cy);
   }
   const deadIds = new Set(dead.map((d) => d.id));
@@ -2759,10 +3124,10 @@ let familyPlan = [];
     // Прожитое прошлое: где пил (часть мест уже высохла), что ел, где спал.
     if (PAST_DAYS > 0) {
       for (let k = 0; k < 60 && a.waterMem.size < 6; k++) {
-        const cx = clamp(x + randInt(41) - 20, 0, W - 1);
-        const cy = clamp(y + randInt(41) - 20, 0, H - 1);
+        const cx = x + randInt(41) - 20;
+        const cy = y + randInt(41) - 20;
         const i = idx(cx, cy);
-        if (basin[i] > 0 && basin[i] <= 30) a.waterMem.add(i);
+        if (at(i).basin[LI] > 0 && at(i).basin[LI] <= 30) a.waterMem.add(i);
       }
       // Знает на вкус то, что в прошлом было съедобным.
       const known = PLANTS.map((_, s) => s).filter((s) => s !== TOXIC && s !== TOADSTOOL && stats.some((d) => d.eaten[s] > 0) && rand() < 0.8);
@@ -2771,7 +3136,8 @@ let familyPlan = [];
         a.foods.set(s, { relief: PLANTS[s].hunger * (0.92 + rand() * 0.06), bites });
         a.meals.set(s, Math.max(1, Math.round(bites / 3)));
       }
-      a.home = { x: clamp(x + randInt(9) - 4, 0, W - 1), y: clamp(y + randInt(9) - 4, 0, H - 1) };
+      a.home = { x: x + randInt(9) - 4, y: y + randInt(9) - 4 };
+      [a.campNights, a.leanNights] = [3 + randInt(40), randInt(4)];
     }
   }
   // Умершие в днях сводки: до смерти живы (см. план прошлого).
@@ -2841,7 +3207,7 @@ function startDay(cd) {
   const stagnantDrink = (id) => () => {
     const a = A(id);
     const i = [...a.waterMem][0] ?? idx(a.x, a.y);
-    a.recentDrinks.push({ tick, x: i % W, y: (i / W) | 0 });
+    a.recentDrinks.push({ tick, x: xOf(i), y: yOf(i) });
     infect(a, GUT, 'water');
   };
   // Весной — эпидемия простуды: A4 подхватил сам, от него и дальше — ещё четверо.
@@ -2876,7 +3242,7 @@ function startDay(cd) {
 
   tick = 0;
   // Первые агенты появились в такт 0, когда мир создали; остальные родятся по плану.
-  for (const a of agents.filter(founderOf)) a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} ${bySex(a, 'появился', 'появилась')} в клетке (${a.x}, ${a.y})`).id;
+  for (const a of agents.filter(founderOf)) a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} ${bySex(a, 'появился', 'появилась')}: ${placeText(a.x, a.y)}`).id;
   chronPopulation(0);
   const living = () => agents.filter((a) => a.alive);
   let k = 0;
@@ -2939,12 +3305,20 @@ function finishDay() {
     energy: spreadOf(alive.map((a) => a.energy)),
     health: spreadOf(alive.map((a) => a.health)),
     core_temp: spreadOf(alive.map((a) => Math.round(a.core / 100))),
-    food: PLANTS.map((_, s) => cellsOf[s].reduce((t, i) => t + plant[i], 0)),
-    food_operator: opFood.reduce((s, v) => s + v, 0),
+    food: PLANTS.map((_, s) => cellsOf[s].reduce((t, i) => t + at(i).plant[LI], 0)),
+    food_operator: censusChunks().reduce((t, c) => t + c.opFood.reduce((s, v) => s + v, 0), 0),
     eaten: today.eaten,
     eaten_operator: today.eatenOp,
-    water_cells: depth.reduce((s, v) => s + (v > 0 ? 1 : 0), 0),
-    frozen_cells: waterFlags.reduce((s, v) => s + (v & 1), 0),
+    water_cells: censusChunks().reduce((t, c) => t + c.depth.reduce((s, v) => s + (v > 0 ? 1 : 0), 0), 0),
+    frozen_cells: censusChunks().reduce((t, c) => t + c.waterFlags.reduce((s, v) => s + (v & 1), 0), 0),
+    area: [census.cx, census.cy],
+    food_peak: foodPeak,
+    basin_cells: deeper[0],
+    food_share: foodPeak > 0 ? Math.min(1000, Math.round((PLANTS.reduce((t, _, s) => t + cellsOf[s].reduce((u, i) => u + at(i).plant[LI], 0), 0) * 1000) / foodPeak)) : 0,
+    water_share: deeper[0] > 0 ? Math.round((censusChunks().reduce((t, c) => t + c.depth.reduce((s, v) => s + (v > 0 ? 1 : 0), 0), 0) * 1000) / deeper[0]) : 0,
+    stored_chunks: [...chunks.values()].filter((c) => c.touched).length,
+    discovered_chunks: disc.size,
+    records: [...chunks.values()].filter((c) => c.touched).reduce((t, c) => t + c.eatenSeason.reduce((n, v, i) => n + (v > 0 || c.opFood[i] > 0 ? 1 : 0), 0), 0),
     snow_cover: d.snowCover,
     temp_min: d.min,
     temp_mean: d.mean,
@@ -2954,11 +3328,26 @@ function finishDay() {
     ...healthRecord(tick - 1, today),
   });
   chronDay(stats[stats.length - 1]);
+  // Группа ушла далеко от старта: запись в летописи на 10, 25, 50 и 100 км.
+  if (alive.length > 0) {
+    const mid = (v) => v.sort((p, q) => p - q)[v.length >> 1];
+    const mx = mid(alive.map((a) => a.x));
+    const my = mid(alive.map((a) => a.y));
+    const km = (Math.hypot(mx - START.x, my - START.y) * CELL_M) / 1000;
+    for (const mark of [10, 25, 50, 100]) {
+      if (km >= mark && !goneMarks.has(mark)) {
+        goneMarks.add(mark);
+        chronAdd(tick, 'migration', `Группа ушла на ${mark} км от старта.`);
+      }
+    }
+    setCensus(mx, my);
+  }
+  roamCamp(ROAM);
 }
+const goneMarks = new Set();
 
 // Дорожка: по такту на запись, у каждой — тройки для всех агентов.
 const track = []; // { tick, entries }
-const trailCount = new Uint32Array(N);
 
 function recordTrack() {
   const carried = careNow().carriedBy;
@@ -2968,22 +3357,23 @@ function recordTrack() {
     (a.asleep ? 1 : 0) | (a.alive ? 0 : 2) | (a.alive && isSick(a) ? 4 : 0) | (a.alive && a.injury ? 8 : 0) | (carried.has(a.id) ? 16 : 0),
   ]);
   track.push({ tick, entries });
-  for (const e of entries) if (!(e[2] & 2)) trailCount[idx(e[0], e[1])]++;
+  for (const e of entries) if (!(e[2] & 2)) atXY(e[0], e[1]).trail[LI]++;
   while (track.length > TRACK) {
     const old = track.shift();
-    for (const e of old.entries) if (!(e[2] & 2)) trailCount[idx(e[0], e[1])]--;
+    for (const e of old.entries) if (!(e[2] & 2) && atXY(e[0], e[1]).trail[LI] > 0) atXY(e[0], e[1]).trail[LI]--;
   }
 }
 
 function moveTo(a, nx, ny) {
   if (!inBounds(nx, ny) || !passable(idx(nx, ny))) return false;
-  const drop = elevation[idx(a.x, a.y)] - elevation[idx(nx, ny)];
+  const descent = at(idx(a.x, a.y)).elevation[LI] - at(idx(nx, ny)).elevation[LI];
+  const drop = descent > 0 ? Math.max(at(idx(nx, ny)).rugged[LI], Math.floor(descent / 25)) : 0;
   a.x = nx;
   a.y = ny;
   a.action = 'move';
   if (a.injury) a.injury.walked++;
   // Шаг вниз с крутого перепада в темноте или без сил может поранить.
-  if (drop >= 30 && (now.light < 300 || a.energy < 150000) && rand() * 1000 < FALL_PERMILLE) injure(a, between(150, 900));
+  if (drop >= FALL_DROP_DM && (now.light < 300 || a.energy < 150000) && rand() * 1000 < FALL_PERMILLE) injure(a, between(150, 900));
   return true;
 }
 
@@ -3041,9 +3431,9 @@ function die(a, cause) {
   const tended = (need, what) => (a.lastTended[need] !== undefined ? [`Оператор ${what}: ${timeText(a.lastTended[need])}, за ${spanText(tick - a.lastTended[need])} до смерти.`] : []);
   const toWater = () => {
     const r = nearest(a.x, a.y, 64, drinkable);
-    if (r === 0) return 'Вода была на той же клетке.';
-    if (r === null) return 'В 64 клетках вокруг воды не было.';
-    return `До ближайшей воды было ${r} ${plural(r, 'шаг', 'шага', 'шагов')}.`;
+    if (r === 0) return 'Вода была на том же участке.';
+    if (r === null) return `В ${distText(64)} вокруг воды не было.`;
+    return `До ближайшей воды было ${distText(r)}.`;
   };
   if (cause === 'dehydration') {
     facts.push(toWater());
@@ -3051,10 +3441,10 @@ function die(a, cause) {
     facts.push(last(a.lastDrank, 'пил'));
     facts.push(...tended('thirst', 'напоил агента'));
   } else if (cause === 'starvation') {
-    const r = nearest(a.x, a.y, 40, (j) => food[j] > 0);
-    if (r === 0) facts.push('Еда была на той же клетке.');
-    else if (r === null) facts.push('В 40 клетках вокруг еды не было.');
-    else facts.push(`Ближайшая еда была в ${r} ${plural(r, 'клетке', 'клетках', 'клетках')}.`);
+    const r = nearest(a.x, a.y, 40, (j) => at(j).food[LI] > 0);
+    if (r === 0) facts.push('Еда была на том же участке.');
+    else if (r === null) facts.push(`В ${distText(40)} вокруг еды не было.`);
+    else facts.push(`Ближайшая еда была в ${distText(r)}.`);
     facts.push(`Агент помнил мест с едой: ${a.foodMem.size}.`);
     facts.push(last(a.lastAte, 'ел'));
     facts.push(...tended('hunger', 'накормил агента'));
@@ -3079,7 +3469,7 @@ function die(a, cause) {
     facts.push(...healthFacts(a));
   } else {
     const cold = cause === 'hypothermia';
-    const here = lapse(elevation[i]);
+    const here = lapse(at(i).elevation[LI]);
     const from = tick - minuteOfTick(tick);
     let low = now.air - here;
     let high = low;
@@ -3093,12 +3483,12 @@ function die(a, cause) {
     if (cold && a.hunger >= CRITICAL) facts.push(`Голод перед смертью: ${Math.floor(a.hunger / 10000)}\u00a0%; голодный дрожит слабее и мёрзнет быстрее.`);
     if (!cold && a.thirst >= CRITICAL) facts.push(`Жажда перед смертью: ${Math.floor(a.thirst / 10000)}\u00a0%; без воды пот почти не охлаждает.`);
     if (a.wet >= 500) facts.push('Тело было мокрым (от дождя или воды).');
-    if (depth[i] > 0) facts.push('Агент стоял в воде.');
+    if (at(i).depth[LI] > 0) facts.push('Агент стоял в воде.');
     if (cold) {
       const n = agents.filter((b) => b.alive && Math.abs(b.x - a.x) <= 1 && Math.abs(b.y - a.y) <= 1).length;
-      facts.push(`Других агентов в соседних клетках: ${n}.`);
+      facts.push(`Других агентов рядом (до ${distText(1)}): ${n}.`);
     } else {
-      facts.push(shadeAt(i) > 0 ? 'Агент был в тени деревьев.' : 'На клетке, где умер агент, тени не было.');
+      facts.push(shadeAt(i) > 0 ? 'Агент был в тени деревьев.' : 'На участке, где умер агент, тени не было.');
       facts.push(toWater());
     }
     if (a.criticalSince[lethal] !== undefined) {
@@ -3120,13 +3510,13 @@ function die(a, cause) {
   noteDeath(cause, age);
 }
 
-const shadeAt = (i) => (species[i] === NO_PLANT ? 0 : PLANTS[species[i]].shade);
+const shadeAt = (i) => (at(i).species[LI] === NO_PLANT ? 0 : PLANTS[at(i).species[LI]].shade);
 
 /** Ощущаемая температура: воздух клетки, мокрота, вода, ветер, тень, соседи, движение. */
 function feltOf(a, i) {
-  const air = now.air - lapse(elevation[i]);
+  const air = now.air - lapse(at(i).elevation[LI]);
   let f = air - Math.round((a.wet * 60) / 1000);
-  if (depth[i] > 0) f -= 40;
+  if (at(i).depth[LI] > 0) f -= 40;
   if (now.storm) f -= 30;
   if (shadeAt(i) > 0 && now.light >= SHADE_LIGHT && air >= SHADE_AIR) f -= shadeAt(i);
   // Деревья укрывают от ветра в холод.
@@ -3142,7 +3532,7 @@ function warmBody(a, i) {
   a.felt = feltOf(a, i);
   if (now.raining && shadeAt(i) === 0) a.wet += 4;
   else if (now.raining || now.snowing) a.wet += 2;
-  if (depth[i] > 0) a.wet += 40;
+  if (at(i).depth[LI] > 0) a.wet += 40;
   a.wet -= now.air > 200 && now.light > 500 ? 4 : 1;
   a.wet = clamp(a.wet, 0, 1000);
   if (a.felt < COMFORT_LOW) {
@@ -3158,9 +3548,9 @@ function warmBody(a, i) {
 
 function seesDriedWater(a) {
   for (const i of a.waterMem) {
-    const x = i % W;
-    const y = (i / W) | 0;
-    if (Math.max(Math.abs(x - a.x), Math.abs(y - a.y)) <= 2 && depth[i] === 0) {
+    const x = xOf(i);
+    const y = yOf(i);
+    if (Math.max(Math.abs(x - a.x), Math.abs(y - a.y)) <= 2 && at(i).depth[LI] === 0) {
       a.waterMem.delete(i);
       a.waterDried++;
     }
@@ -3169,15 +3559,16 @@ function seesDriedWater(a) {
 
 function eat(a, i) {
   a.action = 'eat';
-  if (opFood[i] > 0) {
-    opFood[i]--;
+  at(i).touched = true;
+  if (at(i).opFood[LI] > 0) {
+    at(i).opFood[LI]--;
     a.hunger = Math.max(0, a.hunger - OPERATOR_RELIEF);
     today.eatenOp++;
   } else {
-    const s = species[i];
+    const s = at(i).species[LI];
     const p = PLANTS[s];
-    plant[i]--;
-    if (p.kind === 'fruiting') eatenSeason[i]++;
+    at(i).plant[LI]--;
+    if (p.kind === 'fruiting') at(i).eatenSeason[LI]++;
     a.hunger = Math.max(0, a.hunger - p.hunger);
     a.thirst = Math.max(0, a.thirst - p.thirst);
     today.eaten[s]++;
@@ -3192,7 +3583,7 @@ function eat(a, i) {
     if (a.recentMeals.length > 30) a.recentMeals.shift();
     poisonFrom(a, s);
   }
-  food[i] = Math.min(MAX_CELL_FOOD, plant[i] + opFood[i]);
+  at(i).food[LI] = Math.min(MAX_CELL_FOOD, at(i).plant[LI] + at(i).opFood[LI]);
   a.lastAte = tick;
   emit(a, 'ate', 0, `агент A${a.id} ${bySex(a, 'поел', 'поела')}`);
   if (a.foodMem.size < 400) a.foodMem.add(i);
@@ -3241,25 +3632,25 @@ let moodSpot = null;
 function moodRow() {
   // Кроны деревьев закрывают клетки выше себя, поэтому деревьев не должно быть и на несколько рядов ниже.
   const tall = (s) => s === TREE || s === FRUIT || s === NUT;
-  const open = (x, y) => inBounds(x, y) && basin[idx(x, y)] === 0 && depth[idx(x, y)] === 0 && !tall(species[idx(x, y)]);
+  const open = (x, y) => inBounds(x, y) && at(idx(x, y)).basin[LI] === 0 && at(idx(x, y)).depth[LI] === 0 && !tall(at(idx(x, y)).species[LI]);
   // Ровное место: без уступов рельефа (ступень страницы — 70 единиц высоты) в самом ряду и рядом.
-  const level = (x, y) => Math.floor(elevation[idx(x, y)] / 70);
-  const even = (x, y) => Math.abs(elevation[idx(x, y)] - elevation[idx(x + 1, y)]) < 12 && Math.abs(elevation[idx(x, y)] - elevation[idx(x, y + 1)]) < 12;
+  const level = (x, y) => Math.floor(at(idx(x, y)).elevation[LI] / 70);
+  const even = (x, y) => Math.abs(at(idx(x, y)).elevation[LI] - at(idx(x + 1, y)).elevation[LI]) < 12 && Math.abs(at(idx(x, y)).elevation[LI] - at(idx(x, y + 1)).elevation[LI]) < 12;
   for (const flat of [true, false]) {
-    for (let r = 0; r < H / 2 - 8; r++) {
-      for (const y of [Math.floor(H / 2) - r, Math.floor(H / 2) + r]) {
-        for (let x = 6; x + 26 < W; x++) {
+    for (let r = 0; r < 56; r++) {
+      for (const y of [START.y - r, START.y + r]) {
+        for (let x = START.x - 58; x < START.x + 32; x++) {
           let ok = true;
           for (let k = 0; k < 24 && ok; k++) {
             for (let dy = -2; dy <= 5 && ok; dy++) ok = open(x + k, y + dy) && (!flat || dy > 3 || (level(x + k, y + dy) === level(x, y) && even(x + k, y + dy)));
-            ok &&= species[idx(x + k, y)] === GRASS;
+            ok &&= at(idx(x + k, y)).species[LI] === GRASS;
           }
           if (ok) return [x + 2, y];
         }
       }
     }
   }
-  return [16, Math.floor(H / 2)];
+  return [START.x - 12, START.y];
 }
 
 function pinMood(a) {
@@ -3357,9 +3748,9 @@ function stepAgent(a) {
     updateHome(a);
     emit(a, 'fell_asleep', 1, `агент A${a.id} ${bySex(a, 'уснул', 'уснула')}`);
   } else if (a.lost === 'thirst') {
-    randomStep(a, (x, y) => (inBounds(x, y) ? distWater[idx(x, y)] + rand() * 3 : -1));
+    randomStep(a, (x, y) => waterDist(a, x, y) + rand() * 3);
   } else if (a.thirst > 600000) {
-    if (distWater[i] >= 0 && distWater[i] <= 1) {
+    if (waterDist(a, a.x, a.y) >= 0 && waterDist(a, a.x, a.y) <= 1) {
       a.thirst = Math.max(0, a.thirst - 220000);
       a.action = 'drink';
       a.lastDrank = tick;
@@ -3367,18 +3758,18 @@ function stepAgent(a) {
       let w = drinkable(i) ? i : -1;
       for (const [dx, dy] of DIRS()) {
         if (w >= 0) break;
-        const j = idx(clamp(a.x + dx, 0, W - 1), clamp(a.y + dy, 0, H - 1));
+        const j = idx(a.x + dx, a.y + dy);
         if (drinkable(j)) w = j;
       }
       if (w >= 0) {
         a.waterMem.add(w);
-        a.recentDrinks.push({ tick, x: w % W, y: (w / W) | 0 });
+        a.recentDrinks.push({ tick, x: xOf(w), y: yOf(w) });
         if (a.recentDrinks.length > 10) a.recentDrinks.shift();
         // Стоячая тёплая вода изредка даёт кишечную инфекцию.
-        if (waterFlags[w] & 2 && !illOf(a, GUT) && rand() * 1e6 < DISEASES[GUT].water * MOCK_WATER) infect(a, GUT, 'water');
+        if (at(w).waterFlags[LI] & 2 && !illOf(a, GUT) && rand() * 1e6 < DISEASES[GUT].water * MOCK_WATER) infect(a, GUT, 'water');
       }
     } else {
-      randomStep(a, (x, y) => (inBounds(x, y) && distWater[idx(x, y)] >= 0 ? -distWater[idx(x, y)] + rand() * 0.5 : -999));
+      randomStep(a, (x, y) => (waterDist(a, x, y) >= 0 ? -waterDist(a, x, y) + rand() * 0.5 : -999));
     }
   } else if (a.hunger > 600000 && a.lost !== 'hunger') {
     if (canEat(a, i)) eat(a, i);
@@ -3404,12 +3795,14 @@ function stepAgent(a) {
   } else if (a.hunger > 300000 && canEat(a, i) && rand() < 0.4) {
     eat(a, i);
   } else if (rand() < 0.55) {
-    randomStep(a, a.lost === 'hunger' ? (x, y) => (inBounds(x, y) ? -food[idx(x, y)] + rand() * 10 : -999) : null);
+    randomStep(a, a.lost === 'hunger' ? (x, y) => (inBounds(x, y) ? -at(idx(x, y)).food[LI] + rand() * 10 : -999) : campPull(a));
   } else {
     a.action = 'idle';
   }
 
   const j = idx(a.x, a.y);
+  // Что видит бодрствующий агент, то открыто на карте.
+  if (!a.asleep) seeBlocks(a.id, a.x, a.y, now.light >= 300 ? SIGHT_DAY : SIGHT_DARK, tick);
   warmBody(a, j);
   seesDriedWater(a);
   for (const n of NEEDS) checkCritical(a, n);
@@ -3432,10 +3825,16 @@ function stepAgent(a) {
   }
 }
 
-/** Клетки суши этого дня в квадрате: только на них кладут и убирают еду. */
+/** Дальше 14 участков от стоянки агент без дела идёт обратно к ней. */
+function campPull(a) {
+  if (Math.max(Math.abs(camp.x - a.x), Math.abs(camp.y - a.y)) <= 14) return null;
+  return (x, y) => -Math.max(Math.abs(camp.x - x), Math.abs(camp.y - y)) + rand() * 3;
+}
+
+/** Участки суши этого дня в квадрате: только на них кладут и убирают еду. */
 function landCells(x, y, r) {
   const out = [];
-  for (let cy = y - r; cy <= y + r; cy++) for (let cx = x - r; cx <= x + r; cx++) if (inBounds(cx, cy) && depth[idx(cx, cy)] === 0) out.push(idx(cx, cy));
+  for (let cy = y - r; cy <= y + r; cy++) for (let cx = x - r; cx <= x + r; cx++) if (inBounds(cx, cy) && at(idx(cx, cy)).depth[LI] === 0) out.push(idx(cx, cy));
   return out;
 }
 
@@ -3448,29 +3847,31 @@ function applyCommand(cmd) {
   const reject = (why) => done(emit(null, 'command_rejected', 2, `команда №${cmd.id} отклонена: ${why}`, null, extra));
   const c = cmd.command;
   if (c.type === 'add_food') {
-    if (!inBounds(c.x, c.y)) return reject('место вне карты');
+    if (!inBounds(c.x, c.y)) return reject('место слишком далеко от старта');
     const cells = landCells(c.x, c.y, c.radius);
     if (cells.length === 0) return reject('на этом месте вода');
     for (const i of cells) {
-      opFood[i] = Math.min(MAX_CELL_FOOD - plant[i], opFood[i] + c.units);
-      food[i] = Math.min(MAX_CELL_FOOD, plant[i] + opFood[i]);
+      at(i).touched = true;
+      at(i).opFood[LI] = Math.min(MAX_CELL_FOOD - at(i).plant[LI], at(i).opFood[LI] + c.units);
+      at(i).food[LI] = Math.min(MAX_CELL_FOOD, at(i).plant[LI] + at(i).opFood[LI]);
     }
-    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена, клеток: ${cells.length}`, null, extra));
+    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена, участков: ${cells.length}`, null, extra));
   } else if (c.type === 'clear_food') {
-    if (!inBounds(c.x, c.y)) return reject('место вне карты');
+    if (!inBounds(c.x, c.y)) return reject('место слишком далеко от старта');
     const cells = landCells(c.x, c.y, c.radius);
     if (cells.length === 0) return reject('на этом месте вода');
     for (const i of cells) {
+      at(i).touched = true;
       // Урожай пропадает до следующего сезона, злаки и зелень отрастут с нуля.
-      if (species[i] !== NO_PLANT && PLANTS[species[i]].kind === 'fruiting') eatenSeason[i] = Math.min(255, eatenSeason[i] + plant[i]);
-      plant[i] = 0;
-      opFood[i] = 0;
-      food[i] = 0;
+      if (at(i).species[LI] !== NO_PLANT && PLANTS[at(i).species[LI]].kind === 'fruiting') at(i).eatenSeason[LI] = Math.min(255, at(i).eatenSeason[LI] + at(i).plant[LI]);
+      at(i).plant[LI] = 0;
+      at(i).opFood[LI] = 0;
+      at(i).food[LI] = 0;
     }
-    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена, клеток: ${cells.length}`, null, extra));
+    done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена, участков: ${cells.length}`, null, extra));
   } else if (c.type === 'spawn_agent') {
-    if (!inBounds(c.x, c.y)) return reject('место вне карты');
-    if (depth[idx(c.x, c.y)] > 0) return reject('на этом месте вода');
+    if (!inBounds(c.x, c.y)) return reject('место слишком далеко от старта');
+    if (at(idx(c.x, c.y)).depth[LI] > 0) return reject('на этом месте вода');
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return reject(`агентов уже слишком много (не больше ${MAX_AGENTS})`);
     const a = makeAgent(agents.length + 1, c.x, c.y, { hunger: 200000, thirst: 200000, energy: 900000 });
     a.born = tick;
@@ -3478,7 +3879,7 @@ function applyCommand(cmd) {
     if (c.age_years != null) a.ageAtSpawn = c.age_years * TPY;
     a.elder = a.ageAtSpawn >= ELDER_YEARS * TPY;
     agents.push(a);
-    a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} ${bySex(a, 'появился', 'появилась')} в клетке (${a.x}, ${a.y})`).id;
+    a.spawnEvent = emit(a, 'spawned', 2, `агент A${a.id} ${bySex(a, 'появился', 'появилась')}: ${placeText(a.x, a.y)}`).id;
     done(emit(null, 'command_applied', 2, `команда №${cmd.id} выполнена`, null, extra));
   } else if (c.type === 'tend_agent') {
     const a = agents.find((x) => x.id === c.agent && x.alive);
@@ -3537,6 +3938,10 @@ function step() {
   if (minuteOfTick(tick) === TPD - 1) dayEndHealth();
   if (tick % TPH === 0) updatePlants(cd, 1);
   recordTrack();
+  for (const e of discNew.splice(0)) {
+    const who = agents.find((a) => a.id === e.by);
+    emit(who ?? null, 'chunk_discovered', 0, `агент A${e.by} ${who ? bySex(who, 'первым увидел', 'первой увидела') : 'первым увидел'} новые места: ${placeText(e.cx * CH + CH / 2, e.cy * CH + CH / 2)}`, null, { cx: e.cx, cy: e.cy });
+  }
 }
 
 recordTrack();
@@ -3600,6 +4005,7 @@ function frame() {
         age_days: Math.floor(age / TPD),
       };
     }),
+    map: { version: discVersion, chunks: disc.size },
     last_link: tick >= TPH ? { segment: Math.floor(tick / TPH), hash: hashHex(Math.floor(tick / TPH)) } : null,
   };
 }
@@ -3711,11 +4117,9 @@ const GET_PATHS = new Set([
   '/v1/world',
   '/v1/manifest',
   '/v1/openapi.json',
-  '/v1/terrain',
-  '/v1/layers/food',
-  '/v1/layers/water',
-  '/v1/layers/plants',
-  '/v1/layers/trail',
+  '/v1/map/discovered',
+  '/v1/map/live',
+  '/v1/map/coarse',
   '/v1/layers/disease',
   '/v1/chronicle',
   '/v1/state',
@@ -3752,27 +4156,224 @@ function intParam(q, name, def, min, max) {
   return n < min || n > max ? NaN : n;
 }
 
-function terrainBinary() {
-  const buf = Buffer.alloc(10 + 5 * N);
-  buf.write('GNTR', 0, 'ascii');
+// ---------------------------------------------------------------- карта: четыре адреса и правило тумана
+
+const BIN = 'application/octet-stream';
+const CONFIG_DIGEST = fakeHash({ seed: SEED, source: SOURCE }).slice(0, 12);
+const MAX_CHUNK = MAX_COORD / CH;
+const chunkInWorld = (cx, cy) => Number.isInteger(cx) && Number.isInteger(cy) && Math.abs(cx) <= MAX_CHUNK && Math.abs(cy) <= MAX_CHUNK;
+const maskHex = (mask) => Buffer.from(mask).toString('hex');
+
+/** Может ли посетитель смотреть неоткрытую местность: ключ владельца и возможность профиля. */
+function mayReveal(req) {
+  return req.headers['x-genesis-token'] === TOKEN && PROFILE.features['ui.reveal_terrain'] === 'on';
+}
+
+/** GET /v1/map/discovered[?since=<версия>][&after=cx:cy] */
+function discoveredOut(q) {
+  const sinceRaw = q.get('since');
+  const afterRaw = q.get('after');
+  if (sinceRaw !== null && !/^\d+$/.test(sinceRaw)) return 'неверный параметр since';
+  let after = null;
+  if (afterRaw !== null) {
+    const m = /^(-?\d+):(-?\d+)$/.exec(afterRaw);
+    if (!m) return 'неверный параметр after';
+    after = [Number(m[1]), Number(m[2])];
+  }
+  const since = sinceRaw === null ? null : Number(sinceRaw);
+  // Версия из будущего (страница пережила перезапуск) — отдаём всё.
+  const full = since === null || since > discVersion;
+  let list = [...disc.values()].sort((a, b) => a.cy - b.cy || a.cx - b.cx);
+  if (!full) list = list.filter((e) => e.changed > since);
+  if (after) list = list.filter((e) => e.cy > after[1] || (e.cy === after[1] && e.cx > after[0]));
+  const out = { version: discVersion, tick, full, bounds: discBounds, chunks: list.slice(0, DISCOVERED_MAX_ENTRIES).map((e) => [e.cx, e.cy, e.tick, e.by, maskHex(e.mask)]) };
+  if (list.length > DISCOVERED_MAX_ENTRIES) {
+    const last = list[DISCOVERED_MAX_ENTRIES - 1];
+    out.next = [last.cx, last.cy];
+  }
+  return out;
+}
+
+/** GET /v1/map/chunk/{cx}/{cy}: "GNCK", u16 версия 1, u16 N, i32 cx, i32 cy и слои по строкам. */
+function chunkBinary(c) {
+  const buf = Buffer.alloc(CHUNK_BYTES);
+  buf.write('GNCK', 0, 'ascii');
   buf.writeUInt16LE(1, 4);
-  buf.writeUInt16LE(W, 6);
-  buf.writeUInt16LE(H, 8);
-  for (let i = 0; i < N; i++) buf.writeInt16LE(elevation[i], 10 + 2 * i);
-  for (let i = 0; i < N; i++) buf[10 + 2 * N + i] = basin[i] > 0 ? 1 : 0;
-  Buffer.from(hillshade).copy(buf, 10 + 3 * N);
-  Buffer.from(foodCap).copy(buf, 10 + 4 * N);
+  buf.writeUInt16LE(CH, 6);
+  buf.writeInt32LE(c.cx, 8);
+  buf.writeInt32LE(c.cy, 12);
+  for (let i = 0; i < CHN; i++) buf.writeInt32LE(c.elevation[i], CHUNK_HEADER + 4 * i);
+  let at0 = CHUNK_HEADER + 4 * CHN;
+  for (const plane of [c.basin, c.rugged, c.hillshade, c.species, c.richness, c.foodCap]) {
+    Buffer.from(plane.buffer, plane.byteOffset, CHN).copy(buf, at0);
+    at0 += CHN;
+  }
   return buf;
 }
-const TERRAIN = terrainBinary();
-const PLANTS_LAYER = Buffer.concat([Buffer.from(species), Buffer.from(richness)]);
 
-function trailBinary() {
-  let max = 0;
-  for (let i = 0; i < N; i++) if (trailCount[i] > max) max = trailCount[i];
-  const out = Buffer.alloc(N);
-  if (max > 0) for (let i = 0; i < N; i++) out[i] = trailCount[i] ? Math.max(1, Math.round((255 * trailCount[i]) / max)) : 0;
+/** Тропы: 255 × √(min(посещений, 24) / 24), не меньше 1 там, где ходили. */
+const trailByte = (v) => (v === 0 ? 0 : Math.max(1, Math.round(255 * Math.sqrt(Math.min(v, TRAIL_VISITS_FULL) / TRAIL_VISITS_FULL))));
+
+/** GET /v1/map/live?chunks=cx:cy,…: заголовок 24 байта и по куску — cx, cy и четыре слоя. */
+function liveBinary(list) {
+  const buf = Buffer.alloc(LIVE_HEADER + list.length * LIVE_ENTRY);
+  buf.write('GNLV', 0, 'ascii');
+  buf.writeUInt16LE(1, 4);
+  buf.writeUInt16LE(CH, 6);
+  buf.writeBigUInt64LE(BigInt(Math.max(0, tick)), 8);
+  buf.writeUInt32LE(waterVersion, 16);
+  buf.writeUInt16LE(list.length, 20);
+  buf.writeUInt16LE(0, 22);
+  list.forEach((c, k) => {
+    const o = LIVE_HEADER + k * LIVE_ENTRY;
+    buf.writeInt32LE(c.cx, o);
+    buf.writeInt32LE(c.cy, o + 4);
+    for (let i = 0; i < CHN; i++) {
+      buf[o + 8 + i] = Math.min(255, c.food[i]);
+      buf[o + 8 + CHN + i] = c.depth[i];
+      buf[o + 8 + 2 * CHN + i] = c.waterFlags[i];
+      buf[o + 8 + 3 * CHN + i] = trailByte(c.trail[i]);
+    }
+  });
+  return buf;
+}
+
+// Грубая карта: блок 8 × 8 участков — средняя высота (i16, метры), вода (0–64), преобладающий вид.
+const coarseFull = new Map();
+const coarseSketch = new Map();
+
+function coarseOf(cx, cy) {
+  const k = ckey(cx, cy);
+  let out = coarseFull.get(k);
+  if (out) return out;
+  const c = getChunk(cx, cy);
+  out = Buffer.alloc(BLOCKS * BLOCKS * 4);
+  const count = new Uint16Array(256);
+  for (let b = 0; b < BLOCKS * BLOCKS; b++) {
+    const bx = (b % BLOCKS) * BLK;
+    const by = Math.floor(b / BLOCKS) * BLK;
+    let sum = 0;
+    let water = 0;
+    count.fill(0);
+    for (let y = by; y < by + BLK; y++) {
+      for (let x = bx; x < bx + BLK; x++) {
+        const i = y * CH + x;
+        sum += c.elevation[i];
+        if (c.basin[i] > 0) water++;
+        else count[c.species[i]]++;
+      }
+    }
+    let best = NO_PLANT;
+    let bestN = 0;
+    for (let s = 0; s < NO_PLANT; s++) {
+      if (count[s] > bestN) {
+        bestN = count[s];
+        best = s;
+      }
+    }
+    out.writeInt16LE(Math.round(sum / (BLK * BLK) / 10), b * 4);
+    out[b * 4 + 2] = Math.min(COARSE_WATER_FULL, water);
+    out[b * 4 + 3] = best;
+  }
+  if (coarseFull.size > 20000) coarseFull.clear();
+  coarseFull.set(k, out);
   return out;
+}
+
+/** Набросок неоткрытого куска: только рельеф, без создания самого куска. Блок — целиком вода или суша. */
+function sketchOf(cx, cy) {
+  const k = ckey(cx, cy);
+  let out = coarseSketch.get(k);
+  if (out) return out;
+  out = Buffer.alloc(BLOCKS * BLOCKS * 4);
+  for (let b = 0; b < BLOCKS * BLOCKS; b++) {
+    const x = cx * CH + (b % BLOCKS) * BLK;
+    const y = cy * CH + Math.floor(b / BLOCKS) * BLK;
+    const e = (elevAt(x + 2, y + 2) + elevAt(x + 5, y + 2) + elevAt(x + 2, y + 5) + elevAt(x + 5, y + 5)) / 4;
+    out.writeInt16LE(Math.round(e / 10), b * 4);
+    out[b * 4 + 2] = e <= WATER_LEVEL ? COARSE_WATER_FULL : 0;
+    out[b * 4 + 3] = NO_PLANT;
+  }
+  if (coarseSketch.size > 20000) coarseSketch.clear();
+  coarseSketch.set(k, out);
+  return out;
+}
+
+function coarseBinary(cx0, cy0, w, h, reveal) {
+  const parts = [Buffer.alloc(COARSE_HEADER)];
+  const head = parts[0];
+  head.write('GNCO', 0, 'ascii');
+  head.writeUInt16LE(1, 4);
+  head.writeUInt16LE(CH, 6);
+  head.writeInt32LE(cx0, 8);
+  head.writeInt32LE(cy0, 12);
+  head.writeUInt16LE(w, 16);
+  head.writeUInt16LE(h, 18);
+  for (let cy = cy0; cy < cy0 + h; cy++) {
+    for (let cx = cx0; cx < cx0 + w; cx++) {
+      if (disc.has(ckey(cx, cy))) parts.push(Buffer.from([1]), coarseOf(cx, cy));
+      else if (reveal) parts.push(Buffer.from([2]), sketchOf(cx, cy));
+      else parts.push(Buffer.from([0]));
+    }
+  }
+  return Buffer.concat(parts);
+}
+
+/** Адреса карты. true — ответ отправлен. */
+function mapRoute(req, res, path, q) {
+  const asked = q.get('reveal') === '1';
+  const reveal = asked && mayReveal(req);
+  if (path === '/v1/map/discovered') {
+    const out = discoveredOut(q);
+    if (typeof out === 'string') fail(res, 400, out);
+    else send(res, 200, out);
+    return true;
+  }
+  const m = /^\/v1\/map\/chunk\/(-?\d+)\/(-?\d+)$/.exec(path);
+  if (m) {
+    const cx = Number(m[1]);
+    const cy = Number(m[2]);
+    if (!chunkInWorld(cx, cy)) return fail(res, 400, 'кусок слишком далеко от старта'), true;
+    if (!disc.has(ckey(cx, cy)) && !reveal) {
+      if (asked) send(res, 403, { error: `профиль публикации «${PROFILE.profile_id}» не разрешает смотреть неоткрытую местность`, type: 'disabled-by-publication-profile' });
+      else send(res, 403, { error: 'эту местность ещё никто не видел', type: 'undiscovered' });
+      return true;
+    }
+    const etag = `"${CONFIG_DIGEST}-${cx}-${cy}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
+      res.end();
+      return true;
+    }
+    send(res, 200, chunkBinary(getChunk(cx, cy)), BIN, { ETag: etag, 'Cache-Control': 'no-cache' });
+    return true;
+  }
+  if (path === '/v1/map/live') {
+    const raw = q.get('chunks') ?? '';
+    const items = raw.split(',');
+    if (raw === '' || items.length > LIVE_MAX_CHUNKS || items.some((s) => !/^-?\d+:-?\d+$/.test(s))) {
+      return fail(res, 400, `chunks — от 1 до ${LIVE_MAX_CHUNKS} кусков вида cx:cy через запятую`), true;
+    }
+    const list = [];
+    for (const s of items) {
+      const [cx, cy] = s.split(':').map(Number);
+      if (!chunkInWorld(cx, cy)) return fail(res, 400, 'кусок слишком далеко от старта'), true;
+      if (disc.has(ckey(cx, cy)) || reveal) list.push(getChunk(cx, cy));
+    }
+    send(res, 200, liveBinary(list), BIN);
+    return true;
+  }
+  if (path === '/v1/map/coarse') {
+    const num = (name) => (/^-?\d+$/.test(q.get(name) ?? '') ? Number(q.get(name)) : NaN);
+    const [cx0, cy0, w, h] = [num('cx0'), num('cy0'), num('w'), num('h')];
+    if ([cx0, cy0, w, h].some(Number.isNaN) || w < 1 || h < 1 || w > COARSE_MAX_SIDE || h > COARSE_MAX_SIDE) {
+      return fail(res, 400, `нужны cx0, cy0 и w, h от 1 до ${COARSE_MAX_SIDE}`), true;
+    }
+    if (!chunkInWorld(cx0, cy0) || !chunkInWorld(cx0 + w, cy0 + h)) return fail(res, 400, 'кусок слишком далеко от старта'), true;
+    send(res, 200, coarseBinary(cx0, cy0, w, h, reveal), BIN);
+    return true;
+  }
+  return false;
 }
 
 /** Как /v1/stats у genesis: столбцы по дням, не больше MAX_STATS_DAYS. */
@@ -3827,6 +4428,14 @@ function statsOut(q) {
     eaten_operator: col((d) => d.eaten_operator),
     water_cells: col((d) => d.water_cells),
     frozen_cells: col((d) => d.frozen_cells),
+    area: col((d) => d.area),
+    food_peak: col((d) => d.food_peak),
+    basin_cells: col((d) => d.basin_cells),
+    food_share: col((d) => d.food_share),
+    water_share: col((d) => d.water_share),
+    stored_chunks: col((d) => d.stored_chunks),
+    discovered_chunks: col((d) => d.discovered_chunks),
+    records: col((d) => d.records),
     snow_cover: col((d) => d.snow_cover),
     temp_min: col((d) => d.temp_min),
     temp_mean: col((d) => d.temp_mean),
@@ -3897,9 +4506,9 @@ function commandShapeError(c) {
 // Пределы значений, после проверки доступа, по воде этого дня. Форма уже
 // проверена. Строка — ошибка, объект — команда.
 function validateCommand(c) {
-  const cell = () => (!inBounds(c.x, c.y) ? `место (${c.x}, ${c.y}) вне карты ${W}×${H}` : null);
+  const cell = () => (!inBounds(c.x, c.y) ? 'место слишком далеко от старта' : null);
   const square = () => {
-    if (c.radius < 0 || c.radius > 16) return 'радиус должен быть от 0 до 16 клеток';
+    if (c.radius < 0 || c.radius > 16) return 'радиус должен быть от 0 до 16 участков (до 1,2 км)';
     if (landCells(c.x, c.y, c.radius).length === 0) return 'в этом месте нет суши: еда бывает только на суше';
     return null;
   };
@@ -3921,7 +4530,7 @@ function validateCommand(c) {
   if (c.type === 'spawn_agent') {
     const bad = cell();
     if (bad) return bad;
-    if (depth[idx(c.x, c.y)] > 0) return 'на этом месте вода';
+    if (at(idx(c.x, c.y)).depth[LI] > 0) return 'на этом месте вода';
     if (agents.filter((a) => a.alive).length >= MAX_AGENTS) return `агентов уже слишком много (не больше ${MAX_AGENTS})`;
     if (c.age_years != null && (c.age_years < 0 || c.age_years > 100)) return 'возраст — от 0 до 100 лет';
     const out = { type: 'spawn_agent', x: c.x, y: c.y };
@@ -3958,16 +4567,16 @@ const TEND_SUMMARY = {
 
 function summaryOf(c) {
   if (c.type === 'add_food') {
-    if (c.radius === 0) return `Добавить ${c.units} ед. еды на клетку (${c.x}, ${c.y})`;
+    if (c.radius === 0) return `Добавить ${c.units} ед. еды на участок: ${placeText(c.x, c.y)}`;
     const n = landCells(c.x, c.y, c.radius).length;
-    return `Добавить по ${c.units} ед. еды на ${n} ${plural(n, 'клетку', 'клетки', 'клеток')} суши вокруг (${c.x}, ${c.y})`;
+    return `Добавить по ${c.units} ед. еды на ${n} ${plural(n, 'участок', 'участка', 'участков')} суши вокруг места: ${placeText(c.x, c.y)}`;
   }
   if (c.type === 'clear_food') {
-    if (c.radius === 0) return `Убрать еду с клетки (${c.x}, ${c.y})`;
+    if (c.radius === 0) return `Убрать еду с участка: ${placeText(c.x, c.y)}`;
     const n = landCells(c.x, c.y, c.radius).length;
-    return `Убрать еду с ${n} ${plural(n, 'клетки', 'клеток', 'клеток')} суши вокруг (${c.x}, ${c.y})`;
+    return `Убрать еду с ${n} ${plural(n, 'участка', 'участков', 'участков')} суши вокруг места: ${placeText(c.x, c.y)}`;
   }
-  if (c.type === 'spawn_agent') return `Новый агент в клетке (${c.x}, ${c.y})${spawnWho(c.sex, c.age_years)}`;
+  if (c.type === 'spawn_agent') return `Новый агент: ${placeText(c.x, c.y)}${spawnWho(c.sex, c.age_years)}`;
   if (c.type === 'tend_agent') return TEND_SUMMARY[c.need](c.agent);
   if (c.type === 'infect_agent') return `Заразить агента A${c.agent}: ${DISEASES.find((d) => d.id === c.disease).name}`;
   if (c.type === 'heal_agent') {
@@ -4071,6 +4680,7 @@ function agentOut(a) {
         },
     recent_events: a.recent.slice(-10).map(publicEvent),
     death: a.death,
+    camp: a.alive && a.home ? { x: a.home.x, y: a.home.y, nights: a.campNights ?? 0, lean_nights: a.leanNights ?? 0 } : null,
   };
 }
 
@@ -4085,7 +4695,7 @@ async function handle(req, res) {
 
   // Как у сервера genesis: известный адрес с чужим методом — 405, неизвестный — 404.
   const postOnly = path === '/v1/control' || /^\/v1\/proposals\/\d+\/(confirm|reject)$/.test(path);
-  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+(\/story|\/tree)?)$/.test(path);
+  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+(\/story|\/tree)?|map\/chunk\/-?\d+\/-?\d+)$/.test(path);
   const known = postOnly || getOnly || path === '/v1/proposals';
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     if (req.method !== 'POST' || getOnly) return fail(res, known ? 405 : 404, known ? NOT_ALLOWED : 'Нет такого адреса.');
@@ -4179,12 +4789,12 @@ async function handle(req, res) {
     }
   }
 
-  const BIN = 'application/octet-stream';
+  if (path.startsWith('/v1/map/') && mapRoute(req, res, path, q)) return undefined;
   switch (path) {
     case '/v1/health':
       return send(res, 200, { ok: true });
     case '/v1/world':
-      return send(res, 200, WORLD);
+      return send(res, 200, { ...WORLD, map: { ...WORLD.map, reveal: mayReveal(req) } });
     case '/v1/manifest':
       return send(res, 200, MANIFEST);
     case '/v1/openapi.json':
@@ -4193,16 +4803,6 @@ async function handle(req, res) {
       } catch {
         return fail(res, 404, 'Нет файла docs/openapi-v1.json.');
       }
-    case '/v1/terrain':
-      return send(res, 200, TERRAIN, BIN);
-    case '/v1/layers/food':
-      return send(res, 200, Buffer.from(food), BIN, { 'X-Genesis-Tick': String(tick) });
-    case '/v1/layers/water':
-      return send(res, 200, Buffer.concat([Buffer.from(depth), Buffer.from(waterFlags)]), BIN, { 'X-Genesis-Water-Version': String(waterVersion) });
-    case '/v1/layers/plants':
-      return send(res, 200, PLANTS_LAYER, BIN);
-    case '/v1/layers/trail':
-      return send(res, 200, trailBinary(), BIN);
     case '/v1/state':
       return send(res, 200, frame());
     case '/v1/stream': {
