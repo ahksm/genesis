@@ -2,10 +2,12 @@
 //! whole years and prints the balance numbers by month and by year.
 //! Floating point is fine here: nothing feeds back into a world.
 
+mod cohesion;
 mod health;
 mod life;
 
 use anyhow::Result;
+use cohesion::CohesionTrack;
 use genesis_brain::Brain;
 use genesis_brain::v0::BrainV0;
 use genesis_core::flora::FloraTable;
@@ -221,6 +223,8 @@ struct Run {
     learned_food: BTreeSet<(u64, u16, Tick)>,
     learned_water: BTreeSet<(u64, (i32, i32), Tick)>,
     life: LifeTrack,
+    /// The measures of the group's cohesion (plan «Планета», 8.2).
+    cohesion: CohesionTrack,
 }
 
 fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run> {
@@ -250,6 +254,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         learned_food: BTreeSet::new(),
         learned_water: BTreeSet::new(),
         life: LifeTrack::new(&world),
+        cohesion: CohesionTrack::default(),
     };
     let mut last_body: BTreeMap<u64, genesis_core::Body> = BTreeMap::new();
     // The world's own tables reach only to tomorrow: a copy covering the
@@ -305,9 +310,12 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
                 }
             }
         }
+        let light = world.now().light;
         let events = world.step(&TickInputs { tick, decisions: decisions.clone(), commands })?;
         run.health.tick(&world, tick, &before, &events);
         run.life.tick(&world, tick, &events);
+        run.cohesion
+            .tick(&world, tick, key, light, &before, &|id| brain.memory_summary(id).and_then(|m| m.attached_to));
         for e in &events {
             if let (genesis_core::EventKind::Died { cause, age_ticks }, Some(a)) = (&e.kind, e.agent)
                 && let Some(b) = last_body.get(&a.0)
@@ -498,6 +506,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
     }
     run.ticks_per_sec = ticks as f64 / started.elapsed().as_secs_f64();
     run.life.finish();
+    run.cohesion.finish();
     Ok(run)
 }
 
@@ -949,6 +958,7 @@ struct Targets {
     life: LifeTrack,
     population: u32,
     ended: Option<Tick>,
+    cohesion: CohesionTrack,
 }
 
 fn targets(run: &Run, config: &WorldConfig) -> Targets {
@@ -1000,6 +1010,7 @@ fn targets(run: &Run, config: &WorldConfig) -> Targets {
         life: run.life.clone(),
         population: y.last().map_or(0, |a| a.alive_end),
         ended: run.ended,
+        cohesion: run.cohesion.clone(),
     }
 }
 
@@ -1523,6 +1534,7 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         targets_text(t, plain, group, &mut out);
         targets2_text(t, c, opts.years, plain, &mut out);
         targets3_text(t, c.preset, full, &mut out);
+        t.cohesion.text(group && !opts.feed, &mut out);
         println!("Зерно {seed} ({} тактов/с):\n{}", text::int(*tps as u64), out.trim_end());
     }
     println!("Смертей за все зёрна: {deaths} (нужна хотя бы одна): {}", yes(deaths >= 1));
