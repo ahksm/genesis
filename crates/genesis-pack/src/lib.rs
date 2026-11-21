@@ -15,7 +15,7 @@
 use genesis_core::WorldConfig;
 use genesis_core::catalog::{
     Catalog, ClimatePreset, CurvePoint, Disease, DiseaseKind, FoodProps, FoodSource, Fruiting, Growth, Habitat,
-    PackRef, Placement, PlantSpecies, RainNeed, Range, Symptoms, Vegetative,
+    PackRef, Placement, PlantSpecies, RICHNESS_AS_PLACED, RainNeed, Range, Symptoms, Vegetative, WATER_DIST_LIMIT,
 };
 use genesis_core::life::{Gene, GeneEffect, LifeHistory, LifeStages, TABLE_YEARS};
 use genesis_core::time::day_of_year;
@@ -156,6 +156,9 @@ struct PlacementJson {
     habitats: Vec<HabitatJson>,
     #[serde(default)]
     richness_total: Option<u32>,
+    /// ‰ of the richness placed; fitted by `genesis bench --calibrate-terrain`.
+    #[serde(default)]
+    richness_scale: Option<u16>,
     #[serde(default)]
     patch_of: Option<String>,
 }
@@ -760,6 +763,18 @@ fn plant(p: PlantJson, earlier: &[String]) -> Result<PlantSpecies, String> {
     if pl.richness_total.is_some_and(|t| t == 0 || t > 255 * 128 * 128) {
         return Err("сумма богатства (richness_total) должна быть от 1 до 4 177 920 (255 × 128 × 128)".into());
     }
+    if pl.richness_scale == Some(0) {
+        return Err("доля богатства (richness_scale) задаётся в промилле и не может быть нулём".into());
+    }
+    // The ground knows the distance to water exactly up to the limit and
+    // only «far» beyond it: a finite bound further out could not be kept.
+    let far = |b: Option<i32>| b.is_some_and(|b| b > WATER_DIST_LIMIT);
+    if pl.habitats.iter().any(|h| h.water_dist.is_some_and(|(lo, hi)| far(lo) || far(hi))) {
+        return Err(format!(
+            "расстояние до воды (water_dist) можно задавать не дальше {WATER_DIST_LIMIT} клеток: дальше оно известно \
+             только как «далеко»; чтобы растение росло и вдали от воды, оставьте верхнюю границу открытой (null)"
+        ));
+    }
     let habitats = pl
         .habitats
         .into_iter()
@@ -784,6 +799,7 @@ fn plant(p: PlantJson, earlier: &[String]) -> Result<PlantSpecies, String> {
             density: pl.density,
             habitats,
             richness_total: pl.richness_total,
+            richness_scale: pl.richness_scale.unwrap_or(RICHNESS_AS_PLACED),
             patch_of,
         },
         shade: p.shade,
@@ -1095,6 +1111,44 @@ mod tests {
         // A look-alike must name an earlier species.
         let e = with_plants(&BASE_PLANTS.replace(r#""patch_of": "mushroom""#, r#""patch_of": "grass""#)).unwrap_err();
         assert!(e.message.starts_with("вид toadstool: пятна (patch_of)"), "{e}");
+    }
+
+    #[test]
+    fn numbers_of_the_ground_without_an_edge_are_read_and_checked() {
+        let c = try_base().unwrap();
+        let of = |id: &str| c.plant(c.plant_index(id).unwrap()).unwrap().placement.clone();
+        // Fitted by `genesis bench --calibrate-terrain`; 1000 (as placed)
+        // where the pack names no scale.
+        assert_eq!(of("grass").richness_scale, 1239);
+        assert_eq!(of("mushroom").richness_scale, 753);
+        assert_eq!(of("tree").richness_scale, RICHNESS_AS_PLACED);
+        // Every plant with a target has a fitted scale.
+        assert!(c.plants.iter().all(|p| p.placement.richness_total.is_none() || BASE_PLANTS.contains(&p.id)));
+        assert_eq!(BASE_PLANTS.matches("richness_scale").count(), BASE_PLANTS.matches("richness_total").count());
+
+        let e = with_plants(&BASE_PLANTS.replace(r#""richness_scale": 1239"#, r#""richness_scale": 0"#)).unwrap_err();
+        assert_eq!(e.file, "plants.json");
+        assert!(e.message.starts_with("вид grass: доля богатства (richness_scale)"), "{e}");
+
+        // The distance to water is known exactly up to 16 patches only: a
+        // finite bound further out is refused, an open one is «far».
+        assert!(with_plants(&BASE_PLANTS.replace(r#""water_dist": [1, 12]"#, r#""water_dist": [1, 16]"#)).is_ok());
+        let e = with_plants(&BASE_PLANTS.replace(r#""water_dist": [1, 12]"#, r#""water_dist": [1, 17]"#)).unwrap_err();
+        assert_eq!(e.file, "plants.json");
+        assert!(e.message.starts_with("вид greens: расстояние до воды (water_dist)"), "{e}");
+        assert!(e.to_string().contains("plants.json"), "{e}");
+        let e =
+            with_plants(&BASE_PLANTS.replace(r#""water_dist": [2, null]"#, r#""water_dist": [17, null]"#)).unwrap_err();
+        assert!(e.message.starts_with("вид fruit_tree: расстояние до воды (water_dist)"), "{e}");
+
+        // The core checks the same on a catalog that did not come from a pack.
+        let mut broken = c.clone();
+        broken.plants[0].placement.richness_scale = 0;
+        assert!(broken.validate().unwrap_err().contains("доля богатства"));
+        let mut broken = c.clone();
+        let habitat = broken.plants.iter_mut().flat_map(|p| p.placement.habitats.iter_mut()).next().unwrap();
+        habitat.water_dist = Range { min: 1, max: WATER_DIST_LIMIT + 1 };
+        assert!(broken.validate().unwrap_err().contains("расстояние до воды"));
     }
 
     #[test]

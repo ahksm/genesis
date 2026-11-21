@@ -6,13 +6,15 @@
 //! ground of one chunk from its position alone; the world stores only
 //! what differs from it.
 //!
-//! This file holds the types and the trait. The procedural source lives in
-//! `terrain.rs`.
+//! This file holds the types, the trait and the cache of generated ground.
+//! The procedural source lives in `terrain.rs`.
 
 use crate::catalog::{Catalog, NO_SPECIES};
 use crate::params::TerrainSpec;
+use crate::time::Tick;
 use crate::world::Pos;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Side of a chunk, patches.
 pub const CHUNK: i32 = 64;
@@ -157,6 +159,198 @@ pub trait ChunkSource: Send + Sync {
     /// source that can answer cheaper does.
     fn sketch(&self, pos: ChunkPos, catalog: &Catalog) -> CoarseTile {
         CoarseTile::reduce(&self.generate(pos, catalog))
+    }
+}
+
+/// Bases kept beside the active ones: 192 × 36.9 KB = 7 MB.
+pub const BASE_CACHE_EXTRA: usize = 192;
+
+/// A base in the cache. The handle stays good until the next
+/// [`BaseCache::trim`] or [`BaseCache::set_active`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseSlot(u32);
+
+#[derive(Debug)]
+struct CachedBase {
+    base: ChunkBase,
+    /// Near a living agent: never dropped.
+    active: bool,
+    /// Tick of the last use; decides who is dropped first.
+    last_use: Tick,
+    /// The chunk's stored differences were tested for clean-up through
+    /// this hour end. Memory only: without it the test starts over.
+    settled_through: Option<Tick>,
+}
+
+/// Generated bases, kept so that the ground is not made again on every
+/// read: every active chunk and up to `extra` others, the least recently
+/// used dropped first.
+///
+/// The cache is invisible: it is not stored and not hashed, and a world
+/// with no extra slots, or whose bases were made in another order, goes
+/// through the same states. Everything in it can be made again from the
+/// source, except the settle marks, which only save work.
+#[derive(Debug)]
+pub struct BaseCache {
+    slab: Vec<Option<CachedBase>>,
+    free: Vec<u32>,
+    index: BTreeMap<ChunkPos, u32>,
+    extra: usize,
+    active: usize,
+}
+
+impl Default for BaseCache {
+    fn default() -> Self {
+        Self::new(BASE_CACHE_EXTRA)
+    }
+}
+
+impl BaseCache {
+    /// A cache that keeps the active chunks and up to `extra` others.
+    pub fn new(extra: usize) -> Self {
+        Self { slab: Vec::new(), free: Vec::new(), index: BTreeMap::new(), extra, active: 0 }
+    }
+
+    pub fn extra(&self) -> usize {
+        self.extra
+    }
+
+    /// Bases held now.
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// Bases held because their chunk is active.
+    pub fn active_len(&self) -> usize {
+        self.active
+    }
+
+    /// Positions held, in map order.
+    pub fn positions(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.index.keys().copied()
+    }
+
+    fn entry(&self, slot: u32) -> &CachedBase {
+        self.slab[slot as usize].as_ref().expect("a base handle is not kept across a trim of the cache")
+    }
+
+    fn entry_mut(&mut self, slot: u32) -> &mut CachedBase {
+        self.slab[slot as usize].as_mut().expect("a base handle is not kept across a trim of the cache")
+    }
+
+    /// The handle of a chunk's base, if it is held. Does not count as a use.
+    pub fn slot(&self, pos: ChunkPos) -> Option<BaseSlot> {
+        self.index.get(&pos).map(|slot| BaseSlot(*slot))
+    }
+
+    /// The base behind a handle: resolve the chunk once per row of a box,
+    /// then read patches from here.
+    pub fn base(&self, slot: BaseSlot) -> &ChunkBase {
+        &self.entry(slot.0).base
+    }
+
+    /// A chunk's base, if it is held. Does not count as a use.
+    pub fn get(&self, pos: ChunkPos) -> Option<&ChunkBase> {
+        self.index.get(&pos).map(|slot| &self.entry(*slot).base)
+    }
+
+    pub fn is_active(&self, pos: ChunkPos) -> bool {
+        self.index.get(&pos).is_some_and(|slot| self.entry(*slot).active)
+    }
+
+    /// The base of a chunk, generated if it is not held; counts as a use at
+    /// tick `now`. Nothing is dropped here, so handles taken during a step
+    /// stay good: call [`BaseCache::trim`] once the step is over.
+    pub fn load(&mut self, pos: ChunkPos, now: Tick, source: &dyn ChunkSource, catalog: &Catalog) -> BaseSlot {
+        if let Some(slot) = self.index.get(&pos).copied() {
+            let held = self.entry_mut(slot);
+            held.last_use = held.last_use.max(now);
+            return BaseSlot(slot);
+        }
+        let cached =
+            CachedBase { base: source.generate(pos, catalog), active: false, last_use: now, settled_through: None };
+        let slot = match self.free.pop() {
+            Some(slot) => {
+                self.slab[slot as usize] = Some(cached);
+                slot
+            }
+            None => {
+                self.slab.push(Some(cached));
+                (self.slab.len() - 1) as u32
+            }
+        };
+        self.index.insert(pos, slot);
+        BaseSlot(slot)
+    }
+
+    /// Declares which chunks are active: exactly these are kept whatever
+    /// the limit (bases that are missing are generated), every other one
+    /// competes for the extra slots. A chunk that stops being active counts
+    /// as used at `now`. Trims.
+    pub fn set_active(
+        &mut self,
+        active: impl IntoIterator<Item = ChunkPos>,
+        now: Tick,
+        source: &dyn ChunkSource,
+        catalog: &Catalog,
+    ) {
+        for held in self.slab.iter_mut().flatten().filter(|held| held.active) {
+            held.active = false;
+            held.last_use = held.last_use.max(now);
+        }
+        self.active = 0;
+        for pos in active {
+            let slot = self.load(pos, now, source, catalog);
+            let held = self.entry_mut(slot.0);
+            if !held.active {
+                held.active = true;
+                self.active += 1;
+            }
+        }
+        self.trim();
+    }
+
+    /// Drops bases beyond the limit: among those that are not active, the
+    /// least recently used first (the lowest position among equals).
+    pub fn trim(&mut self) {
+        while self.index.len() - self.active > self.extra {
+            let victim = self
+                .index
+                .iter()
+                .filter(|(_, slot)| !self.entry(**slot).active)
+                .min_by_key(|(pos, slot)| (self.entry(**slot).last_use, **pos))
+                .map(|(pos, slot)| (*pos, *slot));
+            let Some((pos, slot)) = victim else { break };
+            self.index.remove(&pos);
+            self.slab[slot as usize] = None;
+            self.free.push(slot);
+        }
+    }
+
+    /// Through which hour end the stored differences of a chunk were tested
+    /// for clean-up; `None` when it is not known (never tested, or the base
+    /// left the cache in between).
+    pub fn settled_through(&self, pos: ChunkPos) -> Option<Tick> {
+        self.index.get(&pos).and_then(|slot| self.entry(*slot).settled_through)
+    }
+
+    /// Marks a chunk as tested through `through`. Nothing to remember when
+    /// the base is not held.
+    pub fn set_settled_through(&mut self, pos: ChunkPos, through: Tick) {
+        if let Some(slot) = self.index.get(&pos).copied() {
+            self.entry_mut(slot).settled_through = Some(through);
+        }
+    }
+
+    /// Forgets every settle mark (after a command that re-bases records).
+    pub fn forget_settled(&mut self) {
+        for held in self.slab.iter_mut().flatten() {
+            held.settled_through = None;
+        }
     }
 }
 
