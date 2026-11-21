@@ -322,17 +322,20 @@ function ru(v: number, digits: number): string {
   return v.toFixed(digits).replace('.', ',');
 }
 
-/** «450 м», «3,2 км», «57 км»: расстояние в участках словами. */
-export function distanceText(cells: number): string {
+/**
+ * «450 м», «3,2 км», «157 км»: расстояние в участках словами. `compact` — для
+ * тесных мест (список агентов): от 10 км без десятых, «57 км».
+ */
+export function distanceText(cells: number, compact = false): string {
   const m = Math.abs(cells) * CELL_M;
   if (m < 1000) return `${Math.round(m / 5) * 5} м`;
   const km = m / 1000;
-  return km < 100 ? `${ru(km, 1)} км` : `${Math.round(km)} км`;
+  return km < (compact ? 10 : 100) ? `${ru(km, 1)} км` : `${Math.round(km)} км`;
 }
 
 /** Расстояние между участками по прямой, словами. */
-export function distanceBetween(ax: number, ay: number, bx: number, by: number): string {
-  return distanceText(Math.hypot(ax - bx, ay - by));
+export function distanceBetween(ax: number, ay: number, bx: number, by: number, compact = false): string {
+  return distanceText(Math.hypot(ax - bx, ay - by), compact);
 }
 
 /**

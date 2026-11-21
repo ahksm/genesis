@@ -477,8 +477,10 @@ export class AgentsPanel {
     if (row.at !== at) {
       row.at = at;
       const start = store.world?.map.start ?? { x: 0, y: 0 };
-      setText(row.where, distanceBetween(a.x, a.y, start.x, start.y));
-      row.where.title = `${fromStartText(a.x, a.y, start)}`;
+      setText(row.where, distanceBetween(a.x, a.y, start.x, start.y, true));
+      // Подсказка — на всей строке: в тесной строке само расстояние не помещается и скрыто.
+      const line = row.where.parentElement;
+      if (line) line.title = fromStartText(a.x, a.y, start);
     }
     const marks = a.marks ?? 0;
     const mood = moods.of(a.id); // [персонажи]
