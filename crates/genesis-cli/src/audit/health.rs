@@ -131,7 +131,6 @@ impl HealthTrack {
     /// One tick: `before` are the positions before the step, `events` what
     /// the step emitted.
     pub fn tick(&mut self, world: &World, tick: Tick, before: &BTreeMap<u64, Pos>, events: &[Event]) {
-        let t = world.terrain();
         let state = world.state();
         let alive: BTreeSet<u64> = state.body.ids().map(|i| i.0).collect();
         // Eating and drinking of this tick (an agent eats where it stands).
@@ -142,7 +141,7 @@ impl HealthTrack {
             let a = e.agent.map_or(0, |a| a.0);
             match e.kind {
                 EventKind::Ate { units } => {
-                    let s = t.species_at(t.idx(p.x, p.y));
+                    let s = world.patch(p.x, p.y).species;
                     if s != NO_SPECIES {
                         bites_now.push((a, s, units));
                     }

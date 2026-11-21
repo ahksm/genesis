@@ -89,7 +89,7 @@ fn closed_stdout_keeps_failures_and_cleanup() {
     let temp = tmp.path().join("temp");
     std::fs::create_dir(&temp).unwrap();
     let mut bench = Command::new(env!("CARGO_BIN_EXE_genesis"));
-    bench.args(["bench", "--days", "1", "--size", "32", "--agents", "3"]);
+    bench.args(["bench", "--days", "1", "--agents", "3"]);
     for var in ["TMPDIR", "TMP", "TEMP"] {
         bench.env(var, &temp);
     }
