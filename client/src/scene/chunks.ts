@@ -189,6 +189,8 @@ export class Chunks {
   private gridsOf: Chunk | null = null;
   /** Кусок, который сейчас перепекается по шагам (`bakeSome`). */
   private job: Job | null = null;
+  /** Кусок за краем окна, который печётся по шагам заранее (`bakeAhead`). */
+  private ahead: Job | null = null;
 
   constructor(cells: Cells) {
     this.cells = cells;
@@ -202,6 +204,7 @@ export class Chunks {
     this.byKey.clear();
     this.root.removeChildren();
     this.job = null;
+    this.ahead = null;
   }
 
   /** Кусок с мировым номером (cx, cy): заводится, когда впервые понадобился. */
@@ -244,6 +247,7 @@ export class Chunks {
     this.byKey.delete(tileKey(c.cx, c.cy));
     c.sprite.visible = false;
     if (this.job?.c === c) this.job = null;
+    if (this.ahead?.c === c) this.ahead = null;
     this.spare.push(c);
   }
 
@@ -256,6 +260,7 @@ export class Chunks {
   markAll(): void {
     for (const c of this.list) c.dirty = true;
     this.job = null;
+    this.ahead = null;
   }
 
   /** Клетка изменилась: её кусок и соседние (обрыв и тень заходят за край). */
@@ -273,6 +278,7 @@ export class Chunks {
         c.dirty = true;
         // Начатая выпечка этого куска шла по прежним данным.
         if (this.job?.c === c) this.job = null;
+        if (this.ahead?.c === c) this.ahead = null;
       }
     }
   }
@@ -287,6 +293,7 @@ export class Chunks {
       if (c.cx < cx0 || c.cx > cx1 || c.cy < cy0 || c.cy > cy1) continue;
       c.dirty = true;
       if (this.job?.c === c) this.job = null;
+      if (this.ahead?.c === c) this.ahead = null;
     }
   }
 
@@ -435,6 +442,39 @@ export class Chunks {
     return done;
   }
 
+  /**
+   * Печёт по шагам пустые куски, которых на экране ещё нет (кайма вокруг
+   * вида), пока не наступит `until`: когда камера до них доедет, картинка уже
+   * готова, и кадр не ждёт целой выпечки. `rank` — как у остальных: меньше —
+   * раньше, отрицательное — не печь. Возвращает, сколько кусков допечено.
+   */
+  bakeAhead(rank: ChunkRank, until: number): number {
+    let done = 0;
+    if (this.ahead && (rank(this.ahead.c.cx, this.ahead.c.cy) < 0 || this.ahead.c.baked)) this.ahead = null;
+    while (performance.now() < until) {
+      if (!this.ahead) {
+        let pick: Chunk | null = null;
+        let best = Infinity;
+        for (const c of this.list) {
+          if (!c.dirty || c.baked) continue;
+          const r = rank(c.cx, c.cy);
+          if (r < 0 || r >= best) continue;
+          best = r;
+          pick = c;
+        }
+        if (!pick) break;
+        this.ahead = { c: pick, steps: this.steps(pick) };
+      }
+      const job = this.ahead;
+      if (!job.steps.next().done) continue;
+      this.ahead = null;
+      this.finish(job.c, false);
+      // За краем окна картинка готова, но показывать её рано: это решает `cull`.
+      done++;
+    }
+    return done;
+  }
+
   /** Отдаёт в видеопамять всё, что было испечено «в запас»; возвращает число кусков. */
   flushHeld(): number {
     let n = 0;
@@ -466,6 +506,7 @@ export class Chunks {
   private bake(c: Chunk, hold = false): void {
     // Целиком, без пауз. Если этот кусок пёкся по шагам — та выпечка больше не нужна.
     if (this.job?.c === c) this.job = null;
+    if (this.ahead?.c === c) this.ahead = null;
     const steps = this.steps(c);
     while (!steps.next().done);
     this.finish(c, hold);
@@ -533,6 +574,8 @@ export class Chunks {
         this.paintCliffs(dst, (x - x0) * CELL, (y - y0) * CELL, cells.idx(x, y), x, y);
       }
     }
+    yield;
+    if (this.gridsOf !== c) this.prepare(c);
     // 3. Валуны и тени под высокими вещами.
     for (let y = y0 - 2; y <= y0 + CHUNK; y++) {
       for (let x = x0 - 1; x <= x0 + CHUNK; x++) {
@@ -542,6 +585,8 @@ export class Chunks {
         this.paintShadow(dst, (x - x0) * CELL, (y - y0) * CELL, i, x, y);
       }
     }
+    yield;
+    if (this.gridsOf !== c) this.prepare(c);
     // 4. Туман над неоткрытым: там картинка прозрачна, сквозь неё виден фон.
     this.paintFog(dst, x0, y0);
   }

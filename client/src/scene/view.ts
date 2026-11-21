@@ -81,6 +81,8 @@ const WINDOW_SLACK = 24;
  * ещё пустых и тех, чья картинка старше экрана (въехали в окно).
  */
 const BAKE_MS = 6;
+/** Кайма вокруг вида, участков: куски земли в ней пекутся заранее, пока камера до них не доехала. */
+const AHEAD_CELLS = CHUNK;
 /**
  * Сколько миллисекунд за кадр отдаём новой картинке земли (вода, снег,
  * краски времени года), пока старая ещё на экране. Кусок печётся по шагам,
@@ -281,7 +283,7 @@ export class SceneView {
   /** Для сверки картинок: рисовать точка в точку на любой ступени (`__scene.fullResolution = true; __scene.fit()`). */
   fullResolution = false;
   /** Счётчики для замеров (`__scene.perf` в консоли разработчика). */
-  readonly perf = { loops: 0, renders: 0, renderMs: 0, bakes: 0, bakeMs: 0, held: 0, seasons: 0, atlases: 0, overviews: 0, tallLayouts: 0, passes: 0, passMs: 0, passMax: 0 };
+  readonly perf = { loopMs: 0, loopMax: 0, loops: 0, renders: 0, renderMs: 0, bakes: 0, bakeMs: 0, held: 0, seasons: 0, atlases: 0, overviews: 0, tallLayouts: 0, passes: 0, passMs: 0, passMax: 0 };
   private focused = false;
   private tint = 0xffffff;
   private agentTint = 0xffffff;
@@ -1366,7 +1368,8 @@ export class SceneView {
   /** Показывает только куски земли, попавшие в окно. */
   private cullChunks(): void {
     const rect = this.camera.rect();
-    this.chunks.cull(rect.x - 1, rect.y - 1, rect.x + rect.w + 1, rect.y + rect.h + 1);
+    // С каймой в один кусок выпечки: его картинка готовится заранее (`bakeAhead`).
+    this.chunks.cull(rect.x - 1 - AHEAD_CELLS, rect.y - 1 - AHEAD_CELLS, rect.x + rect.w + 1 + AHEAD_CELLS, rect.y + rect.h + 1 + AHEAD_CELLS);
   }
 
   private applyCamera(): void {
@@ -1856,14 +1859,19 @@ export class SceneView {
     }
     this.followStep();
     if (!detail) this.overview.setAgents((fn) => this.beings.each(fn), this.camera);
-    if (!this.dirty && !animating) return;
-    this.dirty = false;
-    if (this.families) this.drawFamilies();
-    if (this.disease) this.drawDisease();
-    const t0 = performance.now();
-    this.renderer.render(this.stage);
-    this.perf.renders++;
-    this.perf.renderMs += performance.now() - t0;
+    if (this.dirty || animating) {
+      this.dirty = false;
+      if (this.families) this.drawFamilies();
+      if (this.disease) this.drawDisease();
+      const t0 = performance.now();
+      this.renderer.render(this.stage);
+      this.perf.renders++;
+      this.perf.renderMs += performance.now() - t0;
+    }
+    // Сколько времени кадра ушло на саму сцену (для замеров: в сумме и самый долгий кадр).
+    const spent = performance.now() - now;
+    this.perf.loopMs += spent;
+    if (spent > this.perf.loopMax) this.perf.loopMax = spent;
   };
 
   /**
@@ -1895,10 +1903,13 @@ export class SceneView {
       }
     } else {
       const until = now + BAKE_MS;
-      while (performance.now() < until && this.chunks.bakeUrgent(seen)) {
+      let urgent = false;
+      while (performance.now() < until && (urgent = this.chunks.bakeUrgent(seen))) {
         baked++;
         shown = true;
       }
+      // На экране пустых кусков нет: понемногу печём кайму вокруг вида.
+      if (!urgent && !this.pass) baked += this.chunks.bakeAhead(near, performance.now() + SLICE_MS);
       if (!this.pass && this.passDue(now, seen)) this.startPass(now);
       if (this.pass) {
         const left = this.chunks.waiting(seen);
