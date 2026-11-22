@@ -50,9 +50,15 @@ const SHORT_MONTH: u64 = 10 * TICKS_PER_DAY;
 /// [`CARER_NEAR`] cells of its carer.
 const CHILD_YEARS: u64 = 6;
 const CARER_NEAR: i32 = 2;
-/// Item 12c: steps in the dark per agent-day, at most twice the top of
-/// today's 1.8–2.4.
-const DARK_STEPS_MAX: f64 = 4.8;
+/// Item 12c: steps in the dark per agent-day, at most twice those of the
+/// world before «Планета». The number grows with the length of a run, so
+/// it is judged against a run of the same length only: whole years, the
+/// bar, the old number in words (two years: 1.81–2.44 on the seeds 1, 7
+/// and 42; five years: 2.90 on seed 1).
+const DARK_STEPS_MAX: [(u64, f64, &str); 2] = [(2, 4.8, "1,8–2,4 за 2 года"), (5, 5.8, "2,9 за 5 лет")];
+/// Item 12c of a run that is neither two years long nor five.
+const DARK_STEPS_OTHER_LENGTH: &str =
+    "сравнивается только с прогоном той же длины (за 2 года — не больше 4,8, за 5 лет — не больше 5,8)";
 /// The first hour of a darkness, for the split of item 12c.
 const DUSK_HOUR: Tick = TICKS_PER_HOUR;
 /// Items 12a and 13 for a brain without a camp.
@@ -602,7 +608,7 @@ impl CohesionTrack {
             let rate = self.site_moves_per_year();
             let lengths: Vec<String> = self.site_moves.iter().map(|m| m.1.to_string()).collect();
             format!(
-                "{} в год ({} за {} г.; длина переносов, клеток: {}); дней с двумя и более группами стоянок {} из {}, в самой большой в среднем {} % стоянок: {}",
+                "{} в год ({} за {} г.; длина переносов, участков: {}); дней с двумя и более группами стоянок {} из {}, в самой большой в среднем {} % стоянок: {}",
                 dec(rate, 2),
                 self.site_moves.len(),
                 dec(self.ticks as f64 / TICKS_PER_YEAR as f64, 1),
@@ -616,7 +622,7 @@ impl CohesionTrack {
         let (box_food, box_water) = self.box_worst();
         let by_year: Vec<String> = self.box_years.iter().map(|b| dec(pct(b.food_min, b.food_max), 0)).collect();
         let around = format!(
-            "вокруг стоянки (квадрат 129 × 129 клеток, рядом с п. 1 и 3 раздела 8.1): еда, минимум года ≤ 30 % максимума — {}; вода в конце августа ≤ 75 % конца февраля — {}",
+            "вокруг стоянки (окно 129 × 129 участков, рядом с п. 1 и 3 раздела 8.1): еда, минимум года ≤ 30 % максимума — {}; вода в конце августа ≤ 75 % конца февраля — {}",
             match box_food {
                 Some(v) => format!(
                     "худший год {} % (по годам: {}): {}",
@@ -631,14 +637,23 @@ impl CohesionTrack {
                 None => "нет года с февралём и августом".to_string(),
             }
         );
+        // Item 12c against the old world's run of the same length (a day of slack: the last tick).
+        let same_length = DARK_STEPS_MAX.iter().find(|b| self.ticks.abs_diff(b.0 * TICKS_PER_YEAR) <= TICKS_PER_DAY);
+        let (dark_bar, dark_verdict) = match same_length {
+            Some((_, max, old)) => {
+                (format!(" не больше {} (вдвое против прежних {old})", dec(*max, 1)), verdict(dark <= *max))
+            }
+            None if judge => (String::new(), DARK_STEPS_OTHER_LENGTH),
+            None => (String::new(), verdict(true)),
+        };
         let lines = [
             format!(
-                "п. 11: не спит, и в {ALONE_BEYOND} клетках вокруг никого ≤ 5 % времени — {} %: {}",
+                "п. 11: не спит, и в {ALONE_BEYOND} участках вокруг никого ≤ 5 % времени — {} %: {}",
                 dec(alone, 2),
                 verdict(alone <= ALONE_MAX)
             ),
             format!(
-                "п. 12: сторона квадрата, в который помещается вся группа, ≤ 140 клеток в каждом месяце — в среднем {}, в самый широкий месяц {}, наибольшая {}: {}",
+                "п. 12: сторона рамки, в которую помещается вся группа, ≤ 140 участков в каждом месяце — в среднем {}, в самый широкий месяц {}, наибольшая {}: {}",
                 dec(ratio(self.box_sum, self.box_ticks), 1),
                 dec(widest, 1),
                 self.box_max,
@@ -646,7 +661,7 @@ impl CohesionTrack {
             ),
             format!("       по месяцам подряд (в скобках неполный месяц, он не оценивается): {}", by_month.join(", ")),
             format!(
-                "п. 12: других в {NEAR} клетках вокруг, пока не спит, ≥ 1,3 — {}: {}",
+                "п. 12: других в {NEAR} участках вокруг, пока не спит, ≥ 1,3 — {}: {}",
                 dec(near, 2),
                 verdict(near >= NEAR_MIN)
             ),
@@ -654,18 +669,17 @@ impl CohesionTrack {
                 "п. 12a: ночёвки взрослых у своей стоянки ≥ 80 %, стоянки спящих рядом совпадают у ≥ 90 % пар, переносов стоянки не от голода ≤ 2 на агента в год — {camp}"
             ),
             format!(
-                "п. 12b: ночи, когда ребёнок до {CHILD_YEARS} лет спит в {CARER_NEAR} клетках от того, кто о нём заботится, — {children}; ночей без такого взрослого {}: сравнивается с миром до «Планеты»",
+                "п. 12b: ночи, когда ребёнок до {CHILD_YEARS} лет спит в {CARER_NEAR} участках от того, кто о нём заботится, — {children}; ночей без такого взрослого {}: сравнивается с миром до «Планеты»",
                 self.orphan_nights
             ),
             format!(
-                "п. 12c: шагов в темноте на агента в сутки не больше 4,8 (вдвое против прежних 1,8–2,4) — {}, это {} % всех шагов ({} в сутки): {}",
+                "п. 12c: шагов в темноте на агента в сутки{dark_bar} — {}, это {} % всех шагов ({} в сутки): {dark_verdict}",
                 dec(dark, 2),
                 dec(pct(self.dark_steps, self.steps), 2),
-                dec(ratio(self.steps, self.agent_days), 0),
-                verdict(dark <= DARK_STEPS_MAX)
+                dec(ratio(self.steps, self.agent_days), 0)
             ),
             format!(
-                "        из них в первый час темноты {} %; у детей (своей взрослой стоянки нет; на руках тоже считается) {} %; у взрослых дальше {CAMP_RADIUS} клеток от своей стоянки {} %",
+                "        из них в первый час темноты {} %; у детей (своей взрослой стоянки нет; на руках тоже считается) {} %; у взрослых дальше {CAMP_RADIUS} участков от своей стоянки {} %",
                 dec(pct(self.dark_dusk, self.dark_steps), 0),
                 dec(pct(self.dark_child, self.dark_steps), 0),
                 dec(pct(self.dark_away, self.dark_steps), 0)
@@ -811,6 +825,42 @@ mod tests {
         let mut out = String::new();
         t.text(true, &mut out);
         assert!(out.contains("детей до 6 лет с тем, кто о них заботится, не было"), "{out}");
+    }
+
+    #[test]
+    fn steps_in_the_dark_are_judged_against_a_run_of_the_same_length() {
+        let line = |years: u64, dark_steps: u64, judge: bool| {
+            let t = CohesionTrack {
+                ticks: years * TICKS_PER_YEAR,
+                agent_days: 100,
+                steps: 10_000,
+                dark_steps,
+                ..CohesionTrack::default()
+            };
+            let mut out = String::new();
+            t.text(judge, &mut out);
+            out.lines().find(|l| l.contains("п. 12c:")).unwrap().trim().to_string()
+        };
+        // Two years: twice the old 1.8–2.4.
+        let two = line(2, 480, true);
+        assert!(two.starts_with("п. 12c: шагов в темноте на агента в сутки не больше 4,8 (вдвое против прежних 1,8–2,4 за 2 года) — 4,80,"), "{two}");
+        assert!(two.ends_with(": да"), "{two}");
+        assert!(line(2, 481, true).ends_with(": НЕТ"));
+        // Five years: twice the old 2.9, so 5.0 passes there.
+        let five = line(5, 580, true);
+        assert!(
+            five.contains("не больше 5,8 (вдвое против прежних 2,9 за 5 лет) — 5,80,") && five.ends_with(": да"),
+            "{five}"
+        );
+        assert!(line(5, 500, true).ends_with(": да"));
+        assert!(line(5, 581, true).ends_with(": НЕТ"));
+        // Any other length: the number without a verdict.
+        let three = line(3, 700, true);
+        assert!(three.starts_with("п. 12c: шагов в темноте на агента в сутки — 7,00,"), "{three}");
+        assert!(three.ends_with(DARK_STEPS_OTHER_LENGTH), "{three}");
+        // Not a run of «Группа» on its own: never judged.
+        assert!(line(2, 480, false).contains("не проверяется"));
+        assert!(line(3, 480, false).contains("не проверяется"));
     }
 
     #[test]

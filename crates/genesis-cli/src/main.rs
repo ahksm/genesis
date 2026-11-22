@@ -185,6 +185,10 @@ enum Command {
         /// памяти, на диске и во времени (приёмка 20–22; обычно --march 40)
         #[arg(long, value_name = "КМ")]
         march: Option<u32>,
+        /// С --march: оставить мир с переходом в этой папке (новой или пустой), чтобы открыть его
+        /// командой genesis view; без --keep он удаляется
+        #[arg(long, value_name = "ПАПКА", requires = "march")]
+        keep: Option<PathBuf>,
     },
 }
 
@@ -223,11 +227,12 @@ fn real_main() -> Result<()> {
             without,
             calibrate_terrain,
             march: march_km,
+            keep,
         } => {
             if calibrate_terrain {
                 calibrate::calibrate_terrain()
             } else if let Some(km) = march_km {
-                march::march(km, config(seed, agents, 0, climate.as_deref(), &preset)?)
+                march::march(km, config(seed, agents, 0, climate.as_deref(), &preset)?, keep.as_deref())
             } else if audit {
                 let seeds = seeds
                     .split(',')

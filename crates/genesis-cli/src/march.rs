@@ -20,6 +20,7 @@ use genesis_core::{
 use genesis_runtime::{Durability, Options, Runtime, verify};
 use genesis_view::text;
 use std::collections::{BTreeSet, VecDeque};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// How close to the far point (and to the start) counts as arrived, steps.
@@ -420,13 +421,23 @@ fn logs_of(dir: &std::path::Path) -> (u64, u64) {
     (logs, snaps)
 }
 
-pub fn march(km: u32, config: WorldConfig) -> Result<()> {
+/// `keep`: the walked world stays in this folder (a new or an empty one)
+/// instead of a temporary one that is deleted at the end.
+pub fn march(km: u32, config: WorldConfig, keep: Option<&Path>) -> Result<()> {
     if !(1..=400).contains(&km) {
         bail!("--march {km}: нужно от 1 до 400 км");
     }
     let steps = (i64::from(km) * 1000 / PATCH_M) as i32;
     let root = std::env::temp_dir().join(format!("genesis-march-{}", std::process::id()));
-    let (walk_dir, plain_dir) = (root.join("walk"), root.join("plain"));
+    let (walk_dir, plain_dir) = (keep.map_or_else(|| root.join("walk"), Path::to_path_buf), root.join("plain"));
+    if let Some(dir) = keep {
+        // Refused before the walk: nothing of the user's is ever written over.
+        if dir.is_dir() && std::fs::read_dir(dir)?.next().is_some() {
+            bail!("--keep: папка {} уже есть и не пуста; для мира с переходом нужна новая или пустая", dir.display());
+        } else if dir.exists() && !dir.is_dir() {
+            bail!("--keep: {} — файл; для мира с переходом нужна новая или пустая папка", dir.display());
+        }
+    }
     let _ = std::fs::remove_dir_all(&root);
     let opts = Options { durability: Durability::Day, ..Options::default() };
     let profile = Profile::personal();
@@ -435,7 +446,7 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
     let founders = config.agent_count;
     let info = BrainV0::new(config.seed, config.rng_salt).describe();
     println!(
-        "Переход: «{}», зерно {}, агентов {founders}; {km} км на восток ({steps} клеток по {PATCH_M} м) и обратно по \
+        "Переход: «{}», зерно {}, агентов {founders}; {km} км на восток ({steps} участков по {PATCH_M} м) и обратно по \
          сценарию (спят в темноте, пьют и едят, что видят), затем {LIVE_DAYS} дней живёт мозг {} v{}.",
         config.preset.name(),
         config.seed,
@@ -538,7 +549,7 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
     let when = |t: Tick| text::when(&cal, t);
     let leg = |name: &str, leg: Option<(Tick, bool)>, from: Tick, snap: &Option<Moment>| match (leg, snap) {
         (Some((tick, all)), Some((g, mem, alive))) => println!(
-            "  {name}: {} ({}), {}; живых {alive}; чанков с записями {}, записей {}, открыто чанков {}, память {}",
+            "  {name}: {} ({}), {}; живых {alive}; квадратов с записями {}, записей {}, открыто квадратов {}, память {}",
             when(tick),
             text::span(tick - from),
             if all {
@@ -570,7 +581,7 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
     println!("ПРИЁМКА 20. Память");
     let ok_active = active_over == 0;
     println!(
-        "  активных чанков не больше 4 на агента в каждом такте: тактов с превышением {active_over}; больше всего — \
+        "  активных квадратов не больше 4 на агента в каждом такте: тактов с превышением {active_over}; больше всего — \
          {} при {} живых: {}",
         worst_active.0,
         worst_active.1,
@@ -578,8 +589,8 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
     );
     let ok_cache = cache_over == 0;
     println!(
-        "  готовой местности в памяти не больше 4 × агентов + 192 чанков: тактов с превышением {cache_over}; больше \
-         всего — {} чанков при {} живых (предел {}): {}",
+        "  готовой местности в памяти не больше 4 × агентов + 192 квадратов: тактов с превышением {cache_over}; больше \
+         всего — {} квадратов при {} живых (предел {}): {}",
         worst_cache.0,
         worst_cache.1,
         4 * worst_cache.1 + 192,
@@ -600,14 +611,14 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
     let far_chunks = at_far.as_ref().map(|f| f.0.stored_chunks);
     let ok_far = far_chunks.is_some_and(|n| n <= 40);
     println!(
-        "  чанков с записями в дальней точке не больше 40: {}: {}",
+        "  квадратов с записями в дальней точке не больше 40: {}: {}",
         far_chunks.map_or("—".to_string(), |n| n.to_string()),
         verdict(ok_far)
     );
     let ok_stale = at_end.stale == 0;
     println!(
         "  через {LIVE_DAYS} дней после возвращения нет записей, которые можно было убрать больше 7 дней назад: \
-         таких {}; всего записей {} в {} чанках, из них живых (еда ещё не отросла) {}, готовых к уборке меньше \
+         таких {}; всего записей {} в {} квадратах, из них живых (еда ещё не отросла) {}, готовых к уборке меньше \
          недели {}: {}",
         at_end.stale,
         text::int(at_end.records as u64),
@@ -617,7 +628,7 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
         verdict(ok_stale)
     );
     println!(
-        "  заминка одной команды «рост растений» (все чанки с записями досчитываются разом): {} мс при {} чанках \
+        "  заминка одной команды «рост растений» (все квадрати с записями досчитываются разом): {} мс при {} квадратах \
          и {} записях",
         ms(stall),
         at_end.stored_chunks,
@@ -629,7 +640,7 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
     let seen_walk = at_back.as_ref().map(|b| b.0.discovered);
     let ok_seen = seen_walk.is_some_and(|n| (9..=40).contains(&n));
     println!(
-        "  открыто чанков за переход от 9 до 40: {}: {} (к концу, после {LIVE_DAYS} дней жизни мозга, — {}; мир той \
+        "  открыто квадратов за переход от 9 до 40: {}: {} (к концу, после {LIVE_DAYS} дней жизни мозга, — {}; мир той \
          же длины без перехода открыл {plain_seen})",
         seen_walk.map_or("—".to_string(), |n| n.to_string()),
         verdict(ok_seen),
@@ -672,7 +683,7 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
             .unwrap_or_default();
     let ok_settle = settle_max <= Duration::from_millis(1);
     println!(
-        "  досчёт любого чанка не дольше 1 мс: самый долгий {} мс (все записи чанка от дня их появления; замер в \
+        "  досчёт любого квадрата не дольше 1 мс: самый долгий {} мс (все записи квадрата от дня их появления; замер в \
          дальней точке, по возвращении и в конце): {}",
         ms(settle_max),
         verdict(ok_settle)
@@ -693,7 +704,7 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
     let slowest: Vec<String> = ticks
         .slowest
         .iter()
-        .map(|(took, tick, made)| format!("{} мс — {} (новых чанков местности {made})", ms(*took), when(*tick)))
+        .map(|(took, tick, made)| format!("{} мс — {} (новых квадратов местности {made})", ms(*took), when(*tick)))
         .collect();
     println!("    самые долгие такты: {}", slowest.join("; "));
     println!(
@@ -733,6 +744,9 @@ pub fn march(km: u32, config: WorldConfig) -> Result<()> {
         }
     );
     let _ = std::fs::remove_dir_all(&root);
+    if let Some(dir) = keep {
+        println!("Мир с переходом оставлен в папке {0}. Посмотреть его: genesis view {0}", dir.display());
+    }
     if !report.ok() {
         bail!("повтор не совпал: {:?}", report.problem);
     }

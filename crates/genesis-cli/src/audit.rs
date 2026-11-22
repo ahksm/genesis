@@ -610,7 +610,7 @@ fn months_text(run: &Run, config: &WorldConfig, out: &mut String) {
     let short = |s: usize| catalog.plants[s].id.chars().take(7).collect::<String>();
     let _ = writeln!(
         out,
-        "\nеда на участке переписи (2 × 2 чанка, 9,6 × 9,6 км вокруг группы; ст. ед. = {} голода): доступно мин–макс — % пика обычного года, по видам — ст. ед. в среднем за день; съедено — за месяц; вода и лёд — ‰ клеток котловин",
+        "\nеда в окне переписи 2 × 2 квадрата (9,6 × 9,6 км вокруг группы; ст. ед. = {} голода): доступно мин–макс — % пика обычного года, по видам — ст. ед. в среднем за день; съедено — за месяц; вода и лёд — ‰ участков-котловин",
         text::int(std_unit as u64)
     );
     let _ = writeln!(
@@ -698,7 +698,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         );
         let _ = writeln!(
             out,
-            "  еда вокруг группы (доля пика обычного года на участке переписи): мин {:.0} %, макс {:.0} % → мин/макс {:.0} %; съедено {:.0} ст. ед., видов съедено {}; ядовитого съедено {}",
+            "  еда вокруг группы (доля пика обычного года в окне переписи): мин {:.0} %, макс {:.0} % → мин/макс {:.0} %; съедено {:.0} ст. ед., видов съедено {}; ядовитого съедено {}",
             y.food_min,
             y.food_max,
             if y.food_max > 0.0 { y.food_min * 100.0 / y.food_max } else { 0.0 },
@@ -721,7 +721,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         );
         let _ = writeln!(
             out,
-            "  вода вокруг группы (‰ клеток котловин с водой): в конце августа {late_summer}, в конце февраля {late_winter} → {:.0} %; высохло запомненных мест с водой {} ({} на агента в год)",
+            "  вода вокруг группы (‰ участков-котловин с водой): в конце августа {late_summer}, в конце февраля {late_winter} → {:.0} %; высохло запомненных мест с водой {} ({} на агента в год)",
             pct(late_summer, late_winter),
             y.dried,
             dec(y.dried as f64 / (y.agent_ticks as f64 / TICKS_PER_YEAR as f64).max(1e-9), 1)
@@ -738,7 +738,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         let agent_days = y.agent_ticks as f64 / TICKS_PER_DAY as f64;
         let _ = writeln!(
             out,
-            "  соседи: в поле зрения в среднем {} (хоть один {:.0} % бодрствования), рядом во сне ночью {}; шагов в день {:.0} (не назад {:.0}), разных клеток в день {:.0}",
+            "  соседи: в поле зрения в среднем {} (хоть один {:.0} % бодрствования), рядом во сне ночью {}; шагов в день {:.0} (не назад {:.0}), разных участков в день {:.0}",
             dec(mean(y.in_sight as i64, y.awake), 2),
             pct(y.sight_any, y.awake),
             dec(mean(y.huddle as i64, y.night_asleep), 2),
@@ -749,7 +749,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         if let Some(t) = travel_of_year(run, i) {
             let _ = writeln!(
                 out,
-                "  меньше всего еды — {} ({:.0} % пика), больше всего — {} ({:.0} %); разных клеток в день {:.0} против {:.0}, ×{}",
+                "  меньше всего еды — {} ({:.0} % пика), больше всего — {} ({:.0} %); разных участков в день {:.0} против {:.0}, ×{}",
                 t.low.0,
                 t.low.1,
                 t.high.0,
@@ -892,7 +892,7 @@ fn health_text(run: &Run, config: &WorldConfig, out: &mut String) {
     let water = h.aversion(true);
     let _ = writeln!(
         out,
-        "  заражения от воды: {}; пил у того же места (±2 клетки) за 60 дней до {} раз в день ({} % питья), после {} ({} %) → {}",
+        "  заражения от воды: {}; пил у того же места (±2 участка) за 60 дней до {} раз в день ({} % питья), после {} ({} %) → {}",
         water.cases,
         dec(water.before, 2),
         dec(water.others_before, 0),
@@ -1080,13 +1080,13 @@ fn targets_text(t: &Targets, plain: bool, group: bool, out: &mut String) {
     };
     let lines = [
         format!(
-            "еда вокруг группы (доля пика на участке переписи): минимум ≤ 30 % максимума — худший год {:.0} %: {}",
+            "еда вокруг группы (доля пика в окне переписи): минимум ≤ 30 % максимума — худший год {:.0} %: {}",
             t.food_ratio,
             yes(t.food_ratio <= 30.0)
         ),
         format!("съедено видов за год ≥ 4 — не меньше {}: {}", t.species, yes(t.species >= 4)),
         format!(
-            "в месяц, когда еды меньше всего, агенты обходят больше мест (разных клеток в день ≥ 1,5 × месяца, когда еды больше всего; лучший год) — {travel}"
+            "в месяц, когда еды меньше всего, агенты обходят больше мест (разных участков в день ≥ 1,5 × месяца, когда еды больше всего; лучший год) — {travel}"
         ),
         format!(
             "вода в конце августа ≤ 75 % конца февраля — худший год {:.0} %: {}",
@@ -1493,7 +1493,7 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
     let c = &opts.config;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     println!(
-        "Аудит: «{}», климат «{climate}», агентов {}, местность без края (клетка 75 м), лет {}, зёрна {}; журналы на диск не пишутся.",
+        "Аудит: «{}», климат «{climate}», агентов {}, местность без края (участок 75 м), лет {}, зёрна {}; журналы на диск не пишутся.",
         c.preset.name(),
         c.agent_count,
         opts.years,
@@ -1557,14 +1557,14 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         let patches = window_patches(&w, window);
         let (sx, sy) = (w.state().start.x, w.state().start.y);
         println!(
-            "  стартовое окно: чанки ({}, {})…({}, {}), старт в клетке ({sx}, {sy}) — {} от начала координат",
+            "  стартовое окно: квадраты ({}, {})…({}, {}), старт на участке ({sx}, {sy}) — {} от начала координат",
             window.cx,
             window.cy,
             window.cx + 1,
             window.cy + 1,
             crate::distance(i64::from(sx.abs().max(sy.abs())) * crate::PATCH_M)
         );
-        println!("  клетки стартового окна по видам: {}", land(&patches));
+        println!("  участки стартового окна по видам: {}", land(&patches));
         let bounds = [3u8, 10, 15, 20, 25, 30, 40, 60, 255];
         let mut by = [0usize; 9];
         for p in patches.iter().filter(|p| p.basin > 0) {
