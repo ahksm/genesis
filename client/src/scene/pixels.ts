@@ -190,3 +190,31 @@ const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 export function bayer(x: number, y: number): number {
   return BAYER[(y & 3) * 4 + (x & 3)] ?? 0;
 }
+
+/** Туман над ещё не открытой местностью: ровный тёмный тон с едва заметным рисунком. */
+export const FOG: readonly [number, number, number] = [0x1b, 0x22, 0x2a];
+export const FOG_WISP: readonly [number, number, number] = [0x20, 0x29, 0x32];
+/** Рисунок тумана повторяется через столько пикселей (и по x, и по y). */
+export const FOG_PERIOD = 64;
+
+/**
+ * Картинка тумана n × n пикселей: ровный тон и редкие чуть более светлые пятна.
+ * Рисунок повторяется через FOG_PERIOD, поэтому картинки любого кратного ему
+ * размера сходятся без швов — и между собой, и с плиткой во всё окно.
+ */
+export function fogRaster(n: number): Raster {
+  const r = emptyRaster(n, n);
+  const turn = (Math.PI * 2) / FOG_PERIOD;
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const v = Math.sin(x * turn + Math.sin(y * turn) * 1.3) + Math.sin(y * turn * 2 + x * turn);
+      const c = ((v + 2) / 4) * 17 > bayer(x, y) + 10 ? FOG_WISP : FOG;
+      const o = (y * n + x) * 4;
+      r.rgba[o] = c[0];
+      r.rgba[o + 1] = c[1];
+      r.rgba[o + 2] = c[2];
+      r.rgba[o + 3] = 255;
+    }
+  }
+  return r;
+}

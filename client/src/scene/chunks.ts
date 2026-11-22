@@ -26,7 +26,7 @@ import {
   type KindId,
 } from './cells';
 import { CLIFF_RAMP, ICE_RAMP, MURK_RAMP, PAL, WATER_RAMP, type GroundKind, type Ramp, type RGB } from './palette';
-import { bayer, emptyRaster, hash2, type Raster } from './pixels';
+import { bayer, emptyRaster, fogRaster, hash2, type Raster } from './pixels';
 import { flowerFor, tileColours, tilePixel, type TileColours } from './tiles';
 
 /** Клеток в куске по стороне. */
@@ -96,6 +96,10 @@ interface Chunk {
    * показывается: ждать общей смены ему незачем, он и так не совпадает с соседями.
    */
   behind: boolean;
+  /** В последней выпечке есть прозрачные точки (неоткрытые блоки или тающий край тумана). */
+  fog: boolean;
+  /** То же — у картинки, которая сейчас в видеопамяти (у придержанного куска она старая). */
+  fogShown: boolean;
 }
 
 /** Выпечка одного куска по шагам: между шагами можно отдать кадр браузеру. */
@@ -146,6 +150,17 @@ function slopeWaveY(wx: number, wy: number): number {
 
 export class Chunks {
   readonly root = new Container();
+  /**
+   * Туман под землёй: по картинке на каждый кусок окна, сквозь который он виден
+   * (куска нет, он ещё не испечён или в нём есть неоткрытое). Под целиком
+   * открытым куском тумана нет: ту же точку окна не закрашивают дважды. Слой
+   * лежит под `root` и, в отличие от него, не красится светом дня.
+   */
+  readonly fogRoot = new Container();
+  private readonly fogSprites: Sprite[] = [];
+  private fogTexture: Texture | null = null;
+  /** Сколько картинок тумана сейчас показано (для проверок). */
+  fogShown = 0;
   private readonly cells: Cells;
   /** Куски, у которых есть картинка, и они же по мировому номеру куска. */
   private list: Chunk[] = [];
@@ -217,6 +232,8 @@ export class Chunks {
       c.baked = false;
       c.held = false;
       c.behind = false;
+      c.fog = true;
+      c.fogShown = true;
     } else {
       const raster = emptyRaster(CHUNK_PX, CHUNK_PX);
       const source = new BufferImageSource({
@@ -231,7 +248,7 @@ export class Chunks {
       });
       const sprite = new Sprite(new Texture({ source }));
       this.root.addChild(sprite);
-      c = { cx, cy, sprite, source, raster, dirty: true, baked: false, held: false, behind: false };
+      c = { cx, cy, sprite, source, raster, dirty: true, baked: false, held: false, behind: false, fog: true, fogShown: true };
     }
     c.sprite.position.set(cx * CHUNK_PX, cy * CHUNK_PX);
     // Пока не испечён, кусок не показывается: под ним туман, а не чужая картинка.
@@ -482,9 +499,54 @@ export class Chunks {
       if (!c.held) continue;
       c.held = false;
       c.source.update();
+      c.fogShown = c.fog;
       n++;
     }
     return n;
+  }
+
+  /**
+   * Раскладывает туман под окном (прямоугольник участков мира): картинка тумана
+   * кладётся только туда, где её видно, — где куска земли нет, он ещё не
+   * показан или в его картинке (новой либо той, что пока на экране) есть
+   * прозрачные точки. Рисунок тумана привязан к миру и сходится без швов.
+   */
+  layoutFog(rect: { x: number; y: number; w: number; h: number }): void {
+    // Запас в участок: холст бывает на пиксель-другой шире окна.
+    const cx0 = Math.floor((rect.x - 1) / CHUNK);
+    const cy0 = Math.floor((rect.y - 1) / CHUNK);
+    const cx1 = Math.floor((rect.x + rect.w + 1) / CHUNK);
+    const cy1 = Math.floor((rect.y + rect.h + 1) / CHUNK);
+    let n = 0;
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const c = this.byKey.get(tileKey(cx, cy));
+        if (c && c.sprite.visible && !c.fog && !c.fogShown) continue;
+        let s = this.fogSprites[n];
+        if (!s) {
+          this.fogTexture ??= new Texture({
+            source: new BufferImageSource({
+              resource: fogRaster(CHUNK_PX).rgba,
+              width: CHUNK_PX,
+              height: CHUNK_PX,
+              format: 'rgba8unorm',
+              alphaMode: 'no-premultiply-alpha',
+              scaleMode: 'nearest',
+              autoGenerateMipmaps: false,
+              antialias: false,
+            }),
+          });
+          s = new Sprite(this.fogTexture);
+          this.fogSprites.push(s);
+          this.fogRoot.addChild(s);
+        }
+        s.position.set(cx * CHUNK_PX, cy * CHUNK_PX);
+        s.visible = true;
+        n++;
+      }
+    }
+    for (let i = n; i < this.fogSprites.length; i++) (this.fogSprites[i] as Sprite).visible = false;
+    this.fogShown = n;
   }
 
   /** Есть ли куски, испечённые «в запас». */
@@ -521,6 +583,7 @@ export class Chunks {
     else {
       c.held = false;
       c.source.update();
+      c.fogShown = c.fog;
       c.sprite.visible = true;
     }
     c.baked = true;
@@ -587,23 +650,26 @@ export class Chunks {
     }
     yield;
     if (this.gridsOf !== c) this.prepare(c);
-    // 4. Туман над неоткрытым: там картинка прозрачна, сквозь неё виден фон.
-    this.paintFog(dst, x0, y0);
+    // 4. Туман над неоткрытым: там картинка прозрачна, сквозь неё виден туман под землёй (`layoutFog`).
+    c.fog = this.paintFog(dst, x0, y0);
   }
 
   /**
    * Туман: участки неоткрытых блоков прозрачны, а край открытого тает в тумане
    * пиксельным размыванием на полтора участка вглубь открытого.
    */
-  private paintFog(dst: Raster, x0: number, y0: number): void {
+  private paintFog(dst: Raster, x0: number, y0: number): boolean {
     const cells = this.cells;
     const rgba = dst.rgba;
+    /** Хоть одна точка стала прозрачной. */
+    let clear = false;
     for (let y = y0; y < y0 + CHUNK; y++) {
       for (let x = x0; x < x0 + CHUNK; x++) {
         const ox = (x - x0) * CELL;
         const oy = (y - y0) * CELL;
         if (!cells.seenAt(x, y)) {
           for (let py = 0; py < CELL; py++) rgba.fill(0, ((oy + py) * dst.w + ox) * 4, ((oy + py) * dst.w + ox + CELL) * 4);
+          clear = true;
           continue;
         }
         // Какие из ближних участков (до двух в каждую сторону) закрыты.
@@ -627,10 +693,12 @@ export class Chunks {
             if (bayer(x * CELL + px, y * CELL + py) >= t * t * 17) continue;
             const o = ((oy + py) * dst.w + ox + px) * 4;
             rgba[o] = rgba[o + 1] = rgba[o + 2] = rgba[o + 3] = 0;
+            clear = true;
           }
         }
       }
     }
+    return clear;
   }
 
   // ---- сетки куска ----

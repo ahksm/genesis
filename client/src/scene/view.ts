@@ -20,7 +20,7 @@ import { resolveLook, type AgentLook } from './look';
 import { drawPortrait, portraitCanvas } from './portrait';
 import { CharacterSheets } from './sheets';
 import { CLIFF_RAMP, drynessOf, legendColours, lightTint, PAL, skinOf, type RGB, type Skin } from './palette';
-import { bayer, emptyRaster } from './pixels';
+import { FOG, FOG_PERIOD, fogRaster } from './pixels';
 import { coarsePalette, Overview, type CoarsePalette } from './overview';
 import { Sky, type WeatherLook } from './sky';
 import { Talls } from './talls';
@@ -101,9 +101,6 @@ const SEASON_GAP_MS = 1500;
  * атлас и ещё одна (кусок земли или страница фигурок).
  */
 const BATCH_TEXTURES = 2;
-/** Туман над ещё не открытой местностью: ровный тёмный тон с едва заметным рисунком. */
-const FOG: readonly [number, number, number] = [0x1b, 0x22, 0x2a];
-const FOG_WISP: readonly [number, number, number] = [0x20, 0x29, 0x32];
 const BACKDROP = (FOG[0] << 16) | (FOG[1] << 8) | FOG[2];
 /** На обзоре земля печётся впрок: не чаще, чем раз в столько миллисекунд. */
 const AHEAD_GAP_MS = 250;
@@ -160,21 +157,8 @@ function makeSource(rgba: Uint8Array, width: number, height: number, premultipli
 
 /** Плитка тумана: ровный тон и редкие чуть более светлые пятна (без швов). */
 function fogTexture(): Texture {
-  const n = 64;
-  const r = emptyRaster(n, n);
-  const turn = (Math.PI * 2) / n;
-  for (let y = 0; y < n; y++) {
-    for (let x = 0; x < n; x++) {
-      const v = Math.sin(x * turn + Math.sin(y * turn) * 1.3) + Math.sin(y * turn * 2 + x * turn);
-      const c = ((v + 2) / 4) * 17 > bayer(x, y) + 10 ? FOG_WISP : FOG;
-      const o = (y * n + x) * 4;
-      r.rgba[o] = c[0];
-      r.rgba[o + 1] = c[1];
-      r.rgba[o + 2] = c[2];
-      r.rgba[o + 3] = 255;
-    }
-  }
-  return new Texture({ source: makeSource(r.rgba, n, n, false) });
+  const r = fogRaster(FOG_PERIOD);
+  return new Texture({ source: makeSource(r.rgba, r.w, r.h, false) });
 }
 
 export class SceneView {
@@ -217,6 +201,13 @@ export class SceneView {
   private readonly overview: Overview;
   private readonly data: WorldData;
   /** Туман: лежит под землёй во всё окно и виден там, где земли нет (не открыта). */
+  /**
+   * Туман во всё окно — только на обзорных ступенях. На ступенях с рисунком
+   * туман лежит отдельными картинками лишь там, где сквозь землю его видно
+   * (`Chunks.fogRoot`): под открытой землёй его не рисуют вовсе. Иначе каждая
+   * точка окна закрашивалась дважды, и на самой дальней ступени с рисунком
+   * (16 пикселей на участок, холст точка в точку) кадр выходил заметно дороже.
+   */
   private fog: TilingSprite | null = null;
   private readonly sky = new Sky();
 
@@ -353,7 +344,7 @@ export class SceneView {
     this.actors.sortableChildren = true;
     this.actorsTop.sortableChildren = true;
     this.fog = new TilingSprite({ texture: fogTexture(), width: this.viewW, height: this.viewH });
-    this.ground.addChild(this.chunks.root, this.overview.root, this.overview.farRoot, this.waterFx.root);
+    this.ground.addChild(this.chunks.fogRoot, this.chunks.root, this.overview.root, this.overview.farRoot, this.waterFx.root);
     this.world.addChild(this.actors, this.ghosts, this.overlayRoot, this.actorsTop);
     this.worldTop.addChild(this.marks, this.labels, this.preview);
     this.stage.addChild(this.fog, this.ground, this.sky.ground, this.world, this.sky.low, this.worldTop, this.overview.marks, this.familyG, this.diseaseG, this.sky.high);
@@ -1392,11 +1383,12 @@ export class SceneView {
     const far = cam.far;
     this.host.dataset['far'] = far ? '1' : '0';
     if (this.fog) {
-      // Туман стоит на земле: едет вместе с миром, а его пиксели — как у рисунка.
-      const fk = over ? 1 : Math.max(1, k);
-      this.fog.tileScale.set(fk);
+      // Туман во всё окно нужен только обзору; он стоит на земле и едет вместе с миром.
+      this.fog.visible = over;
+      this.fog.tileScale.set(1);
       this.fog.tilePosition.set(cam.x, cam.y);
     }
+    this.chunks.fogRoot.visible = !over;
     this.chunks.root.visible = !over;
     this.waterFx.root.visible = !over;
     this.actors.visible = !over;
@@ -1866,6 +1858,8 @@ export class SceneView {
       this.dirty = false;
       if (this.families) this.drawFamilies();
       if (this.disease) this.drawDisease();
+      // Туман — только под теми кусками земли в окне, сквозь которые он виден.
+      if (detail) this.chunks.layoutFog(this.camera.rect());
       const t0 = performance.now();
       this.renderer.render(this.stage);
       this.perf.renders++;
