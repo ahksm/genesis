@@ -67,7 +67,8 @@ pub struct CampMemory {
     pub since: Tick,
     /// Nights slept at the camp since then.
     pub nights: u32,
-    /// Nights among the last 30 on which it lay down hungry.
+    /// Nights among the last 30 that ended a day on which its hunger was
+    /// critical.
     pub lean_nights: u32,
     /// Why the camp does not hold it for now, if it does not.
     pub released: Option<CampRelease>,
@@ -93,7 +94,7 @@ impl CampMemory {
     /// One line for the observer.
     pub fn describe(&self) -> String {
         let mut text = format!(
-            "стоянка: клетка ({}, {}); ночей там — {}; голодных ночей из последних 30 — {}",
+            "стоянка: клетка ({}, {}); ночей там — {}; ночей после голодного дня из последних 30 — {}",
             self.x, self.y, self.nights, self.lean_nights
         );
         match self.released {

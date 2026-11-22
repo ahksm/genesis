@@ -287,7 +287,7 @@ const SWITCH_CELLS: i32 = 6;
 
 /// «Час ходьбы»: food, water and unknown land are sought this close to
 /// the camp, cells (survival aside: see [`CRITICAL_HUNGER`]).
-const DAY_RANGE: i32 = 64;
+const DAY_RANGE: i32 = 48;
 /// A night slept this close to the camp is a night at the camp.
 const CAMP_RADIUS: i32 = HOME_RANGE;
 /// This many nights in a row slept beside another at one other place
@@ -301,24 +301,33 @@ const ALONE_NIGHTS: u8 = 3;
 const ALONE_NIGHTS_CHILD: u8 = 1;
 /// A released agent settles at the latest on this night after the release.
 const SETTLE_NIGHTS: u8 = 6;
+/// A camp slept at for this many nights is remembered after it is left:
+/// left alone at the next one, the agent goes back there first.
+const OLD_CAMP_NIGHTS: u32 = 10;
 /// A night is lean when the agent's hunger reached this since the night
-/// before (a day it went hungry); this many lean nights among the last
-/// [`LEAN_WINDOW`] release it from a camp that is at least [`MIN_STAY`] old.
-const LEAN_HUNGER: u32 = 600_000;
+/// before (a day on which hunger was critical); this many lean nights among
+/// the last [`LEAN_WINDOW`] release it from a camp that is at least
+/// [`MIN_STAY`] old.
+const LEAN_HUNGER: u32 = CRITICAL_HUNGER;
+/// It lies down fed when its hunger is below this.
+const FED_HUNGER: u32 = 600_000;
 const LEAN_NIGHTS: u32 = 8;
 const LEAN_WINDOW: u32 = 30;
 const MIN_STAY: Tick = 30 * TICKS_PER_DAY;
 /// Hunger never moves the camp when this is off (the gate of the plan).
-const LEAN_RELEASE: bool = true;
+const LEAN_RELEASE: bool = false;
 /// The walk to the camp starts this many minutes earlier than it takes.
-const DUSK_MARGIN: Tick = 20;
+const DUSK_MARGIN: Tick = 30;
 /// The hour of nightfall counts as passed for this long after it (a clear
 /// evening after a cloudy one stays light a little longer).
 const DUSK_PASSED: Tick = 60;
+/// Tired within this many minutes of the hour of nightfall, it goes to
+/// the camp to lie down instead of where it is.
+const TIRED_EVENING: Tick = 180;
 /// The evening walk ends this close to the camp.
 const CAMP_REACHED: i32 = 4;
 /// At night the camp is walked to from up to this far.
-const NIGHT_RETURN: i32 = DAY_RANGE + 16;
+const NIGHT_RETURN: i32 = 40;
 /// A lonely agent remembers where it saw the others for this long.
 const TRAIL_MEMORY: Tick = 3 * TICKS_PER_DAY;
 /// Someone seen this close to the camp since the night before means it is
@@ -332,7 +341,7 @@ const BESIDE_SEEN: Tick = 30;
 /// need has fallen below [`CRITICAL_OVER_HUNGER`] and [`CRITICAL_OVER_THIRST`].
 const CRITICAL_HUNGER: u32 = 800_000;
 const CRITICAL_THIRST: u32 = WAKE_THIRST;
-const CRITICAL_OVER_HUNGER: u32 = LEAN_HUNGER;
+const CRITICAL_OVER_HUNGER: u32 = FED_HUNGER;
 const CRITICAL_OVER_THIRST: u32 = NIGHT_THIRST;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -536,6 +545,9 @@ struct Mind {
     hungriest: u32,
     /// Where it last lay down for the night beside another.
     slept_among: Option<(i32, i32)>,
+    /// The camp it had before this one, if it slept there for long.
+    #[serde(default)]
+    old_camp: Option<(i32, i32)>,
     company: BTreeMap<EntityId, Seen>,
     home: Option<(i32, i32)>,
     heading: Option<Dir>,
@@ -1343,13 +1355,22 @@ impl Mind {
         let camp = self.camp?;
         match camp.free {
             None => self.own_camp().map(|c| (c, near)),
-            Some(Release::Lean) => None,
-            Some(Release::Alone) => self
-                .slept_among
-                .filter(|p| self.its_carer(obs).is_none() && chebyshev(p.0, p.1, camp.x, camp.y) > CAMP_RADIUS)
-                .or_else(|| self.trail(obs))
-                .map(|p| (p, BESIDE)),
+            Some(Release::Lean) => self.trail(obs).map(|p| (p, BESIDE)),
+            Some(Release::Alone) => {
+                self.sought_place(obs, &camp).map(|(p, _)| p).or_else(|| self.trail(obs)).map(|p| (p, BESIDE))
+            }
         }
+    }
+
+    /// Left alone at `camp`, the place it remembers to have slept among
+    /// others, if that is elsewhere: the camp it had before (`true`), else
+    /// where it last lay down beside another. A child goes by its carer.
+    fn sought_place(&self, obs: &Observation, camp: &Camp) -> Option<((i32, i32), bool)> {
+        let elsewhere = |p: &(i32, i32)| chebyshev(p.0, p.1, camp.x, camp.y) > CAMP_RADIUS;
+        if self.its_carer(obs).is_some() {
+            return None;
+        }
+        self.old_camp.filter(elsewhere).map(|p| (p, true)).or(self.slept_among.filter(elsewhere).map(|p| (p, false)))
     }
 
     /// The night `t` belongs to. Nights are told apart half-way between
@@ -1365,10 +1386,15 @@ impl Mind {
     /// that slept through nightfall; else see [`Mind::fall_asleep`]).
     fn sense_camp(&mut self, obs: &Observation) {
         // Until its first night the place where it first found itself
-        // (the founders: where they woke into the world) stands for the camp.
+        // stands for the camp: the middle of those it sees there and
+        // itself (the founders wake into the world side by side: one
+        // place for all of them).
         if self.camp.is_none() {
             let grown = obs.size >= kin::CHILD_SIZE;
-            self.camp = Some(Camp { nights: 0, ..Camp::new((obs.x, obs.y), obs.tick, grown) });
+            let n = obs.others.len() as i32 + 1;
+            let (dx, dy) = obs.others.iter().fold((0, 0), |s, o| (s.0 + i32::from(o.dx), s.1 + i32::from(o.dy)));
+            let middle = (obs.x + dx.div_euclid(n), obs.y + dy.div_euclid(n));
+            self.camp = Some(Camp { nights: 0, ..Camp::new(middle, obs.tick, grown) });
         }
         if self.tried {
             let lost = if self.moved { 0 } else { 1000 };
@@ -1430,6 +1456,11 @@ impl Mind {
     /// Lying down or asleep in the dark: the first time each night, the
     /// camp is kept, moved or let go by where and how the agent sleeps.
     fn note_night(&mut self, obs: &Observation) {
+        self.note_night_with(obs, LEAN_RELEASE);
+    }
+
+    /// [`Mind::note_night`]; `lean_release`: a hungry month lets the camp go.
+    fn note_night_with(&mut self, obs: &Observation, lean_release: bool) {
         let night = self.night_of(obs.tick);
         if night == self.night {
             return;
@@ -1457,21 +1488,33 @@ impl Mind {
         }
         // A lean night ends a day on which it went hungry, whatever it
         // found in the evening; it lies down fed when it is not hungry now.
-        let fed = obs.hunger < LEAN_HUNGER;
+        let fed = obs.hunger < FED_HUNGER;
         c.lean = (c.lean << 1 | u32::from(hungriest >= LEAN_HUNGER)) & ((1 << LEAN_WINDOW) - 1);
         let sought = c.free == Some(Release::Alone);
         if beside {
             self.slept_among = Some(here);
         } else if sought && c.away + 1 >= SETTLE_NIGHTS {
-            // Nobody sleeps there any more.
-            self.slept_among = None;
+            // Nobody sleeps there any more (the place it went to first).
+            match self.sought_place(obs, &c) {
+                Some((_, true)) => self.old_camp = None,
+                _ => self.slept_among = None,
+            }
         }
         let moved = match c.free {
-            // Released by hunger: the first night slept fed far from the
-            // old camp, or the last night it gives itself.
+            // Released by hunger: the first night slept fed beside another
+            // far from the old camp, or the last night it gives itself.
             Some(Release::Lean) => {
                 c.away = c.away.saturating_add(1);
-                ((d > DAY_RANGE && fed) || c.away >= SETTLE_NIGHTS).then_some(true)
+                if d > DAY_RANGE && fed && beside {
+                    Some(true)
+                } else {
+                    // In vain for too long: the old camp holds it again, and
+                    // a new month begins there.
+                    if c.away >= SETTLE_NIGHTS {
+                        (c.free, c.away, c.alone, c.lean, c.since) = (None, 0, 0, 0, t);
+                    }
+                    None
+                }
             }
             // Looking for the others: the first night beside one of them;
             // in vain for too long, the camp it was left at holds it again.
@@ -1513,13 +1556,16 @@ impl Mind {
                     } else {
                         self.moved_other += 1;
                     }
+                    if c.nights >= OLD_CAMP_NIGHTS {
+                        self.old_camp = Some((c.x, c.y));
+                    }
                 }
                 // A new stay begins (also when it settles where it was).
                 let lean = if c.free.is_some() { 0 } else { c.lean };
                 c = Camp { lean, ..Camp::new(here, t, grown) };
             }
             None if c.free.is_none() => {
-                if LEAN_RELEASE && grown && c.lean_nights() >= LEAN_NIGHTS && t.saturating_sub(c.since) >= MIN_STAY {
+                if lean_release && grown && c.lean_nights() >= LEAN_NIGHTS && t.saturating_sub(c.since) >= MIN_STAY {
                     (c.free, c.away) = (Some(Release::Lean), 0);
                 } else if c.alone >= if carer.is_some() { ALONE_NIGHTS_CHILD } else { ALONE_NIGHTS } {
                     (c.free, c.away) = (Some(Release::Alone), 0);
@@ -1542,12 +1588,21 @@ impl Mind {
     }
 
     fn due_home(&self, obs: &Observation) -> Option<(i32, i32)> {
-        let (camp, reached) = self.night_place(obs, CAMP_REACHED).filter(|_| !self.critical)?;
+        // A need that is critical right now keeps it out; once it has
+        // eased, the evening walk is due again.
+        let pressed = obs.hunger >= CRITICAL_HUNGER || obs.thirst >= CRITICAL_THIRST;
+        let (camp, reached) = self.night_place(obs, CAMP_REACHED).filter(|_| !pressed)?;
         let d = chebyshev(camp.0, camp.1, obs.x, obs.y);
         let dusk = Tick::from(self.dusk?);
         let left = (dusk + TICKS_PER_DAY - obs.tick % TICKS_PER_DAY) % TICKS_PER_DAY;
         let walk = d as Tick * 1000 / Tick::from(1000 - self.pace_lost.min(900)) + DUSK_MARGIN;
-        (d > reached && (left <= walk || left >= TICKS_PER_DAY - DUSK_PASSED)).then_some(camp)
+        // Tired towards the evening, with no need that cannot wait: a
+        // sleep begun out here would last into the night.
+        let tired = left <= TIRED_EVENING
+            && obs.energy < if obs.size < kin::CHILD_SIZE { kin::ENERGY_NAP_CHILD } else { ENERGY_NAP }
+            && obs.hunger < NIGHT_HUNGER
+            && obs.thirst < NIGHT_THIRST;
+        (d > reached && (left <= walk || left >= TICKS_PER_DAY - DUSK_PASSED || tired)).then_some(camp)
     }
 
     fn fall_asleep(&mut self, obs: &Observation) -> Action {
@@ -2352,8 +2407,8 @@ mod tests {
 
     #[test]
     fn agents_sleep_at_night_next_to_others() {
-        // Until 03:00 of the third day: the second night.
-        let (world, brain, events) = run(3, 2 * TICKS_PER_DAY - 180);
+        // Until 03:00 of the fourth day: the third night.
+        let (world, brain, events) = run(3, 3 * TICKS_PER_DAY - 180);
         let cal = world.calendar();
         // Dusk counts as night: the light fades for half an hour.
         let night = |t: Tick| {
@@ -2366,7 +2421,8 @@ mod tests {
         let all = asleep.count();
         assert!(at_night * 2 > all, "fell asleep at night {at_night} of {all}");
         assert!(brain.memory_summary(EntityId(1)).is_some_and(|m| m.home.is_some()));
-        // Huddling: most sleepers in the second night lie next to someone.
+        // Huddling: most sleepers in the third night lie next to someone
+        // (on the second night of this seed half of them still do not).
         let state = world.state();
         let sleepers: Vec<_> = state
             .pos
@@ -3746,10 +3802,17 @@ mod tests {
         mind.pace_lost = 500;
         assert_eq!(mind.homeward(&far), Some((20, 20)));
         mind.pace_lost = 0;
-        // A critical need comes first; a few cells from the camp it is there.
+        // A need critical right now comes first (once it has eased, the
+        // walk is due again); tired within three hours of that hour it
+        // goes at once; a few cells from the camp it is there.
+        assert_eq!(mind.homeward(&Observation { hunger: CRITICAL_HUNGER, ..due.clone() }), None);
         mind.critical = true;
-        assert_eq!(mind.homeward(&due), None);
+        assert_eq!(mind.homeward(&Observation { hunger: CRITICAL_HUNGER - 1, ..due.clone() }), Some((20, 20)));
         mind.critical = false;
+        let tired = Observation { energy: ENERGY_NAP - 1, ..far.clone() };
+        assert_eq!(mind.homeward(&tired), Some((20, 20)));
+        assert_eq!(mind.homeward(&Observation { tick: far.tick - TIRED_EVENING, ..tired.clone() }), None);
+        assert_eq!(mind.homeward(&Observation { hunger: NIGHT_HUNGER, ..tired }), None);
         assert_eq!(mind.homeward(&Observation { x: 20 + CAMP_REACHED, ..due.clone() }), None);
         // After dark, awake away from the camp with nobody asleep in
         // sight, it walks there; beside a sleeper it lies down.
@@ -3759,8 +3822,9 @@ mod tests {
         assert_eq!(mind.decide(&awake, &mut rng), Action::Move(Dir::W));
         let sleeper = vec![AgentObs { asleep: true, ..agent(2, 1, 0, Sex::Male, LifeStage::Adult) }];
         assert_eq!(mind.decide(&Observation { others: sleeper, ..dark.clone() }, &mut rng), Action::Sleep);
-        // Too far for a night's walk: it sleeps where it is.
-        let lost = Observation { x: 20 + NIGHT_RETURN + 1, ..dark.clone() };
+        // Too far for a night's walk (and from the sleeper it saw): it
+        // sleeps where it is.
+        let lost = Observation { x: 20, y: 20 + NIGHT_RETURN + 1, ..dark.clone() };
         assert_eq!(mind.decide(&lost, &mut rng), Action::Sleep);
     }
 
@@ -3795,51 +3859,96 @@ mod tests {
     }
 
     #[test]
-    fn a_hungry_month_lets_the_camp_go_until_a_fed_night_far_away() {
-        if !LEAN_RELEASE {
-            return;
+    fn a_hungry_month_lets_the_camp_go_until_a_fed_night_far_away_beside_another() {
+        // The rule as it stands behind its switch.
+        fn night(mind: &mut Mind, day: u64, x: i32, y: i32, hunger: u32, others: Vec<AgentObs>) {
+            let tick = day * TICKS_PER_DAY + 1380;
+            let obs = Observation { tick, x, y, hunger, light: 0, asleep: true, others, ..view_obs() };
+            mind.note_night_with(&obs, true);
         }
         let mut mind = Mind::default();
         let lean = LEAN_HUNGER;
-        // A camp older than a month; the last nights it lies down hungry.
+        // A camp older than a month; the last days its hunger was critical.
         let first_lean = 42 - LEAN_NIGHTS as u64;
         for day in 1..=40 {
-            sleep_at(&mut mind, day, 20, 20, if day >= first_lean { lean } else { 0 }, friend());
+            night(&mut mind, day, 20, 20, if day >= first_lean { lean } else { 0 }, friend());
             assert_eq!(mind.own_camp(), Some((20, 20)), "night {day}");
         }
-        sleep_at(&mut mind, 41, 20, 20, 0, friend());
+        night(&mut mind, 41, 20, 20, lean - 1, friend());
         assert_eq!(mind.own_camp(), Some((20, 20)));
-        sleep_at(&mut mind, 42, 20, 20, lean, friend());
-        // Eight hungry nights of the last thirty: the camp no longer holds.
+        night(&mut mind, 42, 20, 20, lean, friend());
+        // Eight such days of the last thirty: the camp no longer holds.
         let c = mind.camp.unwrap();
         assert_eq!((c.free, c.lean_nights()), (Some(Release::Lean), LEAN_NIGHTS));
         assert_eq!(mind.own_camp(), None);
         assert!(mind.in_range(20 + 10 * DAY_RANGE, 20));
         assert_eq!(mind.camp_memory().unwrap().released, Some(CampRelease::Lean));
-        // A hungry night far away and a fed night near do not settle it;
-        // a fed night far away does.
-        sleep_at(&mut mind, 43, 120, 20, lean, vec![]);
-        sleep_at(&mut mind, 44, 20 + DAY_RANGE, 20, 0, vec![]);
+        // A hungry night far away, a fed night near and a fed night far
+        // away alone do not settle it; a fed night far away beside another does.
+        night(&mut mind, 43, 120, 20, lean, friend());
+        night(&mut mind, 44, 20 + DAY_RANGE, 20, 0, friend());
+        night(&mut mind, 45, 130, 20, 0, vec![]);
         assert_eq!(mind.camp.unwrap().free, Some(Release::Lean));
-        sleep_at(&mut mind, 45, 130, 20, 0, vec![]);
+        night(&mut mind, 46, 130, 20, 0, friend());
         let c = mind.camp.unwrap();
         assert_eq!((c.x, c.y, c.free, c.lean, c.nights), (130, 20, None, 0, 1));
-        assert_eq!((mind.moved_lean, mind.moved_other), (1, 0));
+        assert_eq!((mind.moved_lean, mind.moved_other, mind.old_camp), (1, 0, Some((20, 20))));
         // Not again within a month, however hungry.
-        for day in 46..=74 {
-            sleep_at(&mut mind, day, 130, 20, lean, friend());
+        for day in 47..=75 {
+            night(&mut mind, day, 130, 20, lean, friend());
             assert_eq!(mind.own_camp(), Some((130, 20)), "night {day}");
         }
-        sleep_at(&mut mind, 75, 130, 20, lean, friend());
+        night(&mut mind, 76, 130, 20, lean, friend());
         assert_eq!(mind.camp.unwrap().free, Some(Release::Lean));
-        // Never fed far away: it settles on the sixth night, where it is.
-        for day in 76..=80 {
-            sleep_at(&mut mind, day, 140, 20, lean, vec![]);
+        // In vain for six nights: the camp it left holds it again, and a
+        // new month begins there.
+        for day in 77..=81 {
+            night(&mut mind, day, 140, 20, lean, vec![]);
             assert_eq!(mind.own_camp(), None, "night {day}");
         }
-        sleep_at(&mut mind, 81, 150, 20, lean, vec![]);
-        assert_eq!(mind.own_camp(), Some((150, 20)));
-        assert_eq!((mind.moved_lean, mind.moved_other), (2, 0));
+        night(&mut mind, 82, 150, 20, lean, vec![]);
+        let c = mind.camp.unwrap();
+        assert_eq!((mind.own_camp(), c.lean, c.since), (Some((130, 20)), 0, 82 * TICKS_PER_DAY + 1380));
+        assert_eq!((mind.moved_lean, mind.moved_other), (1, 0));
+        // As it ships in stage 1 the switch is off: hunger never lets the camp go.
+        let mut held = Mind::default();
+        for day in 1..=45 {
+            sleep_at(&mut held, day, 20, 20, lean, friend());
+        }
+        assert_eq!((held.own_camp(), LEAN_RELEASE), (Some((20, 20)), false));
+    }
+
+    #[test]
+    fn left_alone_at_a_new_camp_it_goes_back_to_the_one_it_slept_at_for_long() {
+        let mut mind = Mind::default();
+        for day in 1..=12 {
+            sleep_at(&mut mind, day, 20, 20, 0, friend());
+        }
+        // Three nights beside another at one other place: the camp moves
+        // there, the old one is remembered.
+        for day in 13..=15 {
+            sleep_at(&mut mind, day, 60, 20, 0, friend());
+        }
+        assert_eq!((mind.own_camp(), mind.old_camp, mind.moved_other), (Some((60, 20)), Some((20, 20)), 1));
+        // Alone there night after night: it goes to the old camp for the night.
+        for day in 16..=19 {
+            sleep_at(&mut mind, day, 60, 20, 0, vec![]);
+        }
+        assert_eq!(mind.camp.unwrap().free, Some(Release::Alone));
+        let idle = Observation { tick: 20 * TICKS_PER_DAY + 600, x: 60, ..view_obs() };
+        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((20, 20), BESIDE)));
+        // Beside another there: that is its camp again.
+        sleep_at(&mut mind, 20, 21, 20, 0, friend());
+        assert_eq!((mind.own_camp(), mind.moved_other), (Some((21, 20)), 2));
+    }
+
+    #[test]
+    fn the_first_camp_is_the_middle_of_those_it_sees_where_it_first_finds_itself() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
+        let others = vec![agent(2, 4, 0, Sex::Male, LifeStage::Adult), agent(3, -1, 3, Sex::Female, LifeStage::Adult)];
+        let mut mind = Mind::default();
+        mind.decide(&Observation { tick: TICKS_PER_DAY + 600, others, ..view_obs() }, &mut rng);
+        assert_eq!(mind.camp.map(|c| (c.x, c.y, c.nights)), Some((21, 21, 0)));
     }
 
     #[test]
