@@ -53,6 +53,8 @@ const CARER_NEAR: i32 = 2;
 /// Item 12c: steps in the dark per agent-day, at most twice the top of
 /// today's 1.8–2.4.
 const DARK_STEPS_MAX: f64 = 4.8;
+/// The first hour of a darkness, for the split of item 12c.
+const DUSK_HOUR: Tick = TICKS_PER_HOUR;
 /// Items 12a and 13 for a brain without a camp.
 const NO_CAMP: &str = "стоянок нет";
 /// Item 12a: the brain's `CAMP_RADIUS`, and the three targets.
@@ -173,6 +175,15 @@ pub struct CohesionTrack {
     steps: u64,
     dark_steps: u64,
     agent_days: u64,
+    /// Where the steps in the dark come from: the tick at which this
+    /// darkness began, the steps within [`DUSK_HOUR`] of it, those of
+    /// agents with no camp of a grown one at noon (children, walking or
+    /// carried), and those of grown agents that end farther than
+    /// [`CAMP_RADIUS`] from their camp.
+    dark_from: Option<Tick>,
+    dark_dusk: u64,
+    dark_child: u64,
+    dark_away: u64,
     /// Item 12b: the carer of each child under [`CHILD_YEARS`] (asked once
     /// an hour), its night in progress, and the nights already closed.
     carers: BTreeMap<u64, Option<u64>>,
@@ -236,6 +247,8 @@ impl CohesionTrack {
             .map(|(id, p)| (id.0, *p, matches!(state.activity.get(id), Some(Activity::Asleep { .. }))))
             .collect();
         let dark = light < DARK;
+        self.dark_from = if dark { self.dark_from.or(Some(tick)) } else { None };
+        let dusk = self.dark_from.is_some_and(|from| tick - from < DUSK_HOUR);
         if tick.is_multiple_of(TICKS_PER_DAY) {
             self.agent_days += agents.len() as u64;
         }
@@ -246,7 +259,16 @@ impl CohesionTrack {
             bounds = (bounds.0.min(p.x), bounds.1.max(p.x), bounds.2.min(p.y), bounds.3.max(p.y));
             if before.get(&id).is_some_and(|b| *b != p) {
                 self.steps += 1;
-                self.dark_steps += u64::from(dark);
+                if dark {
+                    self.dark_steps += 1;
+                    self.dark_dusk += u64::from(dusk);
+                    match self.noon_camps.get(&id) {
+                        Some(&(cx, cy)) => {
+                            self.dark_away += u64::from((p.x - cx).abs().max((p.y - cy).abs()) > CAMP_RADIUS);
+                        }
+                        None => self.dark_child += 1,
+                    }
+                }
             }
             if !asleep {
                 let (mut company, mut near) = (false, 0);
@@ -641,6 +663,12 @@ impl CohesionTrack {
                 dec(pct(self.dark_steps, self.steps), 2),
                 dec(ratio(self.steps, self.agent_days), 0),
                 verdict(dark <= DARK_STEPS_MAX)
+            ),
+            format!(
+                "        из них в первый час темноты {} %; у детей (своей взрослой стоянки нет; на руках тоже считается) {} %; у взрослых дальше {CAMP_RADIUS} клеток от своей стоянки {} %",
+                dec(pct(self.dark_dusk, self.dark_steps), 0),
+                dec(pct(self.dark_child, self.dark_steps), 0),
+                dec(pct(self.dark_away, self.dark_steps), 0)
             ),
             format!("п. 13: стоянка самой большой группы переносится 0,2–6 раз в год — {site}"),
             around,
