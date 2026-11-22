@@ -8,6 +8,16 @@ use genesis_core::{
 };
 use std::collections::BTreeMap;
 
+/// A helper without milk apart from the mother of the child in its arms:
+/// ticks in a row, of them those the helper had itself gone more than 5
+/// cells from where it stood when she left, and that place.
+#[derive(Clone, Copy)]
+struct Apart {
+    ticks: u64,
+    gone: u64,
+    from: (i32, i32),
+}
+
 fn config(seed: u64, preset: Preset) -> WorldConfig {
     let mut c = genesis_pack::mvp(seed).with_preset(preset);
     let l = &mut c.catalog.life;
@@ -96,10 +106,8 @@ fn second_twins_in_a_group_live_into_their_first_spring() {
     let mut twins: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
     let mut died = Vec::new();
     let (mut hurried, mut helped) = (Vec::new(), 0u64);
-    // By (helper, child): ticks in a row apart from the mother, of them
-    // those the helper had itself gone from where it stood when she left,
-    // and that place; the longest of each.
-    let mut away: BTreeMap<(EntityId, EntityId), (u64, u64, (i32, i32))> = BTreeMap::new();
+    // By (helper, child); the longest of each count.
+    let mut away: BTreeMap<(EntityId, EntityId), Apart> = BTreeMap::new();
     let (mut longest, mut carried_off) = (0u64, 0u64);
     let mut end = spring;
     while w.tick() < end {
@@ -141,12 +149,12 @@ fn second_twins_in_a_group_live_into_their_first_spring() {
             let Some(m) = s.life.get(c).and_then(|l| l.mother) else { continue };
             let (Some(p), Some(q)) = (s.pos.get(k), s.pos.get(m)) else { continue };
             if k != m && r.lactation.is_none() && (p.x - q.x).abs().max((p.y - q.y).abs()) > 5 {
-                let (n, gone, from) = away.get(&(k, c)).copied().unwrap_or((0, 0, (p.x, p.y)));
-                let went = (p.x - from.0).abs().max((p.y - from.1).abs()) > 5;
-                let (n, gone) = (n + 1, if went { gone + 1 } else { 0 });
-                longest = longest.max(n);
-                carried_off = carried_off.max(gone);
-                now.insert((k, c), (n, gone, from));
+                let a = away.get(&(k, c)).copied().unwrap_or(Apart { ticks: 0, gone: 0, from: (p.x, p.y) });
+                let went = (p.x - a.from.0).abs().max((p.y - a.from.1).abs()) > 5;
+                let a = Apart { ticks: a.ticks + 1, gone: if went { a.gone + 1 } else { 0 }, ..a };
+                longest = longest.max(a.ticks);
+                carried_off = carried_off.max(a.gone);
+                now.insert((k, c), a);
             }
         }
         away = now;
