@@ -14,6 +14,7 @@ import {
   CHUNK_N,
   COARSE_ABSENT,
   COARSE_MAX_SIDE,
+  COARSE_RELIEF,
   COARSE_WATER_FULL,
   FLAG_ICE,
   FLAG_SNOW,
@@ -27,7 +28,7 @@ import type { WorldData } from '../worlddata';
 import { OVERVIEW_PX, type Camera, type ViewRect } from './camera';
 import { ROCK_LINE_DM, ROCK_SPAN_DM, type Cells } from './cells';
 import { CLIFF_RAMP, ICE_RAMP, MURK_RAMP, PAL, WATER_RAMP, type Ramp, type RGB, type Skin } from './palette';
-import { emptyRaster } from './pixels';
+import { FOG, emptyRaster } from './pixels';
 import { step } from './tiles';
 
 /** Сторона обзорной картинки куска, пикселей. */
@@ -62,11 +63,37 @@ export function coarsePalette(skin: Skin, cells: Cells, snowy: boolean): CoarseP
   return { meadow: g.meadow, forest: g.forest, soil: g.soil, rock: g.rock, snow: g.snow, snowy, isTree: (s) => cells.isTree(s) };
 }
 
+/** Насколько неоткрытая земля уходит в тон тумана: открытая остаётся самой яркой на карте. */
+const RELIEF_DIM = 0.4;
+/** Перепад высот (метры на два соседних блока), при котором склон неоткрытой земли светлеет или темнеет до предела. */
+const RELIEF_SLOPE_M = 16;
+const WHITE: RGB = [255, 255, 255];
+
+/**
+ * Цвет блока неоткрытой земли: сервер прислал о ней один рельеф (высота и
+ * доля воды по четырём точкам блока), растения там не известны. Земля — один
+ * ровный тон между голой землёй и лугом; к высоте он плавно, без ступеней,
+ * светлеет до камня; склон лишь слегка светлее или темнее (`d` — перепад к
+ * западу и северу, метры); берег — по доле воды, четвертями; всё приглушено
+ * тоном тумана. Так неоткрытое читается как земля, а не как пёстрый шум.
+ */
+export function reliefColour(pal: CoarsePalette, e: number, d: number, water: number): RGB {
+  const low = pal.snowy ? pal.snow[1] : mix(pal.soil[1], pal.meadow[1], 0.5);
+  const high = Math.max(0, Math.min(1, (e * 10 - (ROCK_LINE_DM - ROCK_SPAN_DM / 2)) / ROCK_SPAN_DM));
+  let col = mix(low, pal.rock[1], high);
+  const s = Math.max(-1, Math.min(1, d / RELIEF_SLOPE_M));
+  col = s >= 0 ? mix(col, WHITE, 0.12 * s) : mix(col, FOG, 0.3 * -s);
+  col = mix(col, WATER_RAMP[1], Math.min(1, water / COARSE_WATER_FULL));
+  return mix(col, FOG, RELIEF_DIM);
+}
+
 /**
  * Рисует кусок грубой карты (8 × 8 пикселей, по одному на блок) в картинку
  * `out` шириной `stride` пикселей, левый верхний угол — (px, py). Блок, которого
  * нет в ответе сервера или который не открыт, остаётся прозрачным. Берег
  * мягкий: блок, где воды меньше половины, — мелководье или суша с оттенком.
+ * Квадрат, о котором известен один рельеф (`COARSE_RELIEF`: туман снят, а
+ * группа там не была), рисуется приглушённо — см. `reliefColour`.
  */
 export function paintCoarse(
   out: Uint8Array | Uint8ClampedArray,
@@ -78,6 +105,7 @@ export function paintCoarse(
   pal: CoarsePalette,
 ): void {
   const blocks = c && c.presence !== COARSE_ABSENT ? c.blocks : null;
+  const relief = c?.presence === COARSE_RELIEF;
   for (let by = 0; by < BLOCKS; by++) {
     const row = shown === 'all' ? 255 : shown ? (shown[by] ?? 0) : 0;
     for (let bx = 0; bx < BLOCKS; bx++) {
@@ -91,6 +119,17 @@ export function paintCoarse(
       const water = blocks[b * 4 + 2] ?? 0;
       const sp = blocks[b * 4 + 3] ?? NO_SPECIES;
       // Свет с северо-запада: блок выше соседей с запада и севера смотрит на свет.
+      if (relief) {
+        // У западного и северного края квадрата соседа нет: склон берётся с другой стороны, чтобы по краям не шёл шов.
+        const dw = bx > 0 ? e - coarseElevation(blocks, b - 1) : coarseElevation(blocks, b + 1) - e;
+        const dn = by > 0 ? e - coarseElevation(blocks, b - BLOCKS) : coarseElevation(blocks, b + BLOCKS) - e;
+        const col = reliefColour(pal, e, dw + dn, water);
+        out[o] = col[0];
+        out[o + 1] = col[1];
+        out[o + 2] = col[2];
+        out[o + 3] = 255;
+        continue;
+      }
       const w = bx > 0 ? coarseElevation(blocks, b - 1) : e;
       const n = by > 0 ? coarseElevation(blocks, b - BLOCKS) : e;
       const d = e - w + (e - n);
