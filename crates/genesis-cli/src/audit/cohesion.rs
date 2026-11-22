@@ -8,10 +8,26 @@
 //! - distances are Chebyshev, in cells;
 //! - every agent counts, a carried infant too (it moves when its carrier does).
 //!
-//! Items 12a and 13 are about the camp, which the brain gets with v16: until
-//! then their lines say that there is no camp.
+//! Items 12a and 13 are about the camp of brain v16. What the brain tells of
+//! a camp is read once a day at noon; where the agents then sleep is the
+//! world's own record:
+//! - a night (noon to noon) of a grown agent is «at the camp» when at least
+//!   half of its dark sleep was within [`CAMP_RADIUS`] of the camp it had at
+//!   the noon before (a camp moved that very night does not count as kept);
+//! - a pair is two grown agents asleep within one cell of each other at a
+//!   dark full hour, both held by a camp;
+//! - camps are clustered at noon: camps within [`CLUSTER_LINK`] of each other
+//!   (through others, too) are one cluster; the camp of the largest cluster
+//!   is the mean of its camps; it has moved when it lies farther than
+//!   [`SITE_MOVED`] from where it was for [`SITE_DAYS`] noons in a row.
+//!
+//! Items 1 and 3 of section 8.1 are counted by the audit on the census
+//! window (the start area). Beside them the same two ratios are counted
+//! here at noon over the square of 129 × 129 cells around the camp of the
+//! largest cluster (the ground the group really lives on: its day range).
 
 use super::{dec, pct, yes};
+use genesis_brain::CampMemory;
 use genesis_core::{Activity, EntityId, Pos, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, World};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -37,8 +53,27 @@ const CARER_NEAR: i32 = 2;
 /// Item 12c: steps in the dark per agent-day, at most twice the top of
 /// today's 1.8–2.4.
 const DARK_STEPS_MAX: f64 = 4.8;
-/// Items 12a and 13 until the brain has a camp.
-const NO_CAMP: &str = "нет стоянки (мозг v15)";
+/// Items 12a and 13 for a brain without a camp.
+const NO_CAMP: &str = "стоянок нет";
+/// Item 12a: the brain's `CAMP_RADIUS`, and the three targets.
+const CAMP_RADIUS: i32 = 10;
+const AT_CAMP_MIN: f64 = 80.0;
+const SAME_CAMP_MIN: f64 = 90.0;
+const OTHER_MOVES_MAX: f64 = 2.0;
+/// Item 13: camps this close are one cluster; the camp of the largest
+/// cluster has moved when it is farther than [`SITE_MOVED`] from its place
+/// for [`SITE_DAYS`] noons in a row; moves per year wanted.
+const CLUSTER_LINK: i32 = 2 * CAMP_RADIUS;
+const SITE_MOVED: i32 = 2 * CAMP_RADIUS;
+const SITE_DAYS: u8 = 3;
+const SITE_MOVES: (f64, f64) = (0.2, 6.0);
+/// Half the side of the square around the camp: 129 × 129 cells, the
+/// size of the map before «Планета» (the brain's day range, 48 cells,
+/// lies inside it).
+const BOX_HALF: i32 = 64;
+/// The analogue of items 1 and 3 of section 8.1 in that square.
+const FOOD_MIN_MAX: f64 = 30.0;
+const WATER_AUGUST_MAX: f64 = 75.0;
 
 fn cheb(a: Pos, b: Pos) -> i32 {
     (a.x - b.x).abs().max((a.y - b.y).abs())
@@ -56,6 +91,67 @@ struct ChildNight {
     /// Of them with a living carer, and with that carer within [`CARER_NEAR`].
     cared: u32,
     near: u32,
+}
+
+/// The dark sleep of one grown agent in one night, in ticks.
+#[derive(Clone, Copy, Default)]
+struct CampNight {
+    night: u64,
+    asleep: u32,
+    /// Of them within [`CAMP_RADIUS`] of the camp it had at noon.
+    near: u32,
+}
+
+/// The clusters of `camps` (agent, x, y): how many there are, the size of
+/// the largest (of equal ones, that of the lowest agent) and its centre.
+fn clusters(camps: &[(u64, i32, i32)]) -> Option<(usize, usize, (i32, i32))> {
+    let mut group: Vec<usize> = (0..camps.len()).collect();
+    loop {
+        let mut changed = false;
+        for i in 0..camps.len() {
+            for j in i + 1..camps.len() {
+                let near = (camps[i].1 - camps[j].1).abs().max((camps[i].2 - camps[j].2).abs()) <= CLUSTER_LINK;
+                if near && group[i] != group[j] {
+                    let g = group[i].min(group[j]);
+                    (group[i], group[j]) = (g, g);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
+    for g in &group {
+        *sizes.entry(*g).or_default() += 1;
+    }
+    let (&largest, &size) = sizes.iter().max_by_key(|(g, n)| (**n, core::cmp::Reverse(**g)))?;
+    let (mut x, mut y) = (0i64, 0i64);
+    for (c, _) in camps.iter().zip(&group).filter(|(_, g)| **g == largest) {
+        x += i64::from(c.1);
+        y += i64::from(c.2);
+    }
+    let n = size as i64;
+    Some((sizes.len(), size, (x.div_euclid(n) as i32, y.div_euclid(n) as i32)))
+}
+
+/// Food and water in the square around the camp over one year of the run.
+#[derive(Clone, Copy, Default)]
+struct BoxYear {
+    food_min: u64,
+    food_max: u64,
+    days: u64,
+    /// Water cells summed over the last days of February and of August.
+    february: (u64, u64),
+    august: (u64, u64),
+}
+
+/// What the audit reads from the brain: the one a child is attached to,
+/// and the camp of an agent.
+pub struct Minds<'a> {
+    pub carer_of: &'a dyn Fn(EntityId) -> Option<EntityId>,
+    pub camp_of: &'a dyn Fn(EntityId) -> Option<CampMemory>,
 }
 
 /// The counters of one run.
@@ -86,6 +182,36 @@ pub struct CohesionTrack {
     orphan_nights: u64,
     child_sleep: u64,
     child_sleep_near: u64,
+    /// Item 12a: the camps of the grown agents at the last noon, their
+    /// nights in progress, the nights closed and those at the camp.
+    noon_camps: BTreeMap<u64, (i32, i32)>,
+    camp_open: BTreeMap<u64, CampNight>,
+    camp_nights: u64,
+    camp_nights_near: u64,
+    /// Item 12a: pairs asleep side by side at a dark full hour, and those
+    /// whose camps are within [`CAMP_RADIUS`] of each other.
+    pairs: u64,
+    pairs_same: u64,
+    /// Item 12a: what each brain counted of its camp's moves (after a
+    /// hungry month, otherwise), and the days grown agents had a camp
+    /// (of them released from it).
+    camp_moves: BTreeMap<u64, (u32, u32)>,
+    camp_days: u64,
+    released_days: u64,
+    /// Item 13: where the camp of the largest cluster is, for how many
+    /// noons it has been found elsewhere, its moves (tick, cells), the
+    /// noons with camps, with two clusters or more, and the share of the
+    /// camps in the largest cluster summed over them, ‰.
+    site: Option<(i32, i32)>,
+    site_off: u8,
+    site_moves: Vec<(Tick, i32)>,
+    cluster_days: u64,
+    split_days: u64,
+    largest_share: u64,
+    /// The square around the camp, by year of the run.
+    box_years: Vec<BoxYear>,
+    /// Ticks of the run.
+    ticks: u64,
 }
 
 impl CohesionTrack {
@@ -100,8 +226,9 @@ impl CohesionTrack {
         month: (u64, u8),
         light: u16,
         before: &BTreeMap<u64, Pos>,
-        carer_of: &dyn Fn(EntityId) -> Option<EntityId>,
+        minds: &Minds<'_>,
     ) {
+        let (carer_of, camp_of) = (minds.carer_of, minds.camp_of);
         let state = world.state();
         let agents: Vec<(u64, Pos, bool)> = state
             .pos
@@ -112,6 +239,8 @@ impl CohesionTrack {
         if tick.is_multiple_of(TICKS_PER_DAY) {
             self.agent_days += agents.len() as u64;
         }
+        self.ticks += 1;
+        self.camps(world, tick, dark, &agents, camp_of);
         let mut bounds = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
         for &(id, p, asleep) in &agents {
             bounds = (bounds.0.min(p.x), bounds.1.max(p.x), bounds.2.min(p.y), bounds.3.max(p.y));
@@ -176,6 +305,140 @@ impl CohesionTrack {
         }
     }
 
+    /// The camp measures of one tick (items 12a and 13, the square around
+    /// the camp).
+    fn camps(
+        &mut self,
+        world: &World,
+        tick: Tick,
+        dark: bool,
+        agents: &[(u64, Pos, bool)],
+        camp_of: &dyn Fn(EntityId) -> Option<CampMemory>,
+    ) {
+        let cal = world.calendar();
+        let minute = cal.minute_of_day(tick);
+        if minute == 720 {
+            self.noon(world, tick, agents, camp_of);
+        }
+        if !dark {
+            return;
+        }
+        let night = (cal.calendar_tick(tick) + TICKS_PER_DAY / 2) / TICKS_PER_DAY;
+        for &(id, p, asleep) in agents {
+            let Some(&(cx, cy)) = self.noon_camps.get(&id).filter(|_| asleep) else { continue };
+            let mut n = self.camp_open.get(&id).copied().unwrap_or(CampNight { night, ..CampNight::default() });
+            if n.night != night {
+                self.close_camp_night(n);
+                n = CampNight { night, ..CampNight::default() };
+            }
+            n.asleep += 1;
+            n.near += u32::from((p.x - cx).abs().max((p.y - cy).abs()) <= CAMP_RADIUS);
+            self.camp_open.insert(id, n);
+        }
+        if minute.is_multiple_of(60) {
+            let held: Vec<(Pos, CampMemory)> = agents
+                .iter()
+                .filter(|a| a.2)
+                .filter_map(|a| camp_of(EntityId(a.0)).filter(|c| !c.child && c.released.is_none()).map(|c| (a.1, c)))
+                .collect();
+            for (i, a) in held.iter().enumerate() {
+                for b in held[i + 1..].iter().filter(|b| cheb(a.0, b.0) <= 1) {
+                    self.pairs += 1;
+                    self.pairs_same += u64::from((a.1.x - b.1.x).abs().max((a.1.y - b.1.y).abs()) <= CAMP_RADIUS);
+                }
+            }
+        }
+    }
+
+    /// Noon: the camps are read, clustered, and the square around the camp
+    /// of the largest cluster is counted.
+    fn noon(
+        &mut self,
+        world: &World,
+        tick: Tick,
+        agents: &[(u64, Pos, bool)],
+        camp_of: &dyn Fn(EntityId) -> Option<CampMemory>,
+    ) {
+        self.noon_camps.clear();
+        let mut held: Vec<(u64, i32, i32)> = Vec::new();
+        for &(id, _, _) in agents {
+            let Some(c) = camp_of(EntityId(id)) else { continue };
+            self.camp_moves.insert(id, (c.moved_lean, c.moved_other));
+            if c.child {
+                continue;
+            }
+            self.camp_days += 1;
+            self.noon_camps.insert(id, (c.x, c.y));
+            if c.released.is_none() {
+                held.push((id, c.x, c.y));
+            } else {
+                self.released_days += 1;
+            }
+        }
+        if let Some((n, size, centre)) = clusters(&held) {
+            self.cluster_days += 1;
+            self.split_days += u64::from(n > 1);
+            self.largest_share += (size * 1000 / held.len()) as u64;
+            self.site_at(tick, centre);
+        }
+        // The square around the camp (around the agents until there is one).
+        let centre = self.site.or_else(|| {
+            let n = agents.len() as i64;
+            let (x, y) = agents.iter().fold((0i64, 0i64), |s, a| (s.0 + i64::from(a.1.x), s.1 + i64::from(a.1.y)));
+            (n > 0).then(|| ((x / n) as i32, (y / n) as i32))
+        });
+        let Some((cx, cy)) = centre else { return };
+        let (mut food, mut water) = (0u64, 0u64);
+        for y in cy - BOX_HALF..=cy + BOX_HALF {
+            for x in cx - BOX_HALF..=cx + BOX_HALF {
+                food += u64::from(world.food_at(x, y));
+                water += u64::from(world.is_water(x, y));
+            }
+        }
+        let year = (tick / TICKS_PER_YEAR) as usize;
+        if self.box_years.len() <= year {
+            self.box_years.resize(year + 1, BoxYear::default());
+        }
+        let b = &mut self.box_years[year];
+        b.food_min = if b.days == 0 { food } else { b.food_min.min(food) };
+        b.food_max = b.food_max.max(food);
+        b.days += 1;
+        // The same days as the whole-map water target of the audit.
+        let date = world.calendar().time(tick);
+        if date.month == 2 && date.day >= 19 {
+            b.february = (b.february.0 + water, b.february.1 + 1);
+        }
+        if date.month == 8 && date.day >= 22 {
+            b.august = (b.august.0 + water, b.august.1 + 1);
+        }
+    }
+
+    /// The camp of the largest cluster is at `centre` this noon.
+    fn site_at(&mut self, tick: Tick, centre: (i32, i32)) {
+        let Some(site) = self.site else {
+            self.site = Some(centre);
+            return;
+        };
+        let d = (centre.0 - site.0).abs().max((centre.1 - site.1).abs());
+        if d <= SITE_MOVED {
+            self.site_off = 0;
+            return;
+        }
+        self.site_off += 1;
+        if self.site_off >= SITE_DAYS {
+            self.site_moves.push((tick, d));
+            self.site = Some(centre);
+            self.site_off = 0;
+        }
+    }
+
+    fn close_camp_night(&mut self, n: CampNight) {
+        if n.asleep > 0 {
+            self.camp_nights += 1;
+            self.camp_nights_near += u64::from(n.near * 2 >= n.asleep);
+        }
+    }
+
     /// A finished night of a child. It is a night without a carer if the
     /// child had none alive for most of its dark sleep; otherwise it is a
     /// night beside the carer if at least half of that sleep was within
@@ -199,6 +462,45 @@ impl CohesionTrack {
         for n in std::mem::take(&mut self.nights).into_values() {
             self.close(n);
         }
+        for n in std::mem::take(&mut self.camp_open).into_values() {
+            self.close_camp_night(n);
+        }
+    }
+
+    /// Item 12a: nights of grown agents at their camp, %; pairs asleep
+    /// side by side whose camps coincide, %; camp moves per agent-year
+    /// after a hungry month and otherwise.
+    pub fn camp_measures(&self) -> (f64, f64, f64, f64) {
+        let (lean, other) =
+            self.camp_moves.values().fold((0u64, 0u64), |s, m| (s.0 + u64::from(m.0), s.1 + u64::from(m.1)));
+        let years = self.camp_days as f64 / 365.0;
+        let per_year = |n: u64| if years > 0.0 { n as f64 / years } else { 0.0 };
+        (
+            pct(self.camp_nights_near, self.camp_nights),
+            pct(self.pairs_same, self.pairs),
+            per_year(lean),
+            per_year(other),
+        )
+    }
+
+    /// Item 13: moves of the camp of the largest cluster per year.
+    pub fn site_moves_per_year(&self) -> f64 {
+        ratio(self.site_moves.len() as u64 * TICKS_PER_YEAR, self.ticks)
+    }
+
+    /// The square around the camp: the worst year's food minimum as a
+    /// share of its maximum, %, and its late-August water as a share of
+    /// late February's, % (whole years only; `None` without one).
+    pub fn box_worst(&self) -> (Option<f64>, Option<f64>) {
+        let whole = |b: &&BoxYear| b.days >= 360;
+        let food = self.box_years.iter().filter(whole).map(|b| pct(b.food_min, b.food_max)).reduce(f64::max);
+        let water = self
+            .box_years
+            .iter()
+            .filter(|b| b.february.1 > 0 && b.august.1 > 0)
+            .map(|b| pct(b.august.0 * b.february.1, b.february.0 * b.august.1))
+            .reduce(f64::max);
+        (food, water)
     }
 
     /// Item 11: awake time with nobody within [`ALONE_BEYOND`] cells, %.
@@ -252,6 +554,61 @@ impl CohesionTrack {
             )
         };
         let dark = self.dark_steps_per_day();
+        let (at_camp, same_camp, lean_moves, other_moves) = self.camp_measures();
+        let camp = if self.camp_days == 0 {
+            NO_CAMP.to_string()
+        } else {
+            let (lean, other) =
+                self.camp_moves.values().fold((0u64, 0u64), |s, m| (s.0 + u64::from(m.0), s.1 + u64::from(m.1)));
+            format!(
+                "{} % ({} из {} ночей), {} % ({} из {} пар по часам), {} ({other} переносов; после голодного месяца ещё {lean}, это {} на агента в год; отпущен со стоянки {} % дней): {}",
+                dec(at_camp, 1),
+                self.camp_nights_near,
+                self.camp_nights,
+                dec(same_camp, 1),
+                self.pairs_same,
+                self.pairs,
+                dec(other_moves, 2),
+                dec(lean_moves, 2),
+                dec(pct(self.released_days, self.camp_days), 1),
+                verdict(at_camp >= AT_CAMP_MIN && same_camp >= SAME_CAMP_MIN && other_moves <= OTHER_MOVES_MAX)
+            )
+        };
+        let site = if self.cluster_days == 0 {
+            NO_CAMP.to_string()
+        } else {
+            let rate = self.site_moves_per_year();
+            let lengths: Vec<String> = self.site_moves.iter().map(|m| m.1.to_string()).collect();
+            format!(
+                "{} в год ({} за {} г.; длина переносов, клеток: {}); дней с двумя и более группами стоянок {} из {}, в самой большой в среднем {} % стоянок: {}",
+                dec(rate, 2),
+                self.site_moves.len(),
+                dec(self.ticks as f64 / TICKS_PER_YEAR as f64, 1),
+                if lengths.is_empty() { "—".to_string() } else { lengths.join(", ") },
+                self.split_days,
+                self.cluster_days,
+                dec(self.largest_share as f64 / 10.0 / self.cluster_days as f64, 0),
+                verdict((SITE_MOVES.0..=SITE_MOVES.1).contains(&rate))
+            )
+        };
+        let (box_food, box_water) = self.box_worst();
+        let by_year: Vec<String> = self.box_years.iter().map(|b| dec(pct(b.food_min, b.food_max), 0)).collect();
+        let around = format!(
+            "вокруг стоянки (квадрат 129 × 129 клеток, рядом с п. 1 и 3 раздела 8.1): еда, минимум года ≤ 30 % максимума — {}; вода в конце августа ≤ 75 % конца февраля — {}",
+            match box_food {
+                Some(v) => format!(
+                    "худший год {} % (по годам: {}): {}",
+                    dec(v, 0),
+                    by_year.join(", "),
+                    verdict(v <= FOOD_MIN_MAX)
+                ),
+                None => "нет целого года".to_string(),
+            },
+            match box_water {
+                Some(v) => format!("худший год {} %: {}", dec(v, 0), verdict(v <= WATER_AUGUST_MAX)),
+                None => "нет года с февралём и августом".to_string(),
+            }
+        );
         let lines = [
             format!(
                 "п. 11: не спит, и в {ALONE_BEYOND} клетках вокруг никого ≤ 5 % времени — {} %: {}",
@@ -272,7 +629,7 @@ impl CohesionTrack {
                 verdict(near >= NEAR_MIN)
             ),
             format!(
-                "п. 12a: ночёвки взрослых у своей стоянки ≥ 80 %, стоянки спящих рядом совпадают у ≥ 90 % пар, переносов стоянки не от голода ≤ 2 на агента в год — {NO_CAMP}"
+                "п. 12a: ночёвки взрослых у своей стоянки ≥ 80 %, стоянки спящих рядом совпадают у ≥ 90 % пар, переносов стоянки не от голода ≤ 2 на агента в год — {camp}"
             ),
             format!(
                 "п. 12b: ночи, когда ребёнок до {CHILD_YEARS} лет спит в {CARER_NEAR} клетках от того, кто о нём заботится, — {children}; ночей без такого взрослого {}: сравнивается с миром до «Планеты»",
@@ -285,7 +642,8 @@ impl CohesionTrack {
                 dec(ratio(self.steps, self.agent_days), 0),
                 verdict(dark <= DARK_STEPS_MAX)
             ),
-            format!("п. 13: стоянка самой большой группы переносится 0,2–6 раз в год — {NO_CAMP}"),
+            format!("п. 13: стоянка самой большой группы переносится 0,2–6 раз в год — {site}"),
+            around,
         ];
         let _ = writeln!(out, "  сплочённость (план «Планета», этап 1, раздел 8.2; цели на 2 года):");
         for l in lines {
@@ -322,7 +680,8 @@ mod tests {
                 vec![]
             };
             world.step(&TickInputs { tick, decisions, commands }).unwrap();
-            track.tick(&world, tick, (1, 4), light, &before, &|_| carer);
+            let minds = Minds { carer_of: &|_| carer, camp_of: &|id| brain.camp(id) };
+            track.tick(&world, tick, (1, 4), light, &before, &minds);
         }
         track.finish();
         (track, world.state().pos.len() as u64)
@@ -356,11 +715,62 @@ mod tests {
         for item in ["п. 11:", "п. 12:", "п. 12a:", "п. 12b:", "п. 12c:", "п. 13:"] {
             assert!(out.contains(item), "{item} в\n{out}");
         }
-        assert_eq!(out.matches(NO_CAMP).count(), 2, "{out}");
+        // Brain v16: every founder has a camp from its first decision on
+        // (where it first found itself), read at both noons.
+        assert!(!out.contains(NO_CAMP), "{out}");
+        assert_eq!(t.camp_days, 20, "ten founders at two noons");
+        assert!(t.camp_nights >= 8 && t.camp_nights_near <= t.camp_nights, "{}", t.camp_nights);
+        assert!(t.pairs_same <= t.pairs);
+        assert_eq!((t.cluster_days, t.site_moves.len()), (2, 0));
+        assert!(t.site.is_some());
+        assert_eq!(t.box_years.len(), 1);
+        assert_eq!(t.box_years[0].days, DAYS);
+        assert!(t.box_years[0].food_min <= t.box_years[0].food_max && t.box_years[0].food_max > 0);
+        assert!(out.contains("нет целого года") && out.contains("нет года с февралём и августом"), "{out}");
         assert!(!out.contains("не проверяется"));
         let mut unjudged = String::new();
         t.text(false, &mut unjudged);
-        assert_eq!(unjudged.matches("не проверяется").count(), 4, "{unjudged}");
+        assert_eq!(unjudged.matches("не проверяется").count(), 6, "{unjudged}");
+    }
+
+    #[test]
+    fn camps_close_to_each_other_are_one_cluster_and_its_camp_moves_after_three_noons() {
+        assert_eq!(clusters(&[]), None);
+        // Three camps in a chain of 20-cell links and one far away.
+        let camps = [(1, 100, 100), (2, 120, 100), (3, 140, 110), (4, 300, 300)];
+        assert_eq!(clusters(&camps), Some((2, 3, (120, 103))));
+        // Two clusters of equal size: that of the lowest agent.
+        assert_eq!(clusters(&[(1, 0, 0), (2, 300, 0), (3, 5, 0), (4, 305, 0)]), Some((2, 2, (2, 0))));
+        let mut t = CohesionTrack::default();
+        t.site_at(0, (100, 100));
+        // A shift within 20 cells, and two noons elsewhere, are not a move.
+        for (day, centre) in [(1, (120, 100)), (2, (160, 100)), (3, (160, 100)), (4, (100, 100))] {
+            t.site_at(day * TICKS_PER_DAY, centre);
+        }
+        assert_eq!((t.site, t.site_moves.len()), (Some((100, 100)), 0));
+        // Three noons in a row elsewhere are one move, of that length.
+        for day in 5..=9 {
+            t.site_at(day * TICKS_PER_DAY, (100, 190));
+        }
+        assert_eq!((t.site, t.site_moves.clone()), (Some((100, 190)), vec![(7 * TICKS_PER_DAY, 90)]));
+        t.ticks = TICKS_PER_YEAR / 2;
+        assert_eq!(t.site_moves_per_year(), 2.0);
+    }
+
+    #[test]
+    fn a_night_is_at_the_camp_by_half_of_its_sleep_and_a_year_of_the_square_by_its_days() {
+        let mut t = CohesionTrack::default();
+        t.close_camp_night(CampNight::default());
+        t.close_camp_night(CampNight { night: 1, asleep: 400, near: 200 });
+        t.close_camp_night(CampNight { night: 2, asleep: 400, near: 199 });
+        t.camp_days = 730;
+        t.camp_moves.insert(1, (1, 3));
+        t.camp_moves.insert(2, (0, 1));
+        assert_eq!(t.camp_measures(), (50.0, 0.0, 0.5, 2.0));
+        // The first year is whole, the second is not judged for food.
+        let year = BoxYear { food_min: 20, food_max: 100, days: 365, february: (1000, 10), august: (300, 5) };
+        t.box_years = vec![year, BoxYear { food_min: 90, food_max: 100, days: 40, ..BoxYear::default() }];
+        assert_eq!(t.box_worst(), (Some(20.0), Some(60.0)));
     }
 
     #[test]

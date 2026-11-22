@@ -339,8 +339,17 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         let events = world.step(&TickInputs { tick, decisions: decisions.clone(), commands })?;
         run.health.tick(&world, tick, &before, &events);
         run.life.tick(&world, tick, &events);
-        run.cohesion
-            .tick(&world, tick, key, light, &before, &|id| brain.memory_summary(id).and_then(|m| m.attached_to));
+        run.cohesion.tick(
+            &world,
+            tick,
+            key,
+            light,
+            &before,
+            &cohesion::Minds {
+                carer_of: &|id| brain.memory_summary(id).and_then(|m| m.attached_to),
+                camp_of: &|id| brain.camp(id),
+            },
+        );
         for e in &events {
             if let (genesis_core::EventKind::Died { cause, age_ticks }, Some(a)) = (&e.kind, e.agent)
                 && let Some(b) = last_body.get(&a.0)
