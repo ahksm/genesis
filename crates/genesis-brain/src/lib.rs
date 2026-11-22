@@ -91,10 +91,12 @@ pub enum CampRelease {
 }
 
 impl CampMemory {
-    /// One line for the observer.
+    /// One line for the observer, with the place as the numbers of its
+    /// patch (the page tells places from the start instead and makes its
+    /// own text).
     pub fn describe(&self) -> String {
         let mut text = format!(
-            "стоянка: клетка ({}, {}); ночей там — {}; ночей после голодного дня из последних 30 — {}",
+            "стоянка: участок ({}, {}); ночей там — {}; ночей после голодного дня из последних 30 — {}",
             self.x, self.y, self.nights, self.lean_nights
         );
         match self.released {

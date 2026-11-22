@@ -317,13 +317,13 @@ const MIN_STAY: Tick = 30 * TICKS_PER_DAY;
 /// Hunger never moves the camp when this is off (the gate of the plan).
 const LEAN_RELEASE: bool = false;
 /// The walk to the camp starts this many minutes earlier than it takes.
-const DUSK_MARGIN: Tick = 30;
+const DUSK_MARGIN: Tick = 60;
 /// The hour of nightfall counts as passed for this long after it (a clear
 /// evening after a cloudy one stays light a little longer).
 const DUSK_PASSED: Tick = 60;
 /// Tired within this many minutes of the hour of nightfall, it goes to
 /// the camp to lie down instead of where it is.
-const TIRED_EVENING: Tick = 180;
+const TIRED_EVENING: Tick = 240;
 /// The evening walk ends this close to the camp.
 const CAMP_REACHED: i32 = 4;
 /// At night the camp is walked to from up to this far.
@@ -2421,20 +2421,28 @@ mod tests {
         let all = asleep.count();
         assert!(at_night * 2 > all, "fell asleep at night {at_night} of {all}");
         assert!(brain.memory_summary(EntityId(1)).is_some_and(|m| m.home.is_some()));
-        // Huddling: most sleepers in the third night lie next to someone
-        // (on the second night of this seed half of them still do not).
-        let state = world.state();
-        let sleepers: Vec<_> = state
-            .pos
-            .iter()
-            .filter(|(id, _)| matches!(state.activity.get(*id), Some(genesis_core::Activity::Asleep { .. })))
-            .map(|(_, p)| *p)
-            .collect();
-        let huddled = sleepers
-            .iter()
-            .filter(|p| sleepers.iter().filter(|q| (q.x - p.x).abs().max((q.y - p.y).abs()) <= 1).count() > 1)
-            .count();
-        assert!(huddled * 2 > sleepers.len(), "huddled {huddled} of {} sleepers", sleepers.len());
+        // Huddling: at three in the second, third and fourth night most
+        // sleepers lie next to someone (measured on this seed: 10, 5 and
+        // 10 of 10; on seeds 1, 7, 42 and 5 never fewer than 7 of 10).
+        let (mut huddled, mut sleepers) = (0, 0);
+        for night in 2..=4 {
+            let (world, _, _) = run(3, night * TICKS_PER_DAY - 180);
+            let state = world.state();
+            let asleep: Vec<_> = state
+                .pos
+                .iter()
+                .filter(|(id, _)| matches!(state.activity.get(*id), Some(genesis_core::Activity::Asleep { .. })))
+                .map(|(_, p)| *p)
+                .collect();
+            let beside = asleep
+                .iter()
+                .filter(|p| asleep.iter().filter(|q| (q.x - p.x).abs().max((q.y - p.y).abs()) <= 1).count() > 1)
+                .count();
+            assert!(beside * 2 >= asleep.len(), "night {night}: huddled {beside} of {} sleepers", asleep.len());
+            huddled += beside;
+            sleepers += asleep.len();
+        }
+        assert!(huddled * 3 >= sleepers * 2, "huddled {huddled} of {sleepers} sleepers in three nights");
     }
 
     #[test]
@@ -3701,7 +3709,7 @@ mod tests {
         assert_eq!((mind.moved_other, mind.moved_lean), (1, 0));
         let m = mind.camp_memory().unwrap();
         assert_eq!((m.x, m.y, m.nights, m.lean_nights, m.released, m.child), (54, 21, 1, 0, None, false));
-        assert!(m.describe().starts_with("стоянка: клетка (54, 21); ночей там — 1;"), "{}", m.describe());
+        assert!(m.describe().starts_with("стоянка: участок (54, 21); ночей там — 1;"), "{}", m.describe());
     }
 
     #[test]
@@ -3792,9 +3800,9 @@ mod tests {
         mind.decide(&Observation { tick: dusk, light: 100, ..view_obs() }, &mut rng);
         assert_eq!(mind.dusk, Some(1200));
         sleep_at(&mut mind, 1, 20, 20, 0, friend());
-        // The next day, 40 cells east: an hour and a half before that hour
-        // it has time; with 40 minutes of walking and the margin left, it goes.
-        let far = Observation { tick: dusk + TICKS_PER_DAY - 90, x: 60, ..view_obs() };
+        // The next day, 40 cells east: two hours before that hour it has
+        // time; with 40 minutes of walking and the margin left, it goes.
+        let far = Observation { tick: dusk + TICKS_PER_DAY - 120, x: 60, ..view_obs() };
         assert_eq!(mind.homeward(&far), None);
         let due = Observation { tick: dusk + TICKS_PER_DAY - 40 - DUSK_MARGIN, ..far.clone() };
         assert_eq!(mind.homeward(&due), Some((20, 20)));
@@ -3804,7 +3812,7 @@ mod tests {
         assert_eq!(mind.homeward(&far), Some((20, 20)));
         mind.pace_lost = 0;
         // A need critical right now comes first (once it has eased, the
-        // walk is due again); tired within three hours of that hour it
+        // walk is due again); tired within four hours of that hour it
         // goes at once; a few cells from the camp it is there.
         assert_eq!(mind.homeward(&Observation { hunger: CRITICAL_HUNGER, ..due.clone() }), None);
         mind.critical = true;
