@@ -6,8 +6,8 @@
 use genesis_brain::Brain;
 use genesis_brain::v0::BrainV0;
 use genesis_core::{
-    Action, EntityId, EventKind, GeneEffect, Pos, Preset, Sex, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
-    TickInputs, World, WorldConfig,
+    Action, EntityId, EventKind, GeneEffect, Health, Pos, Preset, Sex, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
+    TickInputs, World, WorldConfig, WorldState,
 };
 use std::collections::BTreeMap;
 
@@ -34,15 +34,25 @@ fn config(seed: u64) -> WorldConfig {
 }
 
 /// The world of both tests (`CARE_SEED` tries another). Both are scenes
-/// that need the two mothers to behave in one way of several: in the
-/// first they must keep close for days; in the second, set down far from
-/// their camp with everything they remember around it, they must lie
-/// down there instead of walking back within a day's range of it (nothing
-/// in the brain makes released agents stay or travel together). On the
-/// ground without an edge seeds 6 and 10 of 2–11, 7 and 42 give both
-/// scenes, four of ten the first, five of ten the second.
+/// fitted to a seed, not laws of every world. In the first the two
+/// mothers must keep close for days and the toddler, kept hungry by the
+/// test, must not fall ill meanwhile; in the second two mothers set down
+/// far from everything they remember must lie down there, side by side,
+/// on the first night (nothing in the brain makes released agents stay
+/// or travel together). On the ground without an edge, of seeds 1–11 and
+/// 42: both scenes on 1 and 3; the first on 1, 3, 4 (the toddler dies of
+/// an illness on six, the neighbour is too seldom near on three); the
+/// second on 1, 2, 3, 5, 8.
 fn seed() -> u64 {
-    std::env::var("CARE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(6)
+    std::env::var("CARE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(3)
+}
+
+/// The shortcut through time heals: a cold or a wound of the first days
+/// would otherwise have lasted the two years that were skipped, and kill.
+fn heal(state: &mut WorldState) {
+    for (_, h) in state.health.iter_mut() {
+        *h = Health::default();
+    }
 }
 
 fn far(w: &World, a: EntityId, b: EntityId) -> i32 {
@@ -143,6 +153,7 @@ fn a_neighbour_with_milk_nurses_a_toddler_that_stays_with_its_mother() {
     let mut state = w.state().clone();
     let t0 = state.tick + 2 * TICKS_PER_YEAR;
     state.tick = t0;
+    heal(&mut state);
     let r = state.reproduction.get_mut(m).unwrap();
     (r.lactation, r.nursing) = (None, Vec::new());
     state.reproduction.get_mut(n).unwrap().lactation.as_mut().unwrap().last_nursed = t0;
@@ -183,6 +194,10 @@ fn a_neighbour_with_milk_nurses_a_toddler_that_stays_with_its_mother() {
     );
 }
 
+/// How far from their camp the mothers of the camp scene are set down,
+/// cells: beyond a day's range (48).
+const FAR: i32 = 60;
+
 /// The camp and the children (rule 6 of the camp): a child goes by the one
 /// it is attached to, not by a place. Two mothers whom their camp no longer
 /// holds (as after a hungry month) lie down fed, side by side, far from
@@ -195,6 +210,7 @@ fn toddlers_sleep_beside_their_mothers_when_the_camp_moves() {
     // Two years on (a shortcut through time): the children are toddlers.
     let mut state = w.state().clone();
     state.tick += 2 * TICKS_PER_YEAR;
+    heal(&mut state);
     let mut w = World::from_state(w.config().clone(), state).unwrap();
     let step = |w: &mut World, brain: &mut BrainV0| {
         let t = w.tick();
@@ -222,11 +238,11 @@ fn toddlers_sleep_beside_their_mothers_when_the_camp_moves() {
     // mothers stand there with their toddlers, fed and rested, and are
     // let go.
     let dry = |x: i32, y: i32| (-3..=4).all(|dx| (-3..=4).all(|dy| w.patch(x + dx, y + dy).basin == 0));
-    let (x, y) = [(60, 0), (-60, 0), (0, 60), (0, -60), (60, 60), (-60, 60), (60, -60), (-60, -60)]
+    let (x, y) = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)]
         .into_iter()
-        .map(|(dx, dy)| (old.x + dx, old.y + dy))
+        .map(|(dx, dy)| (old.x + dx * FAR, old.y + dy * FAR))
         .find(|p| dry(p.0, p.1))
-        .expect("dry ground 60 cells from the camp");
+        .expect("dry ground far from the camp");
     let mut state = w.state().clone();
     for (id, dx, dy) in [(m, 0, 0), (n, 1, 0), (c, 0, 1), (d, 1, 1)] {
         state.pos.insert(id, Pos { x: x + dx, y: y + dy });

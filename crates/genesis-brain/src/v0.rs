@@ -1342,9 +1342,11 @@ impl Mind {
         self.critical || self.range_camp().is_none_or(|c| chebyshev(x, y, c.0, c.1) <= DAY_RANGE)
     }
 
-    /// Out of the day range with nothing to look for there: the camp.
+    /// Out of the day range with nothing to look for there: the camp. A
+    /// child with the one it is attached to in sight stays with that one
+    /// (it goes by its carer, not by a place).
     fn back_in_range(&self, obs: &Observation) -> Option<(i32, i32)> {
-        self.range_camp().filter(|_| !self.in_range(obs.x, obs.y))
+        self.range_camp().filter(|_| !self.in_range(obs.x, obs.y) && self.carer_in_sight(obs).is_none())
     }
 
     /// Where it goes for the night, and how close counts as there: its
