@@ -446,8 +446,9 @@ pub fn march(km: u32, config: WorldConfig, keep: Option<&Path>) -> Result<()> {
     let founders = config.agent_count;
     let info = BrainV0::new(config.seed, config.rng_salt).describe();
     println!(
-        "Переход: «{}», зерно {}, агентов {founders}; {km} км на восток ({steps} участков по {PATCH_M} м) и обратно по \
+        "Переход: «{}», зерно {}, агентов {founders}; {km} км на восток ({steps} {} по {PATCH_M} м) и обратно по \
          сценарию (спят в темноте, пьют и едят, что видят), затем {LIVE_DAYS} дней живёт мозг {} v{}.",
+        text::plural(steps as u64, "участок", "участка", "участков"),
         config.preset.name(),
         config.seed,
         info.name,
@@ -628,7 +629,7 @@ pub fn march(km: u32, config: WorldConfig, keep: Option<&Path>) -> Result<()> {
         verdict(ok_stale)
     );
     println!(
-        "  заминка одной команды «рост растений» (все квадрати с записями досчитываются разом): {} мс при {} квадратах \
+        "  заминка одной команды «рост растений» (все квадраты с записями досчитываются разом): {} мс при {} квадратах \
          и {} записях",
         ms(stall),
         at_end.stored_chunks,
