@@ -1783,16 +1783,18 @@ fn after_sick(catalog: &Catalog, cal: &Calendar, illness: Option<u16>, tick: Tic
 
 /// The camp of an agent, from the summary of its brain.
 ///
-/// Brain v15 has no camp, so today this is always `None`. Brain v16 adds
-/// `MemorySummary::camp: Option<CampMemory>` (`x`, `y`, `nights`,
-/// `lean_nights`, `released`): the port returns
-/// `m.camp.as_ref().map(|c| camp_from(c.x, c.y, c.nights, c.lean_nights, why, start))`
-/// here, with `why` the words for `released`, and nothing else in the
-/// view has to change. The brain's own `describe()` names the place by
-/// its coordinates: the page tells places from the start, so the text is
-/// made by [`camp_from`].
-pub fn camp_out(_m: &genesis_brain::MemorySummary, _start: Pos) -> Option<CampOut> {
-    None
+/// Brain v16 remembers a camp from its first decision; a brain without
+/// one gives `None`. The brain's own `CampMemory::describe()` names the
+/// place by the numbers of its patch: the page tells places from the
+/// start, so the text is made by [`camp_from`], with the view's own words
+/// for why the camp does not hold the agent now.
+pub fn camp_out(m: &genesis_brain::MemorySummary, start: Pos) -> Option<CampOut> {
+    let c = m.camp.as_ref()?;
+    let why = c.released.map(|r| match r {
+        genesis_brain::CampRelease::Lean => "после голодного месяца ищет новое место",
+        genesis_brain::CampRelease::Alone => "остался один и ищет своих",
+    });
+    Some(camp_from(c.x, c.y, c.nights, c.lean_nights, why, start))
 }
 
 /// The camp of an agent as the card shows it: «стоянка: 2,1 км к востоку,

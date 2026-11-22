@@ -2518,9 +2518,14 @@ async fn the_map_routes_have_the_documented_layouts_and_limits() {
     let (_, e) = w.get("/v1/events?limit=1000").await;
     let listed = e["events"].as_array().unwrap();
     assert!(!listed.is_empty() && listed.iter().all(|e| e["kind"] != "chunk_discovered" && e.get("cx").is_none()));
-    // The camp of brain v16: the field is there, empty with today's brain.
+    // The camp of brain v16: there from the first decision, told from
+    // the start and never by the numbers of its patch.
     let (_, a) = w.get(&format!("/v1/agents/{}", f["agents"][0]["id"])).await;
-    assert!(a.as_object().unwrap().contains_key("camp") && a["camp"].is_null(), "{a}");
+    let camp = &a["camp"];
+    assert!(camp["x"].is_i64() && camp["y"].is_i64() && camp["nights"].is_u64() && camp["lean_nights"].is_u64(), "{a}");
+    let text = camp["text"].as_str().unwrap();
+    assert!(text.starts_with("стоянка: ") && (text.contains("от старта") || text.contains("у старта")), "{text}");
+    assert!(text.contains("ночей там — ") && !text.contains("клетка") && !text.contains("участок ("), "{text}");
     assert!(a["recent_events"].as_array().unwrap().iter().all(|e| e["kind"] != "chunk_discovered"));
     w.finish();
 }
