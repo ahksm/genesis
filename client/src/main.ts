@@ -351,7 +351,7 @@ async function main(): Promise<void> {
     legendLayout(true, true),
   ]);
 
-  // ---- мир сцены: куски мира приходят по мере того, как их видно ----
+  // ---- мир сцены: квадраты мира приходят по мере того, как их видно ----
   map.setDay((store.frame?.date?.day_of_year ?? calendar.date(world.calendar.start.calendar_day).doy + 1) - 1);
   data.on('chunk', () => {
     if (hovered) renderCellInfo();

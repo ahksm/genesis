@@ -1,5 +1,5 @@
-// Раскраска слоёв поверх карты. Слой красится по куску мира 64 × 64 участка:
-// на вход — данные куска (`mapapi.ts`: `parseChunk`, `parseLive`,
+// Раскраска слоёв поверх карты. Слой красится по квадрату мира 64 × 64 участка:
+// на вход — данные квадрата (`mapapi.ts`: `parseChunk`, `parseLive`,
 // `parseCoarse`), на выход — картинка 64 × 64 в RGBA с умноженной альфой.
 
 import { BLOCK_N, BLOCKS, CHUNK_N, type StaticChunk } from './mapapi';
@@ -7,7 +7,7 @@ import type { RGB } from './palette';
 
 export { parseChunk, parseCoarse, parseLive } from './mapapi';
 
-/** Байт в картинке слоя одного куска. */
+/** Байт в картинке слоя одного квадрата. */
 export const LAYER_BYTES = CHUNK_N * CHUNK_N * 4;
 
 function clamp255(v: number): number {
@@ -24,7 +24,7 @@ function putPremul(out: Uint8Array, o: number, r: number, g: number, b: number, 
 /**
  * Прячет на картинке слоя участки, которых группа ещё не видела: под туманом
  * слой ничего не показывает. `mask` — блоки 8 × 8 (байт — ряд с севера, бит
- * 0 — запад); null — в куске не открыто ничего.
+ * 0 — запад); null — в квадрате не открыто ничего.
  */
 export function hideUnseen(out: Uint8Array, mask: Uint8Array | null): void {
   for (let by = 0; by < BLOCKS; by++) {

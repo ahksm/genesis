@@ -69,7 +69,7 @@ export interface Climate {
 }
 
 export interface Plant {
-  /** Номер вида в кусках карты и в массивах еды /v1/stats. */
+  /** Номер вида в квадратах карты и в массивах еды /v1/stats. */
   index: number;
   id: string;
   name: string;
@@ -122,7 +122,7 @@ export interface WaterRules {
   stagnant_temp: number;
 }
 
-import { chunkUrl, coarseUrl, discoveredUrl, liveUrl, parseChunk, parseCoarse, parseLive, type DiscoveredAnswer, type FrameMap, type MapInfo } from './mapapi';
+import { ERR_UNDISCOVERED, chunkUrl, coarseUrl, discoveredUrl, liveUrl, parseChunk, parseCoarse, parseLive, type DiscoveredAnswer, type FrameMap, type MapInfo } from './mapapi';
 
 export interface WorldInfo {
   /** Случайный номер этого запуска программы (не ключ доступа). */
@@ -130,7 +130,7 @@ export interface WorldInfo {
   name: string;
   seed: number;
   salt: number;
-  /** Земля без края: размеры участка и куска, старт, право смотреть неоткрытое (см. mapapi.ts). */
+  /** Земля без края: размеры участка и квадрата, старт, право смотреть неоткрытое (см. mapapi.ts). */
   map: MapInfo;
   rules_version: number;
   brain: { name: string; version: number };
@@ -299,7 +299,7 @@ export type EventKind =
   | 'miscarried'
   | 'weaned'
   | 'became_adult'
-  /** Открыт новый кусок местности; в общем списке событий не показывается. */
+  /** Открыт новый квадрат местности (поля cx, cy; важность 0): в общем списке событий не показывается. */
   | 'chunk_discovered';
 
 export interface WorldEvent {
@@ -315,6 +315,9 @@ export interface WorldEvent {
   command_id: number | null;
   /** Другие агенты события: партнёр у mated, отец у conceived, мать и отец у born. */
   related: number[];
+  /** Только у chunk_discovered: квадрат, который агент увидел первым. */
+  cx?: number;
+  cy?: number;
 }
 
 export interface WhyResponse {
@@ -379,6 +382,8 @@ export interface AgentCamp {
   y: number;
   nights: number;
   lean_nights: number;
+  /** То же словами: место в километрах от старта, ночи и (если стоянка оставлена) почему агент ищет новую. */
+  text?: string;
 }
 
 export type RelativeKind =
@@ -767,7 +772,7 @@ export interface Stats {
   /** Участков с водой и со льдом в окне переписи этого дня. */
   water_cells: number[];
   frozen_cells: number[];
-  /** Окно переписи дня: левый верхний кусок [cx, cy] квадрата 2 × 2 куска вокруг группы. */
+  /** Окно переписи дня: левый верхний квадрат [cx, cy] окна 2 × 2 квадрата вокруг группы. */
   area: Array<[number, number]>;
   /** Сколько еды дало бы окно в разгар сезона, единиц. */
   food_peak: number[];
@@ -776,7 +781,7 @@ export interface Stats {
   /** Еда окна от food_peak и вода от basin_cells, ‰: не скачут, когда окно сдвигается. */
   food_share: number[];
   water_share: number[];
-  /** Кусков с сохранёнными изменениями, открытых кусков и записей о растениях. */
+  /** Квадратов с сохранёнными изменениями, открытых квадратов и записей о растениях. */
   stored_chunks: number[];
   discovered_chunks: number[];
   records: number[];
@@ -882,7 +887,9 @@ export type ChronicleKind =
   | 'world_born_parents'
   | 'population_record'
   | 'population_halved'
-  | 'extinct';
+  | 'extinct'
+  /** «Группа ушла на N км от старта» (10, 25, 50, 100 км). */
+  | 'group_far';
 
 export interface ChronicleEntry {
   /** Растёт со временем; по нему листают (before). */
@@ -919,7 +926,7 @@ export interface Chronicle {
 export const WATER_FROZEN = 1;
 export const WATER_STAGNANT = 2;
 export const WATER_SNOW = 4;
-/** Номер вида в куске карты, когда растения нет. */
+/** Номер вида в квадрате карты, когда растения нет. */
 export const NO_PLANT = 255;
 
 /** x, y, флаги: биты TRACK_*. */
@@ -980,13 +987,18 @@ export const DISABLED_BY_PROFILE = 'disabled-by-publication-profile';
 
 export class ApiError extends Error {
   readonly status: number;
-  /** Поле `type` ответа, если есть: например DISABLED_BY_PROFILE. */
+  /** Поле `type` ответа, если есть: DISABLED_BY_PROFILE или ERR_UNDISCOVERED (mapapi.ts). */
   readonly type: string | null;
   constructor(status: number, message: string, type: string | null = null) {
     super(message);
     this.status = status;
     this.type = type;
     this.name = 'ApiError';
+  }
+
+  /** Отказ /v1/map/chunk: этот квадрат местности ещё никто не видел (403, type: undiscovered). */
+  get undiscovered(): boolean {
+    return this.type === ERR_UNDISCOVERED;
   }
 
   get disabledByProfile(): boolean {
@@ -1116,7 +1128,7 @@ export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T>
   return (await res.json()) as T;
 }
 
-/** `revalidate` — ответ можно хранить в браузере, сверяя по ETag (неизменные куски). */
+/** `revalidate` — ответ можно хранить в браузере, сверяя по ETag (неизменные квадраты). */
 export async function getBinary(path: string, signal?: AbortSignal, revalidate = false): Promise<ArrayBuffer> {
   const res = await send(path, { headers: readHeaders('application/octet-stream'), ...(revalidate ? { cache: 'no-cache' as RequestCache } : {}), ...(signal ? { signal } : {}) });
   return await res.arrayBuffer();
@@ -1146,11 +1158,15 @@ export const api = {
   manifest: () => getJson<Record<string, unknown>>('/v1/manifest'),
   /** Карта открытий: вся или только изменившееся после версии since. */
   discovered: (since?: number, after?: [number, number], signal?: AbortSignal) => getJson<DiscoveredAnswer>(discoveredUrl(since, after), signal),
-  /** Неизменная часть куска. Неоткрытый кусок без права reveal — отказ 403 (type: undiscovered). */
+  /**
+   * Неизменная часть квадрата. Неоткрытый квадрат без reveal=1 — отказ 403 (type: undiscovered);
+   * с reveal=1 без ключа — 401, с ключом, но в мире, где профиль этого не разрешает, — 403
+   * (type: disabled-by-publication-profile). Номер дальше края мира или не целый — 400.
+   */
   mapChunk: async (cx: number, cy: number, reveal: boolean, signal?: AbortSignal) => parseChunk(await getBinary(chunkUrl(cx, cy, reveal), signal, true)),
-  /** Еда, вода и тропы кусков (не больше LIVE_MAX_CHUNKS) на один такт. */
+  /** Еда, вода и тропы квадратов (не больше LIVE_MAX_CHUNKS) на один такт. */
   mapLive: async (list: ReadonlyArray<readonly [number, number]>, reveal: boolean, signal?: AbortSignal) => parseLive(await getBinary(liveUrl(list, reveal), signal)),
-  /** Грубая карта прямоугольника кусков (не больше COARSE_MAX_SIDE по стороне). */
+  /** Грубая карта прямоугольника квадратов (не больше COARSE_MAX_SIDE по стороне). */
   mapCoarse: async (cx0: number, cy0: number, w: number, h: number, reveal: boolean, signal?: AbortSignal) => parseCoarse(await getBinary(coarseUrl(cx0, cy0, w, h, reveal), signal)),
   state: () => getJson<Frame>('/v1/state'),
   events: (q: { after?: number; min_importance?: number; limit?: number }) => {

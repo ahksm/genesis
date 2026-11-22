@@ -252,7 +252,7 @@ export class ConsolePanel {
         el('h3', { text: 'Добавить еду' }),
         el('div', { class: 'form-row' }, field('Радиус (0–16 участков, до 1,2 км)', addRadius), field('Еды на участок (1–250)', addUnits)),
         el('div', { class: 'form-row' }, add.btn),
-        el('div', { class: 'hint', text: 'Еда появится на суше в квадрате вокруг выбранного места. Esc — отмена выбора.' }),
+        el('div', { class: 'hint', text: 'Еда появится на суше вокруг выбранного места, не дальше радиуса. Esc — отмена выбора.' }),
         add.error,
       ),
       el(
@@ -261,7 +261,7 @@ export class ConsolePanel {
         el('h3', { text: 'Убрать еду' }),
         el('div', { class: 'form-row' }, field('Радиус (0–16 участков, до 1,2 км)', clearRadius)),
         el('div', { class: 'form-row' }, clearFood.btn),
-        el('div', { class: 'hint', text: 'Вся еда с суши в квадрате вокруг выбранного места пропадёт; растения потом отрастут заново.' }),
+        el('div', { class: 'hint', text: 'Вся еда с суши вокруг выбранного места (не дальше радиуса) пропадёт; растения потом отрастут заново.' }),
         clearFood.error,
       ),
       el(

@@ -152,7 +152,7 @@ export class Layers {
       wasReplay = store.replay.active;
       this.renderLayerLegends();
     });
-    // Слои красятся по кускам мира: сцена зовёт раскраску для каждого куска на экране.
+    // Слои красятся по квадратам мира: сцена зовёт раскраску для каждого квадрата на экране.
     this.pickColours = { food: this.colours, plants: this.colours };
     map.setOverlayPainter('plants', (cx, cy, out) => {
       const c = data.static(cx, cy);

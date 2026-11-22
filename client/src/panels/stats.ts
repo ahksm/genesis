@@ -92,7 +92,7 @@ class Columns {
   foodShare: number[] = [];
   /** Сколько участков окна учёта бывает под водой в самый влажный день. */
   basinCells: number[] = [];
-  /** Где стоит окно учёта (его левый верхний кусок) и сколько кусков местности открыто. */
+  /** Где стоит окно учёта (его левый верхний квадрат) и сколько квадратов местности открыто. */
   area: Array<[number, number]> = [];
   discovered: number[] = [];
   snowCover: boolean[] = [];
@@ -556,7 +556,7 @@ export class StatsPanel {
       const cells = plural(water, ['участок', 'участка', 'участков']);
       const full = `${formatInt(Math.round((c.waterShare[last] ?? 0) / 10))} % от полной воды вокруг группы`;
       this.tiles.append(tile('Вода', formatInt(water), frozen > 0 ? `${cells}, подо льдом ${formatInt(frozen)}; ${full}` : `${cells} с водой; ${full}`));
-      // Учёт еды и воды идёт в окне 2 × 2 куска вокруг группы; оно переезжает вместе с ней.
+      // Учёт еды и воды идёт в окне 2 × 2 квадрата вокруг группы; оно переезжает вместе с ней.
       const [ax, ay] = c.area[last] ?? [0, 0];
       const start = this.world.map.start;
       const side = this.world.map.chunk;
@@ -566,7 +566,7 @@ export class StatsPanel {
         tile(
           'Окно учёта',
           distanceBetween((ax + 1) * side, (ay + 1) * side, start.x, start.y),
-          `от старта: ${fromStartText((ax + 1) * side, (ay + 1) * side, start)}. Группа побывала в ${count(open, ['куске', 'кусках', 'кусках'])} местности по ${formatDecimal(km, 1)} × ${formatDecimal(km, 1)} км`,
+          `от старта: ${fromStartText((ax + 1) * side, (ay + 1) * side, start)}. Группа побывала в ${count(open, ['квадрате', 'квадратах', 'квадратах'])} местности по ${formatDecimal(km, 1)} × ${formatDecimal(km, 1)} км`,
         ),
       );
     }

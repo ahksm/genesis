@@ -304,7 +304,7 @@ fn chunk_pair(text: &str) -> Option<(i64, i64)> {
 /// from the origin do not exist.
 fn chunk_at(cx: i64, cy: i64) -> Result<ChunkPos, Fail> {
     if !chunk_in_world(cx, cy) {
-        return Err(Fail::request("кусок слишком далеко от старта"));
+        return Err(Fail::request("квадрат слишком далеко от старта"));
     }
     Ok(ChunkPos { cy: cy as i32, cx: cx as i32 })
 }
@@ -360,7 +360,7 @@ async fn map_chunk(
     let (cx, cy) = at
         .ok()
         .and_then(|Path((cx, cy))| Some((int(&cx)?, int(&cy)?)))
-        .ok_or_else(|| Fail::request("номер куска должен быть целым числом"))?;
+        .ok_or_else(|| Fail::request("номер квадрата должен быть целым числом"))?;
     let pos = chunk_at(cx, cy)?;
     // The fog rule: a chunk nobody has seen is for a caller who asks
     // `reveal=1` and may see it.
@@ -393,7 +393,7 @@ async fn map_chunk(
 /// chunks at one tick.
 async fn map_live(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    let wrong = || Fail::request(format!("chunks — от 1 до {LIVE_MAX_CHUNKS} кусков вида cx:cy через запятую"));
+    let wrong = || Fail::request(format!("chunks — от 1 до {LIVE_MAX_CHUNKS} квадратов вида cx:cy через запятую"));
     let raw = q.get("chunks").map_or("", String::as_str);
     let items: Vec<&str> = raw.split(',').collect();
     if raw.is_empty() || items.len() > LIVE_MAX_CHUNKS {

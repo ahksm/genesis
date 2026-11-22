@@ -36,6 +36,8 @@ const KINDS: Record<string, { label: string; cls: string }> = {
   population_record: { label: 'население', cls: 'people' },
   population_halved: { label: 'население', cls: 'people-down' },
   extinct: { label: 'население', cls: 'people-down' },
+  // Мир без края.
+  group_far: { label: 'переход', cls: 'people' },
 };
 
 interface SeasonBlock {

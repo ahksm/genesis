@@ -676,7 +676,7 @@ fn info(dir: &Path) -> Result<()> {
     let seen: u32 = w.state().discovered.values().map(|d| d.count()).sum();
     let records: usize = w.state().chunks.values().map(|d| d.plants.len()).sum();
     println!(
-        "  открыто местности: {} кв. км (на {} участках по 4,8 × 4,8 км); записей об изменённой еде: {} (на {} участках)",
+        "  открыто местности: {} кв. км (в {} квадратах по 4,8 × 4,8 км); записей об изменённой еде: {} (в {} квадратах)",
         text::int(u64::from(seen) * 36 / 100),
         w.state().discovered.len(),
         text::int(records as u64),
@@ -788,7 +788,7 @@ fn bench(c: WorldConfig, days: u64) -> Result<()> {
         let records: usize = st.chunks.values().map(|d| d.plants.len()).sum();
         let far = st.pos.iter().map(|(_, p)| (p.x - st.start.x).abs().max((p.y - st.start.y).abs())).max();
         format!(
-            "открыто участков местности по 4,8 × 4,8 км: {}, с записями об изменённой еде: {}, записей {}, дальше всех от старта — {}",
+            "открыто квадратов местности по 4,8 × 4,8 км: {}, с записями об изменённой еде: {}, записей {}, дальше всех от старта — {}",
             st.discovered.len(),
             st.chunks.len(),
             text::int(records as u64),

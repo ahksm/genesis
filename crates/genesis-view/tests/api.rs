@@ -2494,7 +2494,7 @@ async fn the_map_routes_have_the_documented_layouts_and_limits() {
         assert_eq!(code, StatusCode::BAD_REQUEST, "{path}");
         assert!(v["error"].as_str().is_some_and(|e| e.chars().any(|c| ('а'..='я').contains(&c))), "{path}: {v}");
     }
-    assert_eq!(w.get("/v1/map/live?chunks=0:0,262145:0").await.1["error"], "кусок слишком далеко от старта");
+    assert_eq!(w.get("/v1/map/live?chunks=0:0,262145:0").await.1["error"], "квадрат слишком далеко от старта");
     // The furthest chunk there is: the ground goes on to the limit of coordinates.
     let (code, _, bytes) = w.get_owner("/v1/map/chunk/262144/-262144?reveal=1").await;
     assert_eq!((code, bytes.len()), (StatusCode::OK, 40_976));

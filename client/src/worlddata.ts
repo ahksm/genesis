@@ -1,9 +1,9 @@
-// Хранилище кусков мира. Мир не имеет края и приходит кусками 64 × 64 участка:
+// Хранилище квадратов мира. Мир не имеет края и приходит квадратами 64 × 64 участка:
 // неизменная часть (рельеф, растения), меняющаяся (еда, вода, снег, тропы),
 // карта открытий (что группа уже видела) и грубая карта для вида издали и
-// мини-карты. Страница держит только то, что рядом с окном: неизменных кусков
+// мини-карты. Страница держит только то, что рядом с окном: неизменных квадратов
 // не больше 256 (около 10 МБ), меняющуюся часть просит раз в секунду по 16
-// кусков, начиная с тех, что ближе к середине экрана.
+// квадратов, начиная с тех, что ближе к середине экрана.
 //
 // Все размеры, раскладки и имена параметров — в `mapapi.ts`.
 
@@ -24,7 +24,7 @@ import {
 } from './mapapi';
 import { Emitter } from './state';
 
-/** Что в куске открыто: такт первой встречи, кем, маска блоков 8 × 8. */
+/** Что в квадрате открыто: такт первой встречи, кем, маска блоков 8 × 8. */
 export interface SeenChunk {
   cx: number;
   cy: number;
@@ -33,7 +33,7 @@ export interface SeenChunk {
   mask: Uint8Array;
 }
 
-/** Прямоугольник кусков, включительно. */
+/** Прямоугольник квадратов, включительно. */
 export interface ChunkRect {
   cx0: number;
   cy0: number;
@@ -52,37 +52,37 @@ export interface CellFacts {
   /** Самый большой резкий перепад внутри участка, дм. */
   rugged: number;
   species: number;
-  /** null — еда и вода этого куска ещё не пришли. */
+  /** null — еда и вода этого квадрата ещё не пришли. */
   food: number | null;
   depth: number | null;
   flags: number;
 }
 
 interface DataEvents {
-  /** Пришла неизменная часть куска. */
+  /** Пришла неизменная часть квадрата. */
   chunk: StaticChunk;
-  /** Пришли еда и вода кусков. */
+  /** Пришли еда и вода квадратов. */
   live: LiveChunk[];
-  /** Номера кусков (chunkKey), где открылось новое. */
+  /** Номера квадратов (chunkKey), где открылось новое. */
   discovered: number[];
-  /** Пришла грубая карта области 16 × 16 кусков. */
+  /** Пришла грубая карта области 16 × 16 квадратов. */
   coarse: { rx: number; ry: number };
   /** «Показать всю местность» включили или выключили. */
   reveal: boolean;
   error: string;
 }
 
-/** Сколько неизменных кусков держать: 256 × 41 КБ ≈ 10 МБ. */
+/** Сколько неизменных квадратов держать: 256 × 41 КБ ≈ 10 МБ. */
 const STATIC_KEEP = 256;
 const STATIC_PARALLEL = 4;
 /** Еда и вода: один запрос в секунду (на паузе — реже). */
 const LIVE_EVERY_MS = 1000;
 const LIVE_PAUSED_MS = 4000;
-/** Куски окна, которых не видно, обновляются реже. */
+/** Квадраты окна, которых не видно, обновляются реже. */
 const LIVE_HIDDEN_MS = 5000;
 const DISCOVERED_GAP_MS = 400;
 const COARSE_PARALLEL = 2;
-/** Областей грубой карты в памяти: 96 × 256 кусков × 257 байт ≈ 6 МБ. */
+/** Областей грубой карты в памяти: 96 × 256 квадратов × 257 байт ≈ 6 МБ. */
 const COARSE_KEEP = 96;
 const COARSE_STALE_MS = 20000;
 const RETRY_MS = 3000;
@@ -98,7 +98,7 @@ interface Region {
 interface Want extends ChunkRect {
   /** Что видно на экране (часть нужного): это обновляется первым. */
   seen: ChunkRect;
-  /** Середина экрана в кусках. */
+  /** Середина экрана в квадратах. */
   mx: number;
   my: number;
 }
@@ -116,7 +116,7 @@ export class WorldData extends Emitter<DataEvents> {
   /** Версия карты открытий, что лежит здесь; −1 — ещё не загружена. */
   version = -1;
   private wantedVersion = -1;
-  /** Открытые куски, включительно; null — пока не открыто ничего. */
+  /** Открытые квадраты, включительно; null — пока не открыто ничего. */
   bounds: ChunkRect | null = null;
   private readonly seen = new Map<number, SeenChunk>();
   private readonly statics = new Map<number, StaticChunk>();
@@ -228,16 +228,16 @@ export class WorldData extends Emitter<DataEvents> {
   }
 
   /**
-   * Какие куски нужны сцене: `rect` — всё, что стоит держать (окно участков и
+   * Какие квадраты нужны сцене: `rect` — всё, что стоит держать (окно участков и
    * видимое на обзоре), `seen` — что сейчас на экране, (mx, my) — середина
-   * экрана в кусках.
+   * экрана в квадратах.
    */
   setWant(rect: ChunkRect, seen: ChunkRect, mx: number, my: number): void {
     const w = this.want;
     const same = w && w.cx0 === rect.cx0 && w.cy0 === rect.cy0 && w.cx1 === rect.cx1 && w.cy1 === rect.cy1;
     this.want = { ...rect, seen, mx, my };
     if (same) return;
-    // Нужные куски — в конец очереди на выброс.
+    // Нужные квадраты — в конец очереди на выброс.
     for (let cy = rect.cy0; cy <= rect.cy1; cy++) {
       for (let cx = rect.cx0; cx <= rect.cx1; cx++) {
         const key = chunkKey(cx, cy);
@@ -250,13 +250,13 @@ export class WorldData extends Emitter<DataEvents> {
     this.pump();
   }
 
-  /** Какие куски показывает вид издали (null — он не показан). */
+  /** Какие квадраты показывает вид издали (null — он не показан). */
   setFar(rect: ChunkRect | null): void {
     this.far = rect;
     if (rect) this.pumpCoarse(performance.now());
   }
 
-  /** Какие куски показывает мини-карта. */
+  /** Какие квадраты показывает мини-карта. */
   setMini(rect: ChunkRect | null): void {
     this.mini = rect;
     if (rect) this.pumpCoarse(performance.now());
@@ -276,12 +276,12 @@ export class WorldData extends Emitter<DataEvents> {
     return this.coarse.get(chunkKey(cx, cy));
   }
 
-  /** Маска открытых блоков куска; null — в куске не открыто ничего. */
+  /** Маска открытых блоков квадрата; null — в квадрате не открыто ничего. */
   mask(cx: number, cy: number): Uint8Array | null {
     return this.seen.get(chunkKey(cx, cy))?.mask ?? null;
   }
 
-  /** То, что сцена показывает в куске: всё (туман снят), маска или ничего. */
+  /** То, что сцена показывает в квадрате: всё (туман снят), маска или ничего. */
   shown(cx: number, cy: number): Uint8Array | 'all' | null {
     return this.reveal ? 'all' : this.mask(cx, cy);
   }
@@ -298,7 +298,7 @@ export class WorldData extends Emitter<DataEvents> {
     return (((mask[by] ?? 0) >> bx) & 1) === 1;
   }
 
-  /** Сколько кусков открыто. */
+  /** Сколько квадратов открыто. */
   get discoveredChunks(): number {
     return this.seen.size;
   }
@@ -307,7 +307,7 @@ export class WorldData extends Emitter<DataEvents> {
     for (const c of this.seen.values()) fn(c);
   }
 
-  /** Что известно об участке; null — его кусок ещё не загружен. */
+  /** Что известно об участке; null — его квадрат ещё не загружен. */
   cell(x: number, y: number): CellFacts | null {
     const cx = chunkOf(x);
     const cy = chunkOf(y);
@@ -403,7 +403,7 @@ export class WorldData extends Emitter<DataEvents> {
     const key = chunkKey(cx, cy);
     this.busyStatic.add(key);
     try {
-      // reveal=1 — только там, где иначе сервер откажет: открытые куски просим как все.
+      // reveal=1 — только там, где иначе сервер откажет: открытые квадраты просим как все.
       const c = await api.mapChunk(cx, cy, this.reveal && !this.seen.has(key));
       this.sent.statics++;
       this.statics.set(key, c);
@@ -411,8 +411,10 @@ export class WorldData extends Emitter<DataEvents> {
       this.emit('chunk', c);
     } catch (e) {
       this.failed.set(key, performance.now() + RETRY_MS);
-      // Отказ 403 — кусок ещё не открыт: это не ошибка страницы.
-      if (!(e instanceof ApiError && e.status === 403)) this.emit('error', e instanceof Error ? e.message : String(e));
+      // Не ошибки страницы: квадрат ещё не открыт (403 undiscovered); туман снимать нельзя по профилю
+      // (403 disabled-by-publication-profile) или ключ перестал подходить (401: об этом скажет шапка).
+      const quiet = e instanceof ApiError && (e.undiscovered || e.disabledByProfile || e.status === 401);
+      if (!quiet) this.emit('error', e instanceof Error ? e.message : String(e));
     } finally {
       this.busyStatic.delete(key);
     }

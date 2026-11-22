@@ -249,7 +249,7 @@ export class Timeline {
     this.render();
   }
 
-  /** Запрашивает кусок дорожки вокруг такта (не больше 1 440 тактов за раз, один запрос за раз). */
+  /** Запрашивает часть дорожки вокруг такта (не больше 1 440 тактов за раз, один запрос за раз). */
   private async load(tick: number): Promise<void> {
     if (this.inflight || performance.now() < this.retryAt || this.unavailable(tick)) return;
     const { min, max } = this.range();

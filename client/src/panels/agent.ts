@@ -515,9 +515,11 @@ export class AgentPanel {
     // Стоянка: место, где агент ночует сейчас, сколько ночей подряд и сколько из них впроголодь.
     const camp = el('dd', null);
     if (d.camp) {
-      const { x, y, nights, lean_nights } = d.camp;
+      const { x, y, nights, lean_nights, text } = d.camp;
+      // Сервер говорит то же словами и добавляет, почему агент ищет новую стоянку: тогда показываем его текст.
+      const words = text ? text.replace(/^стоянка:\s*/, '') : `${fromStartText(x, y, startOf())}; ночей здесь: ${formatInt(nights)}, из них впроголодь: ${formatInt(lean_nights)}`;
       camp.append(
-        `${fromStartText(x, y, startOf())}; ночей здесь: ${formatInt(nights)}, из них впроголодь: ${formatInt(lean_nights)} `,
+        `${words} `,
         button('на карте', () => this.showCell(x, y), 'btn btn-link'),
       );
     } else {

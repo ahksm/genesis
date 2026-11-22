@@ -11,15 +11,17 @@
 
 /** Сторона участка, метров (WorldInfo.map.cell_m). */
 export const CELL_M = 75;
-/** Сторона куска мира, участков (WorldInfo.map.chunk). */
+/** Сторона квадрата мира, участков (WorldInfo.map.chunk). */
 export const CHUNK_N = 64;
 export const CHUNK_CELLS = CHUNK_N * CHUNK_N;
 /** Сторона блока карты открытий, участков (WorldInfo.map.block): 600 м. */
 export const BLOCK_N = 8;
-/** Блоков на сторону куска: маска открытий куска — 8 байт по 8 бит. */
+/** Блоков на сторону квадрата: маска открытий квадрата — 8 байт по 8 бит. */
 export const BLOCKS = CHUNK_N / BLOCK_N;
-/** Дальше этого от нуля координат мира нет (участков). */
+/** Дальше этого от нуля координат мира нет (участков): |x|, |y| ≤ MAX_COORD, команды принимают и сам предел. */
 export const MAX_COORD = 1 << 24;
+/** Самый дальний квадрат: |cx|, |cy| ≤ MAX_CHUNK (262 144). */
+export const MAX_CHUNK = MAX_COORD / CHUNK_N;
 
 // ---- /v1/map/chunk/{cx}/{cy} ----
 
@@ -37,11 +39,11 @@ export const NO_SPECIES = 255;
 
 export const LIVE_MAGIC = 'GNLV';
 export const LIVE_VERSION = 1;
-/** "GNLV", u16 версия, u16 N, u64 такт, u32 версия воды, u16 число кусков, u16 0. */
+/** "GNLV", u16 версия, u16 N, u64 такт, u32 версия воды, u16 число квадратов, u16 0. */
 export const LIVE_HEADER = 24;
 /** i32 cx, i32 cy и четыре слоя по 4 096 u8: еда, глубина воды, отметки, тропы. */
 export const LIVE_ENTRY = 8 + 4 * CHUNK_CELLS;
-/** Сколько кусков самое большее в одном запросе; больше — 400. */
+/** Сколько квадратов самое большее в одном запросе; больше — 400. */
 export const LIVE_MAX_CHUNKS = 16;
 /** Отметки воды. */
 export const FLAG_ICE = 1;
@@ -56,17 +58,17 @@ export const COARSE_MAGIC = 'GNCO';
 export const COARSE_VERSION = 1;
 /** "GNCO", u16 версия, u16 N, i32 cx0, i32 cy0, u16 w, u16 h. */
 export const COARSE_HEADER = 20;
-/** Самая большая сторона прямоугольника в кусках. */
+/** Самая большая сторона прямоугольника в квадратах. */
 export const COARSE_MAX_SIDE = 16;
 /** Байт на блок: средняя высота i16 (метры), вода u8, преобладающий вид u8. */
 export const COARSE_BLOCK_BYTES = 4;
 export const COARSE_CHUNK_BYTES = BLOCKS * BLOCKS * COARSE_BLOCK_BYTES; // 256
 /** Вода блока — число участков-котловин, от 0 до 64 (CoarseBlock.water). */
 export const COARSE_WATER_FULL = 64;
-/** Байт присутствия куска. */
+/** Байт присутствия квадрата. */
 export const COARSE_ABSENT = 0;
 export const COARSE_FULL = 1;
-/** Только рельеф (неоткрытый кусок для того, кому можно видеть всю местность). */
+/** Только рельеф (неоткрытый квадрат для того, кому можно видеть всю местность). */
 export const COARSE_RELIEF = 2;
 
 // ---- /v1/map/discovered ----
@@ -74,6 +76,14 @@ export const COARSE_RELIEF = 2;
 /** Сколько записей самое большее в одном ответе; дальше — next и after. */
 export const DISCOVERED_MAX_ENTRIES = 4096;
 
+// Отказы адресов карты (как отвечает genesis-view):
+//   400 — номер квадрата не целое число; квадрат дальше MAX_CHUNK от нуля; в chunks не от 1 до
+//         LIVE_MAX_CHUNKS пар cx:cy; w или h не от 1 до COARSE_MAX_SIDE; последний квадрат
+//         прямоугольника (cx0 + w − 1, cy0 + h − 1) дальше MAX_CHUNK;
+//   401 — reveal=1 у /v1/map/chunk без ключа владельца;
+//   403 — type ERR_UNDISCOVERED: квадрат ещё никто не видел, а reveal=1 не просили;
+//         type ERR_PROFILE: ключ есть, но профиль публикации не разрешает смотреть неоткрытое.
+// /v1/map/live неоткрытый квадрат молча пропускает, /v1/map/coarse отмечает COARSE_ABSENT.
 /** Виды отказов (поле type ответа об ошибке). */
 export const ERR_UNDISCOVERED = 'undiscovered';
 export const ERR_PROFILE = 'disabled-by-publication-profile';
@@ -114,7 +124,7 @@ export interface DiscoveredAnswer {
   next?: [number, number];
 }
 
-/** Неизменная часть куска. */
+/** Неизменная часть квадрата. */
 export interface StaticChunk {
   cx: number;
   cy: number;
@@ -131,7 +141,7 @@ export interface StaticChunk {
   foodCap: Uint8Array;
 }
 
-/** Меняющаяся часть куска на один такт. */
+/** Меняющаяся часть квадрата на один такт. */
 export interface LiveChunk {
   cx: number;
   cy: number;
@@ -150,7 +160,7 @@ export interface LiveAnswer {
   chunks: LiveChunk[];
 }
 
-/** Грубая карта куска: по блоку 8 × 8 участков. */
+/** Грубая карта квадрата: по блоку 8 × 8 участков. */
 export interface CoarseChunk {
   cx: number;
   cy: number;
@@ -191,7 +201,7 @@ export function chunkUrl(cx: number, cy: number, reveal: boolean): string {
   return join(`/v1/map/chunk/${cx}/${cy}`, [rv(reveal)]);
 }
 
-/** list — от 1 до LIVE_MAX_CHUNKS кусков. */
+/** list — от 1 до LIVE_MAX_CHUNKS квадратов. */
 export function liveUrl(list: ReadonlyArray<readonly [number, number]>, reveal: boolean): string {
   return join('/v1/map/live', [`chunks=${list.map(([cx, cy]) => `${cx}:${cy}`).join(',')}`, rv(reveal)]);
 }
@@ -214,7 +224,7 @@ function head(buf: ArrayBuffer, magic: string, version: number, header: number):
   const v = dv.getUint16(4, true);
   if (v !== version) throw new MapFormatError(`неизвестная версия ${v}, ожидалась ${version}`);
   const n = dv.getUint16(6, true);
-  if (n !== CHUNK_N) throw new MapFormatError(`сторона куска ${n}, ожидалась ${CHUNK_N}`);
+  if (n !== CHUNK_N) throw new MapFormatError(`сторона квадрата ${n}, ожидалась ${CHUNK_N}`);
   return dv;
 }
 
@@ -239,14 +249,14 @@ export function parseChunk(buf: ArrayBuffer): StaticChunk {
   };
 }
 
-/** Ответ /v1/map/live: 24 байта и по 8 + 4 × 4 096 на каждый отданный кусок. */
+/** Ответ /v1/map/live: 24 байта и по 8 + 4 × 4 096 на каждый отданный квадрат. */
 export function parseLive(buf: ArrayBuffer): LiveAnswer {
   const dv = head(buf, LIVE_MAGIC, LIVE_VERSION, LIVE_HEADER);
   const tick = Number(dv.getBigUint64(8, true));
   const waterVersion = dv.getUint32(16, true);
   const count = dv.getUint16(20, true);
   if (buf.byteLength !== LIVE_HEADER + count * LIVE_ENTRY) {
-    throw new MapFormatError(`размер ${buf.byteLength} байт, а для ${count} кусков нужно ${LIVE_HEADER + count * LIVE_ENTRY}`);
+    throw new MapFormatError(`размер ${buf.byteLength} байт, а для ${count} квадратов нужно ${LIVE_HEADER + count * LIVE_ENTRY}`);
   }
   const n = CHUNK_CELLS;
   const chunks: LiveChunk[] = [];
@@ -258,14 +268,14 @@ export function parseLive(buf: ArrayBuffer): LiveAnswer {
   return { tick, waterVersion, chunks };
 }
 
-/** Ответ /v1/map/coarse: 20 байт, затем по куску байт присутствия и (если он есть) 64 блока × 4 байта. */
+/** Ответ /v1/map/coarse: 20 байт, затем по квадрату байт присутствия и (если он есть) 64 блока × 4 байта. */
 export function parseCoarse(buf: ArrayBuffer): CoarseAnswer {
   const dv = head(buf, COARSE_MAGIC, COARSE_VERSION, COARSE_HEADER);
   const cx0 = dv.getInt32(8, true);
   const cy0 = dv.getInt32(12, true);
   const w = dv.getUint16(16, true);
   const h = dv.getUint16(18, true);
-  if (w < 1 || h < 1 || w > COARSE_MAX_SIDE || h > COARSE_MAX_SIDE) throw new MapFormatError(`прямоугольник ${w}×${h} кусков`);
+  if (w < 1 || h < 1 || w > COARSE_MAX_SIDE || h > COARSE_MAX_SIDE) throw new MapFormatError(`прямоугольник ${w}×${h} квадратов`);
   const chunks: CoarseChunk[] = [];
   let at = COARSE_HEADER;
   for (let j = 0; j < h; j++) {
@@ -292,7 +302,7 @@ export function coarseElevation(blocks: Uint8Array, b: number): number {
   return v >= 32768 ? v - 65536 : v;
 }
 
-/** Маска блоков куска из 16 шестнадцатеричных знаков: байт — ряд с севера, бит 0 — запад. */
+/** Маска блоков квадрата из 16 шестнадцатеричных знаков: байт — ряд с севера, бит 0 — запад. */
 export function parseMask(hex: string): Uint8Array {
   const out = new Uint8Array(BLOCKS);
   for (let r = 0; r < BLOCKS; r++) out[r] = parseInt(hex.slice(r * 2, r * 2 + 2), 16) || 0;
@@ -301,12 +311,12 @@ export function parseMask(hex: string): Uint8Array {
 
 // ---- координаты ----
 
-/** Кусок участка (деление с округлением вниз: годится и для отрицательных). */
+/** Квадрат участка (деление с округлением вниз: годится и для отрицательных). */
 export function chunkOf(v: number): number {
   return Math.floor(v / CHUNK_N);
 }
 
-/** Ключ куска одним числом (куски дальше ±2²⁰ не встречаются: это 5 млн км). */
+/** Ключ квадрата одним числом (квадраты дальше ±2²⁰ не встречаются: это 5 млн км). */
 export function chunkKey(cx: number, cy: number): number {
   return (cy + 1048576) * 2097152 + (cx + 1048576);
 }

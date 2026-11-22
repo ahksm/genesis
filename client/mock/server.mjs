@@ -24,8 +24,8 @@
 // --march 40»). GENESIS_MARCH_STAY=1 — группа осталась в конце пути.
 // GENESIS_ROAM — на сколько участков в день сдвигается стоянка группы (4).
 // Свежий мир: GENESIS_PAST_DAYS=0 GENESIS_HISTORY_YEARS=0.
-// У земли нет края: она создаётся кусками 64 × 64 участка по мере надобности;
-// неоткрытые куски отдаются только владельцу (ключ) в личном профиле.
+// У земли нет края: она создаётся квадратами 64 × 64 участка по мере надобности;
+// неоткрытые квадраты отдаются только владельцу (ключ) в личном профиле.
 // (GENESIS_PAST_DAYS) уже была эпидемия простуды, отравления ядовитыми
 // ягодами, рана; агент A7 — пожилой; всё это видно в /v1/stats и
 // /v1/chronicle.
@@ -583,7 +583,7 @@ function yearFactor(s, cd) {
   return (p.year[0] + r * (p.year[1] - p.year[0])) / 1000;
 }
 
-// ---------------------------------------------------------------- земля без края: шум на решётке, куски 64 × 64
+// ---------------------------------------------------------------- земля без края: шум на решётке, квадраты 64 × 64
 
 const SEED = 42;
 /** Уровень воды, дм: участки не выше него — котловины (около 9 % земли). */
@@ -601,7 +601,7 @@ function hash3(a, b, c) {
   h ^= h >>> 15;
   return h >>> 0;
 }
-/** Значение узла решётки 0…1: зависит только от слоя и места, поэтому швов между кусками нет. */
+/** Значение узла решётки 0…1: зависит только от слоя и места, поэтому швов между квадратами нет. */
 const lat = (layer, ix, iy) => hash3(ix, iy, layer) / 4294967296;
 
 function vnoise(layer, period, x, y) {
@@ -634,7 +634,7 @@ function DIRS() {
   return [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 }
 
-const inBounds = (x, y) => Math.abs(x) < MAX_COORD && Math.abs(y) < MAX_COORD;
+const inBounds = (x, y) => Math.abs(x) <= MAX_COORD && Math.abs(y) <= MAX_COORD;
 // Участок одним числом (для памяти агентов и списков): координаты бывают отрицательными.
 const SPAN = 0x4000000;
 const HALF = 0x2000000;
@@ -643,7 +643,7 @@ const xOf = (i) => (i % SPAN) - HALF;
 const yOf = (i) => Math.floor(i / SPAN) - HALF;
 const ckey = (cx, cy) => (cy + 1048576) * 2097152 + (cx + 1048576);
 
-/** Запас вокруг куска при создании: расстояние до воды считается до 16 участков. */
+/** Запас вокруг квадрата при создании: расстояние до воды считается до 16 участков. */
 const HALO = 17;
 const GS = CH + 2 * HALO;
 const gElev = new Int32Array(GS * GS);
@@ -651,7 +651,7 @@ const gDist = new Uint8Array(GS * GS);
 const FAR = 255;
 const PATCH_PERIOD = [6, 10, 8, 4, 5, 20, 6, 5, 5, 16].map((p) => p * 1.2);
 
-/** Кусок земли: неизменная часть (как отдаёт источник) и состояние учебного мира. */
+/** Квадрат земли: неизменная часть (как отдаёт источник) и состояние учебного мира. */
 function makeChunk(cx, cy) {
   const x0 = cx * CH - HALO;
   const y0 = cy * CH - HALO;
@@ -769,11 +769,11 @@ function makeChunk(cx, cy) {
 /** Самое большое, что может дать участок: постоянная каталога, а не обход карты. */
 const MAX_FOOD_CAP = PLANTS.reduce((m, p) => Math.max(m, p.cap), 0);
 
-// Куски в памяти. Нетронутые и давно не нужные выбрасываются: их всегда можно создать заново.
+// Квадраты в памяти. Нетронутые и давно не нужные выбрасываются: их всегда можно создать заново.
 const chunks = new Map();
 const CHUNKS_KEPT = 1200;
 let chunkClock = 0;
-/** Мир запущен: у кусков есть вода этого дня и растения (до того — только рельеф). */
+/** Мир запущен: у квадратов есть вода этого дня и растения (до того — только рельеф). */
 let ready = false;
 let waterKey = '';
 let waterVersion = 0;
@@ -789,7 +789,7 @@ function getChunk(cx, cy) {
   c.used = ++chunkClock;
   if (ready) {
     if (c.waterKey !== waterKey) waterChunk(c);
-    // Спавший кусок догоняет время: растения — как будто росли всё это время.
+    // Спавший квадрат догоняет время: растения — как будто росли всё это время.
     if (tick - c.plantsAt > 90) settlePlants(c);
   }
   return c;
@@ -801,7 +801,7 @@ function dropChunks() {
   lastKey = -1;
 }
 
-// Участок по числу или по координатам: кусок и место в нём (LI). Чтение идёт
+// Участок по числу или по координатам: квадрат и место в нём (LI). Чтение идёт
 // как `at(i).depth[LI]`: сначала вызов (он ставит LI), потом индекс.
 let LI = 0;
 let lastKey = -1;
@@ -831,6 +831,14 @@ function distText(cells) {
 }
 
 /** «3,2 км к востоку, 1,1 км к северу от старта»; у самого старта — «у старта». */
+/** Стоянка агента, как у genesis: место, ночи и то же словами (поле text). */
+function campOut(a) {
+  const nights = a.campNights ?? 0;
+  const lean = a.leanNights ?? 0;
+  const text = `стоянка: ${placeText(a.home.x, a.home.y)}; ночей там — ${nights}; голодных ночей из последних 30 — ${lean}`;
+  return { x: a.home.x, y: a.home.y, nights, lean_nights: lean, text };
+}
+
 function placeText(x, y) {
   const dx = x - START.x;
   const dy = y - START.y;
@@ -856,14 +864,14 @@ function findStart() {
 }
 const START = findStart();
 
-// ---- карта открытий: куски и блоки 8 × 8 участков, которые видел хоть один агент
+// ---- карта открытий: квадраты и блоки 8 × 8 участков, которые видел хоть один агент
 
-/** Ключ куска → { cx, cy, tick, by, mask (8 байт: ряд с севера, бит 0 — запад), changed }. */
+/** Ключ квадрата → { cx, cy, tick, by, mask (8 байт: ряд с севера, бит 0 — запад), changed }. */
 const disc = new Map();
 /** Версия карты открытий — число открытых блоков. */
 let discVersion = 0;
 let discBounds = null;
-/** Куски, открытые за этот такт: о них выйдут события. */
+/** Квадраты, открытые за этот такт: о них выйдут события. */
 let discNew = [];
 
 function seeBlocks(agentId, x, y, r, t) {
@@ -896,7 +904,7 @@ function seeBlocks(agentId, x, y, r, t) {
 const SIGHT_DAY = 8;
 const SIGHT_DARK = 3;
 
-// ---- окно переписи: квадрат 2 × 2 куска вокруг группы; по нему считается сводка по дням
+// ---- окно переписи: 2 × 2 квадрата вокруг группы; по нему считается сводка по дням
 
 let census = null;
 let cellsOf = PLANTS.map(() => []);
@@ -1061,7 +1069,7 @@ let nextProposalId = 1;
 
 ready = true;
 
-// Вода этого дня: глубина и отметки куска, как в /v1/map/live.
+// Вода этого дня: глубина и отметки квадрата, как в /v1/map/live.
 const frozenAt = (d, dep) => d.frost && dep > 0 && dep < FREEZE_DEPTH;
 const passable = (i) => at(i).depth[LI] <= WADE_DEPTH && !(at(i).waterFlags[LI] & 1);
 const drinkable = (i) => at(i).depth[LI] > 0 && !(at(i).waterFlags[LI] & 1);
@@ -1078,7 +1086,7 @@ function waterChunk(c) {
   c.waterKey = waterKey;
 }
 
-/** Вода нового дня: куски пересчитываются, когда к ним обращаются. */
+/** Вода нового дня: квадраты пересчитываются, когда к ним обращаются. */
 function updateWater() {
   const d = now.day;
   const key = `${d.drop}|${d.frost}|${d.snowCover}|${d.mean > STAGNANT_TEMP}`;
@@ -1114,12 +1122,12 @@ function waterDist(a, x, y) {
   return g === null ? -1 : Math.max(Math.abs(xOf(g) - x), Math.abs(yOf(g) - y));
 }
 
-// Еда: что даёт растение, еда оператора и сколько съедено с плодовых за сезон — по кускам.
+// Еда: что даёт растение, еда оператора и сколько съедено с плодовых за сезон — по квадратам.
 let regrowthKey = '';
 let growF = [];
 let growRate = [];
 
-/** Растения куска за `hours` часов: урожай по сезону, злаки и зелень отрастают. */
+/** Растения квадрата за `hours` часов: урожай по сезону, злаки и зелень отрастают. */
 function growChunk(c, cd, hours) {
   const key = `${cd}|${hours}|${regrowth}`;
   if (key !== regrowthKey) {
@@ -1159,12 +1167,12 @@ function growChunk(c, cd, hours) {
   c.plantsAt = tick;
 }
 
-/** Спавший кусок: растения как будто росли всё это время. */
+/** Спавший квадрат: растения как будто росли всё это время. */
 function settlePlants(c) {
   growChunk(c, dayOfTick(tick), 720);
 }
 
-/** Куски, где сейчас идёт жизнь: окно переписи и всё, что рядом с живыми агентами. */
+/** Квадраты, где сейчас идёт жизнь: окно переписи и всё, что рядом с живыми агентами. */
 function activeChunks() {
   const out = new Map();
   for (const c of censusChunks()) out.set(c.key, c);
@@ -3337,7 +3345,7 @@ function finishDay() {
     for (const mark of [10, 25, 50, 100]) {
       if (km >= mark && !goneMarks.has(mark)) {
         goneMarks.add(mark);
-        chronAdd(tick, 'migration', `Группа ушла на ${mark} км от старта.`);
+        chronAdd(tick, 'group_far', `Группа ушла на ${mark}\u00a0км от старта.`);
       }
     }
     setCensus(mx, my);
@@ -4214,7 +4222,7 @@ function chunkBinary(c) {
 /** Тропы: 255 × √(min(посещений, 24) / 24), не меньше 1 там, где ходили. */
 const trailByte = (v) => (v === 0 ? 0 : Math.max(1, Math.round(255 * Math.sqrt(Math.min(v, TRAIL_VISITS_FULL) / TRAIL_VISITS_FULL))));
 
-/** GET /v1/map/live?chunks=cx:cy,…: заголовок 24 байта и по куску — cx, cy и четыре слоя. */
+/** GET /v1/map/live?chunks=cx:cy,…: заголовок 24 байта и по квадрату — cx, cy и четыре слоя. */
 function liveBinary(list) {
   const buf = Buffer.alloc(LIVE_HEADER + list.length * LIVE_ENTRY);
   buf.write('GNLV', 0, 'ascii');
@@ -4280,7 +4288,7 @@ function coarseOf(cx, cy) {
   return out;
 }
 
-/** Набросок неоткрытого куска: только рельеф, без создания самого куска. Блок — целиком вода или суша. */
+/** Набросок неоткрытого квадрата: только рельеф, без создания самого квадрата. Блок — целиком вода или суша. */
 function sketchOf(cx, cy) {
   const k = ckey(cx, cy);
   let out = coarseSketch.get(k);
@@ -4329,13 +4337,17 @@ function mapRoute(req, res, path, q) {
     else send(res, 200, out);
     return true;
   }
-  const m = /^\/v1\/map\/chunk\/(-?\d+)\/(-?\d+)$/.exec(path);
+  const m = /^\/v1\/map\/chunk\/([^/]*)\/([^/]*)$/.exec(path);
   if (m) {
+    // Как у genesis: номер не целое число — 400, а не «нет такого адреса».
+    if (!/^-?\d+$/.test(m[1]) || !/^-?\d+$/.test(m[2])) return fail(res, 400, 'номер квадрата должен быть целым числом'), true;
     const cx = Number(m[1]);
     const cy = Number(m[2]);
-    if (!chunkInWorld(cx, cy)) return fail(res, 400, 'кусок слишком далеко от старта'), true;
+    if (!chunkInWorld(cx, cy)) return fail(res, 400, 'квадрат слишком далеко от старта'), true;
     if (!disc.has(ckey(cx, cy)) && !reveal) {
-      if (asked) send(res, 403, { error: `профиль публикации «${PROFILE.profile_id}» не разрешает смотреть неоткрытую местность`, type: 'disabled-by-publication-profile' });
+      // Как authorize() в genesis: без ключа — 401; ключ есть, но профиль запрещает — 403 с type.
+      if (asked && req.headers['x-genesis-token'] !== TOKEN) fail(res, 401, NEED_KEY);
+      else if (asked) send(res, 403, { error: `профиль публикации «${PROFILE.profile_id}» не разрешает смотреть неоткрытую местность`, type: 'disabled-by-publication-profile' });
       else send(res, 403, { error: 'эту местность ещё никто не видел', type: 'undiscovered' });
       return true;
     }
@@ -4352,12 +4364,12 @@ function mapRoute(req, res, path, q) {
     const raw = q.get('chunks') ?? '';
     const items = raw.split(',');
     if (raw === '' || items.length > LIVE_MAX_CHUNKS || items.some((s) => !/^-?\d+:-?\d+$/.test(s))) {
-      return fail(res, 400, `chunks — от 1 до ${LIVE_MAX_CHUNKS} кусков вида cx:cy через запятую`), true;
+      return fail(res, 400, `chunks — от 1 до ${LIVE_MAX_CHUNKS} квадратов вида cx:cy через запятую`), true;
     }
     const list = [];
     for (const s of items) {
       const [cx, cy] = s.split(':').map(Number);
-      if (!chunkInWorld(cx, cy)) return fail(res, 400, 'кусок слишком далеко от старта'), true;
+      if (!chunkInWorld(cx, cy)) return fail(res, 400, 'квадрат слишком далеко от старта'), true;
       if (disc.has(ckey(cx, cy)) || reveal) list.push(getChunk(cx, cy));
     }
     send(res, 200, liveBinary(list), BIN);
@@ -4369,7 +4381,7 @@ function mapRoute(req, res, path, q) {
     if ([cx0, cy0, w, h].some(Number.isNaN) || w < 1 || h < 1 || w > COARSE_MAX_SIDE || h > COARSE_MAX_SIDE) {
       return fail(res, 400, `нужны cx0, cy0 и w, h от 1 до ${COARSE_MAX_SIDE}`), true;
     }
-    if (!chunkInWorld(cx0, cy0) || !chunkInWorld(cx0 + w, cy0 + h)) return fail(res, 400, 'кусок слишком далеко от старта'), true;
+    if (!chunkInWorld(cx0, cy0) || !chunkInWorld(cx0 + w - 1, cy0 + h - 1)) return fail(res, 400, 'квадрат слишком далеко от старта'), true;
     send(res, 200, coarseBinary(cx0, cy0, w, h, reveal), BIN);
     return true;
   }
@@ -4680,7 +4692,7 @@ function agentOut(a) {
         },
     recent_events: a.recent.slice(-10).map(publicEvent),
     death: a.death,
-    camp: a.alive && a.home ? { x: a.home.x, y: a.home.y, nights: a.campNights ?? 0, lean_nights: a.leanNights ?? 0 } : null,
+    camp: a.alive && a.home ? campOut(a) : null,
   };
 }
 
@@ -4695,7 +4707,7 @@ async function handle(req, res) {
 
   // Как у сервера genesis: известный адрес с чужим методом — 405, неизвестный — 404.
   const postOnly = path === '/v1/control' || /^\/v1\/proposals\/\d+\/(confirm|reject)$/.test(path);
-  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+(\/story|\/tree)?|map\/chunk\/-?\d+\/-?\d+)$/.test(path);
+  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+(\/story|\/tree)?|map\/chunk\/[^/]*\/[^/]*)$/.test(path);
   const known = postOnly || getOnly || path === '/v1/proposals';
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     if (req.method !== 'POST' || getOnly) return fail(res, known ? 405 : 404, known ? NOT_ALLOWED : 'Нет такого адреса.');
