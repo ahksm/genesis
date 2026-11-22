@@ -582,17 +582,28 @@ impl ChunkSource for ProceduralSource {
         base
     }
 
-    /// 64 point samples of the relief, one in the middle of every block: no
-    /// plants (`COARSE_NO_SPECIES`), a block is all water or all land.
+    /// The relief at four points of every block, the middles of its
+    /// quarters: the height is their mean, the water is the share of them
+    /// in a basin, in quarters of [`COARSE_WATER_FULL`], so a shore is a
+    /// row of part-water blocks. No plants (`COARSE_NO_SPECIES`).
     fn sketch(&self, pos: ChunkPos, _: &Catalog) -> CoarseTile {
+        /// Samples lie this far apart, and half of it from the block's edge.
+        const STEP: i32 = BLOCK / 2;
+        /// Samples on a side of the chunk.
+        const SIDE: usize = (CHUNK / STEP) as usize;
         let (x0, y0) = chunk_origin(pos);
-        let mut heights = [0i32; 64];
-        self.elevation_grid((x0 + BLOCK / 2, y0 + BLOCK / 2), BLOCK, (8, 8), &mut heights);
+        let level = self.params.water_level_dm;
+        let mut heights = [0i32; SIDE * SIDE];
+        self.elevation_grid((x0 + STEP / 2, y0 + STEP / 2), STEP, (SIDE, SIDE), &mut heights);
         let mut tile = [CoarseBlock::default(); 64];
-        for (block, e) in tile.iter_mut().zip(heights) {
+        for (b, block) in tile.iter_mut().enumerate() {
+            let at = (b / 8) * 2 * SIDE + (b % 8) * 2;
+            let four = [heights[at], heights[at + 1], heights[at + SIDE], heights[at + SIDE + 1]];
+            let wet = four.iter().filter(|e| basin_depth(**e, level) > 0).count() as u8;
             *block = CoarseBlock {
-                elevation_m: e.div_euclid(10).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
-                water: if e <= self.params.water_level_dm { COARSE_WATER_FULL } else { 0 },
+                elevation_m: four.iter().sum::<i32>().div_euclid(40).clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16,
+                water: wet * (COARSE_WATER_FULL / 4),
                 species: COARSE_NO_SPECIES,
             };
         }

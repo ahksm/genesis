@@ -224,27 +224,41 @@ fn rugged_is_the_drop_from_the_highest_neighbour() {
 }
 
 #[test]
-fn the_sketch_is_the_relief_at_the_middle_of_every_block() {
+fn the_sketch_is_the_relief_at_four_points_of_every_block() {
     let catalog = mvp(1).catalog;
     let src = source(1);
     let level = ProcParams::default().water_level_dm;
-    let mut wet = 0;
-    for pos in [at(0, 0), at(-1, -1), at(-9, 4), at(1 << 18, -(1 << 18)), at(5, -3)] {
+    let (mut wet, mut shore) = (0, 0);
+    let (mut worst_m, mut worst_water, mut water_off) = (0, 0, 0);
+    let chunks = [at(0, 0), at(-1, -1), at(-9, 4), at(1 << 18, -(1 << 18)), at(5, -3)];
+    for pos in chunks {
         let tile = src.sketch(pos, &catalog);
         let whole = CoarseTile::reduce(&src.generate(pos, &catalog));
         for (b, block) in tile.0.iter().enumerate() {
-            let (x, y) = (pos.cx * CHUNK + (b as i32 % 8) * 8 + 4, pos.cy * CHUNK + (b as i32 / 8) * 8 + 4);
-            let e = src.elevation_at(x, y);
-            assert_eq!(i32::from(block.elevation_m), e.div_euclid(10), "{pos:?} block {b}");
-            assert_eq!(block.water, if e <= level { COARSE_WATER_FULL } else { 0 });
+            let (x, y) = (pos.cx * CHUNK + (b as i32 % 8) * 8, pos.cy * CHUNK + (b as i32 / 8) * 8);
+            // The middles of the block's four quarters.
+            let four = [(2, 2), (6, 2), (2, 6), (6, 6)].map(|(dx, dy)| src.elevation_at(x + dx, y + dy));
+            assert_eq!(i32::from(block.elevation_m), four.iter().sum::<i32>().div_euclid(40), "{pos:?} block {b}");
+            let under = four.iter().filter(|e| **e <= level).count() as u8;
+            assert_eq!(block.water, under * (COARSE_WATER_FULL / 4), "{pos:?} block {b}");
             assert_eq!(block.species, COARSE_NO_SPECIES);
-            // Near the mean of the block's 64 patches: within 4 m.
-            assert!((i32::from(block.elevation_m) - i32::from(whole.0[b].elevation_m)).abs() <= 4, "{pos:?} block {b}");
+            // Near the block's 64 patches: the mean height and the water.
+            let off = (i32::from(block.water) - i32::from(whole.0[b].water)).abs();
+            worst_m = worst_m.max((i32::from(block.elevation_m) - i32::from(whole.0[b].elevation_m)).abs());
+            worst_water = worst_water.max(off);
+            water_off += off;
             wet += usize::from(block.water > 0);
+            shore += usize::from(block.water > 0 && block.water < COARSE_WATER_FULL);
         }
         assert_eq!(tile, src.sketch(pos, &catalog));
     }
+    // Measured on these chunks: 2 m, 18 of 64, 278 of 64 over 320 blocks.
+    assert!(worst_m <= 2, "{worst_m} m from the mean of the block");
+    assert!(worst_water <= 24, "{worst_water} of 64 from the water of the block");
+    assert!(water_off <= 64 * chunks.len() as i32, "{water_off}: more than 1 of 64 a block");
     assert!(wet > 0);
+    // A shore is drawn in steps: some blocks are part water.
+    assert!(shore > 0);
 }
 
 fn config(seed: u64) -> WorldConfig {
