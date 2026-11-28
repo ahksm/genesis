@@ -69,9 +69,15 @@ pub const FLAG_SNOW: u8 = 4;
 /// read as metres of height per patch, as the page before «Планета» did.
 pub const SHADE_SLOPE: f64 = 1.0;
 
-/// A chunk exists: it lies within [`MAX_CHUNK`] of the origin.
+/// A chunk exists: patches within [`MAX_COORD`] of the origin lie in it,
+/// or an agent standing on the limit can see into it. On the west and the
+/// north the limit `-MAX_COORD` is the first patch of chunk `-MAX_CHUNK`,
+/// and the core discovers chunk `-MAX_CHUNK - 1` beside it; on the east
+/// and the south the limit `MAX_COORD` is the first patch of chunk
+/// `MAX_CHUNK`, so nothing beyond it is ever seen.
 pub fn chunk_in_world(cx: i64, cy: i64) -> bool {
-    cx.abs() <= i64::from(MAX_CHUNK) && cy.abs() <= i64::from(MAX_CHUNK)
+    let range = -i64::from(MAX_CHUNK) - 1..=i64::from(MAX_CHUNK);
+    range.contains(&cx) && range.contains(&cy)
 }
 
 /// `GET /v1/world`, `map`: the scale of the ground and what this caller

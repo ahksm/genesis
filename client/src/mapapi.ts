@@ -20,7 +20,7 @@ export const BLOCK_N = 8;
 export const BLOCKS = CHUNK_N / BLOCK_N;
 /** Дальше этого от нуля координат мира нет (участков): |x|, |y| ≤ MAX_COORD, команды принимают и сам предел. */
 export const MAX_COORD = 1 << 24;
-/** Самый дальний квадрат: |cx|, |cy| ≤ MAX_CHUNK (262 144). */
+/** Самый дальний квадрат: −MAX_CHUNK − 1 ≤ cx, cy ≤ MAX_CHUNK (262 144); на западе и севере агент на пределе видит ещё один квадрат. */
 export const MAX_CHUNK = MAX_COORD / CHUNK_N;
 
 // ---- /v1/map/chunk/{cx}/{cy} ----
@@ -77,9 +77,9 @@ export const COARSE_RELIEF = 2;
 export const DISCOVERED_MAX_ENTRIES = 4096;
 
 // Отказы адресов карты (как отвечает genesis-view):
-//   400 — номер квадрата не целое число; квадрат дальше MAX_CHUNK от нуля; в chunks не от 1 до
+//   400 — номер квадрата не целое число; квадрат вне −MAX_CHUNK − 1…MAX_CHUNK; в chunks не от 1 до
 //         LIVE_MAX_CHUNKS пар cx:cy; w или h не от 1 до COARSE_MAX_SIDE; последний квадрат
-//         прямоугольника (cx0 + w − 1, cy0 + h − 1) дальше MAX_CHUNK;
+//         прямоугольника (cx0 + w − 1, cy0 + h − 1) вне этих пределов;
 //   401 — reveal=1 у /v1/map/chunk без ключа владельца;
 //   403 — type ERR_UNDISCOVERED: квадрат ещё никто не видел, а reveal=1 не просили;
 //         type ERR_PROFILE: ключ есть, но профиль публикации не разрешает смотреть неоткрытое.

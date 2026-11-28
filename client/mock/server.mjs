@@ -4169,7 +4169,8 @@ function intParam(q, name, def, min, max) {
 const BIN = 'application/octet-stream';
 const CONFIG_DIGEST = fakeHash({ seed: SEED, source: SOURCE }).slice(0, 12);
 const MAX_CHUNK = MAX_COORD / CH;
-const chunkInWorld = (cx, cy) => Number.isInteger(cx) && Number.isInteger(cy) && Math.abs(cx) <= MAX_CHUNK && Math.abs(cy) <= MAX_CHUNK;
+const inRange = (c) => Number.isInteger(c) && c >= -MAX_CHUNK - 1 && c <= MAX_CHUNK;
+const chunkInWorld = (cx, cy) => inRange(cx) && inRange(cy);
 const maskHex = (mask) => Buffer.from(mask).toString('hex');
 
 /** Может ли посетитель смотреть неоткрытую местность: ключ владельца и возможность профиля. */

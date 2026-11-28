@@ -341,7 +341,7 @@
             "description": "Номер квадрата с запада на восток: ⌊x / 64⌋.",
             "schema": {
               "type": "integer",
-              "minimum": -262144,
+              "minimum": -262145,
               "maximum": 262144
             }
           },
@@ -352,7 +352,7 @@
             "description": "Номер квадрата с севера на юг: ⌊y / 64⌋.",
             "schema": {
               "type": "integer",
-              "minimum": -262144,
+              "minimum": -262145,
               "maximum": 262144
             }
           },
@@ -471,7 +471,7 @@
             "description": "Западный квадрат прямоугольника.",
             "schema": {
               "type": "integer",
-              "minimum": -262144,
+              "minimum": -262145,
               "maximum": 262144
             }
           },
@@ -482,7 +482,7 @@
             "description": "Северный квадрат прямоугольника.",
             "schema": {
               "type": "integer",
-              "minimum": -262144,
+              "minimum": -262145,
               "maximum": 262144
             }
           },

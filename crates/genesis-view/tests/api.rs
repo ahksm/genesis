@@ -2477,7 +2477,7 @@ async fn the_map_routes_have_the_documented_layouts_and_limits() {
         "/v1/map/chunk/x/0".to_string(),
         "/v1/map/chunk/0/1.5".to_string(),
         "/v1/map/chunk/262145/0".to_string(),
-        "/v1/map/chunk/0/-262145".to_string(),
+        "/v1/map/chunk/0/-262146".to_string(),
         "/v1/map/chunk/99999999999999999999/0".to_string(),
         "/v1/map/coarse".to_string(),
         "/v1/map/coarse?cx0=0&cy0=0&w=17&h=1".to_string(),
@@ -2501,6 +2501,12 @@ async fn the_map_routes_have_the_documented_layouts_and_limits() {
     let (code, _, bytes) = w.get_owner("/v1/map/chunk/262144/-262144?reveal=1").await;
     assert_eq!((code, bytes.len()), (StatusCode::OK, 40_976));
     let (code, _, bytes) = w.get_owner("/v1/map/coarse?cx0=262144&cy0=-262144&w=1&h=1&reveal=1").await;
+    assert_eq!((code, bytes.len()), (StatusCode::OK, 20 + 257));
+    // West and north of the limit: an agent on x = -2^24 sees into chunk
+    // -262145, and the core discovers it, so the page may ask for it.
+    let (code, _, bytes) = w.get_owner("/v1/map/chunk/-262145/-262145?reveal=1").await;
+    assert_eq!((code, bytes.len()), (StatusCode::OK, 40_976));
+    let (code, _, bytes) = w.get_owner("/v1/map/coarse?cx0=-262145&cy0=0&w=1&h=1&reveal=1").await;
     assert_eq!((code, bytes.len()), (StatusCode::OK, 20 + 257));
 
     // ---- new ground in the feed: out of the default list
