@@ -1597,7 +1597,9 @@ impl Mind {
         let d = chebyshev(camp.0, camp.1, obs.x, obs.y);
         let dusk = Tick::from(self.dusk?);
         let left = (dusk + TICKS_PER_DAY - obs.tick % TICKS_PER_DAY) % TICKS_PER_DAY;
-        let walk = d as Tick * 1000 / Tick::from(1000 - self.pace_lost.min(900)) + DUSK_MARGIN;
+        let pace = d as Tick * 1000 / Tick::from(1000 - self.pace_lost.min(900));
+        // A small child of its own walks along: the walk takes twice as long.
+        let walk = if self.small_walker(obs) { 2 * pace } else { pace } + DUSK_MARGIN;
         // Tired towards the evening, with no need that cannot wait: a
         // sleep begun out here would last into the night.
         let tired = left <= TIRED_EVENING
@@ -1740,6 +1742,12 @@ impl Mind {
             return a;
         }
         if let Some(a) = self.tend(obs, &view) {
+            return a;
+        }
+        if let Some(a) = self.wait_in_dark(obs) {
+            return a;
+        }
+        if let Some(a) = self.close_at_dusk(obs, &view) {
             return a;
         }
         if obs.asleep {
@@ -3342,7 +3350,7 @@ mod tests {
     }
 
     /// A mother with a baby in her arms still waits for her walking
-    /// toddler, and puts a two-year-old down to walk.
+    /// toddler, and puts a child of the walking age down.
     #[test]
     fn a_mother_with_a_baby_in_her_arms_waits_for_her_toddler() {
         let mut rng = stream(1, 0, Subsystem::Brain, 6, 0);
@@ -3358,12 +3366,12 @@ mod tests {
         for k in 0..120 {
             mind.social(&held(5, base.tick + k));
         }
-        // At two years and a bit she puts the child down to walk beside her.
-        let two = held(5, base.tick + 2 * TICKS_PER_YEAR + 10);
+        // At the end of the carrying age she puts the child down to walk beside her.
+        let two = held(5, base.tick + kin::CARRY_UNTIL + 10);
         mind.social(&two);
         assert_eq!(mind.keep_young(&two, &View::new(&two), &mut rng, Action::Move(Dir::W)), Action::PutDown);
         // A second child is born; the first walks three cells east.
-        let t = base.tick + 2 * TICKS_PER_YEAR + 300;
+        let t = base.tick + kin::CARRY_UNTIL + 300;
         let mut both = held(6, t);
         both.others.push(agent(5, 3, 0, Sex::Female, LifeStage::Infant));
         for k in 0..3 {
@@ -4050,5 +4058,86 @@ mod tests {
             assert!(matches!(brain.restore(&old), Err(BrainError::WrongBrain(_))));
         }
         assert!(matches!(brain.restore(&[0xff, 0xff]), Err(BrainError::BadCheckpoint(_))));
+    }
+
+    /// A small child alone in the dark does not walk: it waits (asleep
+    /// when tired) unless a need presses; towards nightfall it goes to its
+    /// carer's side while she is in sight.
+    #[test]
+    fn a_small_child_waits_in_the_dark_and_keeps_beside_its_carer_at_dusk() {
+        let mut mind = Mind { carer_id: Some(EntityId(2)), ..Mind::default() };
+        let t = 3 * TICKS_PER_DAY;
+        let her = |dx: i8| vec![agent(2, dx, 0, Sex::Female, LifeStage::Adult)];
+        let child = |minute: Tick, light: u16, others: Vec<AgentObs>| Observation {
+            tick: t + minute,
+            size: 500,
+            light,
+            energy: 900_000,
+            life_stage: LifeStage::Child,
+            others,
+            ..view_obs()
+        };
+        mind.social(&child(600, 1000, her(1)));
+        let dark = child(1300, 0, vec![]);
+        assert_eq!(mind.wait_in_dark(&dark), Some(Action::Rest));
+        assert_eq!(mind.wait_in_dark(&Observation { energy: 600_000, ..dark.clone() }), Some(Action::Sleep));
+        assert_eq!(mind.wait_in_dark(&Observation { thirst: THIRST_URGENT, ..dark.clone() }), None);
+        assert_eq!(mind.wait_in_dark(&Observation { others: her(1), ..dark.clone() }), None);
+        assert_eq!(mind.wait_in_dark(&Observation { size: kin::CHILD_SIZE, ..dark.clone() }), None);
+        // Nightfall remembered at 20:00: from 18:30 it goes to her side.
+        mind.dusk = Some(1200);
+        let early = child(900, 1000, her(3));
+        assert_eq!(mind.close_at_dusk(&early, &View::new(&early)), None);
+        let late = child(1140, 1000, her(3));
+        assert_eq!(mind.close_at_dusk(&late, &View::new(&late)), Some(Action::Move(Dir::E)));
+        let beside = child(1140, 1000, her(1));
+        assert_eq!(mind.close_at_dusk(&beside, &View::new(&beside)), None);
+    }
+
+    /// In the dark a mother goes back for a child of hers lost from sight
+    /// a moment ago instead of lying down, but not for one lost long ago;
+    /// with a small child walking along she sets off for the camp twice as
+    /// early.
+    #[test]
+    fn a_mother_fetches_a_child_lost_at_nightfall_and_sets_off_early_with_one_on_foot() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 6, 0);
+        let mut mind = Mind::default();
+        let base = view_obs();
+        let held = Observation {
+            carrying: Some(EntityId(5)),
+            others: vec![AgentObs { carried: true, ..agent(5, 0, 0, Sex::Female, LifeStage::Infant) }],
+            ..base.clone()
+        };
+        for k in 0..120 {
+            mind.social(&Observation { tick: base.tick + k, ..held.clone() });
+        }
+        // Four years on the child is three cells west at dusk, then lost
+        // from sight in the dark.
+        let t = base.tick + 4 * TICKS_PER_YEAR;
+        let seen =
+            Observation { tick: t, others: vec![agent(5, -3, 0, Sex::Female, LifeStage::Child)], ..base.clone() };
+        mind.social(&seen);
+        // At night it sees one or two cells around (its last place is out of view).
+        let near: Vec<_> = base.cells.iter().filter(|c| c.dx.abs() <= 2 && c.dy.abs() <= 2).cloned().collect();
+        let lost = |k: Tick| Observation { tick: t + k, light: 0, others: vec![], cells: near.clone(), ..base.clone() };
+        let soon = lost(10);
+        mind.social(&soon);
+        assert!(matches!(mind.keep_young(&soon, &View::new(&soon), &mut rng, Action::Sleep), Action::Move(_)));
+        mind.care = None;
+        let late = lost(kin::NIGHT_FETCH + 1);
+        mind.social(&late);
+        assert_eq!(mind.keep_young(&late, &View::new(&late), &mut rng, Action::Sleep), Action::Sleep);
+        // The evening walk: 20 cells from the camp, nightfall at 20:00.
+        let night = t / TICKS_PER_DAY + 1;
+        sleep_at(&mut mind, night, base.x - 20, base.y, 0, vec![agent(5, 1, 0, Sex::Female, LifeStage::Child)]);
+        assert_eq!(mind.own_camp(), Some((base.x - 20, base.y)));
+        mind.dusk = Some(1200);
+        let day = (night + 1) * TICKS_PER_DAY;
+        let evening = |minute: Tick, others: Vec<AgentObs>| Observation { tick: day + minute, others, ..base.clone() };
+        let alone = evening(1200 - 20 - DUSK_MARGIN - 10, vec![]);
+        assert_eq!(mind.due_home(&alone), None);
+        let with = evening(1200 - 20 - DUSK_MARGIN - 10, vec![agent(5, 1, 0, Sex::Female, LifeStage::Child)]);
+        mind.social(&with);
+        assert_eq!(mind.due_home(&with), Some((base.x - 20, base.y)));
     }
 }
