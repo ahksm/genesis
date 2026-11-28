@@ -813,4 +813,16 @@ fn golden_hash_is_stable_across_machines() {
 // water than a man from 17 (`growth.female_needs`), and a carer whose
 // hunger presses gives a crying child every fourth bite. The value before
 // was 7967eb02d2405ac096c5ebe2f37fb6d3036a0ee59d592796d1ad097d8cd36034.
+//
+// Changed on purpose by «Планета», stage 1 (rules v5, format v6, brain
+// version 16), in two steps. First the ground without an edge: patches of
+// 75 m in chunks of 64 × 64, a tick of one minute, the fall rule (commit
+// 8e104c3; the value became
+// 7b76e62dab9db97782afa4786fd94b7c304e1a8c2742f3c948e225036ef5300a).
+// Then brain v16: the camp, with its day range, the evening walk and the
+// night at the camp, changes day one (commit 694bdfa; today's value).
+// Pinned at the end of the stage, 28.11.2026: the care and wound work
+// that followed inside brain v16 (small children wait in the dark, the
+// wounded rest after forty steps, carers learn food from a child's
+// illness) acts after the first day of this world and did not move it.
 const GOLDEN_DAY_ONE: &str = "c962173311e0dd86816d1252006b20319379bc567f364976544807c0cc72541e";
