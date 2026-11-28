@@ -194,7 +194,7 @@ const PAIN_SPARE: u16 = 1;
 /// hour and a half before dusk away from the camp aside; not a small child
 /// nor a carer of young ones) («Натруженная рана болит — раненый
 /// ложится»).
-const LIMP_SORE: u16 = 60;
+const LIMP_SORE: u16 = 40;
 /// An ill or hurt agent naps by day below this energy and, asleep by day,
 /// wakes from [`ENERGY_RESTED_ILL`] on.
 const ENERGY_NAP_ILL: u32 = 600_000;
@@ -632,6 +632,10 @@ struct Mind {
     gave: Vec<(EntityId, u16, Tick)>,
     /// Own steps taken with a wound open since the last night's sleep.
     limp: u16,
+    /// Species a child looked ill after lately (blamed by
+    /// `blame_from_child`), and when: given to no child for
+    /// [`AVERSION_HOLD`], however familiar to the carer herself.
+    spoiled: Vec<(u16, Tick)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -912,6 +916,11 @@ impl Mind {
         self.gave.retain(|g| !ill(g.0));
         blamed.sort_unstable();
         blamed.dedup();
+        self.spoiled.retain(|(s, at)| !blamed.contains(s) && t.saturating_sub(*at) < AVERSION_HOLD);
+        self.spoiled.extend(blamed.iter().map(|s| (*s, t)));
+        if self.spoiled.len() > GAVE_LIMIT {
+            self.spoiled.remove(0);
+        }
         for species in blamed {
             self.note_species(species);
             if let Some(ts) = self.tastes.iter_mut().find(|ts| ts.species == species) {
@@ -929,9 +938,11 @@ impl Mind {
         })
     }
 
-    /// A species it has eaten itself (operator food, with no species, too).
+    /// A species it has eaten itself (operator food, with no species, too)
+    /// and that no child looked ill after lately: fit for a child.
     fn own_food(&self, species: u16) -> bool {
-        species == NO_SPECIES || self.tastes.iter().any(|t| t.species == species && t.meals > 0)
+        let spoiled = self.spoiled.iter().any(|(s, at)| *s == species && self.now.saturating_sub(*at) < AVERSION_HOLD);
+        species == NO_SPECIES || (!spoiled && self.tastes.iter().any(|t| t.species == species && t.meals > 0))
     }
 
     /// The species was seen bearing food at least once.
@@ -4326,6 +4337,9 @@ mod tests {
             staple.note_bite(6, k * 2 * MEAL_GAP);
         }
         assert!(!run(&mut staple, false, 120));
+        // The staple she still eats herself is given to no child for a while.
+        let mut rng = stream(1, 0, Subsystem::Brain, 8, 2);
+        assert_ne!(staple.decide(&held(130, false), &mut rng), Action::Feed(EntityId(5)));
         assert!(!run(&mut Mind::default(), true, 120));
         assert!(!run(&mut Mind::default(), false, FOOD_BLAME + 2));
     }
