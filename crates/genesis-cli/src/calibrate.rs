@@ -16,8 +16,8 @@
 use anyhow::Result;
 use genesis_core::catalog::{Catalog, RICHNESS_AREA, RICHNESS_AS_PLACED};
 use genesis_core::terrain::{
-    ProceduralSource, START_DEEP, START_FOOD, START_RICHNESS, START_SHORE_LAND, START_WATER, StartSearch, find_start,
-    peak_units, start_windows, step_drop,
+    ProceduralSource, START_DEEP, START_FOOD, START_PIT, START_PITS, START_RICHNESS, START_SHORE_LAND, START_WATER,
+    StartSearch, find_start, peak_units, start_windows, step_drop,
 };
 use genesis_core::{CHUNK, CHUNK_CELLS, ChunkPos, ChunkSource, NO_SPECIES, ProcParams};
 use std::time::Instant;
@@ -406,6 +406,105 @@ pub fn calibrate_terrain() -> Result<()> {
         START_RICHNESS.1,
         by_species.join(", ")
     );
+
+    // Band (f): deep hollows of the start window.
+    println!();
+    println!(
+        "ИЗРЫТАЯ ЗЕМЛЯ СТАРТОВОГО ОКНА. Котловин (клеток воды) глубже {START_PIT} дм в окне — не больше {START_PITS}: окно с"
+    );
+    println!(
+        "крутыми берегами пропускается, поиск идёт дальше по тем же кольцам. «Опасные шаги» — доля шагов с суши на"
+    );
+    println!(
+        "сушу внутри окна с перепадом не меньше {fall_drop} дм (для сравнения: по ней окна шести зёрен не различаются)."
+    );
+    // The first window that keeps the other bands, and the first that
+    // keeps this one too: (ring, chunk, deep hollows).
+    let pick = |seed: u64| {
+        let config = genesis_pack::mvp(seed);
+        let source = ProceduralSource::new(seed, params);
+        let mut search = StartSearch::new(&source, &config);
+        let (mut before, mut after) = (None, None);
+        for (ring, chunk) in start_windows() {
+            let m = search.measure(chunk);
+            let v = search.judge(&m);
+            if v.before_pits() && before.is_none() {
+                before = Some((ring, chunk, m.pits));
+            }
+            if v.accepted() {
+                after = Some((ring, chunk, m.pits));
+                break;
+            }
+        }
+        (before, after)
+    };
+    let danger = |seed: u64, window: ChunkPos| {
+        let source = ProceduralSource::new(seed, params);
+        let chunk = CHUNK as usize;
+        let side = 2 * chunk;
+        let mut s =
+            Sample { side, elevation: vec![0; side * side], basin: vec![0; side * side], rugged: vec![0; side * side] };
+        for wy in 0..2usize {
+            for wx in 0..2usize {
+                let base = source.generate(ChunkPos { cy: window.cy + wy as i32, cx: window.cx + wx as i32 }, &bare);
+                for row in 0..chunk {
+                    let (from, to) = (row * chunk, (wy * chunk + row) * side + wx * chunk);
+                    s.elevation[to..to + chunk].copy_from_slice(&base.elevation[from..from + chunk]);
+                    s.basin[to..to + chunk].copy_from_slice(&base.basin[from..from + chunk]);
+                    s.rugged[to..to + chunk].copy_from_slice(&base.rugged[from..from + chunk]);
+                }
+            }
+        }
+        let (d, n) = dangerous_steps(&s, fall_drop);
+        percent(d, n)
+    };
+    let place = |w: Option<(i32, ChunkPos, u32)>, seed: u64| match w {
+        Some((ring, c, pits)) => format!(
+            "кольцо {ring}, чанки ({}, {})…({}, {}), котловин глубже {START_PIT} дм {pits}, опасных шагов {} %",
+            c.cx,
+            c.cy,
+            c.cx + 1,
+            c.cy + 1,
+            danger(seed, c)
+        ),
+        None => "окна нет".to_string(),
+    };
+    for seed in START_SEEDS {
+        let (before, after) = pick(seed);
+        if before == after {
+            println!("зерно {seed:>2}: окно прежнее — {}", place(after, seed));
+        } else {
+            println!("зерно {seed:>2}: было — {}", place(before, seed));
+            println!("          стало — {}", place(after, seed));
+        }
+    }
+    const MANY: u64 = 200;
+    let (mut moved, mut lost, mut none) = (0, 0, 0);
+    let mut further = [0usize; 7];
+    let mut rings = [0usize; 8];
+    for seed in 1..=MANY {
+        let (before, after) = pick(seed);
+        match (before, after) {
+            (Some(b), Some(a)) => {
+                rings[a.0 as usize] += 1;
+                if a != b {
+                    moved += 1;
+                    further[(a.0 - b.0) as usize] += 1;
+                }
+            }
+            (Some(_), None) => lost += 1,
+            _ => none += 1,
+        }
+    }
+    let list = |v: &[usize]| v.iter().enumerate().map(|(i, n)| format!("{i} — {n}")).collect::<Vec<_>>().join(", ");
+    println!(
+        "Зёрна 1–{MANY}: полоса отклоняет первое годное окно на {} зёрнах; на {moved} из них найдено другое (на сколько \
+         колец дальше: {}), на {lost} годного окна в кольцах 0–6 не осталось (берётся ближайшее по промаху); \
+         без этой полосы окна нет на {none}.",
+        moved + lost,
+        list(&further)
+    );
+    println!("Кольцо найденного окна, зёрна 1–{MANY}: {}.", list(&rings[..7]));
 
     // Speed.
     println!();

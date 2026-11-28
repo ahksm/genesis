@@ -4,8 +4,8 @@
 
 use genesis_core::chunk::{BASE_CACHE_EXTRA, BaseCache};
 use genesis_core::terrain::{
-    FlatSource, Patch, ProceduralSource, START_RINGS, START_SIDE, StartSearch, WATER_DIST_CAP, find_start, peak_units,
-    source_of, start_windows,
+    FlatSource, Patch, ProceduralSource, START_PIT, START_PITS, START_RINGS, START_SIDE, StartSearch, WATER_DIST_CAP,
+    find_start, peak_units, source_of, start_windows,
 };
 use genesis_core::{
     CHUNK, CHUNK_CELLS, COARSE_NO_SPECIES, COARSE_WATER_FULL, Catalog, ChunkBase, ChunkPos, ChunkSource, CoarseTile,
@@ -264,7 +264,7 @@ fn the_start_window_is_found_again_and_keeps_its_bands() {
 
     // The measures are those of the window's four chunks, counted here.
     let search = StartSearch::new(&src, &cfg);
-    let (mut basin, mut deep, mut food) = (0u32, 0u32, 0u64);
+    let (mut basin, mut deep, mut pits, mut food) = (0u32, 0u32, 0u32, 0u64);
     let mut richness = vec![0u64; cfg.catalog.plants.len()];
     let poisonous: Vec<u16> = cfg.catalog.diseases.iter().flat_map(|d| d.food.iter().map(|f| f.species)).collect();
     for dy in 0..2 {
@@ -273,6 +273,7 @@ fn the_start_window_is_found_again_and_keeps_its_bands() {
             for li in 0..CHUNK_CELLS {
                 basin += u32::from(base.basin[li] > 0);
                 deep += u32::from(base.basin[li] > search.deepest_drop());
+                pits += u32::from(base.basin[li] > START_PIT);
                 if let Some(p) = cfg.catalog.plant(base.species[li]) {
                     richness[usize::from(base.species[li])] += u64::from(base.richness[li]);
                     if !poisonous.contains(&base.species[li]) {
@@ -283,7 +284,7 @@ fn the_start_window_is_found_again_and_keeps_its_bands() {
         }
     }
     let m = &start.measures;
-    assert_eq!((m.basin, m.deep, m.peak_food, &m.richness), (basin, deep, food, &richness));
+    assert_eq!((m.basin, m.deep, m.pits, m.peak_food, &m.richness), (basin, deep, pits, food, &richness));
     assert!(search.deepest_drop() > 0);
     assert_eq!(start.verdict, search.judge(m));
     if start.verdict.accepted() {
@@ -292,6 +293,7 @@ fn the_start_window_is_found_again_and_keeps_its_bands() {
         assert!(m.shore_land >= 50);
         assert!((59_000..=68_000).contains(&food));
         assert!(deep * 100 >= 30 * basin);
+        assert!(u64::from(pits) <= START_PITS);
         for (p, sum) in cfg.catalog.plants.iter().zip(&richness) {
             if let Some(total) = p.placement.richness_total {
                 assert!((75 * u64::from(total)..=125 * u64::from(total)).contains(&(sum * 100)), "{}", p.id);
@@ -302,18 +304,54 @@ fn the_start_window_is_found_again_and_keeps_its_bands() {
     }
 }
 
-/// The six seeds of the long audits: the start window is found within
-/// ring 3 on at least five of them, and somewhere on all six.
+/// The six seeds of the long audits: where each starts. The band on deep
+/// hollows (lead's decision of 28.11.2026) moves seeds 7 and 3 off their
+/// broken first windows and leaves the other four where they were; seed 3
+/// has no other window within ring 3, so four of the six start within
+/// ring 3 (five before the band).
 #[test]
 fn the_start_window_is_near_the_origin_on_the_audit_seeds() {
     let mut near = 0;
-    for seed in [1, 7, 42, 2, 3, 4] {
+    for (seed, ring, (cx, cy)) in
+        [(1, 4, (-3, 3)), (7, 3, (-3, -4)), (42, 3, (-1, 2)), (2, 3, (-4, -1)), (3, 5, (3, 4)), (4, 2, (-1, -3))]
+    {
         let cfg = config(seed);
         let start = find_start(&source(seed), &cfg);
         assert!(start.verdict.accepted(), "seed {seed}: no window qualifies, miss {}", start.verdict.miss);
+        assert_eq!((start.ring, start.chunk), (ring, at(cx, cy)), "seed {seed}");
+        assert!(u64::from(start.measures.pits) <= START_PITS);
         near += usize::from(start.ring <= 3);
     }
-    assert!(near >= 5, "within ring 3 on {near} seeds of 6");
+    assert_eq!(near, 4);
+}
+
+/// The band on deep hollows only skips windows: the first window that
+/// keeps the other bands is taken whenever it keeps this one too, and
+/// otherwise the next one in the same order that keeps them all.
+#[test]
+fn the_band_on_deep_hollows_skips_broken_windows_in_the_same_order() {
+    for seed in [1, 7, 42, 2, 3, 4] {
+        let cfg = config(seed);
+        let src = source(seed);
+        let mut search = StartSearch::new(&src, &cfg);
+        let mut skipped = 0;
+        let mut found = None;
+        for (ring, chunk) in start_windows() {
+            let m = search.measure(chunk);
+            let v = search.judge(&m);
+            assert_eq!(v.pits, u64::from(m.pits) <= START_PITS);
+            assert_eq!(v.accepted(), v.before_pits() && v.pits);
+            if v.accepted() {
+                found = Some((ring, chunk));
+                break;
+            }
+            skipped += usize::from(v.before_pits());
+        }
+        let start = find_start(&src, &cfg);
+        assert_eq!(found, Some((start.ring, start.chunk)), "seed {seed}");
+        // Seeds 7 and 3 skip one or two broken windows, the others none.
+        assert_eq!(skipped, [(7, 1), (3, 2)].iter().find(|(s, _)| *s == seed).map_or(0, |(_, n)| *n), "seed {seed}");
+    }
 }
 
 /// The numbers `genesis bench --calibrate-terrain` fits, on a sample small
