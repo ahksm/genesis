@@ -445,15 +445,7 @@ pub fn march(km: u32, config: WorldConfig, keep: Option<&Path>) -> Result<()> {
     authorize(Actor::Owner, &Allowed::RunWorld, &profile)?;
     let founders = config.agent_count;
     let info = BrainV0::new(config.seed, config.rng_salt).describe();
-    println!(
-        "Переход: «{}», зерно {}, агентов {founders}; {km} км на восток ({steps} {} по {PATCH_M} м) и обратно по \
-         сценарию (спят в темноте, пьют и едят, что видят), затем {LIVE_DAYS} дней живёт мозг {} v{}.",
-        text::plural(steps as u64, "участок", "участка", "участков"),
-        config.preset.name(),
-        config.seed,
-        info.name,
-        info.version
-    );
+    println!("{}", header(config.preset.name(), config.seed, founders, km, steps, &info.name, info.version));
     println!("Замеры времени зависят от загрузки компьютера; всё остальное повторяется точно.");
 
     let brain = MarchBrain::new(&config, steps, km);
@@ -795,5 +787,33 @@ mod tests {
         assert_eq!(bytes(812), "812 Б");
         assert_eq!(bytes(36_700), "36,7 КБ");
         assert_eq!(bytes(4_410_000_000), "4,41 ГБ");
+    }
+}
+
+/// The first line of the march. Every value goes by name: with positional
+/// `{}` the number of patches once took the place of the preset.
+fn header(preset: &str, seed: u64, founders: u32, km: u32, steps: i32, brain: &str, version: u32) -> String {
+    let patches = text::plural(steps as u64, "участок", "участка", "участков");
+    format!(
+        "Переход: «{preset}», зерно {seed}, агентов {founders}; {km} км на восток ({steps} {patches} по {PATCH_M} м) и \
+         обратно по сценарию (спят в темноте, пьют и едят, что видят), затем {LIVE_DAYS} дней живёт мозг {brain} \
+         v{version}."
+    )
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::header;
+
+    #[test]
+    fn the_header_names_the_preset_the_seed_and_the_patches() {
+        let line = header("Группа", 1, 10, 40, 533, "genesis.brain.v0.associative", 16);
+        assert!(
+            line.starts_with("Переход: «Группа», зерно 1, агентов 10; 40 км на восток (533 участка по 75 м)"),
+            "{line}"
+        );
+        assert!(line.ends_with("дней живёт мозг genesis.brain.v0.associative v16."), "{line}");
+        assert!(header("Группа", 1, 10, 1, 13, "м", 1).contains("(13 участков по 75 м)"));
+        assert!(header("Группа", 1, 10, 1, 21, "м", 1).contains("(21 участок по 75 м)"));
     }
 }
