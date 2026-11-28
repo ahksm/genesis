@@ -624,11 +624,6 @@ pub const START_RICHNESS: (u64, u64) = (75, 125);
 /// (e) Basin patches deeper than the first year's largest drop of the
 /// water table, % of the basin patches, at least.
 pub const START_DEEP: u64 = 30;
-/// (f) Deep hollows: basin patches deeper than [`START_PIT`] dm, at most.
-/// A window with more of them is broken ground around its water (steep
-/// shores, many falls): the founders start on gentler ground.
-pub const START_PITS: u64 = 480;
-pub const START_PIT: u8 = 60;
 
 const _: () = assert!((START_SIDE as u64) * (START_SIDE as u64) == RICHNESS_AREA);
 
@@ -639,8 +634,6 @@ pub struct StartMeasures {
     pub basin: u32,
     /// Basin patches that keep water through the first year.
     pub deep: u32,
-    /// Basin patches deeper than [`START_PIT`] dm.
-    pub pits: u32,
     /// Land patches with a basin patch within 3 (inside the window).
     pub shore_land: u32,
     /// Food units of the edible plants at their peak.
@@ -657,18 +650,12 @@ pub struct StartVerdict {
     pub food: bool,
     pub richness: bool,
     pub deep: bool,
-    pub pits: bool,
     /// How far outside the bands the window is: relative misses, ‰, added up.
     pub miss: u64,
 }
 
 impl StartVerdict {
     pub fn accepted(&self) -> bool {
-        self.before_pits() && self.pits
-    }
-
-    /// Every band but the one on deep hollows holds.
-    pub fn before_pits(&self) -> bool {
         self.water && self.shore && self.food && self.richness && self.deep
     }
 }
@@ -746,14 +733,8 @@ impl<'a> StartSearch<'a> {
     pub fn measure(&mut self, window: ChunkPos) -> StartMeasures {
         let (source, catalog) = (self.source, self.catalog);
         let side = START_SIDE as usize;
-        let mut m = StartMeasures {
-            basin: 0,
-            deep: 0,
-            pits: 0,
-            shore_land: 0,
-            peak_food: 0,
-            richness: vec![0; catalog.plants.len()],
-        };
+        let mut m =
+            StartMeasures { basin: 0, deep: 0, shore_land: 0, peak_food: 0, richness: vec![0; catalog.plants.len()] };
         let mut water = vec![false; side * side];
         for wy in 0..START_CHUNKS {
             for wx in 0..START_CHUNKS {
@@ -764,7 +745,6 @@ impl<'a> StartSearch<'a> {
                     if depth > 0 {
                         m.basin += 1;
                         m.deep += u32::from(depth > self.deepest_drop);
-                        m.pits += u32::from(depth > START_PIT);
                         water[(wy as usize * SIDE + li / SIDE) * side + wx as usize * SIDE + li % SIDE] = true;
                         continue;
                     }
@@ -818,15 +798,13 @@ impl<'a> StartSearch<'a> {
             .map(|(total, sum)| miss(sum * 100, START_RICHNESS.0 * total, START_RICHNESS.1 * total))
             .sum();
         let deep = miss(u64::from(m.deep) * 100, START_DEEP * basin, u64::MAX);
-        let pits = miss(u64::from(m.pits), 0, START_PITS);
         StartVerdict {
             water: water == 0,
             shore: shore == 0,
             food: food == 0,
             richness: richness == 0,
             deep: deep == 0,
-            pits: pits == 0,
-            miss: water + shore + food + richness + deep + pits,
+            miss: water + shore + food + richness + deep,
         }
     }
 
