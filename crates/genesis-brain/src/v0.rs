@@ -183,8 +183,18 @@ const ENERGY_NIGHT_GIVE_UP: u32 = 250_000;
 /// Malaise from which the agent feels ill: it rests, sleeps more, stays
 /// near water and explores less.
 const MALAISE_ILL: u16 = 150;
-/// Pain from which the agent spares its wound: no walking about idly.
-const PAIN_SPARE: u16 = 100;
+/// Pain from which the agent spares its wound: no walking about idly. Any
+/// pain: a wound hurts when walked on until it has closed, however little
+/// it hurts at rest (brain v8 began at 100; the wound stayed open below it
+/// and was walked on).
+const PAIN_SPARE: u16 = 1;
+/// A wound walked on aches more: after this many own steps since its last
+/// night's sleep a wounded agent takes no step of its own by day (care,
+/// needs that press, heat, a chilled body, standing in water and the last
+/// hour and a half before dusk away from the camp aside; not a small child
+/// nor a carer of young ones) («Натруженная рана болит — раненый
+/// ложится»).
+const LIMP_SORE: u16 = 60;
 /// An ill or hurt agent naps by day below this energy and, asleep by day,
 /// wakes from [`ENERGY_RESTED_ILL`] on.
 const ENERGY_NAP_ILL: u32 = 600_000;
@@ -222,6 +232,14 @@ const BAD_WATER_NEAR: i32 = 3;
 const THIRST_DESPERATE: u32 = 650_000;
 /// Places drunk at lately, kept for [`WATER_BLAME`].
 const DRINKS_LIMIT: usize = 16;
+/// Bites given to a child that looked well, remembered for [`FOOD_BLAME`]:
+/// a child that looks ill within that time makes the giver blame the food
+/// as one nausea of its own («Не давать ребёнку того, после чего ему стало
+/// плохо»).
+const GAVE_LIMIT: usize = 16;
+/// A child's illness after a bite she gave weighs this many nauseas of her
+/// own: the child is smaller and cannot refuse the bite.
+const CHILD_SICK_WEIGHT: u32 = 2;
 
 // Disgust (innate, weak): a healthy agent idle by day steps away from
 // someone beside it who looks ill, with this chance per tick, ‰.
@@ -606,6 +624,14 @@ struct Mind {
     pressed: bool,
     /// The twin left lying on the last trip: it is the one taken next.
     swap: Option<EntityId>,
+    /// A wound is open (or a small child of its own on foot looks ill) and
+    /// no need presses: by day it keeps within [`CAMP_RADIUS`] of its camp.
+    lame: bool,
+    /// Bites given lately to a child that looked well: the child, the
+    /// species, when.
+    gave: Vec<(EntityId, u16, Tick)>,
+    /// Own steps taken with a wound open since the last night's sleep.
+    limp: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -857,12 +883,55 @@ impl Mind {
         self.drinks.clear();
     }
 
+    /// A bite of `species` given at `t` to `child`, which looked well.
+    fn note_gave(&mut self, child: EntityId, species: u16, t: Tick) {
+        if species == NO_SPECIES {
+            return;
+        }
+        self.gave.retain(|g| (g.0, g.1) != (child, species) && t.saturating_sub(g.2) <= FOOD_BLAME);
+        if self.gave.len() == GAVE_LIMIT {
+            self.gave.remove(0);
+        }
+        self.gave.push((child, species, t));
+    }
+
+    /// A child it fed in the hours before looks ill now: each species it
+    /// gave the child is blamed as if the nausea were its own, twice
+    /// ([`CHILD_SICK_WEIGHT`]; a food it ate only once or twice is avoided
+    /// at once, a staple mostly eaten without harm is not). Mode C: it learns from what it
+    /// sees, the illness of the child; nobody tells it what made the child
+    /// ill.
+    fn blame_from_child(&mut self, obs: &Observation) {
+        let t = obs.tick;
+        self.gave.retain(|g| t.saturating_sub(g.2) <= FOOD_BLAME);
+        let ill = |c: EntityId| obs.others.iter().any(|o| o.id == c && o.visibly_ill);
+        let mut blamed: Vec<u16> = self.gave.iter().filter(|g| ill(g.0)).map(|g| g.1).collect();
+        if blamed.is_empty() {
+            return;
+        }
+        self.gave.retain(|g| !ill(g.0));
+        blamed.sort_unstable();
+        blamed.dedup();
+        for species in blamed {
+            self.note_species(species);
+            if let Some(ts) = self.tastes.iter_mut().find(|ts| ts.species == species) {
+                ts.sick += CHILD_SICK_WEIGHT;
+                ts.sick_at = t;
+            }
+        }
+    }
+
     /// Drinking at `p` made the agent sick lately (`margin` more cells
     /// count for water seen from afar: one drinks beside it).
     fn bad_water_at(&self, p: (i32, i32), margin: i32, t: Tick) -> bool {
         self.bad_water.iter().any(|(q, at)| {
             chebyshev(q.0, q.1, p.0, p.1) <= BAD_WATER_NEAR + margin && t.saturating_sub(*at) < BAD_WATER_FOR
         })
+    }
+
+    /// A species it has eaten itself (operator food, with no species, too).
+    fn own_food(&self, species: u16) -> bool {
+        species == NO_SPECIES || self.tastes.iter().any(|t| t.species == species && t.meals > 0)
     }
 
     /// The species was seen bearing food at least once.
@@ -1042,7 +1111,9 @@ impl Mind {
     /// critical.
     fn nearest_water(&self, obs: &Observation) -> Option<(i32, i32)> {
         let any = self.bad_water.is_empty() || obs.thirst >= THIRST_DESPERATE;
-        self.nearest_in(&self.water, obs, |k| self.in_range(k.0, k.1) && (any || !self.bad_water_at(*k, 1, obs.tick)))
+        self.nearest_in(&self.water, obs, |k| {
+            self.in_day_range(k.0, k.1) && (any || !self.bad_water_at(*k, 1, obs.tick))
+        })
     }
 
     fn nearest_in(
@@ -1339,6 +1410,12 @@ impl Mind {
     /// Within the day range. Nothing is out of range while hunger or
     /// thirst is critical.
     fn in_range(&self, x: i32, y: i32) -> bool {
+        let range = if self.lame { CAMP_RADIUS } else { DAY_RANGE };
+        self.critical || self.range_camp().is_none_or(|c| chebyshev(x, y, c.0, c.1) <= range)
+    }
+
+    /// Within the day range, lame or not (water is walked to anyway).
+    fn in_day_range(&self, x: i32, y: i32) -> bool {
         self.critical || self.range_camp().is_none_or(|c| chebyshev(x, y, c.0, c.1) <= DAY_RANGE)
     }
 
@@ -1417,6 +1494,9 @@ impl Mind {
         } else if obs.hunger < CRITICAL_OVER_HUNGER && obs.thirst < CRITICAL_OVER_THIRST {
             self.critical = false;
         }
+        // «Раненый не уходит от стоянки»: a wound is open, or a small
+        // child of its own on foot looks ill, and hunger does not press.
+        self.lame = (obs.pain >= PAIN_SPARE || self.ill_walker(obs)) && obs.hunger < HUNGER_ILL_EXPLORE;
         if obs.asleep && obs.light < NIGHT {
             self.note_night(obs);
         }
@@ -1479,7 +1559,9 @@ impl Mind {
         let d = chebyshev(here.0, here.1, c.x, c.y);
         // A child goes by the one it is attached to, not by anyone.
         let carer = self.its_carer(obs);
-        let beside = self.seen_near(obs, here, BESIDE, BESIDE_SEEN, carer);
+        // Asleep in someone's arms (a toddler is carried until 3) it lies
+        // beside its carrier, though it sees no one.
+        let beside = obs.carried_by.is_some() || self.seen_near(obs, here, BESIDE, BESIDE_SEEN, carer);
         // A child lying down beside the one it is attached to, away from
         // its camp or while looking for that one: its camp is here (it
         // follows its carer's at once).
@@ -1710,8 +1792,19 @@ impl Mind {
     }
 
     fn decide(&mut self, obs: &Observation, rng: &mut Stream) -> Action {
-        let action = self.think(obs, rng);
+        let mut action = self.think(obs, rng);
+        // Care comes first: a sore child still follows its carer, a sore
+        // carer still goes to her child.
+        if matches!(action, Action::Move(_)) && self.care.is_none() && self.sore(obs) {
+            action = Action::Rest;
+        }
         self.tried = matches!(action, Action::Move(_));
+        if let Action::Feed(c) = action
+            && obs.others.iter().any(|o| o.id == c && !o.visibly_ill)
+            && let Some(cell) = View::new(obs).at(0, 0)
+        {
+            self.note_gave(c, cell.species, obs.tick);
+        }
         action
     }
 
@@ -1725,11 +1818,17 @@ impl Mind {
             self.blame(obs.tick);
         }
         self.nausea = obs.nausea;
+        self.blame_from_child(obs);
         self.now = obs.tick;
         self.update_avoid(obs);
         self.remember(obs, &view);
         self.social(obs);
         self.moved = self.last.is_some_and(|p| p != (obs.x, obs.y));
+        if obs.asleep && obs.light < NIGHT {
+            self.limp = 0;
+        } else if self.moved && self.tried && obs.pain >= PAIN_SPARE {
+            self.limp = self.limp.saturating_add(1);
+        }
         self.sense_camp(obs);
         let air = self.open_air(obs, &view);
         self.last = Some((obs.x, obs.y));
@@ -1767,6 +1866,32 @@ impl Mind {
             self.bite = None;
         }
         done
+    }
+
+    /// The wound aches from the walking of the day ([`LIMP_SORE`]): no step
+    /// now, unless a need presses, heat or a chilled body drive it, it
+    /// stands in water, or dusk is near and the camp far (the walk to the
+    /// others).
+    fn sore(&self, obs: &Observation) -> bool {
+        if self.limp < LIMP_SORE || obs.pain < PAIN_SPARE || obs.light < NIGHT || obs.carried_by.is_some() {
+            return false;
+        }
+        // A small child goes by its carer, and a carer of young ones by
+        // them (her day is kept short by `lame`): stopping them would part
+        // them.
+        if self.cares || obs.size < kin::CHILD_SIZE {
+            return false;
+        }
+        let pressed = obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER;
+        let weather = heating(obs) || obs.core_temp < CORE_CHILLED;
+        let wet = View::new(obs).at(0, 0).is_some_and(|c| c.water);
+        let away = self.own_camp().is_some_and(|c| chebyshev(c.0, c.1, obs.x, obs.y) > CAMP_RADIUS);
+        let evening = away
+            && self.dusk.is_some_and(|d| {
+                let left = (Tick::from(d) + TICKS_PER_DAY - obs.tick % TICKS_PER_DAY) % TICKS_PER_DAY;
+                left <= kin::CHILD_DUSK || left >= TICKS_PER_DAY - DUSK_PASSED
+            });
+        !(pressed || weather || wet || evening)
     }
 
     /// A bite given by another: a meal of that species (for taste
@@ -1883,8 +2008,8 @@ impl Mind {
             self.roam = None;
             return self.step_towards(obs, view, t, rng, wade, Why::Food);
         }
-        // Ill, it does not go looking for food until hunger presses.
-        if obs.malaise >= MALAISE_ILL && obs.hunger < HUNGER_ILL_EXPLORE {
+        // Ill or lame, it does not go looking for food until hunger presses.
+        if (obs.malaise >= MALAISE_ILL || self.lame) && obs.hunger < HUNGER_ILL_EXPLORE {
             return Action::Rest;
         }
         if self.roam.is_none_or(|r| chebyshev(r.0, r.1, obs.x, obs.y) <= 2) {
@@ -2131,7 +2256,21 @@ impl Mind {
         if hot || heating(obs) {
             return self.keep_cool(obs, view, rng);
         }
-        if unwell(obs) {
+        if unwell(obs) || self.lame {
+            // Lame away from its camp, it goes there (unless a small child
+            // of its own or its carer keeps it here); a small child keeps
+            // near its carer.
+            if self.lame
+                && let Some(camp) = self.own_camp().filter(|c| chebyshev(c.0, c.1, obs.x, obs.y) > CAMP_RADIUS)
+                && !self.dependant_astray(obs)
+                && self.carer_in_sight(obs).is_none()
+            {
+                return self.step_towards(obs, view, camp, rng, !cold, Why::Roost);
+            }
+            if let Some(o) = self.carer_in_sight(obs).filter(|o| reach(o.dx, o.dy) > kin::CHILD_RANGE) {
+                let (dx, dy) = (i32::from(o.dx), i32::from(o.dy));
+                return self.step_near(view, dx, dy, true);
+            }
             return self.lie_low(obs, view, rng, cold);
         }
         let nap = if obs.size < kin::CHILD_SIZE { kin::ENERGY_NAP_CHILD } else { ENERGY_NAP };
@@ -2233,7 +2372,8 @@ impl Mind {
         {
             return self.step_towards(obs, view, w, rng, !cold, Why::Water);
         }
-        if obs.energy < ENERGY_NAP_ILL && !cold {
+        let nap = if unwell(obs) { ENERGY_NAP_ILL } else { ENERGY_NAP };
+        if obs.energy < nap && !cold {
             return self.fall_asleep(obs);
         }
         Action::Rest
@@ -3312,6 +3452,8 @@ mod tests {
         let child = AgentObs { carried: true, distress: true, ..agent(5, 0, 0, Sex::Male, LifeStage::Infant) };
         let bites = |hunger: u32| {
             let mut mind = Mind::default();
+            // A food she eats herself.
+            mind.note_bite(0, 0);
             (0..40)
                 .filter(|k| {
                     let obs =
@@ -4139,5 +4281,101 @@ mod tests {
         let with = evening(1200 - 20 - DUSK_MARGIN - 10, vec![agent(5, 1, 0, Sex::Female, LifeStage::Child)]);
         mind.social(&with);
         assert_eq!(mind.due_home(&with), Some((base.x - 20, base.y)));
+    }
+
+    /// «Не давать ребёнку того, после чего ему стало плохо»: a child she fed
+    /// a food she ate once looks ill within the blame window: she shuns
+    /// that food. A staple she mostly ate without harm stays good; a child
+    /// that looked ill already, or turns ill only after the window, teaches
+    /// nothing. «Ребёнку — только то, что ест сама»: a food she never ate
+    /// is not given.
+    #[test]
+    fn a_carer_shuns_a_food_after_the_child_she_fed_it_to_looks_ill() {
+        let mut base = Observation { tick: TICKS_PER_YEAR, ..view_obs() };
+        let centre = base.cells.iter_mut().find(|c| c.dx == 0 && c.dy == 0).unwrap();
+        (centre.species, centre.food) = (6, 5);
+        let child = |ill: bool| AgentObs {
+            carried: true,
+            distress: true,
+            visibly_ill: ill,
+            ..agent(5, 0, 0, Sex::Male, LifeStage::Infant)
+        };
+        let held = |k: Tick, ill: bool| Observation {
+            carrying: Some(EntityId(5)),
+            ..at(&base, base.tick + k, vec![child(ill)])
+        };
+        let run = |mind: &mut Mind, fed_ill: bool, later: Tick| {
+            let mut rng = stream(1, 0, Subsystem::Brain, 8, 0);
+            // A child of a year in her arms (first seen as a newborn).
+            mind.social(&held(0, fed_ill));
+            mind.bonds.get_mut(&EntityId(5)).unwrap().birth = Some(0);
+            if mind.tastes.is_empty() {
+                assert_ne!(mind.decide(&held(0, fed_ill), &mut rng), Action::Feed(EntityId(5)));
+                mind.note_bite(6, 0);
+            }
+            assert_eq!(mind.decide(&held(1, fed_ill), &mut rng), Action::Feed(EntityId(5)));
+            mind.decide(&held(later, true), &mut rng);
+            mind.avoids(6)
+        };
+        let mut new_food = Mind::default();
+        assert!(run(&mut new_food, false, 120));
+        let mut rng = stream(1, 0, Subsystem::Brain, 8, 1);
+        assert_ne!(new_food.decide(&held(122, true), &mut rng), Action::Feed(EntityId(5)));
+        let mut staple = Mind::default();
+        for k in 0..10 {
+            staple.note_bite(6, k * 2 * MEAL_GAP);
+        }
+        assert!(!run(&mut staple, false, 120));
+        assert!(!run(&mut Mind::default(), true, 120));
+        assert!(!run(&mut Mind::default(), false, FOOD_BLAME + 2));
+    }
+
+    /// «Раненый не уходит от стоянки»: with a wound open, however little it
+    /// hurts, food is sought only near the camp until hunger presses; idle
+    /// away from the camp it goes there and then lies still. A carer whose
+    /// small child on foot looks ill keeps to the camp too.
+    #[test]
+    fn a_wounded_agent_keeps_to_its_camp_and_so_does_the_carer_of_a_child_that_limps() {
+        let mut mind = Mind::default();
+        sleep_at(&mut mind, 1, 20, 20, 0, friend());
+        let t = 2 * TICKS_PER_DAY + 600;
+        mind.note_species(3);
+        mind.food.insert((40, 20), FoodPlace { species: 3, units: 9, seen: t });
+        let hurt = Observation { tick: t, x: 21, y: 20, hunger: 300_000, pain: 50, ..view_obs() };
+        mind.sense_camp(&hurt);
+        assert_eq!(mind.food_target(&hurt), None);
+        mind.sense_camp(&Observation { pain: 0, ..hurt.clone() });
+        assert_eq!(mind.food_target(&hurt), Some((40, 20)));
+        mind.sense_camp(&Observation { hunger: HUNGER_ILL_EXPLORE, ..hurt.clone() });
+        assert_eq!(mind.food_target(&hurt), Some((40, 20)));
+        // Idle and hurt 30 cells east of the camp: back west, then still.
+        let mut rng = stream(1, 0, Subsystem::Brain, 9, 0);
+        let away = Observation { tick: t, x: 50, y: 20, pain: 50, ..view_obs() };
+        assert_eq!(mind.decide(&away, &mut rng), Action::Move(Dir::W));
+        for k in 1..30 {
+            let home = Observation { tick: t + k, x: 22, y: 20, pain: 50, ..view_obs() };
+            assert_eq!(mind.decide(&home, &mut rng), Action::Rest, "tick {k}");
+        }
+        // A mother whose child of four, on foot beside her, limps.
+        let mut mother = Mind::default();
+        let base = view_obs();
+        let held = Observation {
+            carrying: Some(EntityId(5)),
+            others: vec![AgentObs { carried: true, ..agent(5, 0, 0, Sex::Female, LifeStage::Infant) }],
+            ..base.clone()
+        };
+        for k in 0..120 {
+            mother.social(&Observation { tick: base.tick + k, ..held.clone() });
+        }
+        let four = base.tick + 4 * TICKS_PER_YEAR;
+        let child = |ill: bool| AgentObs { visibly_ill: ill, ..agent(5, 1, 0, Sex::Female, LifeStage::Child) };
+        let well = Observation { tick: four, others: vec![child(false)], ..base.clone() };
+        mother.social(&well);
+        assert!(!mother.ill_walker(&well));
+        let limps = Observation { tick: four + 1, others: vec![child(true)], ..base.clone() };
+        mother.social(&limps);
+        assert!(mother.ill_walker(&limps));
+        mother.sense_camp(&limps);
+        assert!(mother.lame);
     }
 }

@@ -93,7 +93,10 @@ const NURSE_PAUSE_PRESSED: Tick = 120;
 /// put down to eat and drink from [`SOLID_AGE`] (it can then eat and drink
 /// beside its mother). From this age it walks beside her: it is put down,
 /// and carried again only while a need presses her and her arms are free.
-pub(super) const CARRY_UNTIL: Tick = 2 * TICKS_PER_YEAR;
+pub(super) const CARRY_UNTIL: Tick = 3 * TICKS_PER_YEAR;
+/// A small child of its own on foot that looked ill at its last sighting,
+/// this recently (minutes), keeps the carer's day short (see `Mind::lame`).
+const ILL_WALKER_SEEN: Tick = 60;
 const SOLID_AGE: Tick = TICKS_PER_YEAR / 2;
 /// Young ones up to this age are waited for: a step that would leave one
 /// farther than [`STAY_NEAR`] cells is not taken (unless a need presses).
@@ -147,10 +150,10 @@ const CRY_ANSWER_WEAK: u32 = 200;
 /// [`CHILD_RANGE`] after.
 const WALK_SIZE: u16 = 300;
 pub(super) const CHILD_SIZE: u16 = 600;
-const CHILD_RANGE: i32 = 2;
+pub(super) const CHILD_RANGE: i32 = 2;
 /// A small child keeps beside the one it is attached to from this long
 /// before the hour of nightfall (minutes).
-const CHILD_DUSK: Tick = 90;
+pub(super) const CHILD_DUSK: Tick = 90;
 /// A small child naps below this energy and sleeps until this one.
 pub(super) const ENERGY_NAP_CHILD: u32 = 500_000;
 pub(super) const ENERGY_RESTED_CHILD: u32 = 850_000;
@@ -302,6 +305,11 @@ impl Bond {
     /// an infant by its look.
     fn carry_age(&self, t: Tick) -> bool {
         self.age(t).map_or(self.stage == Some(LifeStage::Infant), |a| a < CARRY_UNTIL)
+    }
+
+    /// It looked ill (limping, feverish) at its last sighting.
+    fn looks_ill(&self) -> bool {
+        self.ill == Some(self.seen)
     }
 
     /// Age now, if its birth is known.
@@ -799,12 +807,14 @@ impl Mind {
         None
     }
 
-    /// A bite for a crying child: food underfoot, a child old enough for
-    /// it (as far as it knows), and not before its own meal when it is
-    /// hungry itself: every other tick then, and only every
-    /// [`FEED_EVERY_PRESSED`] while its hunger presses.
+    /// A bite for a crying child: food underfoot that it eats itself
+    /// («Ребёнку — только то, что ест сама»: a species it never ate is not
+    /// given, nor one it avoids), a child old enough for it (as far as it
+    /// knows), and not before its own meal when it is hungry itself: every
+    /// other tick then, and only every [`FEED_EVERY_PRESSED`] while its
+    /// hunger presses.
     fn can_feed(&self, obs: &Observation, view: &View<'_>, child: EntityId) -> bool {
-        let food = view.at(0, 0).is_some_and(|c| c.food > 0 && !self.avoids(c.species));
+        let food = view.at(0, 0).is_some_and(|c| c.food > 0 && !self.avoids(c.species) && self.own_food(c.species));
         let old_enough = self.bonds.get(&child).is_none_or(|b| b.age(obs.tick).is_none_or(|a| a >= SOLID_AGE));
         let every = match obs.hunger {
             h if h >= NIGHT_HUNGER => FEED_EVERY_PRESSED,
@@ -1301,7 +1311,10 @@ impl Mind {
             return None;
         }
         let carer = self.carer()?;
-        if self.bonds.get(&carer).is_none_or(|b| b.gone) || obs.others.iter().any(|o| o.id == carer) {
+        // Its carer walking off in the dark leaves its last place in view
+        // without it (`gone`): still waited for, unless not seen for a day.
+        let lost = |b: &Bond| obs.tick >= b.seen + LOOK_FOR_CARER;
+        if self.bonds.get(&carer).is_none_or(lost) || obs.others.iter().any(|o| o.id == carer) {
             return None;
         }
         Some(if obs.energy < ENERGY_RESTED_CHILD { Action::Sleep } else { Action::Rest })
@@ -1376,6 +1389,22 @@ impl Mind {
                     && self.bonds.get(&o.id).is_some_and(|b| {
                         b.in_my_care() && !b.gone && b.age(obs.tick).is_some_and(|a| a < STAY_NEAR_AGE)
                     })
+            })
+    }
+
+    /// A small child of its own (under [`STAY_NEAR_AGE`]) on foot looked
+    /// ill at its last sighting, within [`ILL_WALKER_SEEN`]: its day is
+    /// kept short (it would walk a wound open following her).
+    pub(super) fn ill_walker(&self, obs: &Observation) -> bool {
+        let t = obs.tick;
+        self.cares
+            && self.bonds.values().any(|b| {
+                b.in_my_care()
+                    && !b.gone
+                    && !b.held
+                    && b.looks_ill()
+                    && t < b.seen + ILL_WALKER_SEEN
+                    && b.age(t).is_some_and(|a| a < STAY_NEAR_AGE)
             })
     }
 
