@@ -17,6 +17,8 @@
 //! - a death of wound infection is counted in the age class of the
 //!   infection, not of the death.
 
+mod infants;
+
 use super::{dec, pct, yes};
 use genesis_core::{
     Activity, DeathCause, DiseaseKind, EntityId, Event, EventKind, Pos, TICKS_PER_DAY, TICKS_PER_YEAR, Tick,
@@ -42,6 +44,12 @@ const INFECTIONS_BAND: (f64, f64) = (2.0, 5.0);
 const PAIN_SPARE: u16 = 100;
 const HUNGER_GOAL: u32 = 250_000;
 const THIRST_GOAL: u32 = 350_000;
+/// Own steps with the wound since the night after which the brain rests it
+/// («натруженная рана болит»), the need that still sends it out, and the
+/// age below which a child goes by its carer instead.
+const LIMP_SORE: u32 = 40;
+const NEED_PRESSED: u32 = 650_000;
+const SMALL_CHILD: u64 = 8 * TICKS_PER_YEAR;
 
 fn class_of(age_ticks: u64) -> usize {
     let years = age_ticks / TICKS_PER_YEAR;
@@ -81,6 +89,14 @@ struct Class {
     /// wound heals), a child within [`CARER_NEAR`] of its carer, hungry or
     /// thirsty, anything else.
     wound_why: [u64; 4],
+    /// Own steps on a clean open wound beyond the first [`LIMP_SORE`] of
+    /// the day: hunger or thirst presses, a small child, the mother of a
+    /// living small child, in the dark, anything else; and the steps
+    /// within the first [`LIMP_SORE`].
+    sore_why: [u64; 6],
+    /// Mothers of a living small child: agent-days that ended with a
+    /// clean open wound, and those of them walked on.
+    mother_days: [u64; 2],
     /// Children: own steps while the carer carries another one.
     sib_steps: u64,
     wound_ticks: u64,
@@ -125,6 +141,12 @@ impl Class {
         for (a, b) in self.wound_why.iter_mut().zip(o.wound_why) {
             *a += b;
         }
+        for (a, b) in self.sore_why.iter_mut().zip(o.sore_why) {
+            *a += b;
+        }
+        for (a, b) in self.mother_days.iter_mut().zip(o.mother_days) {
+            *a += b;
+        }
         self.sib_steps += o.sib_steps;
         self.wound_ticks += o.wound_ticks;
         self.wound_steps += o.wound_steps;
@@ -161,6 +183,8 @@ pub struct WoundTrack {
     fell: BTreeMap<u64, (u16, usize)>,
     /// The class at the wound infection that has not shown yet.
     infected: BTreeMap<u64, usize>,
+    /// Thirsty babies and their mothers.
+    infants: infants::Infants,
 }
 
 impl WoundTrack {
@@ -181,6 +205,7 @@ impl WoundTrack {
         let catalog = &world.config().catalog;
         (self.fall_drop, self.rest_steps) = (phys.fall_drop, phys.wound_rest_steps);
         self.ticks += 1;
+        self.infants.tick(world, tick, before, events, carer_of);
         let dark = light < phys.fall_light;
         let wound_disease = |d: u16| catalog.disease(d).is_some_and(|x| x.kind == DiseaseKind::WoundInfection);
 
@@ -245,6 +270,9 @@ impl WoundTrack {
 
         let day_end = world.calendar().is_day_end(tick);
         let mut open = BTreeMap::new();
+        let mother_of_small = |id: EntityId| {
+            state.life.iter().any(|(c, l)| l.mother == Some(id) && l.age(tick) < SMALL_CHILD && state.body.contains(c))
+        };
         for (id, body) in state.body.iter() {
             let (Some(life), Some(p)) = (state.life.get(id), state.pos.get(id)) else { continue };
             let class = class_of(life.age(tick));
@@ -311,6 +339,20 @@ impl WoundTrack {
                         } else {
                             3
                         }] += 1;
+                        let so_far = self.walked.get(&id.0).copied().unwrap_or(0);
+                        c.sore_why[if so_far < LIMP_SORE {
+                            5
+                        } else if body.hunger >= NEED_PRESSED || body.thirst >= NEED_PRESSED {
+                            0
+                        } else if life.age(tick) < SMALL_CHILD {
+                            1
+                        } else if mother_of_small(id) {
+                            2
+                        } else if dark {
+                            3
+                        } else {
+                            4
+                        }] += 1;
                     }
                     if was_open.is_some() {
                         c.wound_steps += 1;
@@ -320,8 +362,12 @@ impl WoundTrack {
             }
             if day_end && was_open == Some(false) {
                 c.wound_days += 1;
-                c.walked_days +=
-                    u64::from(self.walked.get(&id.0).copied().unwrap_or(0) > u32::from(phys.wound_rest_steps));
+                let walked = self.walked.get(&id.0).copied().unwrap_or(0) > u32::from(phys.wound_rest_steps);
+                c.walked_days += u64::from(walked);
+                if mother_of_small(id) {
+                    c.mother_days[0] += 1;
+                    c.mother_days[1] += u64::from(walked);
+                }
             }
             if let Some(i) = injury {
                 open.insert(id.0, i.infected);
@@ -339,6 +385,7 @@ impl WoundTrack {
             a.add(b);
         }
         self.ticks += other.ticks;
+        self.infants.add(&other.infants);
         (self.fall_drop, self.rest_steps) = (other.fall_drop, other.rest_steps);
     }
 
@@ -440,9 +487,21 @@ impl WoundTrack {
             per(c.wound_why[2], wound_days(c), 0)
         });
         row("    прочие", &|c| per(c.wound_why[3], wound_days(c), 0));
+        row("  с чистой раной: первые 40 шагов после ночи", &|c| {
+            per(c.sore_why[5], wound_days(c), 0)
+        });
+        row("    дальше: голод или жажда от 65 %", &|c| per(c.sore_why[0], wound_days(c), 0));
+        row("    малыш до 8 лет", &|c| per(c.sore_why[1], wound_days(c), 0));
+        row("    мать малыша до 8 лет", &|c| per(c.sore_why[2], wound_days(c), 0));
+        row("    в темноте", &|c| per(c.sore_why[3], wound_days(c), 0));
+        row("    прочие", &|c| per(c.sore_why[4], wound_days(c), 0));
         row("суток с ещё чистой раной", &|c| c.wound_days.to_string());
         row("  из них рана натружена", &|c| c.walked_days.to_string());
         row("  доля, %", &|c| share(c.walked_days, c.wound_days));
+        row("  матери малышей до 8 лет: суток с чистой раной", &|c| {
+            c.mother_days[0].to_string()
+        });
+        row("    из них рана натружена, %", &|c| share(c.mother_days[1], c.mother_days[0]));
         row("воспалений раны", &|c| c.infections.to_string());
         row("  на 100 падений", &|c| per(c.infections * 100, c.falls() as f64, 0));
         row("  дошло до болезни", &|c| c.fell_ill.to_string());
@@ -460,6 +519,7 @@ impl WoundTrack {
         for cause in &causes {
             row(&format!("  {cause}"), &|c| c.deaths.get(cause).copied().unwrap_or(0).to_string());
         }
+        self.infants.text(out);
     }
 }
 
