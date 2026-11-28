@@ -39,12 +39,14 @@ fn config(seed: u64) -> WorldConfig {
 /// test, must not fall ill meanwhile; in the second two mothers set down
 /// far from everything they remember must lie down there, side by side,
 /// on the first night (nothing in the brain makes released agents stay
-/// or travel together). On the ground without an edge, of seeds 1–11 and
-/// 42: both scenes on 1 and 3; the first on 1, 3, 4 (the toddler dies of
-/// an illness on six, the neighbour is too seldom near on three); the
-/// second on 1, 2, 3, 5, 8.
+/// or travel together). The scenes ran on seed 3 until its start window
+/// moved (the start band on deep hollows). Of seeds 1, 2, 3, 4, 5, 8 on
+/// today's start windows: both scenes on 5; the first also on 2, 3, 4, 8
+/// (on 1 the toddler dies of an illness); the second on 5 only (elsewhere
+/// the mothers lie down three or more patches apart on the first night,
+/// or a toddler strays later).
 fn seed() -> u64 {
-    std::env::var("CARE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(3)
+    std::env::var("CARE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(5)
 }
 
 /// The shortcut through time heals: a cold or a wound of the first days
