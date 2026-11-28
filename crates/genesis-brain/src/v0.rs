@@ -1174,7 +1174,7 @@ impl Mind {
 
     /// The nearest region not seen for a day within the day range, to look
     /// for water.
-    fn unseen_region(&self, obs: &Observation) -> Option<(i32, i32)> {
+    fn unseen_region(&self, obs: &Observation, wide: bool) -> Option<(i32, i32)> {
         let here = region_of(obs.x, obs.y);
         let mut best: Option<(i32, (i32, i32))> = None;
         for dy in -4..=4 {
@@ -1182,7 +1182,8 @@ impl Mind {
                 let r = (here.0 + dx, here.1 + dy);
                 let c = region_center(r);
                 let recent = self.regions.get(&r).is_some_and(|g| obs.tick.saturating_sub(g.seen) < TICKS_PER_DAY);
-                if r == here || recent || !self.in_range(c.0, c.1) {
+                let near = if wide { self.in_day_range(c.0, c.1) } else { self.in_range(c.0, c.1) };
+                if r == here || recent || !near {
                     continue;
                 }
                 let d = chebyshev(c.0, c.1, obs.x, obs.y);
@@ -1805,7 +1806,9 @@ impl Mind {
     fn decide(&mut self, obs: &Observation, rng: &mut Stream) -> Action {
         let mut action = self.think(obs, rng);
         // Care comes first: a sore child still follows its carer, a sore
-        // carer still goes to her child.
+        // carer still goes to her child (and with a child in her arms she
+        // is not stopped: measured, stopping her cost more babies to
+        // thirst than it saved from infection).
         if matches!(action, Action::Move(_)) && self.care.is_none() && self.sore(obs) {
             action = Action::Rest;
         }
@@ -1887,21 +1890,19 @@ impl Mind {
         if self.limp < LIMP_SORE || obs.pain < PAIN_SPARE || obs.light < NIGHT || obs.carried_by.is_some() {
             return false;
         }
-        // A small child goes by its carer, and a carer of young ones by
-        // them (her day is kept short by `lame`): stopping them would part
-        // them.
-        if self.cares || obs.size < kin::CHILD_SIZE {
+        // A small child goes by its carer: stopping it would part them. A
+        // carer is stopped like anyone else (a mother who walks her wound
+        // open dies of it, and her baby after her); her steps of care are
+        // not (see `decide`).
+        if obs.size < kin::CHILD_SIZE {
             return false;
         }
         let pressed = obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER;
         let weather = heating(obs) || obs.core_temp < CORE_CHILLED;
         let wet = View::new(obs).at(0, 0).is_some_and(|c| c.water);
+        // The evening walk to the camp, when it is due.
         let away = self.own_camp().is_some_and(|c| chebyshev(c.0, c.1, obs.x, obs.y) > CAMP_RADIUS);
-        let evening = away
-            && self.dusk.is_some_and(|d| {
-                let left = (Tick::from(d) + TICKS_PER_DAY - obs.tick % TICKS_PER_DAY) % TICKS_PER_DAY;
-                left <= kin::CHILD_DUSK || left >= TICKS_PER_DAY - DUSK_PASSED
-            });
+        let evening = away && self.due_home(obs).is_some();
         !(pressed || weather || wet || evening)
     }
 
@@ -2006,7 +2007,8 @@ impl Mind {
         }
         // No water known: look where the agent has not been lately.
         if self.roam.is_none_or(|r| chebyshev(r.0, r.1, obs.x, obs.y) <= 2) {
-            self.roam = self.unseen_region(obs);
+            // Water is looked for over the whole day range, lame or not.
+            self.roam = self.unseen_region(obs, true);
         }
         match self.roam {
             Some(t) => self.step_towards(obs, view, t, rng, wade, Why::Roam),
@@ -2268,16 +2270,10 @@ impl Mind {
             return self.keep_cool(obs, view, rng);
         }
         if unwell(obs) || self.lame {
-            // Lame away from its camp, it goes there (unless a small child
-            // of its own or its carer keeps it here); a small child keeps
-            // near its carer.
-            if self.lame
-                && let Some(camp) = self.own_camp().filter(|c| chebyshev(c.0, c.1, obs.x, obs.y) > CAMP_RADIUS)
-                && !self.dependant_astray(obs)
-                && self.carer_in_sight(obs).is_none()
-            {
-                return self.step_towards(obs, view, camp, rng, !cold, Why::Roost);
-            }
+            // Lame, it lies where it is (by the water it came to drink:
+            // every walk back to the camp and out again is on the wound;
+            // the evening walk takes it home); a small child keeps near
+            // its carer.
             if let Some(o) = self.carer_in_sight(obs).filter(|o| reach(o.dx, o.dy) > kin::CHILD_RANGE) {
                 let (dx, dy) = (i32::from(o.dx), i32::from(o.dy));
                 return self.step_near(view, dx, dy, true);
@@ -3935,7 +3931,7 @@ mod tests {
         mind.sense_camp(&rim);
         assert_eq!(mind.food_target(&rim), Some((40, 20)));
         assert_eq!(mind.nearest_water(&rim), None);
-        for target in [mind.explore_target(&rim).unwrap(), mind.unseen_region(&rim).unwrap()] {
+        for target in [mind.explore_target(&rim).unwrap(), mind.unseen_region(&rim, false).unwrap()] {
             assert!(chebyshev(target.0, target.1, 20, 20) <= DAY_RANGE, "{target:?}");
         }
         // Out of the range with nothing known in it: back towards the camp.
@@ -4345,9 +4341,11 @@ mod tests {
     }
 
     /// «Раненый не уходит от стоянки»: with a wound open, however little it
-    /// hurts, food is sought only near the camp until hunger presses; idle
-    /// away from the camp it goes there and then lies still. A carer whose
-    /// small child on foot looks ill keeps to the camp too.
+    /// hurts, food is sought only near the camp until hunger presses; idle,
+    /// it lies where it is (no walk back to the camp on the wound). After
+    /// forty steps on the wound it takes no more by day, a mother like
+    /// anyone else, unless a need presses. A carer whose small child on
+    /// foot looks ill keeps to the camp too.
     #[test]
     fn a_wounded_agent_keeps_to_its_camp_and_so_does_the_carer_of_a_child_that_limps() {
         let mut mind = Mind::default();
@@ -4362,13 +4360,25 @@ mod tests {
         assert_eq!(mind.food_target(&hurt), Some((40, 20)));
         mind.sense_camp(&Observation { hunger: HUNGER_ILL_EXPLORE, ..hurt.clone() });
         assert_eq!(mind.food_target(&hurt), Some((40, 20)));
-        // Idle and hurt 30 cells east of the camp: back west, then still.
+        // Idle and hurt 30 cells east of the camp: it lies where it is.
         let mut rng = stream(1, 0, Subsystem::Brain, 9, 0);
         let away = Observation { tick: t, x: 50, y: 20, pain: 50, ..view_obs() };
-        assert_eq!(mind.decide(&away, &mut rng), Action::Move(Dir::W));
-        for k in 1..30 {
-            let home = Observation { tick: t + k, x: 22, y: 20, pain: 50, ..view_obs() };
-            assert_eq!(mind.decide(&home, &mut rng), Action::Rest, "tick {k}");
+        for k in 0..30 {
+            assert_eq!(mind.decide(&Observation { tick: t + k, ..away.clone() }, &mut rng), Action::Rest, "tick {k}");
+        }
+        // Thirsty with water known 5 cells east: it walks there, until the
+        // wound has been walked on for forty steps; then only when thirst
+        // presses. A mother is stopped like anyone else.
+        for cares in [false, true] {
+            let mut mind = Mind { cares, ..Mind::default() };
+            sleep_at(&mut mind, 1, 20, 20, 0, friend());
+            mind.water.insert((26, 20), t);
+            let thirsty = Observation { tick: t, x: 21, y: 20, thirst: THIRST_GOAL, pain: 50, ..view_obs() };
+            assert_eq!(mind.decide(&thirsty, &mut rng), Action::Move(Dir::E), "cares {cares}");
+            mind.limp = LIMP_SORE;
+            assert_eq!(mind.decide(&Observation { tick: t + 1, ..thirsty.clone() }, &mut rng), Action::Rest);
+            let pressed = Observation { tick: t + 2, thirst: THIRST_URGENT, ..thirsty.clone() };
+            assert_eq!(mind.decide(&pressed, &mut rng), Action::Move(Dir::E), "cares {cares}");
         }
         // A mother whose child of four, on foot beside her, limps.
         let mut mother = Mind::default();
