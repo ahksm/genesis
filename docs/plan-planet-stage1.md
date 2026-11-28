@@ -458,3 +458,20 @@ D = review of determinism, persistence, performance; R = review of rules, balanc
 - R14 minor: fixed (7.2): minimap capped at 16 × 16 chunks.
 - R15 minor: fixed (3.5): `start` = the founders' drawn centre.
 - R16 minor: fixed (items 28, 29): reworded.
+
+## 12. The owner's word of 28.11.2026: numbers are a record, not a gate
+
+On 28.11.2026 the owner set the principle the rest of the project follows: «мы не строим идеальную среду. Нужно искать причинно-следственные связи всех проблем, возможно, наша модель не учитывает что-то, что влияет на условие». The platform is a simulator and an environment for experiments: its structure must take a new discovery without a rewrite, and people with more computing power must be able to refine any part of it while the whole keeps working.
+
+What this changes in the stage:
+
+1. **Acceptance splits in two.** The mechanics still gate the merge: determinism (8.3), storage and the march (8.4), the page (8.6), tests, replay and `verify`. The world outcomes (8.1 items 1–10, 8.2 items 11–13, and the speed of 8.5 as far as it depends on the brain) no longer gate anything. They are measured, printed beside their references and written into `docs/living-world.md` as findings: the value, the reference, the causal chain found in the logs, and what the model seems to leave out.
+2. **A rule or a number is changed only when a cause has been found**, never to move a figure into a band. The three rounds on child deaths stand because each change answers a cause seen in the logs (a two-year-old put down and left behind at dusk; a wound walked on for food and water; a mother who never rested a wound because a flag was never cleared). The figure that came out of them is reported as it is.
+3. **The environment is not chosen to pass.** A band of `find_start` that kept the start window off ground with many deep hollows was written and then taken back. Groups that start on such ground fall often and may die out: that is a result. The comparison of the same seeds on both windows is kept as an experiment, not as the default.
+4. **Left out of the stage and listed as open:** migration (item 13: with one fixed camp the group cannot leave a bad place) and the speed pass at 60 agents (item 24). Each becomes a small step of its own.
+5. **Missing factors named by the findings** (candidates, each to be tried as an experiment and kept only if it is a real mechanism): no memory of the place where one was hurt; a group that cannot leave bad ground; nobody nurses an orphan; a wound goes bad only by being walked on; frailty is one number per age.
+
+What follows the stage, in this order:
+
+- **The experiment lab.** Every number of the rules and of the brain is data, not code. One command takes a list of variants (which numbers to change) and a list of seeds, runs them all and prints one comparison table with the invariants checked (replay, conservation of what must be conserved, bounds). A finding of this stage becomes a file of that lab that anybody can re-run.
+- **Levels of detail as an architecture rule.** Every system (ground, weather, plants, body, illness, mind) sits behind one interface and may have several implementations of different detail. A finer implementation must agree with the coarse one in aggregate over the same region and time, or the lab shows where and by how much they part. A single region or a single system can then be computed finely (down to chemistry, where somebody has the machine for it) while the rest of the world stays coarse. A whole planet at atomic detail is not computable by anyone; the structure only has to make the fine part replaceable without touching the rest.
