@@ -36,6 +36,12 @@ const CARER_NEAR: i32 = 2;
 /// Item 7 of 8.1: fall injuries per agent-year and wound infections per year.
 const FALLS_BAND: (f64, f64) = (0.45, 1.05);
 const INFECTIONS_BAND: (f64, f64) = (2.0, 5.0);
+/// The brain's thresholds, read from outside for the split of steps on a
+/// clean wound: pain from which it spares the wound (brain v8), hunger and
+/// thirst from which it sets off to eat or drink.
+const PAIN_SPARE: u16 = 100;
+const HUNGER_GOAL: u32 = 250_000;
+const THIRST_GOAL: u32 = 350_000;
 
 fn class_of(age_ticks: u64) -> usize {
     let years = age_ticks / TICKS_PER_YEAR;
@@ -68,6 +74,13 @@ struct Class {
     /// evening (noon to midnight).
     dark_carer: [u64; 4],
     dark_evening: u64,
+    /// Children: of the steps with the carer away and asleep, those that
+    /// brought the child closer to it.
+    dark_toward: u64,
+    /// Own steps on a clean open wound: pain below [`PAIN_SPARE`] (the
+    /// wound heals), a child within [`CARER_NEAR`] of its carer, hungry or
+    /// thirsty, anything else.
+    wound_why: [u64; 4],
     /// Children: own steps while the carer carries another one.
     sib_steps: u64,
     wound_ticks: u64,
@@ -108,6 +121,10 @@ impl Class {
             *a += b;
         }
         self.dark_evening += o.dark_evening;
+        self.dark_toward += o.dark_toward;
+        for (a, b) in self.wound_why.iter_mut().zip(o.wound_why) {
+            *a += b;
+        }
         self.sib_steps += o.sib_steps;
         self.wound_ticks += o.wound_ticks;
         self.wound_steps += o.wound_steps;
@@ -246,12 +263,19 @@ impl WoundTrack {
                 } else {
                     c.own_steps += 1;
                     c.dark_steps += u64::from(dark);
+                    let mut beside_carer = false;
                     if class < CHILD_CLASSES {
                         let alive = |k: &EntityId| state.body.contains(*k);
                         let carer = carer_of(id).filter(alive).or_else(|| life.mother.filter(alive));
                         let held = carer.and_then(|k| state.reproduction.get(k)).and_then(|r| r.carrying);
                         c.sib_steps += u64::from(held.is_some_and(|h| h != id));
+                        let cpos = carer.and_then(|k| state.pos.get(k));
+                        beside_carer = cpos.is_some_and(|q| (q.x - p.x).abs().max((q.y - p.y).abs()) <= CARER_NEAR);
                         if dark {
+                            let closer = cpos.is_some_and(|q| {
+                                (q.x - p.x).abs().max((q.y - p.y).abs())
+                                    < (q.x - from.x).abs().max((q.y - from.y).abs())
+                            });
                             let near = carer.and_then(|k| Some((k, state.pos.get(k)?))).map(|(k, q)| {
                                 let asleep = matches!(state.activity.get(k), Some(Activity::Asleep { .. }));
                                 ((q.x - p.x).abs().max((q.y - p.y).abs()) <= CARER_NEAR, asleep)
@@ -262,6 +286,7 @@ impl WoundTrack {
                                 Some((false, true)) => 2,
                                 None => 3,
                             }] += 1;
+                            c.dark_toward += u64::from(matches!(near, Some((false, true))) && closer);
                             c.dark_evening += u64::from(tick % TICKS_PER_DAY >= TICKS_PER_DAY / 2);
                         }
                     }
@@ -273,6 +298,18 @@ impl WoundTrack {
                             2
                         } else {
                             0
+                        }] += 1;
+                    }
+                    if was_open == Some(false) {
+                        let pain = injury.map_or(0, |i| i.severity_at(tick));
+                        c.wound_why[if pain < PAIN_SPARE {
+                            0
+                        } else if beside_carer {
+                            1
+                        } else if body.hunger >= HUNGER_GOAL || body.thirst >= THIRST_GOAL {
+                            2
+                        } else {
+                            3
                         }] += 1;
                     }
                     if was_open.is_some() {
@@ -359,6 +396,7 @@ impl WoundTrack {
         row("  дети: опекун рядом (до 2 участков)", &|c| per(c.dark_carer[0], days(c), 2));
         row("    опекун вдали и не спит", &|c| per(c.dark_carer[1], days(c), 2));
         row("    опекун вдали и спит", &|c| per(c.dark_carer[2], days(c), 2));
+        row("      из них шаг к опекуну", &|c| per(c.dark_toward, days(c), 2));
         row("    опекуна нет в живых", &|c| per(c.dark_carer[3], days(c), 2));
         row("    из них вечером (с полудня до полуночи), %", &|c| {
             share(c.dark_evening, c.dark_carer.iter().sum())
@@ -391,6 +429,17 @@ impl WoundTrack {
         row("своих шагов в сутки с открытой раной", &|c| {
             per(c.wound_steps, c.wound_ticks as f64 / TICKS_PER_DAY as f64, 0)
         });
+        let wound_days = |c: &Class| c.wound_ticks as f64 / TICKS_PER_DAY as f64;
+        row("  с чистой раной: боль слабее 100 (рана подживает)", &|c| {
+            per(c.wound_why[0], wound_days(c), 0)
+        });
+        row("    ребёнок рядом с опекуном (до 2 участков)", &|c| {
+            per(c.wound_why[1], wound_days(c), 0)
+        });
+        row("    голоден (≥ 25 %) или хочет пить (≥ 35 %)", &|c| {
+            per(c.wound_why[2], wound_days(c), 0)
+        });
+        row("    прочие", &|c| per(c.wound_why[3], wound_days(c), 0));
         row("суток с ещё чистой раной", &|c| c.wound_days.to_string());
         row("  из них рана натружена", &|c| c.walked_days.to_string());
         row("  доля, %", &|c| share(c.walked_days, c.wound_days));
