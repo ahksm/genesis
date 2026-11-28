@@ -27,10 +27,18 @@ const ADULT: u64 = 15 * TICKS_PER_YEAR;
 const CAMP_RADIUS: i32 = 10;
 const NIGHT_RETURN: i32 = 40;
 const NIGHT_THIRST: u32 = 450_000;
+/// The thirst from which an awake agent sets off to drink by day.
+const THIRST_GOAL: u32 = 350_000;
 const WAKE_THIRST: u32 = 750_000;
 const NIGHT_HUNGER: u32 = 650_000;
 const ROOST_RANGE: i32 = 32;
 const CORE_CHILLED: i16 = 362;
+/// The core temperature that wakes a sleeper (it then keeps moving for an
+/// hour), the hunger that wakes it when food is known near, and the hunger
+/// from which the world lets shivering cover a third of the cold only.
+const CORE_FREEZING: i16 = 354;
+const WAKE_HUNGER: u32 = 850_000;
+const HUNGER_CRITICAL: u32 = 800_000;
 const FEEL_COLD: i16 = 150;
 const FEEL_HOT: i16 = 280;
 /// A walk that has not ended after this long is closed as it is.
@@ -96,7 +104,14 @@ struct Step {
     /// In the first hour of this darkness; after midnight.
     dusk: bool,
     late: bool,
+    /// The month (from 0) and the air, deci-°C.
+    month: usize,
+    air: i32,
 }
+
+const MONTHS: [&str; 12] = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const WATER: usize = 2;
+const COLD: usize = 6;
 
 /// The purpose of a step, in the order of the brain's night rules.
 fn purpose(s: &Step, end: usize) -> usize {
@@ -163,6 +178,21 @@ pub struct NightTrack {
     water: (u64, u64),
     water_within: [u64; 2],
     water_none: u64,
+    /// By month: grown agent-days, steps in the dark, those to water and
+    /// those from cold.
+    months: [[u64; 4]; 12],
+    /// Wakings of grown agents in the dark by what the brain was shown: a
+    /// freezing core, thirst, hunger, a child, anything else.
+    wakes: [u64; 5],
+    /// Steps from cold with a critically hungry body; the air summed over
+    /// the steps from cold and over all steps.
+    cold_hungry: u64,
+    air: [i64; 2],
+    /// Grown agents falling asleep in the dark: how many times, their
+    /// thirst summed, those with the thirst that sends an awake agent to
+    /// water by day and at night, their hunger summed, those critically
+    /// hungry.
+    asleep: [u64; 6],
     dark_from: Option<Tick>,
     woke: BTreeMap<u64, Tick>,
     pending: BTreeMap<u64, Vec<Step>>,
@@ -189,9 +219,39 @@ impl NightTrack {
         self.dark_from = if dark { self.dark_from.or(Some(tick)) } else { None };
         let dusk = self.dark_from.is_some_and(|from| tick - from < TICKS_PER_HOUR);
         let minute = world.calendar().minute_of_day(tick);
+        let month = usize::from(world.calendar().time(tick).month).saturating_sub(1) % 12;
+        let grown = |id: EntityId| state.life.get(id).is_some_and(|l| l.age(tick) >= ADULT);
         for e in events {
+            if let (EventKind::FellAsleep, Some(a)) = (&e.kind, e.agent)
+                && let Some(o) = obs.iter().find(|o| o.agent == a).filter(|_| dark && grown(a))
+            {
+                let add = [
+                    1,
+                    u64::from(o.thirst),
+                    u64::from(o.thirst >= THIRST_GOAL),
+                    u64::from(o.thirst >= NIGHT_THIRST),
+                    u64::from(o.hunger),
+                    u64::from(o.hunger >= HUNGER_CRITICAL),
+                ];
+                for (n, x) in self.asleep.iter_mut().zip(add) {
+                    *n += x;
+                }
+            }
             if let (EventKind::WokeUp { .. }, Some(a)) = (&e.kind, e.agent) {
                 self.woke.insert(a.0, tick);
+                if let Some(o) = obs.iter().find(|o| o.agent == a).filter(|_| dark && grown(a)) {
+                    self.wakes[if o.core_temp <= CORE_FREEZING {
+                        0
+                    } else if o.thirst >= WAKE_THIRST {
+                        1
+                    } else if o.hunger >= WAKE_HUNGER {
+                        2
+                    } else if o.carrying.is_some() || (minds.cares)(a) {
+                        3
+                    } else {
+                        4
+                    }] += 1;
+                }
             }
         }
         if minute == 0 {
@@ -201,6 +261,7 @@ impl NightTrack {
                     continue;
                 }
                 self.adult_days += 1;
+                self.months[month][0] += 1;
                 let Some(c) = (minds.camp_of)(id) else { continue };
                 let d = *found.entry((c.x, c.y)).or_insert_with(|| {
                     (0..=WATER_FAR).find(|&r| ring(r).any(|(dx, dy)| world.is_water(c.x + dx, c.y + dy)))
@@ -276,6 +337,8 @@ impl NightTrack {
                 camp: (minds.camp_of)(id).map(|c| (cheb(*from, (c.x, c.y)), cheb(*p, (c.x, c.y)))),
                 dusk,
                 late: minute < 12 * 60,
+                month,
+                air: i32::from(world.now().air),
             };
             self.steps += 1;
             self.hours[usize::from(minute / 60) % 24] += 1;
@@ -311,7 +374,16 @@ impl NightTrack {
         self.walks += 1;
         self.ends[end] += steps.len() as u64;
         for s in &steps {
-            let row = &mut self.by[purpose(s, end)];
+            let p = purpose(s, end);
+            self.months[s.month][1] += 1;
+            self.months[s.month][2] += u64::from(p == WATER);
+            self.months[s.month][3] += u64::from(p == COLD);
+            self.air[1] += i64::from(s.air);
+            if p == COLD {
+                self.cold_hungry += u64::from(s.hunger >= HUNGER_CRITICAL);
+                self.air[0] += i64::from(s.air);
+            }
+            let row = &mut self.by[p];
             row[0] += 1;
             row[1] += u64::from(s.camp.is_some_and(|c| c.0 <= CAMP_RADIUS));
             row[2] += u64::from(s.dusk);
@@ -393,6 +465,45 @@ impl NightTrack {
             "      тело и соседи перед шагом (доля шагов): жажда от 45 % — {} %, от 75 % — {} %; голод от 65 % — {} %; тело ниже 36,2 °C — {} %; ощущает ниже 15 °C — {} %; мокрый — {} %; рана болит — {} %; проснулся меньше часа назад — {} %; видит кого-то в 1 участке — {} %, только дальше — {} %, никого — {} %",
             f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10]
         );
+        let cold = self.by[COLD][0];
+        let _ = writeln!(
+            out,
+            "      шаги от холода: при голоде от 80 % (критический: по правилу мира дрожь тогда покрывает втрое меньше холода) — {} %; воздух при них в среднем {} °C, при всех шагах взрослых в темноте {} °C",
+            dec(pct(self.cold_hungry, cold), 0),
+            dec(self.air[0] as f64 / cold.max(1) as f64 / 10.0, 1),
+            dec(self.air[1] as f64 / self.steps as f64 / 10.0, 1)
+        );
+        let [w0, w1, w2, w3, w4] = self.wakes.map(per_day);
+        let _ = writeln!(
+            out,
+            "      пробуждения взрослых в темноте, на взрослого в сутки: {} — тело остыло до 35,4 °C (мозг будит и час не даёт лечь снова) {w0}, жажда от 75 % {w1}, голод от 85 % {w2}, забота о ребёнке {w3}, прочее {w4}",
+            per_day(self.wakes.iter().sum())
+        );
+        let lay = self.asleep[0].max(1);
+        let _ = writeln!(
+            out,
+            "      засыпания взрослых в темноте, на взрослого в сутки: {}; жажда при этом в среднем {} %, от 35 % (днём с такой идут пить) — {} % засыпаний, от 45 % — {} %; голод в среднем {} %, от 80 % — {} % засыпаний",
+            per_day(self.asleep[0]),
+            dec(self.asleep[1] as f64 / lay as f64 / 10_000.0, 0),
+            dec(pct(self.asleep[2], lay), 0),
+            dec(pct(self.asleep[3], lay), 0),
+            dec(self.asleep[4] as f64 / lay as f64 / 10_000.0, 0),
+            dec(pct(self.asleep[5], lay), 0)
+        );
+        let months: Vec<String> = MONTHS
+            .iter()
+            .zip(self.months)
+            .filter(|(_, m)| m[0] > 0)
+            .map(|(name, m)| {
+                let of = |n: u64| dec(n as f64 / m[0] as f64, 1);
+                format!("{name} {} / {} / {}", of(m[1]), of(m[2]), of(m[3]))
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "      по месяцам, шагов в темноте на взрослого в сутки (всего / к воде / от холода): {}",
+            months.join(", ")
+        );
         let camps = self.water.1 + self.water_none;
         let _ = writeln!(
             out,
@@ -457,8 +568,10 @@ mod tests {
         assert_eq!((t.walks, t.ends[END_DRINK]), (1, 2));
         assert_eq!(t.by[2], [2, 1, 1, 1, 1]);
         assert!(t.pending.is_empty());
-        t.pending.insert(8, vec![calm]);
+        t.pending.insert(8, vec![Step { core: CORE_CHILLED - 1, hunger: HUNGER_CRITICAL, air: -20, month: 1, ..calm }]);
         t.finish();
-        assert_eq!((t.walks, t.ends[END_LONG], t.by[9][0]), (2, 1, 1));
+        assert_eq!((t.walks, t.ends[END_LONG], t.by[COLD][0]), (2, 1, 1));
+        assert_eq!((t.cold_hungry, t.air, t.months[1]), (1, [-20, -20], [0, 1, 0, 1]));
+        assert_eq!(t.months[0], [0, 2, 2, 0]);
     }
 }

@@ -17,8 +17,8 @@ use super::health::WINDOW;
 use super::{change, dec};
 use genesis_brain::{FoodAversion, MemorySummary};
 use genesis_core::{
-    Action, EntityId, Event, EventKind, NO_SPECIES, Observation, Pos, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
-    Tick, Transmission, World,
+    Action, Activity, EntityId, Event, EventKind, NO_SPECIES, Observation, Pos, TICKS_PER_DAY, TICKS_PER_HOUR,
+    TICKS_PER_YEAR, Tick, Transmission, World,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -46,14 +46,39 @@ const TOP: usize = 5;
 /// The audit's copy of what the brain counts for one agent and species.
 #[derive(Clone, Copy, Debug, Default)]
 struct Mirror {
+    /// By the bites the world gave: meals, the last bite, nauseas blamed.
     meals: u32,
     last_bite: Tick,
     sick: u32,
+    /// The same as the brain counts it: a meal begins when the agent
+    /// decides to eat, whether the world gives it the bite or not (a child
+    /// in arms gets none while its carrier is hungry; digging can fail).
+    d_meals: u32,
+    d_last: Tick,
+    d_sick: u32,
+    /// Ticks it decided to eat the species, those that gave no bite, and
+    /// those of them in a carrier's arms.
+    decided: u64,
+    refused: u64,
+    refused_arms: u64,
+}
+
+fn share_averse(sick: u32, meals: u32) -> bool {
+    sick > 0 && sick * 1000 >= AVERSE_RISK * meals.max(1)
 }
 
 impl Mirror {
     fn averse(&self) -> bool {
-        self.sick > 0 && self.sick * 1000 >= AVERSE_RISK * self.meals.max(1)
+        share_averse(self.sick, self.meals)
+    }
+
+    fn decided_averse(&self) -> bool {
+        share_averse(self.d_sick, self.d_meals)
+    }
+
+    fn decide(&mut self, tick: Tick) {
+        self.d_meals += u32::from(self.d_meals == 0 || tick.saturating_sub(self.d_last) > MEAL_GAP);
+        self.d_last = tick;
     }
 }
 
@@ -132,7 +157,8 @@ pub struct MealTrack {
     tracked: BTreeSet<EntityId>,
     mirror: BTreeMap<(EntityId, u16), Mirror>,
     nausea: BTreeMap<EntityId, u16>,
-    /// The tick of each agent's last own step.
+    /// The tick of each agent's last change of place (in arms: with its
+    /// carrier).
     stepped: BTreeMap<EntityId, Tick>,
     /// What an agent with a case avoided after its taste last changed.
     known: BTreeMap<EntityId, Vec<FoodAversion>>,
@@ -158,13 +184,27 @@ pub struct MealTrack {
     lame: u64,
     still: u64,
     still_wound: u64,
+    /// Eaten in arms: the carrier had an open wound, had not changed place
+    /// for an hour, was asleep.
+    arms: [u64; 3],
     hunger: [u64; 4],
     held: [u64; 5],
     /// Meals and nauseas the brain reported where it avoided the species.
     listed: (u64, u64, u64),
-    /// For «never» and «lost»: by the audit's own count the species is a
-    /// staple, had no nausea in its 12 hours, or should have been avoided.
-    why: [[u64; 3]; 2],
+    /// For «never» and «lost», by the audit's own count: the species is a
+    /// staple by the bites eaten; no nausea came within its 12 hours; it
+    /// should be avoided by the bites eaten but is a staple by the meals
+    /// the brain counts (decisions to eat); it should be avoided by both.
+    why: [[u64; 4]; 2],
+    /// The agent and species of every bite counted here.
+    pairs: BTreeSet<(EntityId, u16)>,
+    /// All children in arms, over the run: ticks they decided to eat what
+    /// was under the carrier, those that gave no bite, and both again
+    /// while the carrier had an open wound.
+    in_arms: [u64; 4],
+    /// Ticks of agents carrying a child: all, with the hunger from which
+    /// the world gives the child no bite, with an open wound.
+    carriers: [u64; 3],
     /// Another known food beside the chooser, within reach, nowhere.
     other: [u64; 3],
     eaters: BTreeMap<EntityId, Eater>,
@@ -198,12 +238,22 @@ impl MealTrack {
                     if m.meals > 0 && tick.saturating_sub(m.last_bite) <= FOOD_BLAME {
                         m.sick += 1;
                     }
+                    if m.d_meals > 0 && tick.saturating_sub(m.d_last) <= FOOD_BLAME {
+                        m.d_sick += 1;
+                    }
                 }
                 rose.insert(o.agent);
                 changed.insert(o.agent);
             }
             if o.fed.is_some() || matches!(actions.get(&o.agent.0), Some(Action::Eat)) {
                 changed.insert(o.agent);
+            }
+            if o.carrying.is_some() {
+                let hurt = state.health.get(o.agent).is_some_and(|h| h.injury.is_some());
+                let first = o.hunger >= world.config().catalog.life.carrier_first;
+                for (n, yes) in self.carriers.iter_mut().zip([true, first, hurt]) {
+                    *n += u64::from(yes);
+                }
             }
         }
 
@@ -216,6 +266,7 @@ impl MealTrack {
                 ate.entry(a).or_default().push(*units);
             }
         }
+        let mut took = BTreeSet::new();
         for (&eater, list) in &ate {
             let Some(&at) = before.get(&eater.0) else { continue };
             let under = world.patch(at.x, at.y).species;
@@ -225,6 +276,9 @@ impl MealTrack {
                 Some(_) => usize::from(matches!(actions.get(&eater.0), Some(Action::Eat)) && list.len() > givers),
                 None => list.len(),
             };
+            if own > 0 {
+                took.insert(eater);
+            }
             for (i, units) in list.iter().enumerate() {
                 let by = given.filter(|_| i + own < list.len());
                 self.bite(
@@ -241,6 +295,30 @@ impl MealTrack {
                     (before, obs, &rose),
                     summary,
                 );
+            }
+        }
+
+        // What the brain counts as a meal: its decision to eat what is
+        // under it (made after this tick's blame, before the bite).
+        for o in obs.iter().filter(|o| matches!(actions.get(&o.agent.0), Some(Action::Eat))) {
+            let Some(p) = before.get(&o.agent.0) else { continue };
+            let species = world.patch(p.x, p.y).species;
+            if species == NO_SPECIES {
+                continue;
+            }
+            let m = self.mirror.entry((o.agent, species)).or_default();
+            m.decide(tick);
+            m.decided += 1;
+            let refused = !took.contains(&o.agent);
+            if refused {
+                m.refused += 1;
+                m.refused_arms += u64::from(o.carried_by.is_some());
+            }
+            if let Some(k) = o.carried_by {
+                let hurt = state.health.get(k).is_some_and(|h| h.injury.is_some());
+                for (n, yes) in self.in_arms.iter_mut().zip([true, refused, hurt, hurt && refused]) {
+                    *n += u64::from(yes);
+                }
             }
         }
 
@@ -285,8 +363,7 @@ impl MealTrack {
             c.after_ticks += u64::from(state.body.contains(c.agent));
         }
         for (id, p) in state.pos.iter() {
-            let carried = state.reproduction.get(id).is_some_and(|r| r.carried_by.is_some());
-            if !carried && before.get(&id.0).is_some_and(|b| b != p) {
+            if before.get(&id.0).is_some_and(|b| b != p) {
                 self.stepped.insert(id, tick);
             }
         }
@@ -359,10 +436,12 @@ impl MealTrack {
             if let Some(row) = [Held::Never, Held::Lost].iter().position(|x| *x == h) {
                 self.why[row][if m.sick == 0 {
                     1
-                } else if m.averse() {
-                    2
-                } else {
+                } else if !m.averse() {
                     0
+                } else if m.decided_averse() {
+                    3
+                } else {
+                    2
                 }] += u;
             }
             // The one who chose the bite, and what else it knew within reach.
@@ -412,6 +491,15 @@ impl MealTrack {
             self.lame += u * u64::from(lame);
             self.still += u * u64::from(still);
             self.still_wound += u * u64::from(still && wound);
+            if let Some(k) = pre.and_then(|o| o.carried_by) {
+                let asleep = matches!(state.activity.get(k), Some(Activity::Asleep { .. }));
+                let lies = tick.saturating_sub(self.stepped.get(&k).copied().unwrap_or(0)) >= STILL;
+                let hurt = state.health.get(k).is_some_and(|h| h.injury.is_some());
+                for (n, yes) in self.arms.iter_mut().zip([hurt, lies, asleep]) {
+                    *n += u * u64::from(yes);
+                }
+            }
+            self.pairs.insert((a, s));
             self.hunger[HUNGER_BANDS.iter().filter(|b| hunger >= **b).count()] += u;
             *self.by_species.entry(s).or_default() += u;
             let e = self.eaters.entry(a).or_default();
@@ -429,6 +517,10 @@ impl MealTrack {
         let e = self.mirror.entry((a, s)).or_default();
         e.meals += u32::from(new_meal);
         e.last_bite = tick;
+        if b.fed_by.is_some() {
+            // A bite from another's hand is a meal for the brain too.
+            e.decide(tick);
+        }
     }
 
     /// By the true species, over the poisonings whose window opened: units
@@ -476,6 +568,18 @@ impl MealTrack {
                 drop(own)
             ),
         ];
+        let of = |n: u64, all: u64| dec(if all == 0 { 0.0 } else { n as f64 * 100.0 / all as f64 }, 0);
+        lines.push(format!(
+            "все дети на руках за прогон: решали есть то, что под несущим, {} тактов, мир куска не дал {} ({} %: по правилу мира «мать ест первой» — пока голод несущего от 25 %; мозг ребёнка и такое решение считает приёмом пищи); при несущем с открытой раной — {} и {}; несущие ребёнка: {} агенто-тактов, из них с голодом от 25 % — {} %, с открытой раной — {} %",
+            self.in_arms[0],
+            self.in_arms[1],
+            of(self.in_arms[1], self.in_arms[0]),
+            self.in_arms[2],
+            self.in_arms[3],
+            self.carriers[0],
+            of(self.carriers[1], self.carriers[0]),
+            of(self.carriers[2], self.carriers[0])
+        ));
         if self.units > 0 {
             let [h0, h1, h2, h3] = self.hunger;
             let [desperate, given, taken, never, lost] = self.held;
@@ -500,8 +604,12 @@ impl MealTrack {
                     self.giver[2]
                 ),
                 format!(
-                    "тело евшего перед укусом: рана открыта — {} ед.; хромой по правилу мозга (рана болит, голод ниже 50 %; сам флаг мозга аудиту не виден) — {} ед.; час и дольше не сходил с места — {} ед. (из них с открытой раной {})",
+                    "тело евшего перед укусом: рана открыта — {} ед.; хромой по правилу мозга (рана болит, голод ниже 50 %; сам флаг мозга аудиту не виден) — {} ед.; час и дольше не менял места (на руках — вместе с несущим) — {} ед. (из них с открытой раной {})",
                     self.wound, self.lame, self.still, self.still_wound
+                ),
+                format!(
+                    "из съеденного на руках: у несущего открытая рана — {} ед.; несущий час и дольше не менял места — {} ед.; несущий спал — {} ед.",
+                    self.arms[0], self.arms[1], self.arms[2]
                 ),
                 format!(
                     "голод евшего перед укусом: ниже 65 % — {h0} ед., 65–85 % — {h1}, 85–90 % — {h2}, от 90 % (правило мозга снимает отвращение) — {h3}"
@@ -510,9 +618,31 @@ impl MealTrack {
                     "что мозг евшего держал против вида перед укусом (список «обходит» аудиту виден): обходил, голод от 90 % — {desperate} ед.; обходил, дали с руки — {given}; обходил, голод ниже 90 %, взял сам — {taken}; не обходил, отвращение после отравления не возникало — {never}; не обходил, возникло и пропало — {lost}{share}"
                 ),
                 format!(
-                    "почему не обходил (счёт аудита по правилу мозга: вид обходят, когда тошнотой кончилась четверть его приёмов и больше; счёт самого мозга для необходимого вида не виден) — не возникало: вид привычный (приёмов больше учетверённого числа тошнот) {} ед., тошнота не пришлась на 12 часов после укуса вида {}, по счёту аудита должен был обходить {}; пропало: {} / {} / {}",
-                    self.why[0][0], self.why[0][1], self.why[0][2], self.why[1][0], self.why[1][1], self.why[1][2]
+                    "почему не обходил (счёт аудита по правилу мозга: вид обходят, когда тошнотой кончилась четверть его приёмов и больше; счёт самого мозга для необходимого вида не виден). Не возникало: по съеденному вид привычный (приёмов больше учетверённого числа тошнот) — {} ед.; тошнота не пришлась на 12 часов после укуса вида — {}; по съеденному должен был обходить, но мозг считает приёмом и решение есть, когда мир куска не дал, и по такому счёту вид привычный — {}; должен был обходить по обоим счетам — {}. Возникло и пропало: {} / {} / {} / {}",
+                    self.why[0][0],
+                    self.why[0][1],
+                    self.why[0][2],
+                    self.why[0][3],
+                    self.why[1][0],
+                    self.why[1][1],
+                    self.why[1][2],
+                    self.why[1][3]
                 ),
+                {
+                    let sum = |f: fn(&Mirror) -> u64| {
+                        self.pairs.iter().filter_map(|k| self.mirror.get(k)).map(f).sum::<u64>()
+                    };
+                    format!(
+                        "у этих едоков по этим видам за весь прогон: решали есть {} тактов, из них мир куска не дал {} (на руках, пока несущий голоден, — {}); приёмов по счёту решений {}, по съеденному {}; тошнот после них {} и {}",
+                        sum(|m| m.decided),
+                        sum(|m| m.refused),
+                        sum(|m| m.refused_arms),
+                        sum(|m| u64::from(m.d_meals)),
+                        sum(|m| u64::from(m.meals)),
+                        sum(|m| u64::from(m.d_sick)),
+                        sum(|m| u64::from(m.sick))
+                    )
+                },
                 format!(
                     "другая знакомая еда (сам ел, не обходит) у того, кто выбирал укус: в {NEAR} участках — {} ед., в {}–{REACH} участках — {}, в {REACH} участках не было — {}",
                     self.other[0],
@@ -561,10 +691,19 @@ mod tests {
     #[test]
     fn a_staple_is_not_avoided_after_one_nausea_and_a_new_food_is() {
         // The brain's rule of share: a quarter of the meals and more.
-        assert!(Mirror { meals: 4, last_bite: 0, sick: 1 }.averse());
-        assert!(!Mirror { meals: 5, last_bite: 0, sick: 1 }.averse());
-        assert!(Mirror { meals: 8, last_bite: 0, sick: 2 }.averse());
-        assert!(!Mirror { meals: 3, last_bite: 0, sick: 0 }.averse());
+        assert!(Mirror { meals: 4, sick: 1, ..Mirror::default() }.averse());
+        assert!(!Mirror { meals: 5, sick: 1, ..Mirror::default() }.averse());
+        assert!(Mirror { meals: 8, sick: 2, ..Mirror::default() }.averse());
+        assert!(!Mirror { meals: 3, ..Mirror::default() }.averse());
+        // The brain's own count: a decision to eat begins a meal after a
+        // pause, eaten or not, and dilutes the share.
+        let mut m = Mirror { meals: 1, sick: 1, d_sick: 1, ..Mirror::default() };
+        for visit in 0..5 {
+            m.decide(1 + visit * (MEAL_GAP + 1));
+            m.decide(2 + visit * (MEAL_GAP + 1));
+        }
+        assert_eq!(m.d_meals, 5);
+        assert!(m.averse() && !m.decided_averse());
     }
 
     #[test]
