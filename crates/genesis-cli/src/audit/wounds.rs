@@ -63,6 +63,13 @@ struct Class {
     /// Children: the fall was beside the carer, away from it, with no
     /// living carer.
     carer: [u64; 3],
+    /// Children: own steps in the dark with the carer beside, away and
+    /// awake, away and asleep, with no living carer; of them in the
+    /// evening (noon to midnight).
+    dark_carer: [u64; 4],
+    dark_evening: u64,
+    /// Children: own steps while the carer carries another one.
+    sib_steps: u64,
     wound_ticks: u64,
     wound_steps: u64,
     /// Agent-days that ended with an open wound not yet infected, and
@@ -97,6 +104,11 @@ impl Class {
         for (a, b) in self.carer.iter_mut().zip(o.carer) {
             *a += b;
         }
+        for (a, b) in self.dark_carer.iter_mut().zip(o.dark_carer) {
+            *a += b;
+        }
+        self.dark_evening += o.dark_evening;
+        self.sib_steps += o.sib_steps;
         self.wound_ticks += o.wound_ticks;
         self.wound_steps += o.wound_steps;
         self.wound_days += o.wound_days;
@@ -218,7 +230,8 @@ impl WoundTrack {
         let mut open = BTreeMap::new();
         for (id, body) in state.body.iter() {
             let (Some(life), Some(p)) = (state.life.get(id), state.pos.get(id)) else { continue };
-            let c = &mut self.by[class_of(life.age(tick))];
+            let class = class_of(life.age(tick));
+            let c = &mut self.by[class];
             c.ticks += 1;
             let asleep = matches!(state.activity.get(id), Some(Activity::Asleep { .. }));
             let spent = body.energy < phys.fall_energy;
@@ -233,6 +246,25 @@ impl WoundTrack {
                 } else {
                     c.own_steps += 1;
                     c.dark_steps += u64::from(dark);
+                    if class < CHILD_CLASSES {
+                        let alive = |k: &EntityId| state.body.contains(*k);
+                        let carer = carer_of(id).filter(alive).or_else(|| life.mother.filter(alive));
+                        let held = carer.and_then(|k| state.reproduction.get(k)).and_then(|r| r.carrying);
+                        c.sib_steps += u64::from(held.is_some_and(|h| h != id));
+                        if dark {
+                            let near = carer.and_then(|k| Some((k, state.pos.get(k)?))).map(|(k, q)| {
+                                let asleep = matches!(state.activity.get(k), Some(Activity::Asleep { .. }));
+                                ((q.x - p.x).abs().max((q.y - p.y).abs()) <= CARER_NEAR, asleep)
+                            });
+                            c.dark_carer[match near {
+                                Some((true, _)) => 0,
+                                Some((false, false)) => 1,
+                                Some((false, true)) => 2,
+                                None => 3,
+                            }] += 1;
+                            c.dark_evening += u64::from(tick % TICKS_PER_DAY >= TICKS_PER_DAY / 2);
+                        }
+                    }
                     let (here, there) = (world.patch(from.x, from.y), world.patch(p.x, p.y));
                     if step_drop(here.elevation, there.elevation, there.rugged) >= phys.fall_drop {
                         c.danger[if dark {
@@ -324,6 +356,16 @@ impl WoundTrack {
         row("своих шагов в сутки", &|c| per(c.own_steps, days(c), 0));
         row("шагов на руках в сутки", &|c| per(c.carried_steps, days(c), 0));
         row("своих шагов в темноте в сутки", &|c| per(c.dark_steps, days(c), 2));
+        row("  дети: опекун рядом (до 2 участков)", &|c| per(c.dark_carer[0], days(c), 2));
+        row("    опекун вдали и не спит", &|c| per(c.dark_carer[1], days(c), 2));
+        row("    опекун вдали и спит", &|c| per(c.dark_carer[2], days(c), 2));
+        row("    опекуна нет в живых", &|c| per(c.dark_carer[3], days(c), 2));
+        row("    из них вечером (с полудня до полуночи), %", &|c| {
+            share(c.dark_evening, c.dark_carer.iter().sum())
+        });
+        row("дети: своих шагов в сутки, пока опекун несёт другого", &|c| {
+            per(c.sib_steps, days(c), 0)
+        });
         row("без сил, % времени бодрствования", &|c| share(c.spent, c.awake));
         row("шагов на опасный участок в сутки: на свету и с силами", &|c| {
             per(c.danger[0], days(c), 2)
