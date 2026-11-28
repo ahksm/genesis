@@ -26,6 +26,9 @@ use std::time::Instant;
 const SEEDS: [u64; 3] = [1, 7, 42];
 /// Seeds of the start windows (the six of the long audits).
 const START_SEEDS: [u64; 6] = [1, 7, 42, 2, 3, 4];
+/// Water deeper than this, dm, is counted as a deep hollow of the start
+/// window: the audit's «котловины» row, printed here as information.
+const DEEP_HOLLOW: u8 = 60;
 /// The ten values of the fall table, the default among them.
 const RUGGED: [u16; 10] = [600, 650, 700, 750, 790, 830, 870, 910, 950, 1000];
 /// Half side of the small sample, chunks: 512 × 512 patches around the origin.
@@ -363,6 +366,31 @@ pub fn calibrate_terrain() -> Result<()> {
             ratios.iter().min().copied().unwrap_or(0),
             ratios.iter().max().copied().unwrap_or(0),
             percent(u64::from(m.deep), u64::from(m.basin)),
+        );
+        // Plain information, no band: how broken the ground of the chosen
+        // window is (the audit prints the same count as «котловины»). Of
+        // the six audit seeds the two with the most deep hollows are the
+        // two whose groups die out; the search does not steer away from it.
+        let chunk = CHUNK as usize;
+        let side = 2 * chunk;
+        let mut ground =
+            Sample { side, elevation: vec![0; side * side], basin: vec![0; side * side], rugged: vec![0; side * side] };
+        for (wy, wx) in [(0usize, 0usize), (0, 1), (1, 0), (1, 1)] {
+            let at = ChunkPos { cy: start.chunk.cy + wy as i32, cx: start.chunk.cx + wx as i32 };
+            let base = source.generate(at, &bare);
+            for row in 0..chunk {
+                let (from, to) = (row * chunk, (wy * chunk + row) * side + wx * chunk);
+                ground.elevation[to..to + chunk].copy_from_slice(&base.elevation[from..from + chunk]);
+                ground.basin[to..to + chunk].copy_from_slice(&base.basin[from..from + chunk]);
+                ground.rugged[to..to + chunk].copy_from_slice(&base.rugged[from..from + chunk]);
+            }
+        }
+        let hollows = ground.basin.iter().filter(|&&depth| depth > DEEP_HOLLOW).count();
+        let (danger, steps) = dangerous_steps(&ground, fall_drop);
+        println!(
+            "          земля окна (справка, в отбор не входит): участков воды глубже {DEEP_HOLLOW} дм — {hollows}, шагов с \
+             суши на сушу с перепадом от {fall_drop} дм — {} %",
+            percent(danger, steps)
         );
         // Which bands the 49 windows of rings 0–3 miss.
         let mut search = StartSearch::new(&source, &config);
