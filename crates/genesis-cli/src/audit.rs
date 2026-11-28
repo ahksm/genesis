@@ -5,6 +5,7 @@
 mod cohesion;
 mod health;
 mod life;
+mod wounds;
 
 use anyhow::Result;
 use cohesion::CohesionTrack;
@@ -247,6 +248,8 @@ struct Run {
     life: LifeTrack,
     /// The measures of the group's cohesion (plan «Планета», 8.2).
     cohesion: CohesionTrack,
+    /// Falls, wounds and their infections by age class.
+    wounds: wounds::WoundTrack,
 }
 
 fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run> {
@@ -279,6 +282,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         learned_water: BTreeSet::new(),
         life: LifeTrack::new(&world),
         cohesion: CohesionTrack::default(),
+        wounds: wounds::WoundTrack::default(),
     };
     let mut last_body: BTreeMap<u64, genesis_core::Body> = BTreeMap::new();
     // The world's own tables reach only to tomorrow: a copy covering the
@@ -339,6 +343,8 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         let events = world.step(&TickInputs { tick, decisions: decisions.clone(), commands })?;
         run.health.tick(&world, tick, &before, &events);
         run.life.tick(&world, tick, &events);
+        run.wounds
+            .tick(&world, tick, light, &before, &events, &|id| brain.memory_summary(id).and_then(|m| m.attached_to));
         run.cohesion.tick(
             &world,
             tick,
@@ -1532,6 +1538,7 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
     });
     let mut deaths = 0;
     let mut summary = Vec::new();
+    let mut wound_runs = Vec::new();
     for (seed, run) in opts.seeds.iter().zip(runs) {
         let run = run?;
         let t = targets(&run, c);
@@ -1542,6 +1549,8 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         let (w, _) = World::genesis(cfg)?;
         let mut out = String::new();
         report(&run, c, &mut out);
+        run.wounds.text(&mut out);
+        wound_runs.push((*seed, run.wounds.clone()));
         println!("{out}");
         if !run.deaths.is_empty() {
             println!("  смерти:");
@@ -1600,5 +1609,9 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
     let harm: usize = summary.iter().map(|(_, _, t)| t.harm_deaths).sum();
     println!("Смертей от болезни и ран за все зёрна ≥ 2 — {harm}: {}", yes_plain(harm >= 2, plain));
     life_summary(&summary, c.preset, full);
+    let mut out = String::new();
+    let wound_runs: Vec<(u64, &wounds::WoundTrack)> = wound_runs.iter().map(|(s, t)| (*s, t)).collect();
+    wounds::summary(&wound_runs, opts.years <= 5 && !opts.feed && group, &mut out);
+    print!("{out}");
     Ok(())
 }
