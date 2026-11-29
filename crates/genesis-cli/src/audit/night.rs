@@ -184,6 +184,10 @@ pub struct NightTrack {
     /// Wakings of grown agents in the dark by what the brain was shown: a
     /// freezing core, thirst, hunger, a child, anything else.
     wakes: [u64; 5],
+    /// Wakings by thirst of nursing mothers and of the others, and the
+    /// agent-days of nursing mothers.
+    thirsty: [u64; 2],
+    nursing_days: u64,
     /// Steps from cold with a critically hungry body; the air summed over
     /// the steps from cold and over all steps.
     cold_hungry: u64,
@@ -243,6 +247,7 @@ impl NightTrack {
                     self.wakes[if o.core_temp <= CORE_FREEZING {
                         0
                     } else if o.thirst >= WAKE_THIRST {
+                        self.thirsty[usize::from(!o.lactating)] += 1;
                         1
                     } else if o.hunger >= WAKE_HUNGER {
                         2
@@ -262,6 +267,7 @@ impl NightTrack {
                 }
                 self.adult_days += 1;
                 self.months[month][0] += 1;
+                self.nursing_days += u64::from(obs.iter().any(|o| o.agent == id && o.lactating));
                 let Some(c) = (minds.camp_of)(id) else { continue };
                 let d = *found.entry((c.x, c.y)).or_insert_with(|| {
                     (0..=WATER_FAR).find(|&r| ring(r).any(|(dx, dy)| world.is_water(c.x + dx, c.y + dy)))
@@ -478,6 +484,14 @@ impl NightTrack {
             out,
             "      пробуждения взрослых в темноте, на взрослого в сутки: {} — тело остыло до 35,4 °C (мозг будит и час не даёт лечь снова) {w0}, жажда от 75 % {w1}, голод от 85 % {w2}, забота о ребёнке {w3}, прочее {w4}",
             per_day(self.wakes.iter().sum())
+        );
+        let _ = writeln!(
+            out,
+            "      из пробуждений от жажды: кормящие матери — {} на кормящую в сутки ({} агенто-суток кормящих, {} % взрослых), прочие взрослые — {} в сутки",
+            dec(self.thirsty[0] as f64 / self.nursing_days.max(1) as f64, 2),
+            self.nursing_days,
+            dec(pct(self.nursing_days, self.adult_days), 0),
+            dec(self.thirsty[1] as f64 / (self.adult_days - self.nursing_days).max(1) as f64, 2)
         );
         let lay = self.asleep[0].max(1);
         let _ = writeln!(

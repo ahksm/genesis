@@ -662,7 +662,7 @@ impl MealTrack {
                 .take(TOP)
                 .map(|(id, e)| {
                     format!(
-                        "{id} ({} лет) — {} ед. в {} приёмов (с руки {}, с открытой раной {}, при голоде от 90 % {})",
+                        "{id} (возраст {} г.) — {} ед., приёмов {} (с руки {}, с открытой раной {}, при голоде от 90 % {})",
                         dec(e.age as f64 / TICKS_PER_YEAR as f64, 1),
                         e.units,
                         e.meals,
@@ -699,8 +699,8 @@ mod tests {
         // pause, eaten or not, and dilutes the share.
         let mut m = Mirror { meals: 1, sick: 1, d_sick: 1, ..Mirror::default() };
         for visit in 0..5 {
-            m.decide(1 + visit * (MEAL_GAP + 1));
-            m.decide(2 + visit * (MEAL_GAP + 1));
+            m.decide(1 + visit * (MEAL_GAP + 2));
+            m.decide(2 + visit * (MEAL_GAP + 2));
         }
         assert_eq!(m.d_meals, 5);
         assert!(m.averse() && !m.decided_averse());
