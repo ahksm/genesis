@@ -2,9 +2,11 @@
 //! whole years and prints the balance numbers by month and by year.
 //! Floating point is fine here: nothing feeds back into a world.
 
+mod averted;
 mod cohesion;
 mod health;
 mod life;
+mod night;
 mod wounds;
 
 use anyhow::Result;
@@ -250,6 +252,10 @@ struct Run {
     cohesion: CohesionTrack,
     /// Falls, wounds and their infections by age class.
     wounds: wounds::WoundTrack,
+    /// Diagnostic rows: the meals of a species after a poisoning by it, and
+    /// the steps of grown agents in the dark.
+    meals: averted::MealTrack,
+    night: night::NightTrack,
 }
 
 fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run> {
@@ -283,6 +289,8 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         life: LifeTrack::new(&world),
         cohesion: CohesionTrack::default(),
         wounds: wounds::WoundTrack::default(),
+        meals: averted::MealTrack::default(),
+        night: night::NightTrack::default(),
     };
     let mut last_body: BTreeMap<u64, genesis_core::Body> = BTreeMap::new();
     // The world's own tables reach only to tomorrow: a copy covering the
@@ -392,6 +400,20 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
             .map(|(id, p)| (id.0, *p, matches!(state.activity.get(id), Some(Activity::Asleep { .. }))))
             .collect();
         let action: BTreeMap<u64, Action> = decisions.iter().map(|d| (d.agent.0, d.action)).collect();
+        run.meals.tick(&world, tick, &before, &obs, &action, &events, &|id| brain.memory_summary(id));
+        run.night.tick(
+            &world,
+            tick,
+            light,
+            &before,
+            &obs,
+            &action,
+            &events,
+            &night::Minds {
+                camp_of: &|id| brain.camp(id),
+                cares: &|id| brain.memory_summary(id).is_some_and(|m| m.care.is_some()),
+            },
+        );
         let sample = match minute {
             240 => Some(0),
             900 => Some(1),
@@ -554,6 +576,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
     run.ticks_per_sec = ticks as f64 / started.elapsed().as_secs_f64();
     run.life.finish();
     run.cohesion.finish();
+    run.night.finish();
     Ok(run)
 }
 
@@ -930,6 +953,7 @@ fn health_text(run: &Run, config: &WorldConfig, out: &mut String) {
         // Genitive after «после»: 1, 21 случая; 2, 5, 11 случаев.
         text::plural(waters.len() as u64, "случая", "случаев", "случаев")
     );
+    run.meals.text(&|s| catalog.plants.get(usize::from(s)).map_or("?".to_string(), |p| p.name.clone()), out);
     if let Some(t) = run.ended {
         let _ = writeln!(out, "  все агенты умерли к {}", text::when(&cal, t));
     }
@@ -1006,6 +1030,7 @@ struct Targets {
     population: u32,
     ended: Option<Tick>,
     cohesion: CohesionTrack,
+    night: night::NightTrack,
 }
 
 fn targets(run: &Run, config: &WorldConfig) -> Targets {
@@ -1058,6 +1083,7 @@ fn targets(run: &Run, config: &WorldConfig) -> Targets {
         population: y.last().map_or(0, |a| a.alive_end),
         ended: run.ended,
         cohesion: run.cohesion.clone(),
+        night: run.night.clone(),
     }
 }
 
@@ -1592,6 +1618,7 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         targets2_text(t, c, opts.years, plain, &mut out);
         targets3_text(t, c.preset, full, &mut out);
         t.cohesion.text(group && !opts.feed, &mut out);
+        t.night.text(&mut out);
         println!("Зерно {seed} ({} тактов/с):\n{}", text::int(*tps as u64), out.trim_end());
     }
     println!("Смертей за все зёрна: {deaths} (нужна хотя бы одна): {}", yes(deaths >= 1));
