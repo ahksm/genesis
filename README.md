@@ -1,172 +1,184 @@
 # Genesis
 
-**Genesis — это мир, в котором люди начинают с нуля.** Никто не говорит
-им, какая ягода ядовита, где искать воду, как развести огонь или как
-назвать звезду на небе. Они рождаются, взрослеют, болеют, находят пару,
-растят детей, умирают — и всё, что они знают, они узнали сами: увидели,
-попробовали, запомнили, переняли у других.
+**Genesis is a world in which people start from nothing.** Nobody tells
+them which berry is poisonous, where to look for water, how to make a
+fire or what to call a star in the sky. They are born, grow up, fall ill,
+find a partner, raise children and die, and everything they know they
+learned themselves: they saw it, tried it, remembered it, or picked it up
+from others.
 
-Мы строим симуляцию настоящей Земли — с её рельефом, реками, климатом,
-растениями, животными, болезнями, небом и стихийными бедствиями — с
-наибольшей подробностью, которую можно честно посчитать. И помещаем в неё
-первых людей там, где, по данным науки, появились люди современного типа:
-на берегу реки Омо в Восточной Африке. Дальше — смотрим, что будет.
+We are building a simulation of the real Earth, with its relief, rivers,
+climate, plants, animals, diseases, sky and natural disasters, in the
+greatest detail that can be computed honestly. Into it we place the first
+people where, according to the scientific evidence, anatomically modern
+humans appeared: on the bank of the Omo River in East Africa. Then we
+watch what happens.
 
-## Зачем это
+## Why
 
-Главный вопрос Genesis: **что из того, что делает нас людьми, возникает
-само — из тела, среды и опыта?** Как появляются забота о детях, обычаи,
-слова, орудия, огонь, земледелие? Что из этого неизбежно, а что — случай?
-Что меняется, если климат суровее, вода дальше, болезни злее?
+The central question of Genesis: **which of the things that make us human
+arise on their own, from the body, the environment and experience?** How do
+care for children, customs, words, tools, fire and agriculture appear? What
+of this is inevitable, and what is chance? What changes if the climate is
+harsher, water is farther away, diseases are more severe?
 
-Ответить на такие вопросы в реальном мире нельзя: историю не перезапустишь
-и не повторишь. В Genesis можно. Мир полностью воспроизводим: одно и то же
-зерно и один и тот же журнал дают побитово ту же историю на любом
-компьютере. Поэтому любую историю можно переиграть, развести на ветки,
-изменить одну причину и сравнить, что из этого вышло.
+Such questions cannot be answered in the real world: history cannot be
+restarted or repeated. In Genesis it can. The world is fully reproducible:
+the same seed and the same log give a bit-for-bit identical history on any
+computer. So any history can be replayed, branched, changed in one cause
+and compared with what came out of it.
 
-### Три принципа
+### Three principles
 
-- **Без готовых знаний.** В головах агентов нет языковых моделей и
-  подсказок («режим C»). Агент знает только то, что увидел, почувствовал
-  и запомнил; врождённым считается лишь то, что действительно врождённое
-  у человека.
-- **Не идеальная среда, а настоящая.** Мир не подгоняют под красивые
-  числа. Если что-то идёт не так, ищут причину и то, чего модель пока не
-  учитывает. Каждое число в правилах — с источником.
-- **Открытая для науки.** Правила и числа — данные и заменяемые модули.
-  Если наука узнает что-то новое, это можно встроить, не ломая остальное.
+- **No built-in knowledge.** There are no language models and no hints in
+  the agents' heads ("mode C"). An agent knows only what it has seen, felt
+  and remembered; only what is actually innate in humans counts as innate.
+- **Not an ideal environment, but a real one.** The world is not tuned to
+  produce nice numbers. If something goes wrong, we look for the cause and
+  for what the model does not yet account for. Every number in the rules
+  has a source.
+- **Open to science.** Rules and numbers are data and replaceable modules.
+  When science learns something new, it can be built in without breaking
+  the rest.
 
-## Кто и как будет это использовать
+## Who will use it and how
 
-- **Исследователи человека и общества** — антропологи, демографы,
-  эпидемиологи, лингвисты. Задать условия (климат, место, размер группы,
-  болезни), прожить тысячи миров на разных зёрнах и получить таблицу: как
-  часто группа выживает, когда появляются устойчивые семьи, как болезнь
-  проходит через маленькую общину, как меняется язык при расселении.
-- **Лаборатория «что если».** Изменить одну вещь — лишний месяц засухи,
-  другой иммунитет, другое правило ухода за детьми — и честно сравнить
-  «до и после» на многих мирах с разбросом, а не на одной удачной истории.
-- **Исследователи ИИ.** Среда, где обучение идёт без заранее заложенных
-  знаний: как агент сам учится выживать, общаться и передавать опыт.
-- **Наблюдатели.** Смотреть на мир как на живую историю: у каждого агента
-  своё лицо, семья, биография и причина смерти, которую можно разобрать
-  кнопкой «Почему?». Со временем — слушать язык, который агенты придумали
-  сами, так, как его слышат они.
-- **Разработчики.** API, расширения и подключаемые модули: свои правила,
-  свои мозги агентов, свои способы смотреть на мир, а также игры и
-  проекты поверх обученных агентов Genesis.
-- **Учёные со своими моделями.** Подключить более точный модуль (скажем,
-  физиологию, химию почвы или распространение звука) и посчитать подробно
-  ровно тот участок и тот момент, где это важно.
+- **Researchers of humans and society**: anthropologists, demographers,
+  epidemiologists, linguists. Set the conditions (climate, place, group
+  size, diseases), run thousands of worlds on different seeds and get a
+  table: how often a group survives, when stable families appear, how a
+  disease passes through a small community, how language changes as
+  people disperse.
+- **A "what if" laboratory.** Change one thing (an extra month of drought,
+  a different immunity, a different rule of childcare) and compare "before
+  and after" fairly, on many worlds with their spread, not on one lucky
+  history.
+- **AI researchers.** An environment where learning happens without
+  pre-loaded knowledge: how an agent learns by itself to survive,
+  communicate and pass on experience.
+- **Observers.** Watch the world as a living history: every agent has its
+  own face, family, biography and cause of death, which can be examined
+  with the "Why?" button. In time, listen to the language the agents have
+  invented themselves, the way they hear it.
+- **Developers.** An API, extensions and plug-in modules: your own rules,
+  your own agent brains, your own ways of looking at the world, as well as
+  games and projects built on top of trained Genesis agents.
+- **Scientists with their own models.** Plug in a more accurate module
+  (say, physiology, soil chemistry or sound propagation) and compute in
+  detail exactly the region and the moment where it matters.
 
-## Наши амбиции
+## Our ambitions
 
-- **Вся Земля, 1:1.** Мир открывается по мере того, как агенты его
-  исследуют: сначала долина Омо, потом Восточная Африка, потом — куда они
-  сами дойдут. Настоящие реки и горы, настоящий климат по месту, настоящие
-  виды растений и животных, настоящее звёздное небо и затмения.
-- **Культура из ничего.** Полный набор чувств с их настоящими
-  ограничениями, голос и язык, огонь, вещи и одежда, жилища, украшения и
-  обычаи, земледелие и приручение животных — и всё это как открытие самих
-  агентов, а не как кнопка в меню.
-- **Многоуровневый движок.** Большой мир считается грубо, а там, где
-  нужно, — всё подробнее, вплоть до коротких расчётов на уровне молекул;
-  результат подробного расчёта возвращается в мир и записывается в журнал.
-  Атомы всей планеты не посчитает ни один компьютер, но устройство должно
-  позволять считать точно любую нужную часть — сегодня на обычном ПК,
-  завтра на кластере.
-- **Платформа для открытий.** Чтобы исследователь мог проверить гипотезу
-  о прошлом человечества так же, как проверяют гипотезу в лаборатории:
-  повторяемо, с контролем и с записью каждого шага.
+- **The whole Earth, 1:1.** The world opens up as the agents explore it:
+  first the Omo valley, then East Africa, then wherever they get to. Real
+  rivers and mountains, the real local climate, real species of plants and
+  animals, the real starry sky and eclipses.
+- **Culture from nothing.** A full set of senses with their real
+  limitations, voice and language, fire, objects and clothing, dwellings,
+  ornaments and customs, agriculture and the domestication of animals, all
+  of it as the agents' own discovery, not as a menu button.
+- **A multi-level engine.** The large world is computed coarsely, and
+  where needed in ever finer detail, down to short molecular-level
+  calculations; the result of a detailed calculation returns to the world
+  and is written to the log. No computer can compute the atoms of the whole
+  planet, but the design must allow any required part to be computed
+  exactly: today on an ordinary PC, tomorrow on a cluster.
+- **A platform for discovery.** So that a researcher can test a hypothesis
+  about the human past the way a hypothesis is tested in a laboratory:
+  repeatably, with controls and with a record of every step.
 
-Это долгий путь, и большая часть его впереди. Что уже работает — ниже.
+This is a long road, and most of it lies ahead. What already works is
+described below.
 
-## Состояние проекта
+## Project status
 
-Проект в активной разработке. Задачи — в
-[Issues](https://github.com/ahksm/genesis/issues) и
-[вехах](https://github.com/ahksm/genesis/milestones), подробная карта —
-в [`docs/ROADMAP.md`](docs/ROADMAP.md), правила работы — в
+The project is under active development. Tasks are in
+[Issues](https://github.com/ahksm/genesis/issues) and
+[milestones](https://github.com/ahksm/genesis/milestones), the detailed map
+is in [`docs/ROADMAP.md`](docs/ROADMAP.md), and the working rules are in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Что уже сделано:
+What is done:
 
-| Часть | Что дала |
+| Part | What it delivered |
 | --- | --- |
-| Ядро | Детерминированный мир, журнал ввода, цепочка хешей, снимки и восстановление, паспорт мира, консоль оператора |
-| Живой мир, часть 1 | Календарь, погода и климат, вода, растения, тепло тела |
-| Живой мир, часть 2 | Болезни, раны, старение, обучение на плохом опыте, «Летопись» |
-| Живой мир, часть 3 | Пол, пары, рождение, дети, наследование генов, семейное древо |
-| Мир в браузере | Пиксельная сцена с рельефом, список агентов, лица по состоянию, статистика |
-| «Планета», этап 0 | Свод исследований Земли в `docs/research/` (источники, лицензии данных) |
+| Core | Deterministic world, input log, hash chain, snapshots and recovery, world manifest, operator console |
+| Living world, part 1 | Calendar, weather and climate, water, plants, body heat |
+| Living world, part 2 | Diseases, wounds, ageing, learning from bad experience, the "Chronicle" |
+| Living world, part 3 | Sex, pairs, birth, children, inheritance of genes, family tree |
+| World in the browser | Pixel-art scene with relief, agent list, faces by state, statistics |
+| "Planet", stage 0 | Survey of Earth research in `docs/research/` (sources, data licences) |
 
-## Что уже работает
+## What already works
 
-- **Детерминированное ядро.** Одно и то же зерно мира и один и тот же журнал
-  дают побитово одинаковый мир на любом компьютере. Внутри ядра нет файлов,
-  часов, потоков и чисел с плавающей точкой; это проверяет тест.
-- **Мир без края** из участков 75 × 75 м: земля порождается квадратами
-  4,8 × 4,8 км по мере того, как к ней подходят агенты, а хранится только
-  то, чем она отличается от порождённой. Рельеф, вода, растения, которые
-  съедаются и отрастают. Один такт — одна минута мира, шаг — на соседний
-  участок (4,5 км/ч).
-- **Живой мир:** календарь с месяцами и временами года, день и ночь, луна,
-  погода и климат (три на выбор), вода, которая мелеет летом и замерзает в
-  мороз, десять видов растений (среди них ядовитые ягоды и грибы) со своими
-  сезонами и нехваткой еды. Подробно — `docs/living-world.md`.
-- **10 агентов** с голодом, жаждой, силами, здоровьем, температурой тела и
-  возрастом (первые агенты — взрослые 16–35 лет). Болеют (простуда,
-  лихорадка, кишечная инфекция, отравление, воспаление раны), заражают друг
-  друга, получают иммунитет, ранятся и стареют. Умирают от жажды, голода,
-  истощения, переохлаждения, теплового удара, болезни, раны или старости;
-  у смерти есть цепочка причин (у болезни — до того, от кого агент
-  заразился).
-- **Жизненный цикл:** у агентов есть пол; они образуют пары, беременеют,
-  рожают (бывают двойни), кормят детей грудью, носят их на руках; дети
-  растут и наследуют признаки обоих родителей (десять генов: обмен веществ,
-  размер, зрение, иммунитет, стойкость к холоду и другие). Два начала мира:
-  «Группа» и «Пара основателей» (`genesis new --preset pair`).
-- **Мозг v0** за общим интерфейсом: побуждения плюс память мест, где была
-  вода и еда. Больной агент лежит и держится у воды (тепло жара он не
-  принимает за перегрев и спит рядом с другими), раненый бережёт рану;
-  после тошноты агент перестаёт есть то, что ел перед ней, и пить там, где
-  пил (что ядовито, ему не сказано — он учится сам). Мозг можно заменить
-  мозгом v1 (нейросеть на видеокарте), не трогая ядро.
-- **Журнал ввода.** Всё, что входит в мир (решения агентов, команды
-  оператора), пишется на диск до того, как применяется.
-- **Цепочка хешей.** Каждый час мира закрывается звеном, которое зависит от
-  всех прошлых. Изменённую запись находит команда `genesis verify`.
-- **Выключение компьютера — обычное событие.** Раз в день мира пишется
-  снимок. После выключения, даже аварийного, мир продолжается с места, где
-  кончается журнал, и считает дальше так же, как без перерыва.
-- **Скорость.** По умолчанию 365× (сутки — год мира). Без ограничения на
-  этом каркасе при 10 агентах — около 23 000 тактов в секунду: год мира
-  примерно за 23 секунды.
-- **Мир в браузере.** Нарисованная сцена, на которой видно время года, день
-  и ночь, дождь, снег и туман, воду и лёд, деревья и травы, склоны и
-  обрывы; агенты-человечки с отметками «болен» и «ранен», дети на руках у
-  взрослых; слои «Еда», «Растения», «Температура», «Где ходили», «Болезни»
-  и «Семьи»; семья, история жизни и семейное древо каждого агента; графики
-  на вкладке «Статистика»; лента событий с кнопкой «Почему?», летопись
-  мира, консоль оператора с командами мира, шаг на паузе и перемотка
-  последних суток. Страница
-  встроена в программу; её отдаёт локальный сервер, доступный только с
-  этого компьютера.
-- **Паспорт мира и профиль публикации.** У каждого мира есть паспорт
-  (`manifest.json`: версии программы и правил, зерно, мозг, профиль) и
-  профиль публикации (`profile.json`: что в этом мире разрешено). Их хеши
-  записаны в журнал при создании, поэтому подмену заметят `genesis verify` и
-  запуск мира. Кто что может делать, решает одна проверка для командной
-  строки и для страницы.
+- **Deterministic core.** The same world seed and the same log give a
+  bit-for-bit identical world on any computer. The core has no files,
+  clocks, threads or floating-point numbers; a test checks this.
+- **A world without an edge** made of 75 × 75 m cells: land is generated in
+  4.8 × 4.8 km squares as agents approach it, and only what differs from
+  the generated land is stored. Relief, water, plants that are eaten and
+  grow back. One tick is one minute of world time; one step moves to a
+  neighbouring cell (4.5 km/h).
+- **Living world:** a calendar with months and seasons, day and night, the
+  moon, weather and climate (three to choose from), water that becomes
+  shallow in summer and freezes in frost, ten plant species (among them
+  poisonous berries and mushrooms) with their own seasons, and food
+  shortages. Details: `docs/living-world.md`.
+- **10 agents** with hunger, thirst, energy, health, body temperature and
+  age (the first agents are adults aged 16–35). They fall ill (cold, fever,
+  gut infection, poisoning, wound inflammation), infect each other, acquire
+  immunity, get wounded and age. They die of thirst, hunger, exhaustion,
+  hypothermia, heat stroke, disease, wounds or old age; each death has a
+  chain of causes (for a disease, back to whom the agent caught it from).
+- **Life cycle:** agents have a sex; they form pairs, become pregnant, give
+  birth (twins occur), breastfeed their children and carry them; children
+  grow and inherit traits from both parents (ten genes: metabolism, size,
+  vision, immunity, cold tolerance and others). Two world starts: "Group"
+  and "Founding pair" (`genesis new --preset pair`).
+- **Brain v0** behind a common interface: drives plus a memory of places
+  where there was water and food. A sick agent lies down and stays near
+  water (it does not mistake the heat of fever for overheating, and sleeps
+  next to others); a wounded agent protects the wound; after nausea an
+  agent stops eating what it ate before it and drinking where it drank
+  (nobody told it what is poisonous; it learns by itself). The brain can
+  be replaced by brain v1 (a neural network on the GPU) without touching
+  the core.
+- **Input log.** Everything that enters the world (agents' decisions,
+  operator commands) is written to disk before it is applied.
+- **Hash chain.** Every hour of world time is closed by a link that depends
+  on all previous ones. A modified record is found by `genesis verify`.
+- **Switching the computer off is a normal event.** A snapshot is written
+  once per world day. After a shutdown, even a crash, the world continues
+  from where the log ends and computes onward exactly as it would have
+  without the interruption.
+- **Speed.** 365× by default (one day is one world year). Unthrottled, on
+  this framework with 10 agents, about 23,000 ticks per second: a world
+  year in roughly 23 seconds.
+- **World in the browser.** A drawn scene that shows the season, day and
+  night, rain, snow and fog, water and ice, trees and grasses, slopes and
+  cliffs; little human figures with "sick" and "wounded" marks, children in
+  adults' arms; the "Food", "Plants", "Temperature", "Where they walked",
+  "Diseases" and "Families" layers; each agent's family, life history and
+  family tree; charts on the "Statistics" tab; an event feed with a "Why?"
+  button, the world chronicle, an operator console with world commands,
+  single-stepping while paused and rewinding the last day. The page is
+  built into the program; it is served by a local server reachable only
+  from this computer.
+- **World manifest and publication profile.** Every world has a manifest
+  (`manifest.json`: program and rules versions, seed, brain, profile) and a
+  publication profile (`profile.json`: what is allowed in this world).
+  Their hashes are written to the log at creation, so a substitution is
+  noticed by `genesis verify` and when the world is started. Who may do
+  what is decided by a single check shared by the command line and the
+  page.
 
-## Установка на Windows
+## Installation on Windows
 
-1. Установите Rust: скачайте `rustup-init.exe` с https://rustup.rs и
-   запустите. Если он предложит поставить Visual Studio Build Tools (C++),
-   согласитесь: без них Rust не собирает программы в Windows.
-2. Установите Git: https://git-scm.com/download/win
-3. В PowerShell:
+1. Install Rust: download `rustup-init.exe` from https://rustup.rs and run
+   it. If it offers to install Visual Studio Build Tools (C++), accept:
+   without them Rust cannot build programs on Windows.
+2. Install Git: https://git-scm.com/download/win
+3. In PowerShell:
 
    ```powershell
    git clone https://github.com/ahksm/genesis.git
@@ -174,412 +186,441 @@
    cargo build --release
    ```
 
-   Программа появится в `target\release\genesis.exe`.
+   The program will appear in `target\release\genesis.exe`.
 
-На Linux и macOS то же самое: `cargo build --release`, программа —
-`target/release/genesis`. Нужен Rust 1.89 или новее. Node.js нужен только
-тому, кто меняет страницу в `client/` (`npm install`, затем `npm run build`):
-собранная страница уже лежит в `client/dist` и встраивается в программу.
+On Linux and macOS it is the same: `cargo build --release`, and the program
+is `target/release/genesis`. Rust 1.89 or newer is required. Node.js is
+needed only by someone who changes the page in `client/` (`npm install`,
+then `npm run build`): the built page is already in `client/dist` and is
+embedded in the program.
 
-## Команды
+## Commands
 
 ```powershell
-# создать мир (одно зерно — один и тот же мир)
+# create a world (one seed, always the same world)
 .\target\release\genesis.exe new worlds\first --seed 42
 
-# мир с другим климатом: temperate (умеренный, снежная зима) или harsh (суровый)
+# a world with a different climate: temperate (snowy winter) or harsh
 .\target\release\genesis.exe new worlds\cold --seed 42 --climate temperate
 
-# начало мира: group («Группа»: 10 взрослых, женщины и мужчины поровну; по умолчанию)
-# или pair («Пара основателей»: женщина и мужчина у воды)
+# world start: group ("Group": 10 adults, equal numbers of women and men; default)
+# or pair ("Founding pair": a woman and a man near water)
 .\target\release\genesis.exe new worlds\pair --seed 42 --preset pair
 
-# мир для показа другим: профиль публикации public
+# a world to show to others: publication profile public
 .\target\release\genesis.exe new worlds\show --seed 7 --profile public
 
-# запустить и смотреть в браузере (остановка — Ctrl+C в окне программы)
+# run and watch in the browser (stop with Ctrl+C in the program window)
 .\target\release\genesis.exe view worlds\first
 
-# запустить без браузера: 365× по умолчанию, остановка — Ctrl+C
+# run without the browser: 365× by default, stop with Ctrl+C
 .\target\release\genesis.exe run worlds\first
 
-# прожить 30 дней мира на максимальной скорости
+# live 30 world days at maximum speed
 .\target\release\genesis.exe run worlds\first --speed max --for 30d
 
-# состояние мира и агентов, профиль и хеш паспорта мира
+# state of the world and agents, profile and world manifest hash
 .\target\release\genesis.exe info worlds\first
 
-# последние события (с --all — и еда с питьём)
+# recent events (with --all, eating and drinking too)
 .\target\release\genesis.exe events worlds\first --last 50
 
-# проверить всю историю повтором с нуля, а также паспорт и профиль
+# verify the whole history by replay from scratch, plus the manifest and profile
 .\target\release\genesis.exe verify worlds\first
 
-# замерить скорость этого компьютера
+# measure the speed of this computer
 .\target\release\genesis.exe bench --days 7
 
-# аудит баланса: прожить год в памяти на зёрнах 1, 7, 42 и напечатать числа по месяцам
+# balance audit: live one year in memory on seeds 1, 7, 42 and print numbers by month
 .\target\release\genesis.exe bench --audit --years 1 --seeds 1,7,42
 
-# жизненный цикл: 30 лет «Пары основателей» (по строке на год)
+# life cycle: 30 years of the "Founding pair" (one line per year)
 .\target\release\genesis.exe bench --audit --years 30 --preset pair
 ```
 
-Длительность для `--for`: `90m` (минуты), `6h` (часы), `3d` (дни), `1y` (годы)
-или число тактов. Скорость: `365`, `1` (реальное время), `max` или любое число.
+Duration for `--for`: `90m` (minutes), `6h` (hours), `3d` (days), `1y`
+(years) or a number of ticks. Speed: `365`, `1` (real time), `max` or any
+number.
 
-## Мир в браузере
+## World in the browser
 
-`genesis view worlds\first` запускает мир и открывает браузер. В окне
-программы печатается ссылка вида `http://127.0.0.1:7878/#token=…`: в ней
-ключ доступа, без которого страница только смотрит, но не управляет миром.
-Ключ новый при каждом запуске; ссылку не пересылайте. Окно программы не
-закрывайте: мир живёт в нём, страница только показывает. Останавливайте
-мир клавишами Ctrl+C в этом окне, а не крестиком: тогда подтверждённая на
-паузе команда успеет попасть в журнал. Старые вкладки от прошлых запусков
-можно закрыть: они сами скажут, что устарели.
+`genesis view worlds\first` starts the world and opens the browser. The
+program window prints a link of the form
+`http://127.0.0.1:7878/#token=…`: it contains an access key without which
+the page can only watch, not control, the world. The key is new on every
+start; do not forward the link. Do not close the program window: the world
+lives in it, the page only shows it. Stop the world with Ctrl+C in that
+window, not with the close button: then a command confirmed while paused
+will reach the log in time. Old tabs from previous runs can be closed: they
+will say themselves that they are stale.
 
-- **Сверху:** имя мира и его профиль публикации («профиль: personal»), дата
-  и время мира, время года, погода и температура воздуха, сколько агентов
-  живо и умерло, пауза, шаг и скорость (1×, 60×, 365×, 3650×, «Макс»). На
-  паузе кнопка «Шаг» проживает одну минуту мира, «+1 ч» — час (60 тактов),
-  и мир остаётся на паузе: удобно смотреть, что сделала команда.
-- **Сцена:** мир нарисован пиксельными картинками, вид сверху и чуть сбоку.
-  Колесо мыши — приблизить, перетаскивание — сдвинуть, стрелки — сдвинуть
-  с клавиатуры, «+» и «−» — ступени приближения, «К группе» — камера
-  встаёт на агентов, «Вся открытая местность» — всё, что группа уже видела.
-  Страница открывается приближенной к агентам. Местность, которую никто
-  не видел, закрыта туманом; камеру не увести дальше чем на квадрат за
-  открытую землю, а хозяин мира снимает туман кнопкой «Показать всю
-  местность» в панели слоёв. Издали видна вся открытая земля разом, вблизи — трава, деревья,
-  кусты, грибы и камыш. Рельеф виден сразу: где с высоты можно упасть и
-  разбиться, стоит каменная стена (чем выше обрыв, тем она выше), сбоку —
-  каменистый склон с уступами (узкий уступ — трава или лес с каменными
-  кромками), а пологие склоны расчерчены невысокими ступенями.
-  Берега воды неровные, вода лежит ниже берега. Земля меняет цвет по
-  временам года: весной цветёт, в сухое лето выгорает, осенью желтеет,
-  зимой её укрывает снег, а деревья стоят голыми. Ночью мир холодеет под
-  лунным светом, на заре и закате теплеет; дождь, снег и тени облаков
-  видны поверх, туман стелется по земле, а люди в нём видны ясно (если в
-  системе включено «уменьшить движение», частицы стоят на месте). Новая
-  картинка земли (снег, вода, краски времени года) появляется на экране
-  целиком, разом, а не кусками; на большой скорости мира — с небольшой
-  задержкой. Вода мелкая и глубокая, стоячая с камышом, подо
-  льдом; пересохшее дно — в трещинах. В углу карты — подпись участка под
-  мышью: как далеко он от старта, высота, неровность, растение и сколько на нём еды, вода, снег, температура.
-  В правом нижнем углу — **мини-карта**: открытая местность и старт, рамка того, что видно
-  сейчас, и точки агентов; нажатие или протяжка по ней двигает вид, её
-  можно свернуть. Рядом кнопки приближения и **«Следить»**: камера держится
-  на выбранном агенте, пока карту не потянут рукой. Слои: «Еда» (по видам
-  растений), «Растения», «Температура» (где холодно, где жарко), «Где
-  ходили», «Болезни» (кто заразен и кого может заразить рядом, кто
-  заражён, но ещё без признаков, и тонкие линии «кто кого заразил» за
-  сутки, 7 или 30 дней), «Семьи» (тонкие линии от детей младше 12 лет к
-  матери); пока слой включён, агенты рисуются поверх него.
-  Агенты — человечки, и у каждого свой облик: тон кожи, причёска и цвет
-  волос, сложение, одежда с полосой своего цвета. Облик детей
-  складывается из облика родителей: кожа — между отцом и матерью, цвет
-  волос — от одного из них. Женщины и мужчины различаются силуэтом:
-  у женщин одежда длиннее и волосы длиннее, у мужчин рубаха короче и
-  плечи шире. Дети ростом меньше взрослых, младенцы совсем маленькие;
-  младенца на руках видно у груди того, кто его несёт (малыша — на
-  бедре), он движется вместе с ним. Маленький круг с точкой рядом с женщиной — беременность, когда
-  она уже заметна со стороны. На лице видно, каково агенту сейчас (см.
-  «Что выражают лица» ниже); по позе видно, что агент идёт, ест, пьёт,
-  сидит и отдыхает или лежит и спит. Пузырёк над головой — самая острая
-  потребность (жажда, голод, усталость, холод, жара), розовый шарик —
-  болен, белая повязка — ранен, а того, кто зашёл за крону, видно светлым
-  контуром. Наведите мышь, чтобы увидеть портрет агента, кто это (пол и
-  возраст), его выражение с причиной, голод, жажду, силы и здоровье,
-  нажмите — агент будет выбран: его строка в списке подсветится, а с
-  других вкладок откроется «Агент». В публичном профиле агенты показаны
-  жетонами, без лиц и портретов: круг — женщина, скруглённый квадрат —
-  мужчина, дети мельче. Под картой — легенда (наведите мышь на значок —
-  подсказка скажет подробнее); в невысоком окне (ниже
-  примерно 900 точек) и там, где карте тесно, она свёрнута в кнопку
-  «Легенда».
-- **«Агенты»:** общий список живых, первая вкладка. В строке — маленький
-  портрет с тем же лицом, что на карте, имя, пол, возраст (у младенцев —
-  в месяцах), что агент делает, отметки «болен», «заражён», «ранен»,
-  самая острая нужда и полоски голода, жажды, сил и здоровья. Сверху —
-  «Живых N, умерших M», быстрые фильтры (все, критическая нужда, болеют
-  или ранены, спят, дети) и сортировка по любому столбцу. Нажатие на
-  строку выбирает агента и показывает его на карте, кнопка «Карточка»
-  открывает вкладку «Агент». Внизу — свёрнутый список умерших с причиной,
-  датой и возрастом.
-- **«Агент»:** в шапке — портрет агента и строка «Выражение» с причиной
-  (например, «устал — силы 14 %»), ниже — его облик словами и справка «Что
-  выражают лица». Дальше — кто это (пол и возраст: «женщина, 27 лет»,
-  «девочка, 4 года», «младенец, 3 месяца»), что агент делает сейчас и
-  почему, беременность и её срок, кого кормит грудью и кого несёт на
-  руках, как ему тепло (ощущаемая температура, тело, мокрый ли),
-  потребности, «Семья» (поколение, родители, пары, дети, братья и сёстры
-  — нажатие на номер открывает родственника; умершие показаны серым),
-  «История жизни» (рождение, отлучение от груди, взросление, пары,
-  рождение детей, болезни и раны, смерть близких — лентой сверху вниз),
-  здоровье (возраст, болезни и их стадия, рана, иммунитет, недомогание и
-  боль, чему
-  агент научился на плохом опыте: что не ест, где не пьёт), память (сколько
-  мест с водой и едой помнит, сколько из них пересохло, где его дом; кого
-  агент выбрал бы в пару и кого он сам считает родными — этого ему никто не
-  говорил) и что он любит есть. Кнопка «Семейное древо» открывает поверх
-  карты древо: предки до бабушек и дедушек, пары, потомки до правнуков;
-  нажатие на человека открывает его древо. Там же «Роды первых агентов» —
-  сколько потомков оставил каждый из первых агентов мира и сколько из них
-  живы. У живого агента есть кнопки «Накормить», «Напоить», «Дать
-  отдохнуть», «Согреть», «Охладить», «Заразить» (с выбором болезни) и
-  «Вылечить»: они создают предложение в консоли оператора.
-- **«События»:** что происходит в мире; у смертей кнопка «Почему?»
-  показывает цепочку причин и факты из записей мира.
-- **«Статистика»:** графики по дням: живые агенты и смерти по причинам
-  (и сводка «Смерти по причинам» за период), население по поколениям,
-  рождения и смерти по месяцам, пирамида населения (возраст и пол на
-  выбранный день; контур — начало периода), возраст при смерти и его
-  среднее, сколько болеют по болезням и
-  новые заражения, возраст живых, еда на карте по видам растений и сколько
-  съедено, температура воздуха с дождём и снегом, доля агентов в беде, вода
-  и лёд. Период — от 30 дней до
-  всего времени мира; наведите мышь, чтобы увидеть точные значения за
-  день, а кнопка «Таблица» показывает те же числа таблицей.
-- **«Летопись»:** заметные события истории мира по временам года, новые
-  сверху: первое рождение, первая двойня, третье поколение, первый ребёнок
-  родителей, которые сами родились в мире, смерть матери при родах, рекорд
-  и убыль населения, смерть последнего из первых агентов, первые случаи
-  болезней, эпидемии, смерти, первый агент, доживший до старости, голод,
-  жара, морозы и засухи. Старые записи подгружаются при прокрутке; номер
-  агента в записи открывает его вкладку.
-- **«Консоль оператора»:** добавить или убрать еду в выбранном месте,
-  добавить агента на участок суши (можно выбрать пол и возраст; живых не
-  больше 1000), заразить
-  агента выбранной болезнью или вылечить его, изменить рост растений. Команда сначала становится предложением; мир меняется
-  только после «Подтвердить», и команда записывается в журнал мира. Если
-  профиль мира команду не разрешает, страница так и скажет.
-- **Полоса внизу:** перемотка последних суток мира. Мир при этом живёт
-  дальше; «Вернуться к текущему времени» — обратно.
+- **Top bar:** the world's name and its publication profile ("profile:
+  personal"), world date and time, season, weather and air temperature, how
+  many agents are alive and how many have died, pause, step and speed (1×,
+  60×, 365×, 3650×, "Max"). While paused, the "Step" button lives one world
+  minute and "+1 h" one hour (60 ticks), and the world stays paused: handy
+  for seeing what a command did.
+- **Scene:** the world is drawn with pixel-art images, seen from above and
+  slightly to the side. Mouse wheel zooms, dragging pans, arrow keys pan
+  from the keyboard, "+" and "−" step the zoom, "To the group" puts the
+  camera on the agents, "All explored land" shows everything the group has
+  already seen. The page opens zoomed in on the agents. Land that nobody
+  has seen is covered by fog; the camera cannot be moved more than one
+  square beyond explored land, and the world's owner removes the fog with
+  the "Show all land" button in the layers panel. From afar all explored
+  land is visible at once; up close, grass, trees, bushes, mushrooms and
+  reeds. Relief is visible at once: where one could fall from a height and
+  be killed there is a stone wall (the higher the cliff, the higher the
+  wall), on the side a rocky slope with ledges (a narrow ledge is grass or
+  forest with stony edges), and gentle slopes are marked with low steps.
+  Shorelines are uneven, and water lies below the bank. Land changes
+  colour with the seasons: it blooms in spring, burns out in a dry summer,
+  yellows in autumn, is covered with snow in winter, and the trees stand
+  bare. At night the world cools under moonlight, at dawn and dusk it
+  warms; rain, snow and cloud shadows are drawn on top, fog lies on the
+  ground, and people in it are seen clearly (if "reduce motion" is enabled
+  in the system, particles stand still). A new image of the land (snow,
+  water, seasonal colours) appears on screen whole, at once, not in pieces;
+  at high world speed, with a small delay. Water is shallow or deep,
+  standing with reeds, or under ice; a dried-up bed is cracked. In the
+  corner of the map is a label for the cell under the mouse: how far it is
+  from the start, elevation, roughness, the plant and how much food is on
+  it, water, snow, temperature. In the lower right corner is the
+  **minimap**: explored land and the start, a frame of what is visible now,
+  and dots for the agents; clicking or dragging on it moves the view, and
+  it can be collapsed. Next to it are zoom buttons and **"Follow"**: the
+  camera stays on the selected agent until the map is dragged by hand.
+  Layers: "Food" (by plant species), "Plants", "Temperature" (where it is
+  cold, where hot), "Where they walked", "Diseases" (who is contagious and
+  whom they may infect nearby, who is infected but not yet symptomatic,
+  and thin "who infected whom" lines over one day, 7 or 30 days),
+  "Families" (thin lines from children under 12 to their mother); while a
+  layer is on, agents are drawn above it. Agents are little human figures,
+  and each has its own appearance: skin tone, hairstyle and hair colour,
+  build, clothing with a stripe of its own colour. Children's appearance is
+  composed from their parents': skin between father and mother, hair
+  colour from one of them. Women and men differ in silhouette: women have
+  longer clothing and longer hair, men a shorter shirt and broader
+  shoulders. Children are shorter than adults, infants very small; an
+  infant being carried is seen at the chest of the carrier (a toddler on
+  the hip) and moves together with them. A small circle with a dot next to
+  a woman is a pregnancy, once it is visible from outside. The face shows
+  how the agent is feeling right now (see "What the faces express" below);
+  the pose shows whether the agent is walking, eating, drinking, sitting
+  and resting, or lying and sleeping. A bubble above the head is the most
+  pressing need (thirst, hunger, fatigue, cold, heat), a pink ball means
+  sick, a white bandage means wounded, and an agent who has gone behind a
+  tree crown is seen as a light outline. Hover to see the agent's portrait,
+  who it is (sex and age), its expression with the reason, hunger, thirst,
+  energy and health; click and the agent is selected: its row in the list
+  is highlighted, and from other tabs "Agent" opens. In the public profile
+  agents are shown as tokens, without faces or portraits: a circle is a
+  woman, a rounded square a man, children smaller. Below the map is the
+  legend (hover over an icon and a tooltip says more); in a short window
+  (below about 900 pixels) and where the map is cramped, it is collapsed
+  into a "Legend" button.
+- **"Agents":** the list of the living, the first tab. A row has a small
+  portrait with the same face as on the map, name, sex, age (in months for
+  infants), what the agent is doing, "sick", "infected" and "wounded"
+  marks, the most pressing need and bars for hunger, thirst, energy and
+  health. At the top: "Alive N, dead M", quick filters (all, critical need,
+  sick or wounded, sleeping, children) and sorting by any column. Clicking
+  a row selects the agent and shows it on the map; the "Card" button opens
+  the "Agent" tab. At the bottom is a collapsed list of the dead with
+  cause, date and age.
+- **"Agent":** the header has the agent's portrait and an "Expression" line
+  with the reason (for example, "tired: energy 14 %"), below it the agent's
+  appearance in words and the "What the faces express" reference. Then:
+  who it is (sex and age: "woman, 27 years", "girl, 4 years", "infant, 3
+  months"), what the agent is doing now and why, pregnancy and its term,
+  whom it is breastfeeding and whom it is carrying, how warm it is
+  (perceived temperature, body, whether wet), needs, "Family" (generation,
+  parents, partners, children, brothers and sisters; clicking a number
+  opens the relative; the dead are shown in grey), "Life history" (birth,
+  weaning, coming of age, pairs, births of children, diseases and wounds,
+  deaths of relatives, as a timeline from top to bottom), health (age,
+  diseases and their stage, wound, immunity, malaise and pain, what the
+  agent has learned from bad experience: what it does not eat, where it
+  does not drink), memory (how many places with water and food it
+  remembers, how many of them have dried up, where its home is; whom the
+  agent would choose as a partner and whom it itself considers kin; nobody
+  told it this) and what it likes to eat. The "Family tree" button opens a
+  tree over the map: ancestors up to grandparents, partners, descendants
+  down to great-grandchildren; clicking a person opens their tree. There is
+  also "Lineages of the first agents": how many descendants each of the
+  world's first agents left and how many of them are alive. A living agent
+  has the buttons "Feed", "Give water", "Let rest", "Warm", "Cool",
+  "Infect" (with a choice of disease) and "Cure": they create a proposal in
+  the operator console.
+- **"Events":** what is happening in the world; for deaths, the "Why?"
+  button shows the chain of causes and the facts from the world's records.
+- **"Statistics":** charts by day: living agents and deaths by cause (and a
+  "Deaths by cause" summary for the period), population by generation,
+  births and deaths by month, the population pyramid (age and sex on the
+  chosen day; the outline is the start of the period), age at death and
+  its mean, how many are ill by disease and new infections, age of the
+  living, food on the map by plant species and how much was eaten, air
+  temperature with rain and snow, the share of agents in distress, water
+  and ice. The period ranges from 30 days to the whole time of the world;
+  hover to see exact values for a day, and the "Table" button shows the
+  same numbers as a table.
+- **"Chronicle":** notable events in the world's history by season, newest
+  first: the first birth, the first twins, the third generation, the first
+  child of parents who were themselves born in the world, a mother's death
+  in childbirth, a population record and decline, the death of the last of
+  the first agents, the first cases of diseases, epidemics, deaths, the
+  first agent to reach old age, famine, heat, frosts and droughts. Older
+  entries load on scrolling; an agent's number in an entry opens its tab.
+- **"Operator console":** add or remove food at a chosen place, add an
+  agent on a land cell (sex and age can be chosen; no more than 1000
+  living), infect an agent with a chosen disease or cure it, change plant
+  growth. A command first becomes a proposal; the world changes only after
+  "Confirm", and the command is written to the world log. If the world's
+  profile does not allow a command, the page says so.
+- **Bottom bar:** rewinding the last world day. The world keeps living
+  meanwhile; "Back to the current time" returns.
 
-### Что выражают лица
+### What the faces express
 
-У каждого агента свой облик и своё выражение лица. Случайного в них нет.
+Every agent has its own appearance and its own facial expression. Neither
+is random.
 
-- **Облик** — тон кожи, причёска и цвет волос, сложение, вид одежды (рубаха,
-  накидка через плечо или длинная рубаха из некрашеного волокна) и цвет
-  полосы на ней. У первых агентов мира облик выводится из номера агента:
-  один и тот же номер всегда даёт один и тот же облик, а любые двое из
-  первых пятидесяти различаются хотя бы двумя чертами. Облик родившихся в
-  мире складывается из облика родителей: кожа — между матерью и отцом, цвет
-  волос — от одного из них (от кого — решает номер ребёнка), а причёска,
-  вид одежды и её цвет — свои, по номеру. Поэтому братья и сёстры похожи,
-  но не одинаковы. Пол виден по силуэту: у женщин и девочек одежда до колен
-  и волосы чаще длинные, у мужчин и мальчиков рубаха выше колен и стрижка
-  короче. Рост — по размеру тела: младенец — свёрток, малыш вдвое ниже
-  взрослого, ребёнок и подросток пониже; у пожилых волосы седые. Гена
-  сложения страница не знает, поэтому сложение пока по номеру. Когда агенты
-  научатся придумывать вещи, одежда на картинке станет той, которую агент
-  на самом деле носит.
-- **Выражение** берётся только из состояния агента в эту минуту: голод,
-  жажда, силы, здоровье, самая острая нужда, болезнь, рана, сон, еда и
-  питьё, ребёнок на руках, кормление. Подходит первая строка таблицы
-  сверху вниз. Пороги те же, что у списка агентов и у самого мира. У
-  каждого порога есть запас в 3 %, поэтому лицо не мигает, когда число
-  качается у границы.
+- **Appearance**: skin tone, hairstyle and hair colour, build, type of
+  clothing (a shirt, a cape over the shoulder or a long shirt of undyed
+  fibre) and the colour of its stripe. For the world's first agents the
+  appearance is derived from the agent's number: the same number always
+  gives the same appearance, and any two of the first fifty differ in at
+  least two features. The appearance of those born in the world is
+  composed from the parents': skin between mother and father, hair colour
+  from one of them (which one is decided by the child's number), while
+  hairstyle, type of clothing and its colour are its own, by number. So
+  brothers and sisters look alike but not identical. Sex is visible from
+  the silhouette: women and girls have knee-length clothing and more often
+  long hair, men and boys a shirt above the knee and shorter hair. Height
+  follows body size: an infant is a bundle, a toddler is half the height
+  of an adult, a child and an adolescent are shorter; the elderly have grey
+  hair. The page does not know the build gene, so build is for now taken
+  from the number. When agents learn to invent things, the clothing in the
+  picture will become what the agent actually wears.
+- **Expression** is taken only from the agent's state at this minute:
+  hunger, thirst, energy, health, the most pressing need, disease, wound,
+  sleep, eating and drinking, a child in arms, feeding. The first row of
+  the table from top to bottom that matches applies. The thresholds are the
+  same as in the agent list and in the world itself. Every threshold has a
+  3 % margin, so the face does not flicker when a number hovers near the
+  boundary.
 
-| Выражение | Когда | Как видно |
+| Expression | When | How it looks |
 | --- | --- | --- |
-| спит | агент спит | глаза закрыты, лежит |
-| плачет | ребёнок до 3 лет, у которого голод или жажда выше 50 % или которому холодно (его плач слышат взрослые рядом) | глаза зажмурены, рот широко открыт, слёзы с обеих сторон |
-| страдает | голод или жажда от 80 %, силы не выше 20 % или здоровье ниже 30 % | глаза зажмурены, брови домиком, слеза, рот открыт |
-| больно | открытая рана | один глаз зажмурен, зубы сжаты; на голове повязка |
-| болен | есть признаки болезни | под глазами тени, рот кривится; кожа бледная, с зеленцой |
-| мёрзнет | тело остыло: самая острая нужда — холод | брови домиком, губы синие; фигурка дрожит |
-| жарко | тело перегрелось: самая острая нужда — жара | веки опущены, рот открыт, щёки красные; капля пота |
-| тревожится | голод или жажда выше 50 %, но ещё не 80 % | брови домиком, рот уголками вниз |
-| заботится | несёт ребёнка на руках или только что кормил его (пока свой голод не вырос на 3 %) | глаза прикрыты, мягкая улыбка, румянец |
-| устал | сил меньше 50 % | веки опущены, рот прямой; голова опущена |
-| доволен | только что поел или попил, либо голод и жажда ниже 30 %, а сил больше 70 % | улыбка, румянец |
-| спокоен | ничего срочного | глаза открыты, рот прямой |
+| asleep | the agent is sleeping | eyes closed, lying down |
+| crying | a child under 3 whose hunger or thirst is above 50 % or who is cold (adults nearby hear its crying) | eyes squeezed shut, mouth wide open, tears on both sides |
+| suffering | hunger or thirst from 80 %, energy no more than 20 % or health below 30 % | eyes squeezed shut, brows raised in the middle, a tear, mouth open |
+| in pain | an open wound | one eye squeezed shut, teeth clenched; a bandage on the head |
+| sick | there are signs of disease | shadows under the eyes, mouth twisted; skin pale, greenish |
+| freezing | the body has cooled: the most pressing need is cold | brows raised in the middle, blue lips; the figure shivers |
+| hot | the body has overheated: the most pressing need is heat | eyelids lowered, mouth open, red cheeks; a drop of sweat |
+| worried | hunger or thirst above 50 %, but not yet 80 % | brows raised in the middle, corners of the mouth down |
+| caring | carrying a child or has just fed it (until its own hunger has risen by 3 %) | eyes half-closed, soft smile, blush |
+| tired | energy below 50 % | eyelids lowered, mouth straight; head lowered |
+| content | has just eaten or drunk, or hunger and thirst below 30 % and energy above 70 % | smile, blush |
+| calm | nothing urgent | eyes open, mouth straight |
 
-Крупнее всего лицо видно на портрете: в шапке карточки агента (там же
-причина словом и числом), в строке списка «Агенты» и в подсказке над
-агентом на карте. Эта же таблица с портретами выбранного агента открывается
-в его карточке по строке «Что выражают лица». У младенца и малыша лицо
-маленькое: глаза, рот и слёзы, когда он плачет. Позже появится ещё одно
-выражение — «боится». В публичном профиле (`public`) лиц и
-портретов нет: агенты показаны жетонами, а состояние подписано словом и
-значком.
+The face is seen largest on the portrait: in the header of the agent card
+(with the reason in words and as a number), in a row of the "Agents" list
+and in the tooltip above the agent on the map. The same table, with
+portraits of the selected agent, opens in its card from the "What the faces
+express" line. An infant's or toddler's face is small: eyes, mouth, and
+tears when it cries. Another expression, "afraid", will appear later. In
+the public profile (`public`) there are no faces or portraits: agents are
+shown as tokens, and the state is labelled with a word and an icon.
 
-`genesis run worlds\first --view` делает то же, что `genesis view`. `--port` выбирает порт
-(по умолчанию 7878; если занят, берётся следующий свободный),
-`--no-open` — не открывать браузер автоматически.
+`genesis run worlds\first --view` does the same as `genesis view`. `--port`
+chooses the port (7878 by default; if it is busy, the next free one is
+taken), `--no-open` does not open the browser automatically.
 
-Страница уже собрана и лежит в `client/dist`, поэтому для сборки программы
-нужен только Rust. Менять саму страницу — см. `client/README.md` (нужен
-Node.js). Как программа и страница говорят друг с другом — `docs/api-v1.md`
-(то же для программ в формате OpenAPI — `docs/openapi-v1.json`).
+The page is already built and is in `client/dist`, so building the program
+needs only Rust. To change the page itself, see `client/README.md`
+(Node.js is required). How the program and the page talk to each other:
+`docs/api-v1.md` (the same for programs in OpenAPI format:
+`docs/openapi-v1.json`).
 
-`--fsync` выбирает, как часто журналы сбрасываются на диск:
-`tick` — каждый такт (по умолчанию), `hour` — раз в час мира (по умолчанию
-при `--speed max`), `day` — раз в день мира. Чем реже, тем быстрее, но после
-аварийного выключения мир вернётся к последней сохранённой точке. Если
-`--fsync` не указан, режим следует за скоростью, выбранной на странице:
-«Макс» — `hour`, остальные — `tick`. Такт с командой из консоли оператора
-сбрасывается на диск сразу при любом режиме.
+`--fsync` chooses how often the logs are flushed to disk: `tick` every tick
+(the default), `hour` once per world hour (the default with
+`--speed max`), `day` once per world day. The rarer, the faster, but after
+a crash the world returns to the last saved point. If `--fsync` is not
+given, the mode follows the speed chosen on the page: "Max" means `hour`,
+the others `tick`. A tick with a command from the operator console is
+flushed to disk immediately in any mode.
 
-## Профиль публикации и паспорт мира
+## Publication profile and world manifest
 
-Профиль публикации выбирают при создании мира (`--profile`), потом он не
-меняется:
+The publication profile is chosen when the world is created (`--profile`)
+and does not change afterwards:
 
-- `personal` (по умолчанию) — свой мир: разрешено всё;
-- `public` — мир для показа другим: выключены пресет P2, команда консоли
-  «Заразить агента» и две возможности, которых в программе пока нет;
-  остальные команды консоли оператора работают.
+- `personal` (default): your own world, everything is allowed;
+- `public`: a world to show to others: preset P2, the console command
+  "Infect agent" and two capabilities that the program does not yet have
+  are disabled; the other operator console commands work.
 
-Профиль лежит в папке мира в `profile.json`, паспорт мира — в
-`manifest.json`. Оба файла можно читать, но не править: хеш профиля записан
-в паспорте, хеш паспорта — в заголовке журнала ввода. Изменённый файл
-программа не откроет, а `genesis verify` сообщит «паспорт мира или профиль
-изменены после создания». Хеш паспорта показывают `genesis info` и
-страница (подсказка у значка профиля).
+The profile lives in the world folder in `profile.json`, the world manifest
+in `manifest.json`. Both files can be read but not edited: the profile
+hash is recorded in the manifest, the manifest hash in the header of the
+input log. The program will not open a modified file, and
+`genesis verify` will report that the world manifest or profile was
+changed after creation. The manifest hash is shown by `genesis info` and by
+the page (the tooltip on the profile badge).
 
-Миры, созданные прежней версией программы (без паспорта), эта версия не
-открывает: создайте новый мир командой `genesis new`.
+Worlds created by an earlier version of the program (without a manifest)
+are not opened by this version: create a new world with `genesis new`.
 
-## Папка мира
+## World folder
 
-| Файл | Что внутри |
+| File | Contents |
 | --- | --- |
-| `input.wal` | Журнал ввода: заголовок мира, затем по записи на такт. Главный файл: из него восстанавливается всё остальное |
-| `manifest.json` | Паспорт мира: из чего мир сделан (версии, зерно, мозг, профиль). Хеш записан в `input.wal` |
-| `profile.json` | Профиль публикации: что в этом мире разрешено. Хеш записан в паспорте |
-| `state_hashes.log` | Хеш состояния после каждого такта |
-| `chain.log` | Звенья цепочки хешей, по одному на час мира |
-| `events.log` | События, по пакету на час мира |
-| `stats.log` | Сводка за каждый день мира: живые, смерти, еда по видам, вода, погода |
-| `snapshots/` | Снимки мира и памяти мозга, раз в день мира; хранятся последние 7 |
-| `world.json` | Настройки мира в читаемом виде |
-| `genesis.lock` | Не даёт открыть один мир двум процессам сразу |
+| `input.wal` | Input log: the world header, then one record per tick. The main file: everything else is restored from it |
+| `manifest.json` | World manifest: what the world is made of (versions, seed, brain, profile). Its hash is recorded in `input.wal` |
+| `profile.json` | Publication profile: what is allowed in this world. Its hash is recorded in the manifest |
+| `state_hashes.log` | State hash after every tick |
+| `chain.log` | Hash chain links, one per world hour |
+| `events.log` | Events, one batch per world hour |
+| `stats.log` | Summary for every world day: living, deaths, food by species, water, weather |
+| `snapshots/` | Snapshots of the world and brain memory, once per world day; the last 7 are kept |
+| `world.json` | World settings in readable form |
+| `genesis.lock` | Prevents two processes from opening one world at the same time |
 
-Чтобы потом доказать, что история не менялась, достаточно записать
-куда-нибудь последнее звено цепочки (его показывают `info` и `verify`).
+To prove later that the history has not been changed, it is enough to
+write down the last link of the chain somewhere (it is shown by `info` and
+`verify`).
 
-## Как устроен код
+## How the code is organised
 
-| Пакет | Роль |
+| Package | Role |
 | --- | --- |
-| `genesis-core` | Ядро мира: такт, календарь, климат, вода, растения, тела, правила, события, хеш состояния. Без ввода-вывода |
-| `genesis-pack` | Встроенный набор данных `packs/base` (виды растений, климаты): чтение и проверка |
-| `genesis-access` | Профили публикации, канонический JSON и одна проверка доступа `authorize` |
-| `genesis-brain` | Интерфейс мозга и мозг v0 |
-| `genesis-log` | Журналы с контрольными суммами, цепочка хешей, атомарная запись файлов |
-| `genesis-runtime` | Оболочка: запуск, журналы, снимки, восстановление, проверка |
-| `genesis-view` | Локальный сервер API v1 и встроенная страница с картой |
-| `genesis-cli` | Команда `genesis` |
-| `client/` | Страница: TypeScript и PixiJS (WebGL), собранная в `client/dist` |
+| `genesis-core` | World core: tick, calendar, climate, water, plants, bodies, rules, events, state hash. No input/output |
+| `genesis-pack` | Built-in data pack `packs/base` (plant species, climates): reading and validation |
+| `genesis-access` | Publication profiles, canonical JSON and the single access check `authorize` |
+| `genesis-brain` | Brain interface and brain v0 |
+| `genesis-log` | Checksummed logs, hash chain, atomic file writes |
+| `genesis-runtime` | Shell: running, logs, snapshots, recovery, verification |
+| `genesis-view` | Local API v1 server and the embedded page with the map |
+| `genesis-cli` | The `genesis` command |
+| `client/` | The page: TypeScript and PixiJS (WebGL), built into `client/dist` |
 
-Правила, которые держат мир повторяемым:
+Rules that keep the world repeatable:
 
-- случайность только из потоков ChaCha8 с ключом (зерно, соль ветки,
-  подсистема, сущность, такт);
-- обход сущностей всегда по возрастанию номера;
-- решения мозга попадают в мир только через журнал, поэтому повтору мозг не
-  нужен;
-- тест `golden_hash_is_stable_across_machines` сверяет хеш первого дня мира
-  с эталоном на Windows и Linux при каждой отправке кода.
+- randomness only from ChaCha8 streams keyed by (seed, branch salt,
+  subsystem, entity, tick);
+- entities are always traversed in increasing order of number;
+- the brain's decisions enter the world only through the log, so replay
+  does not need the brain;
+- the test `golden_hash_is_stable_across_machines` compares the hash of the
+  world's first day with the reference on Windows and Linux on every push.
 
-Проверки: `cargo test --workspace`.
+Checks: `cargo test --workspace`.
 
-## Документы
+## Documents
 
-- `docs/living-world.md` — все правила мира с числами и источниками,
-  приёмки, находки и известные несоответствия.
-- `docs/api-v1.md` и `docs/openapi-v1.json` — контракт API страницы
-  (единственный источник правды).
-- `docs/research/` — свод исследований Земли для «Планеты»: рельеф и вода,
-  климат и почвы, животные, растения и пища, здоровье, небо, стихийные
-  бедствия, люди и место старта; таблица лицензий наборов данных.
-- `docs/plan-*.md` — планы пройденных этапов (история решений).
-- `client/README.md` — как устроена и собирается страница.
+- `docs/living-world.md`: all the world's rules with numbers and sources,
+  acceptance checks, findings and known discrepancies.
+- `docs/api-v1.md` and `docs/openapi-v1.json`: the page API contract (the
+  single source of truth).
+- `docs/research/`: the survey of Earth research for "Planet": relief and
+  water, climate and soils, animals, plants and food, health, the sky,
+  natural disasters, humans and the starting site; a table of dataset
+  licences.
+- `docs/plan-*.md`: plans of completed stages (a history of decisions).
+- `client/README.md`: how the page is structured and built.
 
-## Что дальше
+## What comes next
 
-### 1. Лаборатория опытов
+### 1. Experiment laboratory
 
-Без неё ни одно изменение мозга или правил нельзя честно измерить, поэтому
-она идёт первой. Числа правил и мозга становятся данными, одна команда
-проживает список вариантов на списке зёрен и печатает одну таблицу
-сравнения с разбросом и проверкой инвариантов:
+Without it no change to the brain or the rules can be measured fairly, so
+it comes first. The numbers of the rules and the brain become data; one
+command lives a list of variants on a list of seeds and prints one
+comparison table with spread and invariant checks:
 
-- аудит баланса переезжает в отдельный пакет `genesis-lab`;
-- реестр чисел мира: каждое число с единицами и источником, а изменения —
-  отдельной записью в паспорте мира, чтобы старые миры продолжали открываться;
-- первый опыт — еда считается по укусу, а не по приёму пищи целиком;
-- таблица лаборатории видна на странице.
+- the balance audit moves to a separate package `genesis-lab`;
+- a registry of world numbers: every number with units and a source, and
+  changes as a separate record in the world manifest, so that old worlds
+  keep opening;
+- the first experiment: food is counted per bite rather than per whole
+  meal;
+- the laboratory table is visible on the page.
 
-Числа мира в этом проекте — запись с причинами, а не цель, под которую
-подгоняют правила.
+The world's numbers in this project are a record with reasons, not a
+target to which the rules are tuned.
 
-### 2. Мозг и уход
+### 2. Brain and care
 
-Каждое изменение — с таблицей лаборатории: новорождённые сироты, которых
-никто не видел; малыши 2–3 лет, теряющие мать у воды; двойни в голодный
-февраль; миграция при пересыхании; скорость на 60+ агентах; факторы
-выживания; рисунок обрывов; работа под Windows; объём журналов.
+Every change comes with a laboratory table: newborn orphans whom nobody
+saw; toddlers aged 2–3 losing their mother at the water; twins in a hungry
+February; migration when water dries up; speed with 60+ agents; survival
+factors; drawing of cliffs; running under Windows; log size.
 
-### 3. «Планета»: настоящая Земля 1:1
+### 3. "Planet": the real Earth 1:1
 
-Мир переходит на карту настоящей Земли. Целиком она не загружается:
-считаются только места, куда дошли агенты, а на диске хранятся только
-изменения. Клетка — участок 75 м, такт — минута, география, климат и
-календарь — современные (затмения настоящие). Старт — берег нижнего Омо на
-юге Эфиопии, рядом с местом древнейших находок людей современного типа.
-Агентам по-прежнему ничего не сообщают: какое растение лечит, какая звезда
-указывает направление, они узнают только на опыте.
+The world moves to a map of the real Earth. It is not loaded as a whole:
+only the places agents have reached are computed, and only changes are
+stored on disk. A cell is a 75 m plot, a tick is a minute; geography,
+climate and calendar are present-day (eclipses are real). The start is the
+bank of the lower Omo in southern Ethiopia, near the site of the oldest
+finds of anatomically modern humans. As before, agents are told nothing:
+which plant heals, which star shows the direction, they learn only from
+experience.
 
-| Этап | Что даёт |
+| Stage | What it delivers |
 | --- | --- |
-| 0 | Свод исследований: источники, числа, лицензии данных |
-| 1 | Масштаб 75 м, мир без края, туман неизведанного, мини-карта |
-| 2 | Пакет данных Восточной Африки: настоящий рельеф, реки и озёра, климат по месту, почвы, растения |
-| 3 | Небо: Солнце, Луна, звёзды и созвездия, затмения, метеорные потоки, ориентирование по небу |
-| 4 | Животные: настоящие виды и численность по месту |
-| 5 | Вещи, одежда, огонь, изобретения, подражание |
-| 6 | Здоровье, второй круг: врождённые и редкие болезни, лечебные свойства пищи, влияние погоды |
-| 7 | Стихийные бедствия: землетрясения, вулканы, цунами, наводнения, засухи, пожары от молний |
-| 8 | Вся планета |
+| 0 | Research survey: sources, numbers, data licences |
+| 1 | 75 m scale, a world without an edge, fog of the unexplored, minimap |
+| 2 | East Africa data pack: real relief, rivers and lakes, local climate, soils, plants |
+| 3 | Sky: Sun, Moon, stars and constellations, eclipses, meteor showers, navigation by the sky |
+| 4 | Animals: real species and local abundance |
+| 5 | Objects, clothing, fire, inventions, imitation |
+| 6 | Health, second round: congenital and rare diseases, medicinal properties of food, effects of weather |
+| 7 | Natural disasters: earthquakes, volcanoes, tsunamis, floods, droughts, lightning fires |
+| 8 | The whole planet |
 
-Этап 2 можно вести параллельно с лабораторией и мозгом: это другая часть
-кода. Берутся только данные, лицензия которых разрешает такое
-использование; таблица лицензий — в `docs/research/README.md`.
+Stage 2 can proceed in parallel with the laboratory and the brain: it is a
+different part of the code. Only data whose licence permits such use is
+taken; the licence table is in `docs/research/README.md`.
 
-### 4. Полный набор возможностей мира (предложение, ждёт утверждения)
+### 4. The full set of world capabilities (proposal, awaiting approval)
 
-План предложен и ещё не утверждён; порядок и состав могут измениться.
-Основа — вещества, действия тела, поля сигналов (звук, запах, дым, свет) и
-открытия только на собственном опыте агента.
+The plan has been proposed and not yet approved; the order and content may
+change. The basis: substances, bodily actions, signal fields (sound,
+smell, smoke, light) and discoveries only through the agent's own
+experience.
 
-1. **Чувства** с настоящими ограничениями: зрение с препятствиями, цветом,
-   темнотой и туманом; слух с расстоянием и шумом; обоняние по ветру;
-   вкус до проглатывания; осязание, боль, тепло.
-2. **Голос и язык:** агенты издают звуки и сами складывают из них язык;
-   его можно послушать в браузере — «как сказал» и «как услышал агент»;
-   вкладка «Язык», где догадки наблюдателя о значениях помечены как догадки.
-3. **Вещества и подземный мир:** камни, глина, руды, пещеры, добыча.
-4. **Огонь, вещи, одежда, постройки, запасы** (вместе с этапом 5 «Планеты»).
-5. **Красота и культура:** украшения, узоры, обычаи.
-6. **Земледелие и приручение животных** (после животных «Планеты»).
+1. **Senses** with real limitations: vision with obstacles, colour,
+   darkness and fog; hearing with distance and noise; smell carried by the
+   wind; taste before swallowing; touch, pain, warmth.
+2. **Voice and language:** agents produce sounds and build a language
+   from them themselves; it can be listened to in the browser, "as said"
+   and "as heard by the agent"; a "Language" tab where the observer's
+   guesses about meanings are marked as guesses.
+3. **Substances and the underground world:** stones, clay, ores, caves,
+   extraction.
+4. **Fire, objects, clothing, buildings, stores** (together with stage 5 of
+   "Planet").
+5. **Beauty and culture:** ornaments, patterns, customs.
+6. **Agriculture and domestication of animals** (after the animals of
+   "Planet").
 
-### 5. Многоуровневый движок
+### 5. Multi-level engine
 
-Со временем Genesis должен стать платформой опытов: уровни «мир → участок
-→ тонкий уровень → лаборатория», где подробный расчёт (вплоть до коротких
-«коробок» на уровне молекул) включается только там и тогда, где он нужен, а
-его результат записывается в журнал. Общий договор для модулей, классы
-доверия к расчётам, лаборатория на многих компьютерах и набор для учёных.
+Over time Genesis should become a platform for experiments: the levels
+"world → cell → fine level → laboratory", where a detailed calculation
+(down to short molecular-level "boxes") is switched on only where and when
+it is needed, and its result is written to the log. A common contract for
+modules, trust classes for calculations, a laboratory on many computers and
+a kit for scientists.
 
-Параллельно — мозг v1, который учится, вместо мозга v0 (за тем же
-интерфейсом), а также вебхуки и подключаемые расширения поверх API.
+In parallel: brain v1, which learns, instead of brain v0 (behind the same
+interface), as well as webhooks and plug-in extensions on top of the API.
 
-## Лицензия
+## Licence
 
-Код открыт для чтения, но не распространяется под свободной лицензией
-(`LicenseRef-Proprietary` в `Cargo.toml`): все права у автора.
+The code is open for reading but is not distributed under a free licence
+(`LicenseRef-Proprietary` in `Cargo.toml`): all rights reserved by the
+author.
