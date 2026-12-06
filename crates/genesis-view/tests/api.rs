@@ -249,8 +249,11 @@ impl<B: Brain + Send + 'static> World<B> {
     }
 
     async fn wait_for(&self, what: &str, mut ok: impl FnMut(&Value) -> bool, path: &str) -> Value {
-        // Up to 30 s: debug builds on a busy machine are slow.
-        for _ in 0..600 {
+        // Up to 2 min: only a guard against a hang, not a speed check. Debug
+        // builds are slow, and on Windows every flush of the logs to disk
+        // (once a simulated hour) costs far more than on Linux, so a month
+        // of world at full speed took over 30 s on the Windows CI runner.
+        for _ in 0..2400 {
             let (_, v) = self.get(path).await;
             if ok(&v) {
                 return v;
@@ -1668,7 +1671,10 @@ async fn an_epidemic_end_is_explained_after_the_feed_moved_on() {
     let d = &mut c.catalog.diseases[usize::from(cold)];
     (d.contact_ppm, d.incubation_hours, d.infectious_before_hours, d.sick_days) = (1, (1, 1), 0, (1, 1));
     let dir = tempfile::tempdir().unwrap();
-    let mut rt = Runtime::create(dir.path(), "test", c, Profile::personal(), FlipBrain, Options::default()).unwrap();
+    // Logs on disk once an hour, as in the other served worlds: once a tick
+    // means about 2600 flushes, which alone take over 30 s on Windows.
+    let opts = Options { durability: Durability::Hour, ..Options::default() };
+    let mut rt = Runtime::create(dir.path(), "test", c, Profile::personal(), FlipBrain, opts).unwrap();
     for a in 1..=3 {
         rt.queue_command(WorldCommand::InfectAgent { agent: EntityId(a), disease: cold });
     }
