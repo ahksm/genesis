@@ -1,6 +1,6 @@
-# «Планета», stage 1 — Масштаб и открываемый мир (engineering spec)
+# "Planet", stage 1 — Scale and a world that opens up (engineering spec)
 
-Read first: `docs/plan-living-world.md` (sections 0 and 1 are binding: determinism, mode C, catalog, Russian text, versioning, balance by measurement), `docs/living-world.md`, and the research compendium on branch planet (`/home/user/genesis-planet/docs/research/`: README «Этап 1», `01-relief-water.md`, `04-plants-food-medicine.md`, `08-people-start.md`; cited as R01, R04, R08). Built on branch planet-1 (= main 767768b: rules 4, format 5, brain v15); «today» means measured on that commit (scratch folder `planet1/understand/`). Final text after two adversarial reviews (section 11).
+Read first: `docs/plan-living-world.md` (sections 0 and 1 are binding: determinism, mode C, catalog, Russian text, versioning, balance by measurement), `docs/living-world.md`, and the research compendium on branch planet (`/home/user/genesis-planet/docs/research/`: README "Stage 1", `01-relief-water.md`, `04-plants-food-medicine.md`, `08-people-start.md`; cited as R01, R04, R08). Built on branch planet-1 (= main 767768b: rules 4, format 5, brain v15); «today» means measured on that commit (scratch folder `planet1/understand/`). Final text after two adversarial reviews (section 11).
 
 Goal: the same group of ten lives on ground that has no edge. A cell becomes a 75 × 75 m patch, a tick stays one minute, the world is generated chunk by chunk as agents come near, only what differs from the generated ground is stored, and the page shows a map of what has been discovered. Terrain content stays invented; real Earth data arrives in stage 2 through the interface defined here.
 
@@ -14,7 +14,7 @@ Non-goals: real relief, rivers, regional climate, latitude/longitude (stage 2); 
 
 One change goes beyond «structure, not content» and is stated plainly: **the map edge was the only thing that kept the group together and made food scarce.** Measured on a 1024 × 1024 stand-in: the group spreads over 360–540 cells, 15–21 % of waking time is spent with nobody within 32 cells, and three part 1–2 targets fail within two years. Lead decisions 1 and 2 cannot both hold. Stage 1 therefore adds one innate tendency to the brain: a camp with a day range of the size of today's map (section 6).
 
-What the owner sees: the same ten people; the ground continues in every direction; ground nobody has seen lies under fog; the minimap and the overview show the discovered area growing as trails and blobs; «Показать всю местность» lifts the fog; the tooltip says «3,2 км к востоку, 1,1 км к северу от старта»; a scale bar shows 1 km; «Летопись» notes how far the group has gone.
+What the owner sees: the same ten people; the ground continues in every direction; ground nobody has seen lies under fog; the minimap and the overview show the discovered area growing as trails and blobs; "Show all land" lifts the fog; the tooltip says "3.2 km east, 1.1 km north of the start"; a scale bar shows 1 km; "Chronicle" notes how far the group has gone.
 
 ## 2. The patch model
 
@@ -44,7 +44,7 @@ drop = if elevation(to) < elevation(from)
           { max(rugged(to), (elevation(from) − elevation(to)) / STEEP_DIV) } else { 0 }     // STEEP_DIV = 25
 ```
 
-The first term is danger inside the patch entered; the second is danger between patches: a mean descent of 75 m per patch (45°, «скала» in R01:189) gives 750 / 25 = 30. The test keeps its form (`drop ≥ fall_drop` and dark or exhausted) and all five `fall_*` numbers. Going up never causes a fall.
+The first term is danger inside the patch entered; the second is danger between patches: a mean descent of 75 m per patch (45°, "rock face" in R01:189) gives 750 / 25 = 30. The test keeps its form (`drop ≥ fall_drop` and dark or exhausted) and all five `fall_*` numbers. Going up never causes a fall.
 
 Procedural source: `rugged(c) = min(255, R(c) × rugged_permille / 1000)`, where `R(c)` = how far the patch lies below its highest 8-neighbour, dm. Stage 2 supplies `rugged` from real relief (largest drop between adjacent 30 m samples inside the patch, rock type); the rule does not change.
 
@@ -57,7 +57,7 @@ Calibration (method binding, numbers are starting values):
 
 | Rule | Today | Stage 1 | Why |
 |---|---|---|---|
-| Step; carrier | 1 cell per tick; 950 ‰ | same = 4.5 km/h; 4.3 km/h | 1.25 m/s, lower end of 1.27–1.46; load × ~0.9 (R08 Г) |
+| Step; carrier | 1 cell per tick; 950 ‰ | same = 4.5 km/h; 4.3 km/h | 1.25 m/s, lower end of 1.27–1.46; load × ~0.9 (R08 D) |
 | Hunger | 231/tick = 13.3 standard units/day | same | 1 unit ≙ 165 kcal at 2 200 kcal/day |
 | Step energy, climb | 150; 40 per dm up | same, on `i32` dm | fatigue scale, not kcal; invented relief keeps its numbers; re-fit with real relief |
 | Fall | descent ≥ 30 dm between cells | `drop ≥ 30` (2.2) | lead decision 3 |
@@ -78,14 +78,14 @@ Calibration (method binding, numbers are starting values):
 ### 2.4 Plausibility against the research
 
 - Area: today's map read as patches is 9.6 × 9.6 km = 92 km² = 9 216 ha; ten agents = 0.11 persons/km².
-- Yield: 99 942–105 108 standard units per year on it = 10.8–11.4 units/ha/year ≈ 1 800 kcal/ha/year ≈ 5 kcal/ha/day. One adult needs the growth of about 440 ha: 0.22 adults/km² at full harvest. Hadza: 0.24–0.30 persons/km², 100–125 km² per camp of 30 (R08 В). Lean, in range: keep.
+- Yield: 99 942–105 108 standard units per year on it = 10.8–11.4 units/ha/year ≈ 1 800 kcal/ha/year ≈ 5 kcal/ha/day. One adult needs the growth of about 440 ha: 0.22 adults/km² at full harvest. Hadza: 0.24–0.30 persons/km², 100–125 km² per camp of 30 (R08 C). Lean, in range: keep.
 - Full patches: berry 55 units = 4.1 adult-days = 9 100 kcal per patch = 16 000 kcal/ha (6–10 kg per patch, 11–18 kg/ha, at 92–145 kcal/100 g, R04 4.4); fruit 110 = 9.9 adult-days, a few trees' worth (a dum palm gives 50 kg a year, R04:274); nut 36 = 5.4; roots 11 = 1.0; grass 4 = 0.14. Keep.
-- Day range: bounding box of a day 34–43 cells = 2.6–3.2 km; tubers within 5 km, berries 4–6 km (R08 Г). Keep.
+- Day range: bounding box of a day 34–43 cells = 2.6–3.2 km; tubers within 5 km, berries 4–6 km (R08 D). Keep.
 - One day range (129 × 129 patches, 93 km²) grows food for about 20 adults at full harvest: a larger group has to move more often or split (section 6).
 
 Known gaps, written into `docs/living-world.md`, not fixed in stage 1:
-- G1. Daily path 255–282 steps = 19–21 km (37–41 km in lean months) against 6–8 km (women) and 11–14 km (men): walking costs no food. The lever, if the lead reopens it: walking is 6.7–11 % of a Hadza day's energy for 5.8–11.4 km (R08 Г) = 240–290 hunger per step; it prices roaming without a fence, raises food need by about 19 % and so re-balances parts 1–3.
-- G2. A unit per minute = 9 900 kcal/h on berries against 1 400–4 000 (roots at 3 000 are inside 900–3 500, R04:136-140). Time on food (walking 3.6–4.3 h, eating 13 min) is near «добыча ~4 ч в день» on the yearly mean; in lean months walking takes 8–9 h.
+- G1. Daily path 255–282 steps = 19–21 km (37–41 km in lean months) against 6–8 km (women) and 11–14 km (men): walking costs no food. The lever, if the lead reopens it: walking is 6.7–11 % of a Hadza day's energy for 5.8–11.4 km (R08 D) = 240–290 hunger per step; it prices roaming without a fence, raises food need by about 19 % and so re-balances parts 1–3.
+- G2. A unit per minute = 9 900 kcal/h on berries against 1 400–4 000 (roots at 3 000 are inside 900–3 500, R04:136-140). Time on food (walking 3.6–4.3 h, eating 13 min) is near "foraging ~4 h a day" on the yearly mean; in lean months walking takes 8–9 h.
 - G3. «Adjacent» spans up to 150 m, a child «beside» its mother up to 225 m; Hadza nearest neighbour is 3 m (women), 63 m (men).
 
 ## 3. Coordinates, chunks, source
@@ -152,9 +152,9 @@ Everything is computed from absolute cell coordinates: seams do not exist and lo
 `find_start(config)` runs once at genesis.
 1. Candidates are windows of 2 × 2 chunks. Window 0 is chunks (−1..=0, −1..=0), centred on the origin; the others shift it by whole chunks, ring by ring up to ring 6, row-major inside a ring.
 2. The first window wins in which (a) basin patches are 4–14 %; (b) at least 50 land patches lie within 3 of water; (c) peak edible food is 59 000–68 000 units (95–110 % of today's maps, 62 000; the pack's nominal is 68 000); (d) every species' richness sum is 75–125 % of its `richness_total` (winter foods are present); (e) at least 30 % of the basin patches are deeper than the largest `water_drop` of the first year (today 31–71 % of the water is left in late August). If none qualifies, the smallest summed relative miss wins and `genesis new` says so.
-3. Inside the window today's rule runs unchanged: candidates in row-major order, the centre drawn from `stream(seed, 0, Spawn, 0, 0)`, the group scattered ±6, the pair side by side. **`WorldState.start` is this drawn centre** (the page's «старт»; test: at tick 0 every founder is within 6 patches of it). The window itself is the first census window (5.4) and is not stored separately.
+3. Inside the window today's rule runs unchanged: candidates in row-major order, the centre drawn from `stream(seed, 0, Spawn, 0, 0)`, the group scattered ±6, the pair side by side. **`WorldState.start` is this drawn centre** (the page's "start"; test: at tick 0 every founder is within 6 patches of it). The window itself is the first census window (5.4) and is not stored separately.
 
-«Группа» and «Пара основателей» keep ids, numbers and innate package. `genesis new --size` is removed («параметр --size больше не нужен: у мира нет края»).
+"Group" and "Founding pair" keep ids, numbers and innate package. `genesis new --size` is removed ("the --size option is no longer needed: the world has no edge").
 
 ### 3.6 Base cache
 
@@ -232,14 +232,14 @@ A chunk without a delta has no entry: zero bytes in the snapshot and in the hash
 
 A root is a set hash: the sum (four little-endian `u64` lanes, wrapping) of `BLAKE3("genesis.chunk.v1" or "genesis.seen.v1"; cx ‖ cy ‖ postcard(entry))` over all entries. A change costs one subtraction and one addition (entry digests cached in `World`, rebuilt on load), and no order is involved. `Scratch::plants_changed` becomes `dirty_chunks: BTreeSet<ChunkPos>`; debug builds recompute both roots every tick and assert.
 
-An incremental sum does not heal, so at every snapshot write both roots are recomputed from the entries, in release builds too (O(entries), once a day); a mismatch stops the run («внутренняя ошибка: контрольная сумма участков не сошлась, мир остановлен»). A snapshot above the 64 MiB frame limit stops the run with a Russian error instead of writing a file no reader accepts; `genesis run` and `open` print each unreadable snapshot instead of only counting it. Limit, written into `docs/living-world.md`: four 64-bit lanes guard against accidents, not a forger (about 2³¹ work with 2¹⁵ forged entries); `verify` replays from genesis and never trusts a snapshot.
+An incremental sum does not heal, so at every snapshot write both roots are recomputed from the entries, in release builds too (O(entries), once a day); a mismatch stops the run ("internal error: the cell checksum did not match, the world is stopped"). A snapshot above the 64 MiB frame limit stops the run with a Russian error instead of writing a file no reader accepts; `genesis run` and `open` print each unreadable snapshot instead of only counting it. Limit, written into `docs/living-world.md`: four 64-bit lanes guard against accidents, not a forger (about 2³¹ work with 2¹⁵ forged entries); `verify` replays from genesis and never trusts a snapshot.
 
 Not hashed, as today: bases, cache, climate and flora tables, `now`, settle marks, brain memory.
 
 ### 5.3 Replay, verify, versions
 
 - Lazy generation is safe because a base is a pure function of (config, position), the active set is a pure function of hashed state, and sleeping state carries its own clock: replay from genesis (`verify`), from any snapshot (resume) and an uninterrupted run reach the same hashes.
-- `RULES_VERSION = 5`, `FORMAT_VERSION = 6`, brain `VERSION = 16`, pack.json version 4. A rules 4 / format 5 world is refused with the existing `OldRules` text («мир создан старой версией правил (v4); создайте новый мир командой genesis new …»); `genesis-runtime/tests/runtime.rs:494-521` gains that case. `GOLDEN_DAY_ONE` is re-pinned with a paragraph naming stage 1 and the old value. System versions of Actions, HealthRules and Flora are bumped. Flora keeps its place and does the settle; a last system `genesis.chunks` (discovery, base cache) is appended. The active set is computed once per step, after Lifecycle, and shared by both.
+- `RULES_VERSION = 5`, `FORMAT_VERSION = 6`, brain `VERSION = 16`, pack.json version 4. A rules 4 / format 5 world is refused with the existing `OldRules` text ("the world was created by an old rules version (v4); create a new world with genesis new …"); `genesis-runtime/tests/runtime.rs:494-521` gains that case. `GOLDEN_DAY_ONE` is re-pinned with a paragraph naming stage 1 and the old value. System versions of Actions, HealthRules and Flora are bumped. Flora keeps its place and does the settle; a last system `genesis.chunks` (discovery, base cache) is appended. The active set is computed once per step, after Lifecycle, and shared by both.
 - Unchanged: `RunHeader` layout, `WalRecord`, `TickInputs`, frames, chain formula, hourly segments. The passport's `config_json` lists `terrain` instead of `width`, `height`.
 
 ### 5.4 Daily statistics without a map
@@ -263,7 +263,7 @@ Place memory is keyed by absolute signed coordinates and capped by constants (`w
 ```rust
 struct Camp { x: i32, y: i32, since: Tick, lean: u32 /* last 30 nights, a bit each */, away: u8, alone: u8, free: bool,
               dusk: Option<u16> /* minute of day of the last nightfall it saw */ }
-const DAY_RANGE: i32 = 64;         // «час ходьбы», 4.8 km: tubers within 5 km, berries 4–6 km (R08 Г)
+const DAY_RANGE: i32 = 64;         // "an hour's walk", 4.8 km: tubers within 5 km, berries 4–6 km (R08 D)
 const CAMP_RADIUS: i32 = 10;       // = HOME_RANGE
 const AWAY_NIGHTS: u8 = 3;    const ALONE_NIGHTS: u8 = 3;    const SETTLE_NIGHTS: u8 = 6;
 const LEAN_HUNGER: u32 = 600_000;  const LEAN_NIGHTS: u32 = 8;    const MIN_STAY: Tick = 30 * TICKS_PER_DAY;
@@ -277,9 +277,9 @@ const DUSK_MARGIN: Tick = 20;      const TRAIL_MEMORY: Tick = 3 * TICKS_PER_DAY;
 5. **Finding the others.** After `ALONE_NIGHTS` nights at the camp with nobody within `CAMP_RADIUS` the agent is free too, walks to where it last saw a known agent (remembered for `TRAIL_MEMORY`, not 90 ticks), and its camp is the first place it sleeps beside another.
 6. **Children and carers.** An agent below `kin::CHILD_SIZE` (about 8 years) has no camp, range or return: `tend()` and `stay_near_carer` stand as today and outrank every camp drive; it gets a camp the first night it sleeps at that size or above. A carer does not start the return while a dependant of hers is in sight and not beside her. Test in `tests/care.rs`: mother lean and free, child fed, the camp moves: together on each of the next 10 nights.
 
-Honest limits. Free agents leave on different days and nothing in v15 keeps walkers together by day, so the group can split with no promise of a reunion: items 12a–13 measure it, part 3 judges it. The constants are starting values, tuned by task C. **Gate:** if the moving camp cannot meet 8.1 and 8.2, stage 1 ships with rule 4 switched off (a camp that hunger never moves: an honest invisible fence of today's size); the owner is then told that the group stays within about 10 km and the ground beyond is seen only with «Показать всю местность». Mode C is intact: no agent is told what is food, kin or danger; the camp is a place it slept at itself.
+Honest limits. Free agents leave on different days and nothing in v15 keeps walkers together by day, so the group can split with no promise of a reunion: items 12a–13 measure it, part 3 judges it. The constants are starting values, tuned by task C. **Gate:** if the moving camp cannot meet 8.1 and 8.2, stage 1 ships with rule 4 switched off (a camp that hunger never moves: an honest invisible fence of today's size); the owner is then told that the group stays within about 10 km and the ground beyond is seen only with "Show all land". Mode C is intact: no agent is told what is food, kin or danger; the camp is a place it slept at itself.
 
-Innate package (C hands the text to F): added «Привязанность к стоянке», «Дневной круг в час ходьбы», «Возвращение к вечеру по привычному часу», «Перекочёвка после голодного месяца», «Память о том, где видели своих»; removed «Края карты»; `rugged` is listed under «что агент видит», not here. The memory summary shows the camp, nights there, lean nights.
+Innate package (C hands the text to F): added "Attachment to the camp", "Daily round within an hour's walk", "Return by evening at the usual hour", "Moving camp after a hungry month", "Memory of where kin were seen"; removed "Map edges"; `rugged` is listed under "what the agent sees", not here. The memory summary shows the camp, nights there, lean nights.
 
 ## 7. API and page
 
@@ -312,9 +312,9 @@ Entry: `cx, cy, first_seen_tick, by_agent, blocks` (16 hex digits = 8 bytes; byt
 
 `GET /v1/map/coarse?cx0=&cy0=&w=&h=[&reveal=1]` (`w, h ≤ 16`) → 20 bytes `"GNCO"`, `u16` version 1, `u16` N, `i32` cx0, `i32` cy0, `u16` w, `u16` h; per chunk in row order a presence byte (0 absent, 1 full, 2 relief only) and, if present, 64 blocks × 4 bytes (mean elevation `i16` m, water share `u8`, dominant species `u8`, 255 = none or not computed): ≤ 66 KB. Discovered chunks are reduced from their base (1); undiscovered ones, for a revealing caller, come from `ChunkSource::sketch` (2) and never cost a full base.
 
-`GET /v1/stats`: `food[species][day]`, `water_cells`, `frozen_cells` become values of that day's census window (5.4). Added per day: `area` (`[cx, cy]`), `food_peak`, `basin_cells`, `food_share`, `water_share` (‰), `stored_chunks`, `discovered_chunks`, `records`. Charts and texts use the shares, which do not jump when the window moves («Засуха: воды вокруг группы осталось меньше половины — N %», without «из max клеток»). Events gain the kind `chunk_discovered` (`cx`, `cy`, the finder), hidden from the default list. Agent detail gains the camp, nights there, lean nights.
+`GET /v1/stats`: `food[species][day]`, `water_cells`, `frozen_cells` become values of that day's census window (5.4). Added per day: `area` (`[cx, cy]`), `food_peak`, `basin_cells`, `food_share`, `water_share` (‰), `stored_chunks`, `discovered_chunks`, `records`. Charts and texts use the shares, which do not jump when the window moves ("Drought: less than half the water around the group is left — N %", without "of max cells"). Events gain the kind `chunk_discovered` (`cx`, `cy`, the finder), hidden from the default list. Agent detail gains the camp, nights there, lean nights.
 
-Threads. The HTTP thread still never touches `World`. `Shared` holds its own `ChunkSource`, climate and flora tables, a base cache (256 chunks) and a coarse-tile cache (16 384 tiles, filled whenever a base is generated). `publish` (simulation thread, once a second) hands over raw state only and **never touches the core's base cache**: the tick, `now`, `regrowth_percent`, an `Arc` of each chunk delta and discovery entry changed since the last publish (`World` keeps that set, unhashed) and the keys removed. The handler computes food for the chunks of its own request with pure core functions (`record_units`, `would_drop`, `untouched_units`): sleeping chunks show caught-up food. Generation in handlers runs under `spawn_blocking`. `trail_counts` becomes a sparse map per chunk; `cell()`, `land_around`, `nearest` read through the view's cache. Operator commands are accepted at any coordinate within `MAX_COORD`, discovered or not; they create a delta and do not discover («вне карты W×H» → «слишком далеко от старта»). Hillshade: Horn's formula on a one-cell halo with today's vertical scale, a visual constant. Texts in «шагов», «клетках» switch to metres and kilometres. The chronicle gains «Группа ушла на N км от старта» (10, 25, 50, 100 km).
+Threads. The HTTP thread still never touches `World`. `Shared` holds its own `ChunkSource`, climate and flora tables, a base cache (256 chunks) and a coarse-tile cache (16 384 tiles, filled whenever a base is generated). `publish` (simulation thread, once a second) hands over raw state only and **never touches the core's base cache**: the tick, `now`, `regrowth_percent`, an `Arc` of each chunk delta and discovery entry changed since the last publish (`World` keeps that set, unhashed) and the keys removed. The handler computes food for the chunks of its own request with pure core functions (`record_units`, `would_drop`, `untouched_units`): sleeping chunks show caught-up food. Generation in handlers runs under `spawn_blocking`. `trail_counts` becomes a sparse map per chunk; `cell()`, `land_around`, `nearest` read through the view's cache. Operator commands are accepted at any coordinate within `MAX_COORD`, discovered or not; they create a delta and do not discover ("outside the W×H map" → "too far from the start"). Hillshade: Horn's formula on a one-cell halo with today's vertical scale, a visual constant. Texts in "steps", "cells" switch to metres and kilometres. The chronicle gains "The group has gone N km from the start" (10, 25, 50, 100 km).
 
 ### 7.2 Client
 
@@ -324,14 +324,14 @@ Threads. The HTTP thread still never touches `World`. `Shared` holds its own `Ch
 - `scene/chunks.ts`: tiles keyed by world tile coordinates, allocated when first visible, evicted outside the window (cap 160 tiles ≈ 42 MB); border tiles re-bake when the neighbour chunk arrives.
 - `scene/camera.ts`: bounds = discovered extent + one chunk (none with the switch on); far steps 1, 1/2, 1/4 px per cell below today's 2 px.
 - `scene/overview.ts`, `scene/minimap.ts`: per-chunk rasters at 2 px per cell for today's overview steps; far steps and minimap from coarse data; fog = flat dark tone with a soft edge over unseen blocks. Minimap extent = the discovered bounds, from 3 × 3 up to 16 × 16 chunks (77 km); beyond that a square of that size centred on the camera, the start mark pinned to the rim.
-- `scene/view.ts`: window management, fog edge instead of edge mist, «По размеру окна» → «К группе» (largest cluster if the group is split) and «Вся открытая местность», a 1 km scale bar; pick hints without «за краем карты» and raw cells.
-- `layers.ts`: cell layers (plants, food, temperature, trails, diseases) at detail and overview steps from the loaded chunks; off at far steps with the hint «Приблизьте, чтобы увидеть слой»; legends say «на участке».
-- `main.ts`: tooltip «3,2 км к востоку, 1,1 км к северу от старта · высота 62 м · неровность 1,4 м»; `panels/agent.ts`: position and camp in km from the start, nights at the camp, lean nights; `panels/stats.ts`: shares and the window's place; `panels/console.ts`: «Радиус (0–16 участков, до 1,2 км)»; `index.html`: «Показать всю местность» in the layers panel, shown only when `map.reveal`.
+- `scene/view.ts`: window management, fog edge instead of edge mist, "Fit to window" → "To the group" (largest cluster if the group is split) and "All explored land", a 1 km scale bar; pick hints without "beyond the map edge" and raw cells.
+- `layers.ts`: cell layers (plants, food, temperature, trails, diseases) at detail and overview steps from the loaded chunks; off at far steps with the hint "Zoom in to see the layer"; legends say "on the cell".
+- `main.ts`: tooltip "3.2 km east, 1.1 km north of the start · elevation 62 m · roughness 1.4 m"; `panels/agent.ts`: position and camp in km from the start, nights at the camp, lean nights; `panels/stats.ts`: shares and the window's place; `panels/console.ts`: "Radius (0–16 cells, up to 1.2 km)"; `index.html`: "Show all land" in the layers panel, shown only when `map.reveal`.
 - `mock/server.mjs`: unbounded hashed-lattice terrain, the four routes with the fog rule, discovery growing as mock agents walk, `GENESIS_PROFILE=public` → `reveal: false`. `client/dist` rebuilt and committed.
 
 ## 8. Acceptance
 
-Default climate, diseases on, no operator help, «Группа» unless said, seeds 1/7/42. Every report puts today's value beside the new one.
+Default climate, diseases on, no operator help, "Group" unless said, seeds 1/7/42. Every report puts today's value beside the new one.
 
 ### 8.1 Parts 1–3 targets that must still hold
 
@@ -345,9 +345,9 @@ Parts 1–2 (`genesis bench --audit --years 5`):
 7. Fall injuries 0.45–1.05 per agent-year; wound infections 2–5 per year (today 0.53–0.96; 3–4). Binding for 2.2; measured with brain v16 frozen.
 
 Part 3 (30 years):
-8. «Группа» on six seeds (1, 7, 42, 2, 3, 4; today 16 / 12 / 6 alive on the first three: no margin): not extinct and 6–80 alive at year 30 on ≥ 5 of 6; births ≥ 10 and a third generation on ≥ 5 of 6.
+8. "Group" on six seeds (1, 7, 42, 2, 3, 4; today 16 / 12 / 6 alive on the first three: no margin): not extinct and 6–80 alive at year 30 on ≥ 5 of 6; births ≥ 10 and a third generation on ≥ 5 of 6.
 9. Death before age 1 in 5–35 % of births, before 15 in 15–55 %; maternal deaths 0.3–4 %; twins ≤ 3 %; boys 40–60 %; birth interval 2–5 years; first birth at 17–28; no parent–child mating, sibling matings < 5 %; heredity slope 0.3–0.9, SD ≥ 50 %; infants with a living mother survive twice as often.
-10. «Пара основателей»: ≥ 3 births per seed; more than 2 alive at year 30 in ≥ 2 of 3 seeds.
+10. "Founding pair": ≥ 3 births per seed; more than 2 alive at year 30 in ≥ 2 of 3 seeds.
 
 ### 8.2 Cohesion and camp (2 years; item 13 over 5)
 
@@ -386,8 +386,8 @@ A scripted decision source walks ten agents 40 km east (533 patches) and back, e
 27. First picture ≤ 2 s; the group centred; no request above 300 KB.
 28. With the switch on, dragging 20 km any way shows no edge and no hole; with it off the camera stops one chunk beyond the discovered ground and shows fog, not a hole. Frame time ≤ 20 ms while panning at detail zoom; tile memory ≤ 60 MB.
 29. Fog covers unseen blocks at every zoom; minimap and far overview show the discovered area, agents and start. The area visibly grows during the first simulated month of a fresh world; a `--march` world opens with its whole strip and a usable minimap.
-30. «Показать всю местность» lifts the fog for the owner (personal profile) and is absent for a keyless viewer of a `public` world, to whom the chunk, live and coarse routes give no undiscovered chunk (tested on all three).
-31. Tooltip, agent card and list, legends, console and event texts give metres or kilometres from the start; no text says «клетка», «шагов», «карта N×N»; the scale bar is right at every zoom; negative coordinates draw and pick correctly.
+30. "Show all land" lifts the fog for the owner (personal profile) and is absent for a keyless viewer of a `public` world, to whom the chunk, live and coarse routes give no undiscovered chunk (tested on all three).
+31. Tooltip, agent card and list, legends, console and event texts give metres or kilometres from the start; no text says "cell", "steps", "N×N map"; the scale bar is right at every zoom; negative coordinates draw and pick correctly.
 32. Layers, families, diseases, the replay timeline and console commands work across chunk borders.
 
 ## 9. Work breakdown
@@ -403,7 +403,7 @@ A scripted decision source walks ten agents 40 km east (533 patches) and back, e
 | **E Client and mock** | `client/src/**` (panels included), `client/mock/server.mjs`, `client/dist` | this spec (starts on the mock) | 8.6 on the mock, then on the binary |
 | **F Audits and docs** (lead with B, C) | `docs/living-world.md` (sole owner: scale, rule table, gaps, innate text from C, audit tables); the final `GOLDEN_DAY_ONE` | all | 8.1–8.5 filled in |
 
-Order: L0; then A1, C (prototype) and E (mock) together; A2 the same day on A1's types; B and D when A2 compiles; C ports when A2 lands. F last: `--calibrate-terrain`; audit 2 years × 3 seeds (falls with v16 frozen, cohesion); 5 years × 3; 30 years × 6 seeds «Группа» and × 3 «Пара»; bench 10 and 60 agents; `--march 40`; page sweep. `GOLDEN_DAY_ONE` moves with A2, with brain v16 and with each calibration: whoever moves it updates the constant in a one-line commit naming the cause (the test stays alive); F pins and documents it once at the end. The stand-in has edges: C's audit prints the smallest distance of any agent to an edge, and a run that comes within 64 cells of one is not evidence. Nobody has run 30 years on a stand-in yet: C does in its first days, as it is the largest unknown.
+Order: L0; then A1, C (prototype) and E (mock) together; A2 the same day on A1's types; B and D when A2 compiles; C ports when A2 lands. F last: `--calibrate-terrain`; audit 2 years × 3 seeds (falls with v16 frozen, cohesion); 5 years × 3; 30 years × 6 seeds "Group" and × 3 "Pair"; bench 10 and 60 agents; `--march 40`; page sweep. `GOLDEN_DAY_ONE` moves with A2, with brain v16 and with each calibration: whoever moves it updates the constant in a one-line commit naming the cause (the test stays alive); F pins and documents it once at the end. The stand-in has edges: C's audit prints the smallest distance of any agent to an edge, and a run that comes within 64 cells of one is not evidence. Nobody has run 30 years on a stand-in yet: C does in its first days, as it is the largest unknown.
 
 Risks and fallbacks:
 1. Cohesion or scarcity targets fail with the camp → shorter `DAY_RANGE` (48), stiffer release; last, the gate of section 6.
@@ -427,7 +427,7 @@ Risks and fallbacks:
 8. **Set hash.** Recommendation: four 64-bit lanes, recomputed at every snapshot write, limit documented; wide lanes only if snapshots must be forgery-proof.
 9. **Hash log** is half of the 100-year folder (2.2 of 4.4 GB). Recommendation: keep per-tick hashes now; decide hourly hashes with the opening numbers of item 26.
 10. **Far zoom ends at 1/4 px per cell** (576 × 324 km on a 1920 × 1080 screen). Recommendation: yes; a world map is stage 8.
-11. **Taken unless the lead objects:** «adjacent» stays up to 150 m, worded «в одной стоянке» (G3); operator commands work on undiscovered and sleeping ground and neither discover nor wake; agents see `rugged` with no innate reaction; heights are `i32` dm, air referenced to sea level; the start window is «like today's map» (3.5); `--size` and the edge tests are deleted; `/v1` with breaking changes; today's hillshade and cliff look until real relief.
+11. **Taken unless the lead objects:** «adjacent» stays up to 150 m, worded "in one camp" (G3); operator commands work on undiscovered and sleeping ground and neither discover nor wake; agents see `rugged` with no innate reaction; heights are `i32` dm, air referenced to sea level; the start window is «like today's map» (3.5); `--size` and the edge tests are deleted; `/v1` with breaking changes; today's hillshade and cliff look until real relief.
 
 ## 11. Review log
 
@@ -461,7 +461,7 @@ D = review of determinism, persistence, performance; R = review of rules, balanc
 
 ## 12. The owner's word of 28.11.2026: numbers are a record, not a gate
 
-On 28.11.2026 the owner set the principle the rest of the project follows: «мы не строим идеальную среду. Нужно искать причинно-следственные связи всех проблем, возможно, наша модель не учитывает что-то, что влияет на условие». The platform is a simulator and an environment for experiments: its structure must take a new discovery without a rewrite, and people with more computing power must be able to refine any part of it while the whole keeps working.
+On 28.11.2026 the owner set the principle the rest of the project follows: "we are not building an ideal environment. We need to look for the cause-and-effect links of all problems; perhaps our model does not account for something that affects the condition". The platform is a simulator and an environment for experiments: its structure must take a new discovery without a rewrite, and people with more computing power must be able to refine any part of it while the whole keeps working.
 
 What this changes in the stage:
 
