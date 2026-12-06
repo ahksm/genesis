@@ -20,6 +20,7 @@ use crate::obs::{AgentObs, CellObs, FedObs, Observation, Temperament};
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
 use crate::reproduction::{Reproduction, founder_draw, max_health};
 use crate::rng::{Subsystem, below, stream};
+use crate::signal::SignalField;
 use crate::stats::{DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
 use crate::systems::{Events, SYSTEMS, Scratch, Tuning, WorldMut, discover, refresh_active};
 use crate::terrain::{Patch, START_CHUNKS, START_SHORE, START_SIDE, find_start, peak_units, source_of};
@@ -336,6 +337,9 @@ pub struct World {
     /// What the untouched ground shows today, kept between observations
     /// (a cache of a pure function of the config and the day: not state).
     seen_ground: Mutex<GroundMemo>,
+    /// Sound, odour, smoke and light of the running tick (`signal.rs`).
+    /// Not stored or hashed: nothing emits into it yet, so it is empty.
+    signals: SignalField,
 }
 
 fn config_digest(config: &WorldConfig) -> [u8; 32] {
@@ -428,6 +432,7 @@ impl World {
         let mut flora = FloraTable::new(&config.catalog, &climate, calendar.day(0));
         flora.ensure(&climate, today + 1);
         let now = climate.now(&calendar, state.tick);
+        let (seed, salt) = (config.seed, config.rng_salt);
         let mut world = World {
             chunks_root: SetRoot::of(CHUNK_HASH, &state.chunks),
             seen_root: SetRoot::of(SEEN_HASH, &state.discovered),
@@ -444,6 +449,7 @@ impl World {
             state,
             scratch: Scratch::default(),
             seen_ground: Mutex::default(),
+            signals: SignalField::new(seed, salt),
         };
         world.sync_hashes();
         world.wake();
@@ -969,6 +975,8 @@ impl World {
         let mut next_event = self.state.next_event;
         let mut ev = Events::new(&mut next_event, t);
         self.scratch.clear();
+        let active = &self.scratch.active;
+        self.signals.begin_tick(&self.now, |c| active.contains(&c));
         if self.calendar.minute_of_day(t) == 0 {
             self.state.day_counts.clear();
         }
@@ -1003,6 +1011,12 @@ impl World {
         self.flora.ensure(&self.climate, today + 1);
         self.now = self.climate.now(&self.calendar, self.state.tick);
         Ok(out)
+    }
+
+    /// Signals of the last tick: sound, odour, smoke, light and wind.
+    /// Read the ground under them with [`crate::signal::WorldCover`].
+    pub fn signals(&self) -> &SignalField {
+        &self.signals
     }
 
     /// Sight radius for the current light.

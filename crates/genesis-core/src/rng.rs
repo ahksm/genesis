@@ -43,6 +43,12 @@ pub enum Subsystem {
     /// Plant thinning of one chunk: one key per species, the chunk selects
     /// the stream, the patch the word.
     ChunkFlora = 12,
+    /// Signals: the puffs of odour plumes, keyed by patch; the kind and
+    /// the tick select the stream.
+    Signal = 13,
+    /// Wind near the ground (a stand-in until the climate owns it): one
+    /// key per noise channel, the lattice step selects the stream.
+    Wind = 14,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }
