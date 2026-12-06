@@ -5,6 +5,7 @@
 //! batch and snapshot with what the replay produces. It stops at the
 //! first difference and names the tick.
 
+use crate::ground::Ground;
 use crate::passport::{self, Passport, PassportError};
 use crate::records::*;
 use crate::runtime::{load_snapshot, newest_snapshot, read_header, scan_wal};
@@ -81,6 +82,8 @@ pub struct VerifyReport {
     pub event_batches_checked: u64,
     pub stats_checked: u64,
     pub snapshots_checked: u32,
+    /// Tiles of the ground pack read and checked (0 for procedural ground).
+    pub pack_tiles_checked: usize,
     /// Bytes of an unfinished last record (normal after a power cut).
     pub torn_bytes: u64,
     /// Logs that hold entries beyond the input log; the next run trims them.
@@ -113,13 +116,24 @@ fn next<T: serde::de::DeserializeOwned>(reader: &mut Option<FrameReader>, what: 
 /// Replays the whole history and checks every recorded hash, then the
 /// passport and the profile.
 pub fn verify(root: &Path) -> Result<VerifyReport> {
+    verify_with(root, None)
+}
+
+/// [`verify`] of a world on a ground pack that lies in `pack` (without it:
+/// where `ground.json` says). The pack must be the one the world was made
+/// on: its hash is in the config, and every tile is checked against it.
+pub fn verify_with(root: &Path, pack: Option<&Path>) -> Result<VerifyReport> {
     let dir = RunDir::new(root);
     if !dir.wal().exists() {
         return Err(RuntimeError::NotFound(root.to_path_buf()));
     }
     let mut wal = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
     let (header, header_bytes) = read_header(&mut wal)?;
-    let (mut world, genesis_events) = World::genesis(header.config.clone())?;
+    let ground = Ground::resolve(&dir, &header.config, pack)?;
+    // Every tile, not only those the history reads: a broken one would
+    // stop the world the day it is needed.
+    let pack_tiles = ground.check_tiles(&header.config)?;
+    let (mut world, genesis_events) = ground.genesis(&header.config)?;
     let mut prev = genesis_link(&header_bytes);
     let mut segment = SegmentHasher::new(0);
     let mut segment_events: Vec<Event> = genesis_events;
@@ -133,7 +147,7 @@ pub fn verify(root: &Path) -> Result<VerifyReport> {
     if snapshot_ticks.contains(&0) {
         hash_at.insert(0, world.state_hash());
     }
-    let mut report = VerifyReport::default();
+    let mut report = VerifyReport { pack_tiles_checked: pack_tiles, ..VerifyReport::default() };
 
     while let Some(bytes) = wal.next_frame()? {
         let tick = world.tick();
@@ -228,7 +242,7 @@ pub fn verify(root: &Path) -> Result<VerifyReport> {
         }
     }
     for (tick, path) in snapshots {
-        match load_snapshot(&path, &header.config) {
+        match load_snapshot(&path, &header.config, &ground) {
             Ok((snap, _)) => match hash_at.get(&tick) {
                 Some(h) if *h == snap.state_hash => report.snapshots_checked += 1,
                 Some(_) => {
@@ -270,6 +284,11 @@ pub struct Inspection {
 
 /// Loads the newest state: the newest snapshot plus the log after it.
 pub fn inspect(root: &Path) -> Result<Inspection> {
+    inspect_with(root, None)
+}
+
+/// [`inspect`] of a world on a ground pack that lies in `pack`.
+pub fn inspect_with(root: &Path, pack: Option<&Path>) -> Result<Inspection> {
     let dir = RunDir::new(root);
     if !dir.wal().exists() {
         return Err(RuntimeError::NotFound(root.to_path_buf()));
@@ -280,11 +299,12 @@ pub fn inspect(root: &Path) -> Result<Inspection> {
     let snapshot_ticks: Vec<Tick> = snapshots.iter().map(|(tick, _)| *tick).collect();
     let scan = scan_wal(&dir, &snapshot_ticks)?;
     let (header, end) = (scan.header, scan.end_tick);
-    let (start, unreadable) = newest_snapshot(&dir, &header.config, end);
+    let ground = Ground::resolve(&dir, &header.config, pack)?;
+    let (start, unreadable) = newest_snapshot(&dir, &header.config, &ground, end);
     let snapshot_used = start.as_ref().map(|(snap, _)| snap.tick);
     let mut world = match start {
         Some((_, world)) => world,
-        None => World::genesis(header.config.clone())?.0,
+        None => ground.genesis(&header.config)?.0,
     };
     let mut wal = match scan.marks.get(&world.tick()) {
         Some(offset) if world.tick() > 0 => FrameReader::open_at(&dir.wal(), WAL_MAGIC, *offset)?,

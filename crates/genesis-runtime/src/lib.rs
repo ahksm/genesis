@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod derived;
+pub mod ground;
 pub mod passport;
 pub mod records;
 pub mod rundir;
@@ -26,11 +27,14 @@ pub mod runtime;
 pub mod verify;
 
 pub use genesis_core::DayStats;
+pub use ground::Ground;
 pub use passport::{Manifest, Passport, PassportError, read_passport};
 pub use records::{EventBatch, RunHeader, Snapshot, TickHash, WalRecord};
 pub use rundir::RunDir;
 pub use runtime::{Durability, Options, Pace, Pacer, RecoveryReport, RunStats, Runtime, read_run_header};
-pub use verify::{Inspection, Problem, VerifyReport, inspect, read_events, read_stats, verify};
+pub use verify::{
+    Inspection, Problem, VerifyReport, inspect, inspect_with, read_events, read_stats, verify, verify_with,
+};
 
 use std::path::PathBuf;
 
@@ -62,6 +66,8 @@ pub enum RuntimeError {
          программы"
     )]
     OldFormat { found: u32, expected: u32 },
+    #[error("{0}")]
+    Ground(String),
     #[error("паспорт мира или профиль изменены после создания: {0}")]
     Passport(passport::PassportError),
     #[error("профиль публикации не подходит: {0}")]

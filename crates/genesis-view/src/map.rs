@@ -340,9 +340,10 @@ type Tile = Arc<[u8; COARSE_TILE_BYTES]>;
 pub struct Ground {
     config: WorldConfig,
     calendar: Calendar,
-    source: Box<dyn ChunkSource>,
-    /// Height of any patch, dm: for the one-patch halo of the shading.
-    height: Box<dyn Fn(i32, i32) -> i32 + Send + Sync>,
+    source: Arc<dyn ChunkSource>,
+    /// Height of any patch, dm, without making its chunk: for the one-patch
+    /// halo of the shading. `None`: the halo is read from the neighbours.
+    height: Option<Box<dyn Fn(i32, i32) -> i32 + Send + Sync>>,
     tables: RwLock<Tables>,
     bases: Mutex<Lru<ChunkPos, Arc<StaticChunk>>>,
     /// Coarse tiles by chunk; the flag is «relief only» (a sketch).
@@ -356,6 +357,13 @@ impl Ground {
     /// The ground of a world with these settings. `etag` names the world
     /// (a prefix of its passport hash); `tick` is where the world is now.
     pub fn new(config: &WorldConfig, etag: &str, tick: Tick) -> Self {
+        let source = source_of(&config.terrain, config.seed).expect("a world on a pack is viewed with its source");
+        Self::with_source(config, Arc::from(source), etag, tick)
+    }
+
+    /// The ground of a world on the ground `source` makes (the world's own,
+    /// [`genesis_core::World::shared_source`]).
+    pub fn with_source(config: &WorldConfig, source: Arc<dyn ChunkSource>, etag: &str, tick: Tick) -> Self {
         let calendar = Calendar::new(config.start);
         let preset = config.catalog.climate(&config.climate).expect("a world's climate is in its catalog");
         let mut climate = ClimateTable::new(preset, config.seed, config.rng_salt, calendar.day(0));
@@ -363,14 +371,15 @@ impl Ground {
         climate.ensure(today + 1);
         let mut flora = FloraTable::new(&config.catalog, &climate, calendar.day(0));
         flora.ensure(&climate, today + 1);
-        let height: Box<dyn Fn(i32, i32) -> i32 + Send + Sync> = match &config.terrain {
+        let height: Option<Box<dyn Fn(i32, i32) -> i32 + Send + Sync>> = match &config.terrain {
             TerrainSpec::Procedural(params) => {
                 let relief = ProceduralSource::new(config.seed, *params);
-                Box::new(move |x, y| relief.elevation_at(x, y))
+                Some(Box::new(move |x, y| relief.elevation_at(x, y)))
             }
+            TerrainSpec::Pack(_) => None,
         };
         Self {
-            source: source_of(&config.terrain, config.seed),
+            source,
             height,
             config: config.clone(),
             calendar,
@@ -400,14 +409,17 @@ impl Ground {
     /// `/v1/world`, `map`, for a caller who may (or may not) see
     /// undiscovered ground.
     pub fn info(&self, start: Pos, reveal: bool) -> MapInfo {
-        let TerrainSpec::Procedural(_) = &self.config.terrain;
+        let kind = match &self.config.terrain {
+            TerrainSpec::Procedural(_) => "procedural",
+            TerrainSpec::Pack(_) => "pack",
+        };
         let richest = self.config.catalog.plants.iter().map(|p| peak_units(p, 255)).max().unwrap_or(0);
         MapInfo {
             cell_m: CELL_M,
             chunk: CHUNK,
             block: genesis_core::BLOCK,
             start: XY { x: start.x, y: start.y },
-            source: SourceOut { kind: "procedural", version: SOURCE_VERSION },
+            source: SourceOut { kind, version: SOURCE_VERSION },
             fall_drop_dm: self.config.physiology.fall_drop,
             max_food_cap: richest.min(255) as u8,
             reveal,
@@ -462,14 +474,21 @@ impl Ground {
         const G: usize = N + 2;
         let (x0, y0) = (base.pos.cx * CHUNK - 1, base.pos.cy * CHUNK - 1);
         let mut grid = vec![0f64; G * G];
+        // Neighbour chunks of a source without a cheap height, made once.
+        let mut around: BTreeMap<ChunkPos, ChunkBase> = BTreeMap::new();
+        let mut halo = |x: i32, y: i32| match &self.height {
+            Some(height) => height(x, y),
+            None => {
+                let (pos, li) = genesis_core::chunk_of(Pos { x, y });
+                around.entry(pos).or_insert_with(|| self.source.generate(pos, &self.config.catalog)).elevation
+                    [usize::from(li)]
+            }
+        };
         for gy in 0..G {
             for gx in 0..G {
                 let inside = (1..=N).contains(&gx) && (1..=N).contains(&gy);
-                let dm = if inside {
-                    base.elevation[(gy - 1) * N + gx - 1]
-                } else {
-                    (self.height)(x0 + gx as i32, y0 + gy as i32)
-                };
+                let dm =
+                    if inside { base.elevation[(gy - 1) * N + gx - 1] } else { halo(x0 + gx as i32, y0 + gy as i32) };
                 grid[gy * G + gx] = f64::from(dm) / 10.0 * SHADE_SLOPE;
             }
         }
@@ -713,7 +732,7 @@ mod tests {
         assert_eq!(i32::from_le_bytes(bytes[8..12].try_into().unwrap()), 5);
         assert_eq!(i32::from_le_bytes(bytes[12..16].try_into().unwrap()), -2);
         // The planes are the source's, patch by patch, row by row.
-        let base = source_of(&g.config.terrain, g.config.seed).generate(pos, &g.config.catalog);
+        let base = g.source.generate(pos, &g.config.catalog);
         let li = 64 * 7 + 3;
         assert_eq!(i32::from_le_bytes(bytes[16 + 4 * li..20 + 4 * li].try_into().unwrap()), base.elevation[li]);
         let plane = |k: usize| &bytes[16 + 4 * n + k * n..16 + 4 * n + (k + 1) * n];
@@ -739,7 +758,7 @@ mod tests {
             let base = g.chunk(pos);
             for li in [0usize, 63, 64 * 63, CHUNK_CELLS - 1, 64 * 20 + 31] {
                 let (x, y) = (dx + (li % 64) as i32, dy + (li / 64) as i32);
-                assert_eq!((g.height)(x, y), base.base.elevation[li], "({x}, {y})");
+                assert_eq!((g.height.as_ref().unwrap())(x, y), base.base.elevation[li], "({x}, {y})");
             }
         }
         // Flat ground is evenly lit: cos 45° of 255.

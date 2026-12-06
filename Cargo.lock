@@ -450,6 +450,7 @@ dependencies = [
  "genesis-core",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

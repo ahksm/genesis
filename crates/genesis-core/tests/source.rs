@@ -78,7 +78,7 @@ fn a_chunk_is_the_same_whatever_was_generated_before() {
     for p in &positions {
         assert_eq!(digest(&one.generate(*p, &catalog)), alone[p], "{p:?} in order");
     }
-    let other = source_of(&TerrainSpec::default(), 42);
+    let other = source_of(&TerrainSpec::default(), 42).unwrap();
     for p in positions.iter().rev() {
         assert_eq!(digest(&other.generate(*p, &catalog)), alone[p], "{p:?} in reverse order");
     }

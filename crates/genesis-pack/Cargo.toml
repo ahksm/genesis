@@ -1,6 +1,6 @@
 [package]
 name = "genesis-pack"
-description = "Data packs of Genesis: the built-in pack (packs/base) embedded, parsed and validated into the core's catalog"
+description = "Data packs of Genesis: the built-in pack (packs/base) embedded, parsed and validated into the core's catalog; ground packs read from disk"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,6 @@ publish.workspace = true
 genesis-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

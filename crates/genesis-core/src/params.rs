@@ -60,6 +60,34 @@ impl Preset {
 pub enum TerrainSpec {
     /// Ground made from the seed alone.
     Procedural(ProcParams),
+    /// Ground read from a ground pack (`docs/pack-format.md`), bound to it
+    /// by its hash; the shell reads the pack, the core checks every tile.
+    Pack(PackSpec),
+}
+
+/// Which ground pack a world stands on. The hash decides: the id and the
+/// version are for people and for the error texts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackSpec {
+    /// Id of the pack (`pack.json`), e.g. `genesis.test-ground`.
+    pub id: String,
+    /// Version of the pack.
+    pub version: u32,
+    /// BLAKE3 of the pack's index (which holds the hash of every tile),
+    /// lowercase hex: [`crate::ground_pack::pack_hash`].
+    pub hash: String,
+    /// Ground where the pack has no tile, and layers a tile lacks.
+    pub fallback: Fallback,
+}
+
+/// What stands in for ground a pack does not hold. Part of the stored
+/// format: only append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fallback {
+    /// The procedural ground of the world's seed with these numbers.
+    Procedural(ProcParams),
+    /// Dry bare land at one height (dm): no water, no plants.
+    Flat { elevation_dm: i32 },
 }
 
 impl Default for TerrainSpec {
@@ -139,8 +167,25 @@ impl WorldConfig {
 
     /// Checks limits the core relies on.
     pub fn validate(&self) -> Result<(), String> {
-        let TerrainSpec::Procedural(ground) = &self.terrain;
-        if !(-100_000..=100_000).contains(&ground.water_level_dm) || ground.rugged_permille > 10_000 {
+        let ground = match &self.terrain {
+            TerrainSpec::Procedural(ground) => Some(ground),
+            TerrainSpec::Pack(pack) => {
+                let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+                if pack.id.is_empty() || pack.hash.len() != 64 || !pack.hash.chars().all(hex) {
+                    return Err("у пакета местности должны быть имя и хеш (64 шестнадцатеричные цифры)".into());
+                }
+                match &pack.fallback {
+                    Fallback::Procedural(ground) => Some(ground),
+                    Fallback::Flat { elevation_dm } if !(-100_000..=100_000).contains(elevation_dm) => {
+                        return Err("высота ровной земли вне пакета должна быть от −10 до 10 км".into());
+                    }
+                    Fallback::Flat { .. } => None,
+                }
+            }
+        };
+        if let Some(ground) = ground
+            && (!(-100_000..=100_000).contains(&ground.water_level_dm) || ground.rugged_permille > 10_000)
+        {
             return Err("уровень воды должен быть от −10 до 10 км, изрезанность не больше 10 000 ‰".into());
         }
         if self.agent_count == 0 || self.agent_count > 10_000 {
