@@ -96,6 +96,10 @@ fn a_world_on_a_copy_of_its_ground_lives_the_same_life_and_verifies() {
     assert!(Runtime::open(&a_dir, BrainV0::new(SEED, 0), opts(Some(&pack_dir))).is_err());
 
     // The pack moves: the world opens with `--pack` and remembers the place.
+    // Close the pack first: Windows refuses to rename a folder with an
+    // open file in it.
+    let last_offset = pack.index.tiles.iter().map(|t| t.offset).max().unwrap();
+    drop(pack);
     let moved = tmp.path().join("moved");
     std::fs::rename(&pack_dir, &moved).unwrap();
     let err = verify(&b_dir).unwrap_err();
@@ -116,8 +120,7 @@ fn a_world_on_a_copy_of_its_ground_lives_the_same_life_and_verifies() {
     // read it.
     let tiles = moved.join(ground::TILES_BIN);
     let mut bytes = std::fs::read(&tiles).unwrap();
-    let last_tile = pack.index.tiles.iter().max_by_key(|t| t.offset).unwrap();
-    bytes[last_tile.offset as usize + 3] ^= 0x10;
+    bytes[last_offset as usize + 3] ^= 0x10;
     std::fs::write(&tiles, bytes).unwrap();
     let err = verify(&b_dir).unwrap_err();
     assert!(matches!(&err, RuntimeError::Ground(m) if m.contains("хеш")), "{err}");
