@@ -6,6 +6,7 @@
 // в кадре есть голод, жажда, силы и здоровье, а в дорожке повтора их нет.
 // Про это говорит строка над списком.
 
+import { distanceBetween, fromStartText } from '../mapapi';
 import { MARK_INCUBATING, MARK_INFECTIOUS, MARK_INJURED, MARK_SICK, type FrameAgent, type WorldEvent } from '../api';
 import { svg } from '../charts';
 import { button, clear, el, setText } from '../dom';
@@ -183,11 +184,15 @@ interface Row {
   sex: HTMLElement;
   age: HTMLElement;
   action: HTMLElement;
+  /** Как далеко агент от старта. */
+  where: HTMLElement;
   chips: HTMLElement;
   need: HTMLElement;
   bars: Record<BodyKey, { box: HTMLElement; fill: HTMLElement }>;
   /** Что уже нарисовано: если не изменилось, строку не трогаем. */
   key: string;
+  /** Место агента, для которого написано расстояние. */
+  at: string;
 }
 
 export class AgentsPanel {
@@ -426,6 +431,7 @@ export class AgentsPanel {
     const sex = el('span', { class: 'ag-sex', text: '—' });
     const age = el('span', { class: 'ag-age', text: '—' });
     const action = el('span', { class: 'ag-action', text: '—' });
+    const where = el('span', { class: 'ag-where', text: '' });
     const chips = el('span', { class: 'ag-chips' });
     const need = el('span', { class: 'ag-need', hidden: true });
     const card = button('Карточка', (ev) => {
@@ -441,6 +447,7 @@ export class AgentsPanel {
       sex,
       age,
       action,
+      where,
       chips,
       need,
       card,
@@ -462,10 +469,19 @@ export class AgentsPanel {
       ev.preventDefault();
       open();
     });
-    return { root, marker, face, sex, age, action, chips, need, bars, key: '' };
+    return { root, marker, face, sex, age, action, where, chips, need, bars, key: '', at: '' };
   }
 
   private fillRow(row: Row, a: FrameAgent): void {
+    const at = `${a.x},${a.y}`;
+    if (row.at !== at) {
+      row.at = at;
+      const start = store.world?.map.start ?? { x: 0, y: 0 };
+      setText(row.where, distanceBetween(a.x, a.y, start.x, start.y, true));
+      // Подсказка — на всей строке: в тесной строке само расстояние не помещается и скрыто.
+      const line = row.where.parentElement;
+      if (line) line.title = fromStartText(a.x, a.y, start);
+    }
     const marks = a.marks ?? 0;
     const mood = moods.of(a.id); // [персонажи]
     // Здоровье — доля от наибольшего для этого тела (у ребёнка оно меньше).

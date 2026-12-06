@@ -54,6 +54,36 @@ impl Preset {
     }
 }
 
+/// Where the untouched ground of the world comes from. Part of the stored
+/// format and of the config digest: only append.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerrainSpec {
+    /// Ground made from the seed alone.
+    Procedural(ProcParams),
+}
+
+impl Default for TerrainSpec {
+    fn default() -> Self {
+        TerrainSpec::Procedural(ProcParams::default())
+    }
+}
+
+/// Numbers of the procedural ground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcParams {
+    /// Ground at or below this height (dm) is a basin that can hold water.
+    pub water_level_dm: i32,
+    /// How rugged the ground is, ‰ of the noise: it sets how often a step
+    /// drops far enough to fall.
+    pub rugged_permille: u16,
+}
+
+impl Default for ProcParams {
+    fn default() -> Self {
+        Self { water_level_dm: 300, rugged_permille: 790 }
+    }
+}
+
 /// Settings fixed when a world is created.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldConfig {
@@ -61,18 +91,15 @@ pub struct WorldConfig {
     pub seed: u64,
     /// Branch salt: a branch of a world keeps its seed and changes the salt.
     pub rng_salt: u64,
-    /// Map width in cells. One cell is about one metre.
-    pub width: u32,
-    /// Map height in cells.
-    pub height: u32,
+    /// Where the ground comes from. The world has no edge: it is made
+    /// chunk by chunk around the agents. One patch is 75 × 75 m.
+    pub terrain: TerrainSpec,
     /// Who starts the world.
     pub preset: Preset,
     /// Number of agents created at the start (2 for [`Preset::Pair`]).
     pub agent_count: u32,
-    /// How far agents see in daylight, in cells (Chebyshev distance).
+    /// How far agents see in daylight, in patches (Chebyshev distance).
     pub sight_radius: u8,
-    /// Share of the map covered by water at the wettest level, in per cent.
-    pub water_percent: u8,
     /// Calendar date and hour of tick 0.
     pub start: CalendarStart,
     /// Id of the climate preset in the catalog.
@@ -83,20 +110,17 @@ pub struct WorldConfig {
 }
 
 impl WorldConfig {
-    /// A small world for the first experiments: the preset «Группа» of 10
-    /// agents on 128 × 128 cells, starting on 1 April at 06:00, in the
-    /// catalog's first climate.
+    /// The default world: the preset «Группа» of 10 agents on procedural
+    /// ground, starting on 1 April at 06:00, in the catalog's first climate.
     pub fn new(seed: u64, catalog: Catalog) -> Self {
         let climate = catalog.climates.first().map(|c| c.id.clone()).unwrap_or_default();
         Self {
             seed,
             rng_salt: 0,
-            width: 128,
-            height: 128,
+            terrain: TerrainSpec::default(),
             preset: Preset::Group,
             agent_count: 10,
             sight_radius: 4,
-            water_percent: 8,
             start: CalendarStart::default(),
             climate,
             physiology: Physiology::default(),
@@ -115,8 +139,9 @@ impl WorldConfig {
 
     /// Checks limits the core relies on.
     pub fn validate(&self) -> Result<(), String> {
-        if !(16..=4096).contains(&self.width) || !(16..=4096).contains(&self.height) {
-            return Err("размер карты должен быть от 16 до 4096 клеток".into());
+        let TerrainSpec::Procedural(ground) = &self.terrain;
+        if !(-100_000..=100_000).contains(&ground.water_level_dm) || ground.rugged_permille > 10_000 {
+            return Err("уровень воды должен быть от −10 до 10 км, изрезанность не больше 10 000 ‰".into());
         }
         if self.agent_count == 0 || self.agent_count > 10_000 {
             return Err("число агентов должно быть от 1 до 10 000".into());
@@ -125,10 +150,7 @@ impl WorldConfig {
             return Err("у пресета «Пара основателей» ровно два агента".into());
         }
         if self.sight_radius == 0 || self.sight_radius > 16 {
-            return Err("дальность зрения должна быть от 1 до 16 клеток".into());
-        }
-        if !(1..=60).contains(&self.water_percent) {
-            return Err("доля воды должна быть от 1 до 60 %".into());
+            return Err("дальность зрения должна быть от 1 до 16 участков".into());
         }
         self.start.validate()?;
         self.catalog.validate()?;

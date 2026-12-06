@@ -29,6 +29,7 @@ import {
 import { button, clear, el, setText } from '../dom';
 import { count, formatCompact, formatDecimal, formatInt, formatTemp, plural } from '../format';
 import { DEATH_CAUSES, diseaseHatched, diseaseHex, foodSpecies, hasOwnColour, markAttrs, markPath, OPERATOR_FOOD_HEX, OTHER_HEX, speciesHex, VIZ } from '../palette';
+import { distanceBetween, fromStartText } from '../mapapi';
 import { store } from '../state';
 import { DeathAgeFigure, generationCounts, LIFE, PyramidFigure } from './lifestats';
 
@@ -86,6 +87,14 @@ class Columns {
   eatenOperator: number[] = [];
   water: number[] = [];
   frozen: number[] = [];
+  /** Вода и еда вокруг группы в долях от наибольшего, ‰: не скачут, когда окно учёта сдвигается. */
+  waterShare: number[] = [];
+  foodShare: number[] = [];
+  /** Сколько участков окна учёта бывает под водой в самый влажный день. */
+  basinCells: number[] = [];
+  /** Где стоит окно учёта (его левый верхний квадрат) и сколько квадратов местности открыто. */
+  area: Array<[number, number]> = [];
+  discovered: number[] = [];
   snowCover: boolean[] = [];
   tMin: number[] = [];
   tMean: number[] = [];
@@ -170,6 +179,11 @@ class Columns {
     add(this.eatenOperator, s.eaten_operator, 0);
     add(this.water, s.water_cells, 0);
     add(this.frozen, s.frozen_cells, 0);
+    add(this.waterShare, s.water_share, 0);
+    add(this.foodShare, s.food_share, 0);
+    add(this.basinCells, s.basin_cells, 0);
+    add<[number, number]>(this.area, s.area, [0, 0]);
+    add(this.discovered, s.discovered_chunks, 0);
     add(this.snowCover, s.snow_cover, false);
     add(this.tMin, s.temp_min, 0);
     add(this.tMean, s.temp_mean, 0);
@@ -534,11 +548,27 @@ export class StatsPanel {
     this.tiles.append(tile('Беременны', formatInt(pregnantNow), [nursingNote, `младшее поколение ${formatInt(last >= 0 ? (c.maxGen[last] ?? 0) : 0)}`].filter((x) => x).join(', ')));
     if (last >= 0) {
       const total = this.food.reduce((a, p) => a + this.std(p, c.food[p.index]?.[last] ?? 0), 0) + (c.foodOperator[last] ?? 0);
-      this.tiles.append(tile('Еда на карте', formatCompact(Math.round(total)), `ед. в конце дня ${this.cal.shortText(c.day[last] ?? 0)}`));
+      this.tiles.append(
+        tile('Еда вокруг группы', formatCompact(Math.round(total)), `ед. в конце дня ${this.cal.shortText(c.day[last] ?? 0)}; ${formatInt(Math.round((c.foodShare[last] ?? 0) / 10))} % от самого богатого дня`),
+      );
       const water = c.water[last] ?? 0;
       const frozen = c.frozen[last] ?? 0;
-      const cells = plural(water, ['клетка', 'клетки', 'клеток']);
-      this.tiles.append(tile('Вода', formatInt(water), frozen > 0 ? `${cells}, подо льдом ${formatInt(frozen)}` : `${cells} с водой`));
+      const cells = plural(water, ['участок', 'участка', 'участков']);
+      const full = `${formatInt(Math.round((c.waterShare[last] ?? 0) / 10))} % от полной воды вокруг группы`;
+      this.tiles.append(tile('Вода', formatInt(water), frozen > 0 ? `${cells}, подо льдом ${formatInt(frozen)}; ${full}` : `${cells} с водой; ${full}`));
+      // Учёт еды и воды идёт в окне 2 × 2 квадрата вокруг группы; оно переезжает вместе с ней.
+      const [ax, ay] = c.area[last] ?? [0, 0];
+      const start = this.world.map.start;
+      const side = this.world.map.chunk;
+      const km = (side * this.world.map.cell_m) / 1000;
+      const open = c.discovered[last] ?? 0;
+      this.tiles.append(
+        tile(
+          'Окно учёта',
+          distanceBetween((ax + 1) * side, (ay + 1) * side, start.x, start.y),
+          `от старта: ${fromStartText((ax + 1) * side, (ay + 1) * side, start)}. Группа побывала в ${count(open, ['квадрате', 'квадратах', 'квадратах'])} местности по ${formatDecimal(km, 1)} × ${formatDecimal(km, 1)} км`,
+        ),
+      );
     }
   }
 
@@ -985,7 +1015,7 @@ export class StatsPanel {
     };
 
     const food: ChartSpec = {
-      title: 'Еда на карте',
+      title: 'Еда вокруг группы',
       subtitle: 'что можно съесть сейчас, по видам; одна единица снимает 2,5 % голода',
       height: 150,
       legend: stackLegend,
@@ -1001,7 +1031,7 @@ export class StatsPanel {
 
     const eaten: ChartSpec = {
       title: 'Съедено за день',
-      subtitle: 'в тех же единицах и цветах, что «Еда на карте»',
+      subtitle: 'в тех же единицах и цветах, что «Еда вокруг группы»',
       height: 90,
       legend: stackLegend,
       domain: (i0, i1) => [0, niceMax(stackMax(eatenSeries, i0, i1), 5, tickCount(90))],
@@ -1144,9 +1174,12 @@ export class StatsPanel {
       },
     };
 
+    // Вода — долей от самой полной (‰ с сервера): число участков скачет, когда окно учёта переезжает.
+    const waterPct = (i: number): number => (c.waterShare[i] ?? 0) / 10;
+    const frozenPct = (i: number): number => ((c.frozen[i] ?? 0) * 100) / Math.max(1, c.basinCells[i] ?? 0);
     const water: ChartSpec = {
-      title: 'Вода на карте',
-      subtitle: 'клеток с водой: летом пруды мелеют и пересыхают, в мороз мелкая вода замерзает',
+      title: 'Вода вокруг группы',
+      subtitle: 'сколько воды осталось от самой полной, %: летом пруды мелеют и пересыхают, в мороз мелкая вода замерзает',
       height: 90,
       legend: this.world.climate?.freezes
         ? [
@@ -1156,28 +1189,29 @@ export class StatsPanel {
         : undefined,
       domain: (i0, i1) => {
         let m = 0;
-        for (let i = i0; i <= i1; i++) m = Math.max(m, c.water[i] ?? 0);
-        return [0, niceMax(m, 10, tickCount(90))];
+        for (let i = i0; i <= i1; i++) m = Math.max(m, waterPct(i));
+        return [0, niceMax(Math.max(m, 100), 10, tickCount(90))];
       },
-      yFormat: (v) => formatCompact(v),
+      yFormat: (v) => `${formatInt(v)} %`,
       draw: (ctx) => {
-        ctx.plot.append(svg('path', { d: bandPath(ctx, () => 0, (i) => c.water[i] ?? 0), fill: VIZ.water, 'fill-opacity': 0.1, stroke: 'none' }));
-        ctx.plot.append(svg('path', { d: linePath(ctx, (i) => c.water[i] ?? 0), fill: 'none', stroke: VIZ.water, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+        ctx.plot.append(svg('path', { d: bandPath(ctx, () => 0, (i) => waterPct(i)), fill: VIZ.water, 'fill-opacity': 0.1, stroke: 'none' }));
+        ctx.plot.append(svg('path', { d: linePath(ctx, (i) => waterPct(i)), fill: 'none', stroke: VIZ.water, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
         let anyIce = false;
-        for (let i = ctx.i0; i <= ctx.i1; i++) if ((c.frozen[i] ?? 0) > 0) anyIce = true;
+        for (let i = ctx.i0; i <= ctx.i1; i++) if ((frozenPct(i)) > 0) anyIce = true;
         if (anyIce) {
-          ctx.plot.append(svg('path', { d: linePath(ctx, (i) => c.frozen[i] ?? 0), fill: 'none', stroke: VIZ.ice, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+          ctx.plot.append(svg('path', { d: linePath(ctx, (i) => frozenPct(i)), fill: 'none', stroke: VIZ.ice, 'stroke-width': 2, 'stroke-linejoin': 'round' }));
         }
       },
       tooltip: (i) => {
-        const n = c.water[i] ?? 0;
-        const rows: TipRow[] = [{ colour: VIZ.water, kind: 'line', value: formatInt(n), label: `${plural(n, ['клетка', 'клетки', 'клеток'])} с водой` }];
-        if ((c.frozen[i] ?? 0) > 0) rows.push({ colour: VIZ.ice, kind: 'line', value: formatInt(c.frozen[i] ?? 0), label: 'подо льдом' });
+        const n = waterPct(i);
+        const cells = c.water[i] ?? 0;
+        const rows: TipRow[] = [{ colour: VIZ.water, kind: 'line', value: `${formatInt(Math.round(n))} %`, label: `от полной воды (${formatInt(cells)} ${plural(cells, ['участок', 'участка', 'участков'])})` }];
+        if ((frozenPct(i)) > 0) rows.push({ colour: VIZ.ice, kind: 'line', value: `${formatInt(Math.round(frozenPct(i)))} %`, label: 'подо льдом' });
         return rows;
       },
       table: {
-        columns: ['С водой', 'Подо льдом'],
-        row: (i) => [formatInt(c.water[i] ?? 0), formatInt(c.frozen[i] ?? 0)],
+        columns: ['Воды от полной, %', 'Подо льдом, %'],
+        row: (i) => [formatInt(Math.round(waterPct(i))), formatInt(Math.round(frozenPct(i)))],
       },
     };
 

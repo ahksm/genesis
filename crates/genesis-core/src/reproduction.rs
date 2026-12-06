@@ -504,7 +504,8 @@ fn deliver(w: &mut WorldMut<'_>, mother: EntityId, p: Pregnancy, ev: &mut Events
     let (sick, hunger) = (mh.is_sick(), mb.hunger);
     let mut r = rng(c, mother, KEY_BIRTH, t);
     let generation = ml.generation.max(p.father_generation) + 1;
-    let felt = w.env.air_at(w.now, w.env.terrain.idx(pos.x, pos.y)) as i16;
+    let here = w.ground.patch(pos);
+    let felt = w.env.air_at(w.now, &here) as i16;
     let father_genome = p.father_genome;
     let mut first_event = None;
     let mut children = Vec::new();

@@ -12,6 +12,8 @@ macro_rules! println {
 }
 
 mod audit;
+mod calibrate;
+mod march;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
@@ -75,9 +77,6 @@ enum Command {
         /// Число агентов (по умолчанию 10; у пары основателей всегда 2)
         #[arg(long)]
         agents: Option<u32>,
-        /// Размер карты в клетках (квадрат)
-        #[arg(long, default_value_t = 128)]
-        size: u32,
         /// Начало мира: group («Группа»: женщины и мужчины поровну, 16–35 лет) или pair («Пара основателей»: женщина и мужчина 18–25 лет у воды)
         #[arg(long, default_value = "group")]
         preset: String,
@@ -154,8 +153,6 @@ enum Command {
         /// Начало мира: group или pair
         #[arg(long, default_value = "group")]
         preset: String,
-        #[arg(long, default_value_t = 128)]
-        size: u32,
         /// Сколько симуляционных дней считать
         #[arg(long, default_value_t = 7)]
         days: u64,
@@ -181,6 +178,17 @@ enum Command {
         /// для опытов «что, если бы агенты их избегали»
         #[arg(long)]
         without: Option<String>,
+        /// Подобрать числа местности: опасные спуски, вода, богатство растений, стартовое окно
+        #[arg(long)]
+        calibrate_terrain: bool,
+        /// Провести группу на столько километров на восток и обратно, затем 30 дней жизни: цена пути в
+        /// памяти, на диске и во времени (приёмка 20–22; обычно --march 40)
+        #[arg(long, value_name = "КМ")]
+        march: Option<u32>,
+        /// С --march: оставить мир с переходом в этой папке (новой или пустой), чтобы открыть его
+        /// командой genesis view; без --keep он удаляется
+        #[arg(long, value_name = "ПАПКА", requires = "march")]
+        keep: Option<PathBuf>,
     },
 }
 
@@ -193,8 +201,8 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, size, preset, salt, profile, climate } => {
-            new(&dir, config(seed, agents, size, salt, climate.as_deref(), &preset)?, &profile)
+        Command::New { dir, seed, agents, preset, salt, profile, climate } => {
+            new(&dir, config(seed, agents, salt, climate.as_deref(), &preset)?, &profile)
         }
         Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open } => {
             let view = view.then_some(View { port, open: !no_open });
@@ -206,8 +214,26 @@ fn real_main() -> Result<()> {
         Command::Verify { dir } => check(&dir),
         Command::Info { dir } => info(&dir),
         Command::Events { dir, last, all } => events(&dir, last, all),
-        Command::Bench { agents, preset, size, days, seed, audit, years, seeds, climate, feed, without } => {
-            if audit {
+        Command::Bench {
+            agents,
+            preset,
+            days,
+            seed,
+            audit,
+            years,
+            seeds,
+            climate,
+            feed,
+            without,
+            calibrate_terrain,
+            march: march_km,
+            keep,
+        } => {
+            if calibrate_terrain {
+                calibrate::calibrate_terrain()
+            } else if let Some(km) = march_km {
+                march::march(km, config(seed, agents, 0, climate.as_deref(), &preset)?, keep.as_deref())
+            } else if audit {
                 let seeds = seeds
                     .split(',')
                     .map(|s| {
@@ -219,7 +245,7 @@ fn real_main() -> Result<()> {
                 if seeds.is_empty() || years == 0 {
                     bail!("нужно хотя бы одно зерно и хотя бы один год");
                 }
-                let mut config = config(seed, agents, size, 0, climate.as_deref(), &preset)?;
+                let mut config = config(seed, agents, 0, climate.as_deref(), &preset)?;
                 let mut removed = Vec::new();
                 for id in without.iter().flat_map(|w| w.split(',')).map(str::trim).filter(|s| !s.is_empty()) {
                     let Some(d) = config.catalog.disease_index(id) else {
@@ -230,20 +256,13 @@ fn real_main() -> Result<()> {
                 }
                 audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })
             } else {
-                bench(config(seed, agents, size, 0, climate.as_deref(), &preset)?, days)
+                bench(config(seed, agents, 0, climate.as_deref(), &preset)?, days)
             }
         }
     }
 }
 
-fn config(
-    seed: u64,
-    agents: Option<u32>,
-    size: u32,
-    salt: u64,
-    climate: Option<&str>,
-    preset: &str,
-) -> Result<WorldConfig> {
+fn config(seed: u64, agents: Option<u32>, salt: u64, climate: Option<&str>, preset: &str) -> Result<WorldConfig> {
     let Some(preset) = Preset::by_key(preset) else {
         let known: Vec<&str> = Preset::ALL.iter().map(|p| p.key()).collect();
         bail!("нет пресета «{preset}»; есть: {}", known.join(", "));
@@ -256,8 +275,6 @@ fn config(
         (_, Some(n)) => c.agent_count = n,
         _ => {}
     }
-    c.width = size;
-    c.height = size;
     c.rng_salt = salt;
     if let Some(id) = climate {
         if c.catalog.climate(id).is_none() {
@@ -267,6 +284,104 @@ fn config(
     }
     c.validate().map_err(anyhow::Error::msg)?;
     Ok(c)
+}
+
+/// Side of a patch of ground, metres.
+pub(crate) const PATCH_M: i64 = 75;
+
+/// A distance for a reader: «750 м», «1,2 км», «57 км».
+pub(crate) fn distance(metres: i64) -> String {
+    match metres.abs() {
+        m if m < 1000 => format!("{m} м"),
+        m if m < 10_000 => format!("{},{} км", m / 1000, m % 1000 / 100),
+        m => format!("{} км", (m + 500) / 1000),
+    }
+}
+
+/// Bytes for a reader: «812 Б», «36,7 КБ», «44,1 МБ», «4,41 ГБ».
+pub(crate) fn bytes(n: u64) -> String {
+    let f = n as f64;
+    let text = match n {
+        0..1_000 => return format!("{n} Б"),
+        1_000..1_000_000 => format!("{:.1} КБ", f / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} МБ", f / 1e6),
+        _ => format!("{:.2} ГБ", f / 1e9),
+    };
+    text.replace('.', ",")
+}
+
+/// One file of a world folder.
+pub(crate) struct FileSize {
+    /// Path inside the folder, with `/`.
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// Every file of a world folder with its size, folders walked to the
+/// bottom, sorted by name.
+pub(crate) fn folder_files(root: &Path) -> Vec<FileSize> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<FileSize>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            match entry.metadata() {
+                Ok(m) if m.is_dir() => walk(&entry.path(), &format!("{name}/"), out),
+                Ok(m) => out.push(FileSize { name, bytes: m.len() }),
+                Err(_) => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, "", &mut out);
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// The logs that grow with every tick, hour or day of a world.
+pub(crate) const LOGS: [&str; 5] = ["input.wal", "state_hashes.log", "chain.log", "events.log", "stats.log"];
+
+/// Prints a world folder file by file and what it comes to in a year and
+/// in a hundred years at the same number of agents. Returns the bytes of
+/// the logs and of the snapshots.
+pub(crate) fn print_folder(root: &Path, ticks: Tick, indent: &str) -> (u64, u64) {
+    let files = folder_files(root);
+    let years = ticks as f64 / TICKS_PER_YEAR as f64;
+    let (mut logs, mut snaps, mut snap_n, mut snap_max, mut other) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    for f in &files {
+        if LOGS.contains(&f.name.as_str()) {
+            logs += f.bytes;
+            let per_year = if years > 0.0 { (f.bytes as f64 / years) as u64 } else { 0 };
+            println!("{indent}{:<24} {:>10}   за сим. год {:>10}", f.name, bytes(f.bytes), bytes(per_year));
+        } else if f.name.starts_with("snapshots/") {
+            snaps += f.bytes;
+            snap_n += 1;
+            snap_max = snap_max.max(f.bytes);
+        } else {
+            other += f.bytes;
+            println!("{indent}{:<24} {:>10}   не растёт", f.name, bytes(f.bytes));
+        }
+    }
+    println!(
+        "{indent}{:<24} {:>10}   файлов {snap_n}, самый большой {}; хранятся только последние, со временем не растут",
+        "snapshots/",
+        bytes(snaps),
+        bytes(snap_max)
+    );
+    let per_year = if years > 0.0 { logs as f64 / years } else { 0.0 };
+    println!(
+        "{indent}всего {}: журналы {}, снимки {}, остальное {}",
+        bytes(logs + snaps + other),
+        bytes(logs),
+        bytes(snaps),
+        bytes(other)
+    );
+    println!(
+        "{indent}журналы за сим. год ≈ {}, за 100 лет ≈ {} при том же числе агентов (местность места не занимает: \
+         хранятся только отличия от неё, они в снимках)",
+        bytes(per_year as u64),
+        bytes((per_year * 100.0) as u64 + snaps + other)
+    );
+    (logs, snaps)
 }
 
 fn brain_for(c: &WorldConfig) -> BrainV0 {
@@ -287,18 +402,23 @@ fn world_name(dir: &Path) -> String {
 fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
     let profile = Profile::by_name(profile)?;
     authorize(Actor::Owner, &Action::CreateWorld { preset: Some(c.preset.id().into()) }, &profile)?;
-    let (seed, size) = (c.seed, c.width);
+    let seed = c.seed;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     let start = text::when(&genesis_core::Calendar::new(c.start), 0);
     let rt = Runtime::create(dir, &world_name(dir), c.clone(), profile, brain_for(&c), Options::default())?;
     let alive = rt.world().alive();
     let profile_id = rt.profile().profile_id.clone();
+    let from_origin = {
+        let s = rt.world().state().start;
+        distance(i64::from(s.x.abs().max(s.y.abs())) * PATCH_M)
+    };
     rt.close()?;
     println!(
-        "Мир создан в {}: «{}», зерно {seed}, карта {size}×{size}, агентов {alive}, климат «{climate}», профиль публикации {profile_id}.",
+        "Мир создан в {}: «{}», зерно {seed}, местность без края (открывается по мере того, как её видят агенты), агентов {alive}, климат «{climate}», профиль публикации {profile_id}.",
         dir.display(),
         c.preset.name()
     );
+    println!("Место старта выбрано в {from_origin} от начала координат: там есть вода, еда и суша у берега.");
     println!("Начало: {start}.");
     println!("Запуск: genesis run {}", dir.display());
     Ok(())
@@ -408,8 +528,8 @@ fn run(
             report.brain_divergences
         );
     }
-    if report.bad_snapshots > 0 {
-        println!("  Пропущено повреждённых снимков: {}.", report.bad_snapshots);
+    for (tick, why) in &report.unreadable {
+        println!("  Снимок на {} (такт {tick}) не читается и пропущен: {why}.", text::when(&cal, *tick));
     }
     let until = duration.map(parse_duration).transpose()?.map(|d| start + d);
     match pace {
@@ -427,7 +547,8 @@ fn run(
         };
         for e in events.iter().filter(|e| e.kind.importance() >= 2 && (!quiet || command(e))) {
             let sex = e.agent.and_then(|a| genesis_view::live::sex_in(rt.world(), a));
-            println!("{}", text::event(&cal, &rt.world().config().catalog, e, sex));
+            let from = rt.world().state().start;
+            println!("{}", text::event(&cal, &rt.world().config().catalog, e, sex, from));
         }
         let tick = rt.world().tick();
         if tick.is_multiple_of(report_every) {
@@ -530,12 +651,10 @@ fn info(dir: &Path) -> Result<()> {
         i.header.created_by, i.header.rules_version, i.header.brain.name, i.header.brain.version
     );
     println!(
-        "  «{}», зерно {}, соль {}, карта {}×{}, агентов при создании {}",
+        "  «{}», зерно {}, соль {}, местность без края, агентов при создании {}",
         c.preset.name(),
         c.seed,
         c.rng_salt,
-        c.width,
-        c.height,
         c.agent_count
     );
     match &i.passport {
@@ -556,13 +675,27 @@ fn info(dir: &Path) -> Result<()> {
     println!("  живых: {}, умерших: {}", w.alive(), w.state().dead.len());
     let snap = i.snapshot_used.map_or("нет".into(), |t| format!("последний на {}", text::when(&cal, t)));
     println!("  снимков: {} ({snap})", i.snapshots);
+    for (tick, why) in &i.unreadable {
+        println!("  ВНИМАНИЕ: снимок на {} (такт {tick}) не читается: {why}", text::when(&cal, *tick));
+    }
+    let seen: u32 = w.state().discovered.values().map(|d| d.count()).sum();
+    let records: usize = w.state().chunks.values().map(|d| d.plants.len()).sum();
+    println!(
+        "  открыто местности: {} кв. км (в {} квадратах по 4,8 × 4,8 км); записей об изменённой еде: {} (в {} квадратах)",
+        text::int(u64::from(seen) * 36 / 100),
+        w.state().discovered.len(),
+        text::int(records as u64),
+        w.state().chunks.len()
+    );
     if let Some(l) = &i.last_link {
         println!("  последнее звено цепочки (час {}): {}", l.segment, hex(&l.link));
     }
     if w.alive() > 0 {
-        println!("Агенты:");
+        println!("Агенты (место — метров к востоку и к югу от старта):");
         for (id, body) in w.state().body.iter() {
-            let p = w.state().pos.get(id).copied().unwrap_or(genesis_core::Pos { x: 0, y: 0 });
+            let p = w.state().pos.get(id).copied().unwrap_or(w.state().start);
+            let (east, south) =
+                (i64::from(p.x - w.state().start.x) * PATCH_M, i64::from(p.y - w.state().start.y) * PATCH_M);
             let state = match w.state().activity.get(id) {
                 Some(Activity::Asleep { .. }) => "спит",
                 _ => "бодрствует",
@@ -571,10 +704,10 @@ fn info(dir: &Path) -> Result<()> {
             let fever = w.state().health.get(id).map_or(0, |h| h.fever(&c.catalog));
             let feels = text::feels(body.core, body.felt, fever, &c.physiology).1;
             println!(
-                "  {:<5} ({:>3}, {:>3})  голод {:>4}  жажда {:>4}  силы {:>4}  здоровье {:>4}  тело {}  ощущает {}  {state}, {feels}",
+                "  {:<5} ({:>6}, {:>6})  голод {:>4}  жажда {:>4}  силы {:>4}  здоровье {:>4}  тело {}  ощущает {}  {state}, {feels}",
                 id.to_string(),
-                p.x,
-                p.y,
+                east,
+                south,
                 text::percent(body.hunger),
                 text::percent(body.thirst),
                 text::percent(body.energy),
@@ -612,22 +745,24 @@ fn events(dir: &Path, last: usize, all: bool) -> Result<()> {
         .collect();
     for e in &list[list.len().saturating_sub(last)..] {
         let sex = world.as_ref().and_then(|w| e.agent.and_then(|a| genesis_view::live::sex_in(w, a)));
-        println!("{}", text::event(&cal, &config.catalog, e, sex));
+        // Places are told from the start of the world.
+        let from = world.as_ref().map_or(genesis_core::Pos { x: 0, y: 0 }, |w| w.state().start);
+        println!("{}", text::event(&cal, &config.catalog, e, sex, from));
     }
     Ok(())
 }
 
-/// «весна, ясно, воздух +14,0 °C, воды 812 клеток».
+/// «весна, ясно, воздух +14,0 °C, воды вокруг группы 82 % от полной».
 fn weather_line(w: &genesis_core::World) -> String {
     let now = w.now();
-    let water = (0..w.terrain().cells()).filter(|i| w.env().water_depth(now, *i) > 0).count();
+    // The census window: the 2 × 2 chunks around the group.
+    let around = w.window_stats(w.state().census, now);
     let mut line = format!(
-        "{}, {}, воздух {}, воды {} {}",
+        "{}, {}, воздух {}, воды вокруг группы {} % от полной",
         text::season(w.time().season),
         text::weather(now.weather),
         text::temp(i32::from(now.air)),
-        water,
-        text::plural(water as u64, "клетка", "клетки", "клеток")
+        u64::from(around.water_cells) * 100 / u64::from(around.basin_cells.max(1)),
     );
     if now.frost {
         line.push_str(", мороз: мелкая вода замёрзла");
@@ -641,18 +776,30 @@ fn weather_line(w: &genesis_core::World) -> String {
 fn bench(c: WorldConfig, days: u64) -> Result<()> {
     let dir = std::env::temp_dir().join(format!("genesis-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (agents, size) = (c.agent_count, c.width);
+    let agents = c.agent_count;
     let ticks = days * TICKS_PER_DAY;
-    println!("Замер: агентов {agents}, карта {size}×{size}, {days} сим. дн. ({})", text::ticks(ticks));
+    println!("Замер: агентов {agents}, местность без края, {days} сим. дн. ({})", text::ticks(ticks));
 
     let opts = Options { durability: Durability::Day, ..Options::default() };
     let profile = Profile::personal();
     authorize(Actor::Owner, &Action::CreateWorld { preset: Some(c.preset.id().into()) }, &profile)?;
     authorize(Actor::Owner, &Action::RunWorld, &profile)?;
-    let mut rt = Runtime::create(&dir, "bench", c.clone(), profile, brain_for(&c), opts)?;
+    let mut rt = Runtime::create(&dir, "bench", c.clone(), profile, brain_for(&c), opts.clone())?;
     let stop = AtomicBool::new(false);
     let stats = rt.run(Pace::Max, Some(ticks), &stop, |_, _| {})?;
     let alive = rt.world().alive();
+    let ground = {
+        let st = rt.world().state();
+        let records: usize = st.chunks.values().map(|d| d.plants.len()).sum();
+        let far = st.pos.iter().map(|(_, p)| (p.x - st.start.x).abs().max((p.y - st.start.y).abs())).max();
+        format!(
+            "открыто квадратов местности по 4,8 × 4,8 км: {}, с записями об изменённой еде: {}, записей {}, дальше всех от старта — {}",
+            st.discovered.len(),
+            st.chunks.len(),
+            text::int(records as u64),
+            distance(i64::from(far.unwrap_or(0)) * PATCH_M)
+        )
+    };
     rt.close()?;
     let tps = stats.ticks as f64 / stats.elapsed.as_secs_f64();
     println!(
@@ -662,7 +809,7 @@ fn bench(c: WorldConfig, days: u64) -> Result<()> {
         text::speed(stats.speed())
     );
     println!("  для 365× нужно 6,1 такта/с: запас ×{}", text::int((tps / (365.0 / 60.0)) as u64));
-    println!("  живых в конце: {alive} из {agents}");
+    println!("  живых в конце: {alive} из {agents}; {ground}");
 
     let started = Instant::now();
     let r = verify(&dir)?;
@@ -672,11 +819,17 @@ fn bench(c: WorldConfig, days: u64) -> Result<()> {
         "  проверка повтором (без мозга): {secs:.2} с → {} тактов/с, {verdict}",
         text::int((r.ticks as f64 / secs) as u64)
     );
-    let size_mb = std::fs::read_dir(&dir)
-        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>())
-        .unwrap_or(0) as f64
-        / 1e6;
-    println!("  размер журналов: {size_mb:.1} МБ (≈ {:.0} МБ на сим. год)", size_mb * 365.0 / days as f64);
+    // Opening the folder again: the newest snapshot and the log after it.
+    let started = Instant::now();
+    let (rt, report) = Runtime::open(&dir, brain_for(&c), opts)?;
+    let opened = started.elapsed().as_secs_f64();
+    rt.close()?;
+    println!(
+        "  открытие папки: {opened:.2} с (повторено {} после снимка; память — см. замер снаружи)",
+        text::ticks(report.replayed)
+    );
+    println!("  папка мира по файлам:");
+    print_folder(&dir, ticks, "    ");
     let _ = std::fs::remove_dir_all(&dir);
     if !r.ok() {
         bail!("повтор не совпал: {:?}", r.problem);

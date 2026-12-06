@@ -7,7 +7,7 @@
 
 use crate::passport::{self, Passport, PassportError};
 use crate::records::*;
-use crate::runtime::{load_snapshot, read_header};
+use crate::runtime::{load_snapshot, newest_snapshot, read_header, scan_wal};
 use crate::{Result, RunDir, RuntimeError, decode};
 use genesis_core::time::{is_segment_end, segment_of};
 use genesis_core::{DayStats, Event, StateHash, TICKS_PER_HOUR, Tick, World};
@@ -264,6 +264,8 @@ pub struct Inspection {
     pub snapshot_used: Option<Tick>,
     pub last_link: Option<ChainLink>,
     pub snapshots: usize,
+    /// Snapshots that could not be used: tick and reason.
+    pub unreadable: Vec<(Tick, String)>,
 }
 
 /// Loads the newest state: the newest snapshot plus the log after it.
@@ -272,34 +274,33 @@ pub fn inspect(root: &Path) -> Result<Inspection> {
     if !dir.wal().exists() {
         return Err(RuntimeError::NotFound(root.to_path_buf()));
     }
-    let mut wal = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
-    let (header, _) = read_header(&mut wal)?;
-    let mut records = Vec::new();
-    while let Some(bytes) = wal.next_frame()? {
-        if let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? {
-            records.push(inputs);
-        }
-    }
-    let end = records.len() as u64;
+    // One pass over the log; the records after the snapshot are then
+    // replayed straight from the file, never held in memory together.
     let snapshots = dir.list_snapshots();
-    let mut snapshot_used = None;
-    let mut world = None;
-    for (tick, path) in snapshots.iter().rev() {
-        if *tick > end {
-            continue;
-        }
-        if let Ok((_, w)) = load_snapshot(path, &header.config) {
-            snapshot_used = Some(*tick);
-            world = Some(w);
-            break;
-        }
-    }
-    let mut world = match world {
-        Some(w) => w,
+    let snapshot_ticks: Vec<Tick> = snapshots.iter().map(|(tick, _)| *tick).collect();
+    let scan = scan_wal(&dir, &snapshot_ticks)?;
+    let (header, end) = (scan.header, scan.end_tick);
+    let (start, unreadable) = newest_snapshot(&dir, &header.config, end);
+    let snapshot_used = start.as_ref().map(|(snap, _)| snap.tick);
+    let mut world = match start {
+        Some((_, world)) => world,
         None => World::genesis(header.config.clone())?.0,
     };
-    for inputs in records.iter().skip(world.tick() as usize) {
-        world.step(inputs)?;
+    let mut wal = match scan.marks.get(&world.tick()) {
+        Some(offset) if world.tick() > 0 => FrameReader::open_at(&dir.wal(), WAL_MAGIC, *offset)?,
+        _ => {
+            let mut wal = FrameReader::open(&dir.wal(), WAL_MAGIC)?;
+            read_header(&mut wal)?;
+            wal
+        }
+    };
+    let mut bytes = Vec::new();
+    while world.tick() < end && wal.next_into(&mut bytes)? {
+        if let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)?
+            && inputs.tick == world.tick()
+        {
+            world.step(&inputs)?;
+        }
     }
     let mut last_link = None;
     let mut chain = open_optional(&dir.chain(), CHAIN_MAGIC)?;
@@ -309,7 +310,16 @@ pub fn inspect(root: &Path) -> Result<Inspection> {
         }
     }
     let passport = passport::load(&dir, &header);
-    Ok(Inspection { header, passport, world, ticks_logged: end, snapshot_used, last_link, snapshots: snapshots.len() })
+    Ok(Inspection {
+        header,
+        passport,
+        world,
+        ticks_logged: end,
+        snapshot_used,
+        last_link,
+        snapshots: snapshots.len(),
+        unreadable,
+    })
 }
 
 /// Stored events with importance at least `min_importance`, oldest first.

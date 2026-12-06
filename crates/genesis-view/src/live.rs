@@ -2,20 +2,23 @@
 //! and the simulation loop that feeds it.
 //!
 //! The simulation thread owns the world. It publishes copies (frames,
-//! layers, events, the display track) at most ten times a second; the
-//! server only ever reads those copies. The only way back into the world
+//! events, the display track) at most ten times a second and hands over
+//! the raw state of the ground once a second; the server only ever reads
+//! those copies, and makes the ground itself (see [`crate::map`]). The only way back into the world
 //! is a confirmed operator command, which goes through the input log like
 //! any other input.
 
 use crate::history::{History, Infections};
+use crate::map::{Ground, GroundLive, LiveAsk, LiveChunk, Reader};
 use crate::model::*;
 use crate::text;
 use genesis_brain::Brain;
+use genesis_core::chunk::chunk_of;
 use genesis_core::env::{FREEZE_DEPTH_DM, STAGNANT_DEPTH_DM, STAGNANT_TEMP, WADE_DEPTH_DM};
 use genesis_core::{
-    Activity, Calendar, Catalog, DayStats, DeathCause, DiseaseKind, EntityId, Event, EventKind, Health, LifeStage,
-    NEED_MAX, NO_SPECIES, Need, Now, Season, Sex, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
-    Terrain, Tick, Transmission, World, WorldCommand,
+    Activity, Calendar, Catalog, ChunkPos, DayStats, DeathCause, DiseaseKind, EntityId, Event, EventKind, Health,
+    LifeStage, NEED_MAX, Need, Now, Pos, Season, Sex, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
+    Tick, Transmission, World, WorldCommand,
 };
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Pace, Pacer, RunStats, Runtime};
@@ -83,20 +86,21 @@ pub struct Confirmed {
     pub reply: oneshot::Sender<u64>,
 }
 
-/// What `/v1/layers/water` depends on: the water table, frost, snow and
-/// whether shallow water stands still today.
+/// What the water of the map depends on: the water table, frost, snow
+/// and whether shallow water stands still today.
 type WaterKey = (u8, bool, bool, bool);
 
 pub struct Live {
     pub frame: Frame,
-    pub food: Vec<u8>,
-    /// Tick after which the food layer was taken.
-    pub food_tick: Tick,
-    /// `/v1/layers/water`: depth of each cell, then its flags.
-    pub water: Vec<u8>,
+    /// The raw state of the ground, handed over once a second: the map
+    /// routes value their own chunks from it.
+    pub ground: GroundLive,
+    /// The water version (as in the frame) of the handed-over ground.
+    pub water_version: u32,
     water_key: WaterKey,
-    pub trail: Vec<u8>,
-    trail_counts: Vec<u32>,
+    /// Visits of each patch during the display track (one day), by chunk
+    /// and patch index: only patches somebody stood on.
+    trail: BTreeMap<ChunkPos, BTreeMap<u16, u32>>,
     pub events: VecDeque<EventOut>,
     causes: BTreeMap<u64, EventOut>,
     /// Deaths of the whole run, and the events they point to as their
@@ -128,9 +132,11 @@ impl Live {
         {
             p.result = Some(ResultOut { applied: e.kind == "command_applied", text: e.text.clone(), event: e.id });
         }
-        // A birth is also in the feeds of the mother and the father.
+        // A birth is also in the feeds of the mother and the father. New
+        // ground (importance 0) stays out of an agent's recent events.
         let parents = if e.kind == "born" { e.related.as_slice() } else { &[] };
-        for a in e.agent.iter().chain(parents) {
+        let listed = if e.importance >= 1 { e.agent } else { None };
+        for a in listed.iter().chain(parents) {
             let list = self.by_agent.entry(*a).or_default();
             list.push_back(e.clone());
             while list.len() > AGENT_EVENTS_KEPT {
@@ -162,34 +168,52 @@ impl Live {
         }
     }
 
-    fn push_track(&mut self, t: TrackTick, width: usize) {
+    fn push_track(&mut self, t: TrackTick) {
         for (_, x, y, _) in &t.agents {
-            self.trail_counts[*y as usize * width + *x as usize] += 1;
+            let (chunk, li) = chunk_of(Pos { x: *x, y: *y });
+            *self.trail.entry(chunk).or_default().entry(li).or_default() += 1;
         }
         self.track.push_back(t);
         while self.track.len() > TRACK_TICKS {
-            if let Some(old) = self.track.pop_front() {
-                for (_, x, y, _) in &old.agents {
-                    let c = &mut self.trail_counts[*y as usize * width + *x as usize];
-                    *c = c.saturating_sub(1);
+            let Some(old) = self.track.pop_front() else { break };
+            for (_, x, y, _) in &old.agents {
+                let (chunk, li) = chunk_of(Pos { x: *x, y: *y });
+                let Some(patches) = self.trail.get_mut(&chunk) else { continue };
+                if let Some(visits) = patches.get_mut(&li) {
+                    *visits = visits.saturating_sub(1);
+                    if *visits == 0 {
+                        patches.remove(&li);
+                    }
+                }
+                if patches.is_empty() {
+                    self.trail.remove(&chunk);
                 }
             }
         }
     }
 
-    fn refresh_trail(&mut self) {
-        let max = self.trail_counts.iter().copied().max().unwrap_or(0);
-        self.trail =
-            self.trail_counts
+    /// Somebody has seen ground of this chunk.
+    pub fn discovered(&self, pos: ChunkPos) -> bool {
+        self.ground.seen.contains_key(&pos)
+    }
+
+    /// What a live answer for these chunks is made from: one tick of the
+    /// handed-over ground.
+    pub fn live_ask(&self, chunks: &[ChunkPos]) -> LiveAsk {
+        let g = &self.ground;
+        let trail = |pos: &ChunkPos| {
+            self.trail.get(pos).map_or_else(Vec::new, |patches| patches.iter().map(|(li, n)| (*li, *n)).collect())
+        };
+        LiveAsk {
+            tick: g.tick,
+            now: g.now,
+            regrowth_percent: g.regrowth_percent,
+            water_version: self.water_version,
+            chunks: chunks
                 .iter()
-                .map(|c| {
-                    if max == 0 || *c == 0 {
-                        0
-                    } else {
-                        (255.0 * (*c as f64 / max as f64).sqrt()).round().max(1.0) as u8
-                    }
-                })
-                .collect();
+                .map(|pos| LiveChunk { pos: *pos, delta: g.deltas.get(pos).cloned(), trail: trail(pos) })
+                .collect(),
+        }
     }
 
     /// Keeps a death and its chain of causes for the whole run.
@@ -229,12 +253,14 @@ pub struct Shared {
     pub profile: genesis_access::Profile,
     /// The world passport, as checked when the world was opened.
     pub manifest: serde_json::Value,
-    pub terrain: Terrain,
+    /// The view's own ground: a source instance and its caches. The
+    /// world's own are never used for the page.
+    pub ground: Ground,
+    /// The patch the first agents were placed around: places are told
+    /// from it.
+    pub start: Pos,
     /// The world's catalog: plants and diseases.
     pub catalog: Catalog,
-    pub terrain_bin: Vec<u8>,
-    /// `/v1/layers/plants`: species of each cell, then its richness.
-    pub plants_bin: Vec<u8>,
     pub token: String,
     pub allowed_hosts: Vec<String>,
     pub live: Mutex<Live>,
@@ -250,18 +276,16 @@ impl Shared {
         let world = rt.world();
         let header = rt.header();
         let cfg = world.config();
-        let terrain = world.terrain().clone();
+        let start = world.state().start;
+        let ground = Ground::new(cfg, rt.manifest_hash(), world.tick());
         let info = WorldInfo {
             instance: crate::new_token()[..16].to_string(),
             name,
             seed: cfg.seed,
             salt: cfg.rng_salt,
-            width: cfg.width,
-            height: cfg.height,
-            sea_level: terrain.sea_level(),
-            max_elevation: genesis_core::terrain::MAX_ELEVATION,
-            // The richest cell at its peak in a normal year, as in `/v1/terrain`.
-            max_food_cap: (0..terrain.cells()).map(|i| terrain.food_cap_at(i)).max().unwrap_or(0),
+            // For a caller without the right to see undiscovered ground;
+            // `/v1/world` answers each caller with its own.
+            map: ground.info(start, false),
             rules_version: header.rules_version,
             brain: BrainOut { name: header.brain.name.clone(), version: header.brain.version },
             created_by: header.created_by.clone(),
@@ -305,7 +329,6 @@ impl Shared {
             },
             stats_max_days: MAX_STATS_DAYS,
         };
-        let n = terrain.cells();
         let cal = world.calendar();
         let now = world.now();
         let mut live = Live {
@@ -318,12 +341,10 @@ impl Shared {
                 water: water_out(now, 1),
                 ..Frame::default()
             },
-            food: vec![0; n],
-            food_tick: world.tick(),
-            water: water_layer(world),
+            ground: GroundLive::new(world.state(), now),
+            water_version: 1,
             water_key: water_key(now),
-            trail: vec![0; n],
-            trail_counts: vec![0; n],
+            trail: BTreeMap::new(),
             events: VecDeque::new(),
             causes: BTreeMap::new(),
             deaths: BTreeMap::new(),
@@ -337,7 +358,7 @@ impl Shared {
             confirmed: Vec::new(),
             regrowth_percent: world.state().regrowth_percent,
             stats: rt.day_stats().to_vec(),
-            history: History::new(cfg.catalog.clone(), cal, water_max(&terrain)),
+            history: History::new(cfg.catalog.clone(), cal, start),
             health: BTreeMap::new(),
         };
         // The history of the whole world, from the event and stats logs.
@@ -346,6 +367,7 @@ impl Shared {
         // Everyone who ever lived first: the events name them.
         live.history.families.sync(world.state());
         live.history.feed(old.iter().chain(unflushed), rt.day_stats());
+        live.frame.map = live.ground.frame_map();
         // Earlier events from disk, so the feed is not empty after a restart.
         {
             let skip = old.len().saturating_sub(EVENTS_KEPT);
@@ -366,11 +388,11 @@ impl Shared {
                         && let Some(m) = mated.iter().find(|m| Some(m.id) == e.cause)
                     {
                         let msex = m.agent.and_then(|a| live.history.families.sex(a.0));
-                        live.keep_cause(event_out(&cal, &cfg.catalog, m, msex));
+                        live.keep_cause(event_out(&cal, &cfg.catalog, m, msex, start));
                     }
-                    live.keep_cause(event_out(&cal, &cfg.catalog, e, sex));
+                    live.keep_cause(event_out(&cal, &cfg.catalog, e, sex, start));
                 } else if kind == "died" {
-                    let out = event_out(&cal, &cfg.catalog, e, sex);
+                    let out = event_out(&cal, &cfg.catalog, e, sex, start);
                     if let Some(a) = out.agent {
                         live.by_agent.entry(a).or_default().push_back(out.clone());
                     }
@@ -379,22 +401,21 @@ impl Shared {
             }
             for e in &old[skip..] {
                 let sex = e.agent.and_then(|a| live.history.families.sex(a.0));
-                live.push_event(event_out(&cal, &cfg.catalog, e, sex));
+                live.push_event(event_out(&cal, &cfg.catalog, e, sex, start));
             }
         }
         // The unfinished hour is not on disk yet.
         for e in rt.unflushed_events().iter().filter(|e| e.kind.importance() >= 1) {
             let sex = e.agent.and_then(|a| live.history.families.sex(a.0));
-            live.push_event(event_out(&cal, &cfg.catalog, e, sex));
+            live.push_event(event_out(&cal, &cfg.catalog, e, sex, start));
         }
         let (notify, _) = watch::channel(0);
         Self {
             info,
             profile: rt.profile().clone(),
             manifest: serde_json::to_value(rt.manifest()).expect("manifest serializes"),
-            terrain_bin: crate::terrain::encode(&terrain),
-            plants_bin: plants_layer(&terrain),
-            terrain,
+            ground,
+            start,
             catalog: cfg.catalog.clone(),
             token,
             allowed_hosts: vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")],
@@ -541,11 +562,6 @@ pub fn diseases_out(catalog: &Catalog) -> Vec<DiseaseOut> {
         .collect()
 }
 
-/// Water cells on the wettest day: every basin cell.
-fn water_max(t: &Terrain) -> u64 {
-    (0..t.cells()).filter(|i| t.is_basin_at(*i)).count() as u64
-}
-
 fn date_out(cal: &Calendar, tick: Tick) -> DateOut {
     let t: SimTime = cal.time(tick);
     DateOut {
@@ -584,44 +600,22 @@ fn water_out(now: &Now, version: u64) -> WaterOut {
     WaterOut { drop, frost, snow_cover, stagnant, version }
 }
 
-/// `/v1/layers/water`: today's depth of each cell (dm, 0 dry), then flags
-/// (bit 0 ice, bit 1 stagnant water, bit 2 land under snow).
-fn water_layer(world: &World) -> Vec<u8> {
-    use genesis_core::env::{frozen_at, snow_at, stagnant_at};
-    let (env, now) = (world.env(), world.now());
-    let n = world.terrain().cells();
-    let mut out = vec![0u8; 2 * n];
-    for idx in 0..n {
-        let depth = env.water_depth(now, idx);
-        out[idx] = depth;
-        out[n + idx] = u8::from(frozen_at(now, depth))
-            | u8::from(stagnant_at(now, depth)) << 1
-            | u8::from(snow_at(now, depth)) << 2;
-    }
-    out
-}
-
-/// `/v1/layers/plants`: species index of each cell (255 none), then its
-/// richness (0..=255).
-fn plants_layer(t: &Terrain) -> Vec<u8> {
-    let n = t.cells();
-    let species = (0..n).map(|i| match t.species_at(i) {
-        NO_SPECIES => 255,
-        s => s.min(254) as u8,
-    });
-    species.chain((0..n).map(|i| t.richness_at(i))).collect()
-}
-
 /// An event as the API shows it; `sex` — of its agent, for the text.
-pub fn event_out(cal: &Calendar, catalog: &genesis_core::Catalog, e: &Event, sex: Option<Sex>) -> EventOut {
+pub fn event_out(cal: &Calendar, catalog: &genesis_core::Catalog, e: &Event, sex: Option<Sex>, start: Pos) -> EventOut {
+    let chunk = match e.kind {
+        EventKind::ChunkDiscovered { cx, cy } => Some((cx, cy)),
+        _ => None,
+    };
     EventOut {
         id: e.id.0,
         tick: e.tick,
         time_text: text::when(cal, e.tick),
         agent: e.agent.map(|a| a.0),
         kind: text::event_kind(&e.kind),
-        importance: e.kind.importance(),
-        text: text::event_text(e, catalog, sex),
+        // New ground is kept out of the default list (`min_importance=1`):
+        // a group on the move would fill the feed with it.
+        importance: if chunk.is_some() { 0 } else { e.kind.importance() },
+        text: text::event_text(e, catalog, sex, start),
         cause: e.cause.map(|c| c.0),
         command_id: match e.kind {
             EventKind::CommandApplied { command_id, .. } | EventKind::CommandRejected { command_id, .. } => {
@@ -635,6 +629,8 @@ pub fn event_out(cal: &Calendar, catalog: &genesis_core::Catalog, e: &Event, sex
             EventKind::Born { mother, father, .. } => vec![mother.0, father.0],
             _ => Vec::new(),
         },
+        cx: chunk.map(|c| c.0),
+        cy: chunk.map(|c| c.1),
     }
 }
 
@@ -736,20 +732,37 @@ impl LoopState {
 }
 
 /// Steps (an agent steps in eight directions) from `(x, y)` to the
-/// nearest cell within `max` that passes `hit`; 0 is the cell itself.
-fn nearest(t: &Terrain, x: i32, y: i32, max: i32, mut hit: impl FnMut(i32, i32) -> bool) -> Option<i32> {
+/// nearest patch within `max` that passes `hit`; 0 is the patch itself.
+fn nearest(x: i32, y: i32, max: i32, mut hit: impl FnMut(i32, i32) -> bool) -> Option<i32> {
     (0..=max).find(|r| {
         (y - r..=y + r).any(|cy| {
             // Whole rows at the top and bottom, the two ends in between.
             let edge = cy == y - r || cy == y + r;
             let xs: Vec<i32> = if edge { (x - r..=x + r).collect() } else { vec![x - r, x + r] };
-            xs.into_iter().any(|cx| t.in_bounds(cx, cy) && hit(cx, cy))
+            xs.into_iter().any(|cx| hit(cx, cy))
         })
     })
 }
 
+/// How far around a death the nearest water and food are looked for,
+/// patches: 4,8 km and 3 km.
+const WATER_SEARCH: i32 = 64;
+const FOOD_SEARCH: i32 = 40;
+
+/// «До ближайшей воды было 450 м»: today's water, not the basins of the
+/// wettest day.
+fn water_fact(world: &World, ground: &mut Reader<'_>, x: i32, y: i32) -> String {
+    let (env, now) = (world.env(), world.now());
+    match nearest(x, y, WATER_SEARCH, |cx, cy| env.drinkable(now, &ground.patch(cx, cy))) {
+        Some(0) => "Вода была там же, где умер агент.".to_string(),
+        Some(steps) => format!("До ближайшей воды было {}.", text::distance(steps as u64)),
+        None => format!("В {} вокруг воды не было.", text::distance(WATER_SEARCH as u64)),
+    }
+}
+
 fn death_facts<B: Brain>(
     rt: &Runtime<B>,
+    shared: &Shared,
     st: &LoopState,
     e: &Event,
     cause: DeathCause,
@@ -757,7 +770,8 @@ fn death_facts<B: Brain>(
 ) -> Vec<String> {
     let Some(agent) = e.agent else { return Vec::new() };
     let world = rt.world();
-    let t = world.terrain();
+    // The ground around the death is read through the view's own cache.
+    let mut ground = shared.ground.reader();
     let env = world.env();
     let now = world.now();
     let phys = &world.config().physiology;
@@ -766,7 +780,7 @@ fn death_facts<B: Brain>(
     let mut facts = Vec::new();
     let Some(dead) = world.state().dead.iter().rev().find(|d| d.id == agent) else { return facts };
     let (x, y) = (dead.pos.x, dead.pos.y);
-    let idx = t.idx(x, y);
+    let idx = &ground.patch(x, y);
     let v = |male: &'static str, female: &'static str| text::by_sex(Some(dead.sex), male, female);
     let memory = rt.brain().memory_summary(agent);
     // Born while watched: its whole life was seen.
@@ -784,18 +798,6 @@ fn death_facts<B: Brain>(
             .get(&(agent.0, need))
             .map(|at| format!("Оператор {what}: {}, за {} до смерти.", when(*at), text::span(e.tick - at)))
     };
-    // Today's water, not the basins of the wettest day.
-    let to_water = || {
-        let found = nearest(t, x, y, 64, |cx, cy| env.drinkable(now, t.idx(cx, cy)));
-        match found {
-            Some(0) => "Вода была на той же клетке.".to_string(),
-            Some(steps) => {
-                let steps = steps as u64;
-                format!("До ближайшей воды было {steps} {}.", text::plural(steps, "шаг", "шага", "шагов"))
-            }
-            None => "В 64 клетках вокруг воды не было.".to_string(),
-        }
-    };
     // A young child lives on its mother's milk and care.
     let young = dead.age < u64::from(world.config().catalog.life.carry_below_years) * TICKS_PER_YEAR;
     let mother_fact = || -> Option<String> {
@@ -808,7 +810,7 @@ fn death_facts<B: Brain>(
         let d = (p.x - x).abs().max((p.y - y).abs()) as u64;
         Some(match d {
             0 => format!("Мать (агент {mother}) была рядом."),
-            _ => format!("Мать (агент {mother}) была в {d} {}.", text::plural(d, "клетке", "клетках", "клетках")),
+            _ => format!("Мать (агент {mother}) была в {}.", text::distance(d)),
         })
     };
     if young && matches!(cause, DeathCause::Dehydration | DeathCause::Starvation) {
@@ -826,7 +828,7 @@ fn death_facts<B: Brain>(
     match cause {
         DeathCause::Childbirth => facts.extend(childbirth_facts(world, st, agent, events)),
         DeathCause::Dehydration => {
-            facts.push(to_water());
+            facts.push(water_fact(world, &mut ground, x, y));
             if let Some(m) = &memory {
                 facts.push(format!("Агент помнил мест с водой: {}.", m.water_places));
             }
@@ -834,14 +836,12 @@ fn death_facts<B: Brain>(
             facts.extend(tended(Need::Thirst, "напоил агента"));
         }
         DeathCause::Starvation => {
-            let near = nearest(t, x, y, 40, |cx, cy| world.food_at(cx, cy) > 0);
+            let state = world.state();
+            let near = nearest(x, y, FOOD_SEARCH, |cx, cy| ground.food(&env, state, now, cx, cy) > 0);
             facts.push(match near {
-                Some(0) => "Еда была на той же клетке.".to_string(),
-                Some(r) => {
-                    let word = text::plural(r as u64, "клетке", "клетках", "клетках");
-                    format!("Ближайшая еда была в {r} {word}.")
-                }
-                None => "В 40 клетках вокруг еды не было.".to_string(),
+                Some(0) => "Еда была там же, где умер агент.".to_string(),
+                Some(r) => format!("Ближайшая еда была в {}.", text::distance(r as u64)),
+                None => format!("В {} вокруг еды не было.", text::distance(FOOD_SEARCH as u64)),
             });
             if let Some(m) = &memory {
                 facts.push(format!("Агент помнил мест с едой: {}.", m.food_places));
@@ -855,7 +855,7 @@ fn death_facts<B: Brain>(
         }
         DeathCause::Hypothermia | DeathCause::Heatstroke => {
             let cold = cause == DeathCause::Hypothermia;
-            // The air on this cell from midnight (or the world's start) to the death.
+            // The air at this place from midnight (or the world's start) to the death.
             let air = env.air_at(now, idx);
             let from = e.tick.saturating_sub(Tick::from(now.minute));
             let (low, high) = (from..e.tick).step_by(10).fold((air, air), |(lo, hi), tick| {
@@ -892,14 +892,14 @@ fn death_facts<B: Brain>(
             }
             if cold {
                 let around = world.state().pos.iter().filter(|(_, p)| (p.x - x).abs() <= 1 && (p.y - y).abs() <= 1);
-                facts.push(format!("Других агентов в соседних клетках: {}.", around.count()));
+                facts.push(format!("Других агентов рядом (не дальше 75\u{a0}м): {}.", around.count()));
             } else {
                 facts.push(if env.shade(idx) > 0 {
                     "Агент был в тени деревьев.".to_string()
                 } else {
-                    "На клетке, где умер агент, тени не было.".to_string()
+                    "Там, где умер агент, тени не было.".to_string()
                 });
-                facts.push(to_water());
+                facts.push(water_fact(world, &mut ground, x, y));
             }
             let (need, what) = if cold {
                 (Need::Cold, "согрел агента")
@@ -1161,7 +1161,7 @@ fn health_facts(world: &World, infections: &Infections, health: Option<&Health>,
     facts
 }
 
-fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
+fn after_tick<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, events: &[Event]) {
     for c in rt.last_commands() {
         let WorldCommand::TendAgent { agent, need } = c.command else { continue };
         let applied = events
@@ -1191,7 +1191,7 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
             }
             (EventKind::Infected { .. }, _) => st.infections.push(e),
             (EventKind::Died { cause, .. }, Some(a)) => {
-                let facts = death_facts(rt, st, e, *cause, events);
+                let facts = death_facts(rt, shared, st, e, *cause, events);
                 st.pending_facts.push((e.id.0, facts));
                 st.critical_since.retain(|(id, _), _| *id != a);
             }
@@ -1204,7 +1204,7 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, st: &mut LoopState, events: &[Event]) {
         if e.kind.importance() >= 1 {
             let world = rt.world();
             let sex = e.agent.and_then(|a| sex_in(world, a));
-            st.pending_events.push(event_out(&world.calendar(), &world.config().catalog, e, sex));
+            st.pending_events.push(event_out(&world.calendar(), &world.config().catalog, e, sex, shared.start));
         }
         if crate::history::wanted(e) {
             st.pending_history.push(e.clone());
@@ -1343,14 +1343,14 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         Pace::Max => (0.0, true),
         Pace::Speed(s) => (s, false),
     };
-    // The water layer changes at most once a day.
+    // The water of the map changes at most once a day.
     let now = world.now();
     let key = water_key(now);
-    let water = (key != st.water_key).then(|| {
+    let water_changed = key != st.water_key;
+    if water_changed {
         st.water_key = key;
         st.water_version += 1;
-        water_layer(world)
-    });
+    }
     let frame = Frame {
         instance: shared.info.instance.clone(),
         tick,
@@ -1365,43 +1365,37 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         dead: state.dead.len(),
         agents,
         last_link: rt.last_link().map(|l| LinkOut { segment: l.segment, hash: hex(&l.link) }),
+        // Set below, from the ground as handed over.
+        map: Default::default(),
     };
+    let mut frame = frame;
 
-    let layers_due = st.last_layers.elapsed() >= LAYERS_EVERY;
-    let food = layers_due.then(|| {
-        let t = world.terrain();
-        let (w, h) = (t.width() as i32, t.height() as i32);
-        let mut v = Vec::with_capacity(t.cells());
-        for y in 0..h {
-            for x in 0..w {
-                v.push(world.food_at(x, y).min(255) as u8);
-            }
-        }
-        v
-    });
-    if layers_due {
+    // The ground is handed over once a second, and at once when the
+    // water of the day changes.
+    let ground_due = water_changed || st.last_layers.elapsed() >= LAYERS_EVERY;
+    if ground_due {
         st.last_layers = Instant::now();
     }
 
-    let width = world.terrain().width() as usize;
     let mut live = shared.live();
+    if ground_due {
+        // Raw state only: the tick, the weather of the tick and what is
+        // stored of each chunk. No ground is read or made here, and the
+        // world's cache of generated ground is not asked: the server
+        // values the chunks of each request itself.
+        live.ground.take(state, now);
+        live.water_version = st.water_version as u32;
+        live.water_key = key;
+    }
+    frame.map = live.ground.frame_map();
     for e in st.pending_events.drain(..) {
         live.push_event(e);
     }
     for t in st.pending_track.drain(..) {
-        live.push_track(t, width);
+        live.push_track(t);
     }
     for (id, facts) in st.pending_facts.drain(..) {
         live.facts.insert(id, facts);
-    }
-    if let Some(food) = food {
-        live.food = food;
-        live.food_tick = tick;
-        live.refresh_trail();
-    }
-    if let Some(water) = water {
-        live.water = water;
-        live.water_key = key;
     }
     let kept = live.stats.len();
     let new_days = rt.day_stats().get(kept..).unwrap_or_default();
@@ -1432,6 +1426,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         let age = life.map_or(0, |l| l.age(tick));
         let (stage, stage_text) = text::life_stage(LifeStage::of_age(age, &lh.stages));
         let sex = life.map_or(Sex::Male, |l| l.sex);
+        let memory = rt.brain().memory_summary(id);
         let detail = AgentDetail {
             id: a.id,
             alive: true,
@@ -1462,10 +1457,8 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             family: None,
             reproduction: state.reproduction.get(id).map(|r| reproduction_out(r, lh, tick)),
             condition: Some(condition_out(health.unwrap_or(&Health::default()), catalog, &cal, tick)),
-            memory: rt
-                .brain()
-                .memory_summary(id)
-                .map(|m| memory_out(&shared.info.plants, catalog, &cal, &live.history, a.id, m, &sex_of)),
+            camp: memory.as_ref().and_then(|m| camp_out(m, shared.start)),
+            memory: memory.map(|m| memory_out(&shared.info.plants, catalog, &cal, &live.history, a.id, m, &sex_of)),
             recent_events: Vec::new(),
             death: None,
         };
@@ -1515,6 +1508,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             reproduction: None,
             condition: None,
             memory: None,
+            camp: None,
             recent_events: Vec::new(),
             death: None,
         });
@@ -1545,6 +1539,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
         entry.sex = text::sex_id(d.sex);
         entry.generation = Some(d.generation);
         entry.reproduction = None;
+        entry.camp = None;
         entry.condition = None;
         entry.death = Some(DeathOut { tick: d.died, cause: code, text });
     }
@@ -1786,6 +1781,37 @@ fn after_sick(catalog: &Catalog, cal: &Calendar, illness: Option<u16>, tick: Tic
     }
 }
 
+/// The camp of an agent, from the summary of its brain.
+///
+/// Brain v16 remembers a camp from its first decision; a brain without
+/// one gives `None`. The brain's own `CampMemory::describe()` names the
+/// place by the numbers of its patch: the page tells places from the
+/// start, so the text is made by [`camp_from`], with the view's own words
+/// for why the camp does not hold the agent now.
+pub fn camp_out(m: &genesis_brain::MemorySummary, start: Pos) -> Option<CampOut> {
+    let c = m.camp.as_ref()?;
+    let why = c.released.map(|r| match r {
+        genesis_brain::CampRelease::Lean => "после голодного месяца ищет новое место",
+        genesis_brain::CampRelease::Alone => "остался один и ищет своих",
+    });
+    Some(camp_from(c.x, c.y, c.nights, c.lean_nights, why, start))
+}
+
+/// The camp of an agent as the card shows it: «стоянка: 2,1 км к востоку,
+/// 900 м к северу от старта; ночей там — 12; голодных ночей из последних
+/// 30 — 3», then `note` (why the camp does not hold the agent now), if any.
+pub fn camp_from(x: i32, y: i32, nights: u32, lean_nights: u32, note: Option<&str>, start: Pos) -> CampOut {
+    let mut text = format!(
+        "стоянка: {}; ночей там — {nights}; голодных ночей из последних 30 — {lean_nights}",
+        text::place(x, y, start)
+    );
+    if let Some(note) = note {
+        text.push_str("; ");
+        text.push_str(note);
+    }
+    CampOut { x, y, nights, lean_nights, text }
+}
+
 /// How long before the nausea an illness may have begun and still be its cause.
 const NAUSEA_WITHIN: Tick = 3 * TICKS_PER_DAY;
 
@@ -1800,6 +1826,8 @@ pub fn memory_out(
     m: genesis_brain::MemorySummary,
     sex_of: &dyn Fn(u64) -> Option<Sex>,
 ) -> MemoryOut {
+    // Places are told from the start of the world.
+    let start = history.start();
     let sick_with = |tick: Tick| {
         history
             .illness_before(agent, tick, NAUSEA_WITHIN)
@@ -1834,9 +1862,8 @@ pub fn memory_out(
             since_tick: w.since,
             until_tick: w.until,
             text: format!(
-                "не пьёт воду у ({}, {}) — {}",
-                w.x,
-                w.y,
+                "не пьёт воду в одном месте ({}) — {}",
+                text::place(w.x, w.y, start),
                 after_sick(catalog, cal, sick_with(w.since), w.since)
             ),
         })
@@ -1937,6 +1964,8 @@ pub fn run_loop<B: Brain>(
         let live = shared.live();
         (live.water_key, live.frame.water.version)
     };
+    // The world may have moved since the view was made (a test steps it).
+    shared.live().ground.take(rt.world().state(), rt.world().now());
     let infections = shared.live().history.infections.clone();
     let mut st = LoopState {
         infections,
@@ -1988,7 +2017,7 @@ pub fn run_loop<B: Brain>(
             // A step: ticks as fast as they go, and the world stays paused.
             let events = rt.step()?;
             ticks += 1;
-            after_tick(rt, &mut st, &events);
+            after_tick(rt, shared, &mut st, &events);
             on_tick(rt, &events);
             let last = shared.control().steps == 0;
             if last {
@@ -2019,7 +2048,7 @@ pub fn run_loop<B: Brain>(
         }
         let events = rt.step()?;
         ticks += 1;
-        after_tick(rt, &mut st, &events);
+        after_tick(rt, shared, &mut st, &events);
         on_tick(rt, &events);
         let slow = matches!(control.pace, Pace::Speed(s) if s <= 600.0);
         if slow || st.last_publish.elapsed() >= PUBLISH_EVERY {
@@ -2033,7 +2062,7 @@ pub fn run_loop<B: Brain>(
     if rt.has_queued() {
         let events = rt.step()?;
         ticks += 1;
-        after_tick(rt, &mut st, &events);
+        after_tick(rt, shared, &mut st, &events);
         on_tick(rt, &events);
     }
     publish(rt, shared, &mut st, control);

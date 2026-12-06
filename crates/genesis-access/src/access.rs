@@ -93,7 +93,14 @@ pub enum Action {
     RunWorld,
     /// Replay a world's history and compare hashes.
     VerifyWorld,
+    /// Look at ground nobody in the world has seen yet («Показать всю
+    /// местность»): the owner, where the profile leaves
+    /// `ui.reveal_terrain` on.
+    RevealTerrain,
 }
+
+/// The profile feature behind [`Action::RevealTerrain`].
+pub const REVEAL_TERRAIN: &str = "ui.reveal_terrain";
 
 /// Action names a profile can list in `forbids`.
 pub const FORBIDDABLE: [&str; 5] = ["control_clock", "propose", "confirm", "create_world", "run_world"];
@@ -107,7 +114,7 @@ impl Action {
             Action::Confirm(_) => Some("confirm"),
             Action::CreateWorld { .. } => Some("create_world"),
             Action::RunWorld => Some("run_world"),
-            Action::ViewWorld | Action::Reject | Action::VerifyWorld => None,
+            Action::ViewWorld | Action::Reject | Action::VerifyWorld | Action::RevealTerrain => None,
         }
     }
 
@@ -122,6 +129,7 @@ impl Action {
             Action::CreateWorld { .. } => "создавать мир",
             Action::RunWorld => "запускать мир",
             Action::VerifyWorld => "проверять мир",
+            Action::RevealTerrain => "смотреть неоткрытую местность",
         }
     }
 }
@@ -198,6 +206,9 @@ pub fn authorize(actor: Actor, action: &Action, profile: &Profile) -> Result<(),
                 return Err(disabled(profile, format!("пресет {p}")));
             }
         }
+        Action::RevealTerrain if profile.feature(REVEAL_TERRAIN) == FeatureState::Off => {
+            return Err(disabled(profile, action.verb().into()));
+        }
         _ => {}
     }
     Ok(())
@@ -211,6 +222,7 @@ mod tests {
     fn every_action() -> Vec<Action> {
         let mut all = vec![Action::ViewWorld, Action::ControlClock, Action::Reject, Action::RunWorld];
         all.push(Action::VerifyWorld);
+        all.push(Action::RevealTerrain);
         all.push(Action::CreateWorld { preset: None });
         for p in ["P1", "P2", "P3"] {
             all.push(Action::CreateWorld { preset: Some(p.into()) });
@@ -293,6 +305,27 @@ mod tests {
         q.forbids.push("run_world".into());
         let d = authorize(Actor::Owner, &Action::RunWorld, &q).unwrap_err();
         assert_eq!(d.to_string(), "профиль публикации «personal» не разрешает запускать мир");
+    }
+
+    #[test]
+    fn undiscovered_ground_is_for_the_owner_of_a_personal_world() {
+        let personal = Profile::personal();
+        let public = Profile::public();
+        assert_eq!(authorize(Actor::Owner, &Action::RevealTerrain, &personal), Ok(()));
+        let d = authorize(Actor::Owner, &Action::RevealTerrain, &public).unwrap_err();
+        assert_eq!(d.code, DenyCode::DisabledByProfile);
+        assert_eq!(d.message, "профиль публикации «public» не разрешает смотреть неоткрытую местность");
+        for p in [&personal, &public] {
+            assert_eq!(authorize(Actor::Viewer, &Action::RevealTerrain, p).unwrap_err().code, DenyCode::NeedKey);
+        }
+        // A profile written before the feature existed keeps its intent.
+        let mut old = Profile::personal();
+        old.features.remove(REVEAL_TERRAIN);
+        assert_eq!(authorize(Actor::Owner, &Action::RevealTerrain, &old), Ok(()));
+        let mut old = Profile::public();
+        old.features.remove(REVEAL_TERRAIN);
+        assert!(authorize(Actor::Owner, &Action::RevealTerrain, &old).is_err());
+        assert!(FEATURES.contains(&REVEAL_TERRAIN));
     }
 
     #[test]

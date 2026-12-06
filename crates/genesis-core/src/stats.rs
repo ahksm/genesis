@@ -2,6 +2,7 @@
 //! A record is a pure function of the state at the end of a calendar day
 //! and of the climate, so a replay rebuilds it exactly.
 
+use crate::chunk::ChunkPos;
 use crate::climate::WeatherKind;
 use crate::event::DeathCause;
 use crate::time::SimTime;
@@ -50,14 +51,16 @@ pub struct DayStats {
     pub core_temp: Spread,
     /// Agents with at least one critical need at the end of the day.
     pub critical: u32,
-    /// Edible units on the map at the end of the day, by species index.
+    /// Edible units in the census window ([`DayStats::area`]) at the end of
+    /// the day, by species index.
     pub food: Vec<u64>,
-    /// Operator food on the map.
+    /// Operator food in the census window.
     pub food_extra: u64,
     /// Units eaten since the world began, by species index; the last entry
     /// is operator food. The difference of two days is what was eaten.
     pub eaten: Vec<u64>,
-    /// Cells with water (frozen or not) and with ice on that day.
+    /// Patches of the census window with water (frozen or not) and with
+    /// ice on that day.
     pub water_cells: u32,
     pub frozen_cells: u32,
     pub snow_cover: bool,
@@ -114,6 +117,24 @@ pub struct DayStats {
     /// and the sum of the intervals, days.
     pub birth_intervals: u32,
     pub birth_interval_days: u64,
+    /// The census window the food and water numbers refer to: the
+    /// north-west chunk of the 2 × 2 chunks around the group. The world has
+    /// no edge, so its totals are counted here; the window follows the
+    /// group, and ratios (`food / food_peak`, `water_cells / basin_cells`)
+    /// do not jump when it moves.
+    pub area: ChunkPos,
+    /// Units the plants of the window hold at the peak of a normal year,
+    /// by species index.
+    pub food_peak: Vec<u64>,
+    /// Basin patches of the window: those that hold water at the wettest
+    /// level.
+    pub basin_cells: u32,
+    /// Chunks of the whole world that store a difference from the
+    /// untouched ground, and the plant records in them.
+    pub stored_chunks: u32,
+    pub records: u32,
+    /// Chunks somebody has seen.
+    pub discovered_chunks: u32,
 }
 
 /// Bands of the population pyramid: 5 years each, the last one open.

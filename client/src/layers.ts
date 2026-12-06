@@ -21,7 +21,6 @@ interface LayerState {
   kind: OverlayKind;
   title: string;
   enabled: boolean;
-  rgba: Uint8Array | null;
   error: string | null;
 }
 
@@ -37,7 +36,6 @@ const OPERATOR_PICK = 255;
 /** Пункт «другие»: все виды без своего цвета (серые) разом. */
 const OTHER_PICK = 254;
 type PickLayer = 'food' | 'plants';
-const TRAIL_EVERY_MS = 5000;
 const TEMP_MIN_GAP_MS = 400;
 /** Слой «Болезни»: как часто спрашивать, кто кого заразил, и за сколько дней. */
 const DISEASE_EVERY_MS = 2000;
@@ -50,7 +48,6 @@ const DISEASE_DAYS: ReadonlyArray<{ days: number; label: string }> = [
 export class Layers {
   private readonly map: SceneView;
   private readonly world: WorldInfo;
-  private readonly data: WorldData;
   private readonly legendEl: HTMLElement;
   private readonly legendBody: HTMLElement;
   private readonly layerLegendEl: HTMLElement;
@@ -58,14 +55,16 @@ export class Layers {
   private readonly colours: Array<RGB | null> = [];
   private readonly operator = hexToRgb(OPERATOR_FOOD_HEX);
   private readonly shadeOf = new Int16Array(256);
-  private trailTimer: number | null = null;
-  private trailBusy = false;
+  /** Правила температуры, по которым слой раскрашен сейчас. */
+  private tempNow: TempRules | null = null;
+  /** Цвета видов для слоёв «Еда» и «Растения» с учётом выбора в легенде. */
+  private pickColours: Record<PickLayer, ReadonlyArray<RGB | null>> = { food: [], plants: [] };
+  private wasFar = false;
   private frame: Frame | null = null;
   private tempKey = '';
   private tempAt = 0;
   private tempTimer: number | null = null;
   private legendKey = '';
-  private plantsPainted = false;
   private diseaseOn = false;
   private diseaseDays = 7;
   private diseaseTimer: number | null = null;
@@ -86,7 +85,6 @@ export class Layers {
   constructor(map: SceneView, world: WorldInfo, data: WorldData, togglesEl: HTMLElement, layerLegendEl: HTMLElement, legendEl: HTMLElement) {
     this.map = map;
     this.world = world;
-    this.data = data;
     this.legendEl = legendEl;
     this.legendBody = this.buildLegendShell();
     // Краски времени года сменились — рисунки и цвета в легенде уже другие.
@@ -121,13 +119,28 @@ export class Layers {
       this.renderLayerLegends();
     });
     row.append(el('label', { class: 'check' }, families, 'Семьи'));
+    // Туман может снять только владелец личного мира: посетителю без ключа переключателя нет.
+    if (data.canReveal) {
+      const reveal = el('input', { attrs: { type: 'checkbox', id: 'reveal-toggle' } });
+      reveal.addEventListener('change', () => data.setReveal(reveal.checked));
+      row.append(
+        el(
+          'label',
+          {
+            class: 'check check-reveal',
+            title: 'Показать и ту местность, которую группа ещё не видела. Это видно только вам: агенты по-прежнему знают лишь то, что открыли сами.',
+          },
+          reveal,
+          'Показать всю местность',
+        ),
+      );
+    }
     togglesEl.append(row);
     this.layerLegendEl = layerLegendEl;
     clear(layerLegendEl);
     layerLegendEl.hidden = true;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState !== 'visible') return;
-      if (this.state.trail.enabled) void this.fetchTrail();
       if (this.diseaseOn) void this.fetchDisease();
     });
     // В повторе агенты стоят в прошлом, а слой болезней — про сейчас: прячем,
@@ -139,20 +152,47 @@ export class Layers {
       wasReplay = store.replay.active;
       this.renderLayerLegends();
     });
-    data.on('food', () => this.paintFood());
-    data.on('plants', () => {
-      this.paintPlants();
-      this.paintFood();
-      this.paintTemp(true);
+    // Слои красятся по квадратам мира: сцена зовёт раскраску для каждого квадрата на экране.
+    this.pickColours = { food: this.colours, plants: this.colours };
+    map.setOverlayPainter('plants', (cx, cy, out) => {
+      const c = data.static(cx, cy);
+      if (!c) return false;
+      colourPlants(c.species, c.richness, this.pickColours.plants, out);
+      return true;
     });
-    data.on('water', () => this.paintTemp(true));
-    data.on('terrain', () => this.paintTemp(true));
+    map.setOverlayPainter('food', (cx, cy, out) => {
+      const c = data.static(cx, cy);
+      const l = data.live(cx, cy);
+      if (!c || !l) return false;
+      const only = this.pick.food;
+      colourFood(l.food, c.species, this.pickColours.food, only === null || only === OPERATOR_PICK ? this.operator : null, world.map.max_food_cap, out);
+      return true;
+    });
+    map.setOverlayPainter('temp', (cx, cy, out) => {
+      const c = data.static(cx, cy);
+      const r = this.tempNow;
+      if (!c || !r) return false;
+      colourTemp(c, data.live(cx, cy)?.depth ?? null, this.shadeOf, r, out);
+      return true;
+    });
+    map.setOverlayPainter('trail', (cx, cy, out) => {
+      const l = data.live(cx, cy);
+      if (!l) return false;
+      colourTrail(l.trail, out);
+      return true;
+    });
+    // На дальних ступенях слои участков выключены: легенда говорит об этом.
+    map.onCameraChange(() => {
+      if (map.far === this.wasFar) return;
+      this.wasFar = map.far;
+      this.renderLayerLegends();
+    });
     this.renderLegend();
     this.renderLayerLegends();
   }
 
   private blank(kind: OverlayKind): LayerState {
-    return { kind, title: TITLES[kind], enabled: false, rgba: null, error: null };
+    return { kind, title: TITLES[kind], enabled: false, error: null };
   }
 
   onFrame(f: Frame): void {
@@ -187,23 +227,7 @@ export class Layers {
     st.enabled = on;
     st.error = null;
     this.map.setOverlayVisible(kind, on);
-    if (kind === 'food') {
-      this.data.needFood('layer', on);
-      if (on) this.paintFood();
-    } else if (kind === 'plants') {
-      if (on) this.paintPlants();
-    } else if (kind === 'temp') {
-      if (on) this.paintTemp(true);
-    } else {
-      if (this.trailTimer !== null) clearInterval(this.trailTimer);
-      this.trailTimer = null;
-      if (on) {
-        void this.fetchTrail();
-        this.trailTimer = window.setInterval(() => {
-          if (document.visibilityState === 'visible') void this.fetchTrail();
-        }, TRAIL_EVERY_MS);
-      }
-    }
+    if (kind === 'temp' && on) this.paintTemp(true);
     this.renderLayerLegends();
   }
 
@@ -322,52 +346,10 @@ export class Layers {
     return `${now} ${caught}, из них от других агентов (линии) — ${formatInt(contact)}.`;
   }
 
-  private buffer(st: LayerState): Uint8Array {
-    const n = this.world.width * this.world.height * 4;
-    if (!st.rgba || st.rgba.length !== n) st.rgba = new Uint8Array(n);
-    return st.rgba;
-  }
-
-  private show(st: LayerState): void {
-    if (!st.enabled || !st.rgba) return;
-    this.map.setOverlay(st.kind, st.rgba);
-    this.map.setOverlayVisible(st.kind, true);
-  }
-
-  private paintFood(): void {
-    const st = this.state.food;
-    const food = this.data.food;
-    const plants = this.data.plants;
-    if (!st.enabled || !food || !plants) return;
-    const only = this.pick.food;
-    const colours = only === null ? this.colours : this.colours.map((c, i) => (this.picked(only, i) ? c : null));
-    const operator = only === null || only === OPERATOR_PICK ? this.operator : null;
-    colourFood(food, plants.species, colours, operator, this.world.max_food_cap, this.buffer(st));
-    this.show(st);
-  }
-
-  private paintPlants(): void {
-    const st = this.state.plants;
-    const plants = this.data.plants;
-    if (!st.enabled || !plants) return;
-    // Растения за жизнь мира не меняются: раскрашиваем один раз.
-    if (!this.plantsPainted) {
-      const only = this.pick.plants;
-      const colours = only === null ? this.colours : this.colours.map((c, i) => (this.picked(only, i) ? c : null));
-      colourPlants(plants.species, plants.richness, colours, this.buffer(st));
-      this.plantsPainted = true;
-    }
-    this.show(st);
-  }
-
   private setPick(layer: PickLayer, index: number | null): void {
     this.pick[layer] = index;
-    if (layer === 'plants') {
-      this.plantsPainted = false;
-      this.paintPlants();
-    } else {
-      this.paintFood();
-    }
+    this.pickColours[layer] = index === null ? this.colours : this.colours.map((c, i) => (this.picked(index, i) ? c : null));
+    this.map.refreshOverlay(layer);
     this.renderLayerLegends();
   }
 
@@ -408,8 +390,7 @@ export class Layers {
   private paintTemp(force: boolean): void {
     const st = this.state.temp;
     const f = this.frame;
-    const t = this.data.terrain;
-    if (!st.enabled || !f || !t) return;
+    if (!st.enabled || !f) return;
     const r = this.tempRules(f);
     const key = `${r.air}|${r.light >= r.shadeLight ? 1 : 0}`;
     if (!force && key === this.tempKey) return;
@@ -425,8 +406,8 @@ export class Layers {
     }
     this.tempKey = key;
     this.tempAt = performance.now();
-    colourTemp(t, this.data.water?.depth ?? null, this.data.plants?.species ?? null, this.shadeOf, r, this.buffer(st));
-    this.show(st);
+    this.tempNow = r;
+    this.map.refreshOverlay('temp');
     this.renderLayerLegends();
   }
 
@@ -441,31 +422,6 @@ export class Layers {
       shadeLight: tr?.shade_light ?? 600,
       shadeAir: tr?.shade_air ?? 200,
     };
-  }
-
-  private async fetchTrail(): Promise<void> {
-    const st = this.state.trail;
-    if (this.trailBusy) return;
-    this.trailBusy = true;
-    try {
-      const buf = await api.trailLayer();
-      const cells = this.world.width * this.world.height;
-      if (buf.byteLength !== cells) throw new Error(`слой пришёл размером ${buf.byteLength} байт, ожидалось ${cells}`);
-      colourTrail(new Uint8Array(buf), this.buffer(st));
-      this.show(st);
-      if (st.error) {
-        st.error = null;
-        this.renderLayerLegends();
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (st.error !== msg) {
-        st.error = msg;
-        this.renderLayerLegends();
-      }
-    } finally {
-      this.trailBusy = false;
-    }
   }
 
   /**
@@ -675,15 +631,20 @@ export class Layers {
     const box = this.layerLegendEl;
     const top = box.scrollTop;
     clear(box);
+    if (this.map.far && (ORDER.some((k) => this.state[k].enabled) || this.diseaseOn || this.familiesOn)) {
+      const hint = layerLegend('Издали', 'Приблизьте, чтобы увидеть слой', []);
+      hint.id = 'layers-far-hint';
+      box.append(hint);
+    }
     if (this.state.food.enabled) {
       const items = this.speciesItems('food', foodSpecies(this.world.plants ?? []).reverse());
       items.unshift(this.pickItem('food', OPERATOR_PICK, this.operator, 'еда оператора'));
-      const note = `единиц на клетке: бледнее — меньше, ярче — ${formatInt(this.world.max_food_cap)} и больше. ${PICK_HINT}`;
+      const note = `единиц на участке: бледнее — меньше, ярче — ${formatInt(this.world.map.max_food_cap)} и больше. ${PICK_HINT}`;
       box.append(layerLegend('Еда', note, items));
     }
     if (this.state.plants.enabled) {
       const items = this.speciesItems('plants', [...(this.world.plants ?? [])].sort((a, b) => a.index - b.index));
-      box.append(layerLegend('Растения', `чем ярче, тем богаче клетка. ${PICK_HINT}`, items));
+      box.append(layerLegend('Растения', `чем ярче, тем богаче участок. ${PICK_HINT}`, items));
     }
     if (this.state.temp.enabled) {
       const tr = this.world.temperature;
@@ -698,7 +659,7 @@ export class Layers {
     }
     if (this.state.trail.enabled) {
       const scale = el('span', { class: 'layer-scale' }, el('span', { text: 'редко' }), gradient(TRAIL_LEGEND_CSS), el('span', { text: 'часто' }));
-      box.append(layerLegend('Где ходили', 'за последние сутки мира', [scale]));
+      box.append(layerLegend('Где ходили', 'сколько раз на участок ступали за последние сутки мира', [scale]));
     }
     if (this.diseaseOn && store.replay.active) {
       box.append(layerLegend('Болезни', 'В повторе слой не показан: он о том, что сейчас.', []));

@@ -26,7 +26,7 @@ import {
   type KindId,
 } from './cells';
 import { CLIFF_RAMP, ICE_RAMP, MURK_RAMP, PAL, WATER_RAMP, type GroundKind, type Ramp, type RGB } from './palette';
-import { bayer, emptyRaster, hash2, type Raster } from './pixels';
+import { bayer, emptyRaster, fogRaster, hash2, type Raster } from './pixels';
 import { flowerFor, tileColours, tilePixel, type TileColours } from './tiles';
 
 /** Клеток в куске по стороне. */
@@ -96,12 +96,26 @@ interface Chunk {
    * показывается: ждать общей смены ему незачем, он и так не совпадает с соседями.
    */
   behind: boolean;
+  /** В последней выпечке есть прозрачные точки (неоткрытые блоки или тающий край тумана). */
+  fog: boolean;
+  /** То же — у картинки, которая сейчас в видеопамяти (у придержанного куска она старая). */
+  fogShown: boolean;
 }
 
 /** Выпечка одного куска по шагам: между шагами можно отдать кадр браузеру. */
 interface Job {
   c: Chunk;
   steps: Generator<undefined, void, undefined>;
+}
+
+/** Сколько кусков земли держать в памяти: 128 × 262 КБ ≈ 34 МБ. */
+export const TILE_CAP = 128;
+/** Ширина тающего края тумана, пикселей рисунка. */
+const FOG_EDGE = 24;
+
+/** Мировой номер куска выпечки одним числом. */
+function tileKey(cx: number, cy: number): number {
+  return (cy + 4194304) * 8388608 + (cx + 4194304);
 }
 
 /** Какой кусок печь: расстояние от середины окна (меньше — раньше); отрицательное — не печь. */
@@ -136,10 +150,25 @@ function slopeWaveY(wx: number, wy: number): number {
 
 export class Chunks {
   readonly root = new Container();
+  /**
+   * Туман под землёй: по картинке на каждый кусок окна, сквозь который он виден
+   * (куска нет, он ещё не испечён или в нём есть неоткрытое). Под целиком
+   * открытым куском тумана нет: ту же точку окна не закрашивают дважды. Слой
+   * лежит под `root` и, в отличие от него, не красится светом дня.
+   */
+  readonly fogRoot = new Container();
+  private readonly fogSprites: Sprite[] = [];
+  private fogTexture: Texture | null = null;
+  /** Сколько картинок тумана сейчас показано (для проверок). */
+  fogShown = 0;
   private readonly cells: Cells;
+  /** Куски, у которых есть картинка, и они же по мировому номеру куска. */
   private list: Chunk[] = [];
-  private cols = 0;
-  private rows = 0;
+  private readonly byKey = new Map<number, Chunk>();
+  /** Картинки выброшенных кусков: их текстуры берёт следующий новый кусок. */
+  private readonly spare: Chunk[] = [];
+  /** Сколько кусков держать самое большее (видимых может оказаться больше — тогда столько, сколько видно). */
+  cap = TILE_CAP;
 
   // Сетки одного куска (с запасом в клетку): считаются перед выпечкой.
   private readonly key = new Uint8Array(G * G);
@@ -175,60 +204,119 @@ export class Chunks {
   private gridsOf: Chunk | null = null;
   /** Кусок, который сейчас перепекается по шагам (`bakeSome`). */
   private job: Job | null = null;
+  /** Кусок за краем окна, который печётся по шагам заранее (`bakeAhead`). */
+  private ahead: Job | null = null;
 
   constructor(cells: Cells) {
     this.cells = cells;
   }
 
-  /** Создаёт куски под размер мира (или пересоздаёт, если он сменился). */
-  rebuild(): void {
-    for (const c of this.list) c.sprite.destroy({ texture: true, textureSource: true });
+  /** Выбрасывает все куски (сменился мир). */
+  clear(): void {
+    for (const c of [...this.list, ...this.spare]) c.sprite.destroy({ texture: true, textureSource: true });
     this.list = [];
+    this.spare.length = 0;
+    this.byKey.clear();
     this.root.removeChildren();
-    this.cols = Math.ceil(this.cells.width / CHUNK);
-    this.rows = Math.ceil(this.cells.height / CHUNK);
-    for (let cy = 0; cy < this.rows; cy++) {
-      for (let cx = 0; cx < this.cols; cx++) {
-        const raster = emptyRaster(CHUNK_PX, CHUNK_PX);
-        const source = new BufferImageSource({
-          resource: raster.rgba,
-          width: CHUNK_PX,
-          height: CHUNK_PX,
-          format: 'rgba8unorm',
-          alphaMode: 'no-premultiply-alpha',
-          scaleMode: 'nearest',
-          autoGenerateMipmaps: false,
-          antialias: false,
-        });
-        const sprite = new Sprite(new Texture({ source }));
-        sprite.position.set(cx * CHUNK_PX, cy * CHUNK_PX);
-        this.root.addChild(sprite);
-        this.list.push({ cx, cy, sprite, source, raster, dirty: true, baked: false, held: false, behind: false });
-      }
+    this.job = null;
+    this.ahead = null;
+  }
+
+  /** Кусок с мировым номером (cx, cy): заводится, когда впервые понадобился. */
+  private make(cx: number, cy: number): Chunk {
+    let c = this.spare.pop();
+    if (c) {
+      c.cx = cx;
+      c.cy = cy;
+      c.dirty = true;
+      c.baked = false;
+      c.held = false;
+      c.behind = false;
+      c.fog = true;
+      c.fogShown = true;
+    } else {
+      const raster = emptyRaster(CHUNK_PX, CHUNK_PX);
+      const source = new BufferImageSource({
+        resource: raster.rgba,
+        width: CHUNK_PX,
+        height: CHUNK_PX,
+        format: 'rgba8unorm',
+        alphaMode: 'no-premultiply-alpha',
+        scaleMode: 'nearest',
+        autoGenerateMipmaps: false,
+        antialias: false,
+      });
+      const sprite = new Sprite(new Texture({ source }));
+      this.root.addChild(sprite);
+      c = { cx, cy, sprite, source, raster, dirty: true, baked: false, held: false, behind: false, fog: true, fogShown: true };
     }
+    c.sprite.position.set(cx * CHUNK_PX, cy * CHUNK_PX);
+    // Пока не испечён, кусок не показывается: под ним туман, а не чужая картинка.
+    c.sprite.visible = false;
+    this.list.push(c);
+    this.byKey.set(tileKey(cx, cy), c);
+    return c;
+  }
+
+  private drop(c: Chunk): void {
+    const at = this.list.indexOf(c);
+    if (at >= 0) this.list.splice(at, 1);
+    this.byKey.delete(tileKey(c.cx, c.cy));
+    c.sprite.visible = false;
+    if (this.job?.c === c) this.job = null;
+    if (this.ahead?.c === c) this.ahead = null;
+    this.spare.push(c);
+  }
+
+  /** Сколько кусков с картинкой сейчас в памяти и сколько байт занимают их картинки (без копий в видеопамяти). */
+  get memory(): { tiles: number; bytes: number } {
+    const n = this.list.length + this.spare.length;
+    return { tiles: n, bytes: n * CHUNK_PX * CHUNK_PX * 4 };
   }
 
   markAll(): void {
     for (const c of this.list) c.dirty = true;
     this.job = null;
+    this.ahead = null;
   }
 
   /** Клетка изменилась: её кусок и соседние (обрыв и тень заходят за край). */
   markCell(i: number): void {
-    const x = i % this.cells.width;
-    const y = Math.floor(i / this.cells.width);
+    const lx = i % this.cells.width;
+    this.markAt(this.cells.ox + lx, this.cells.oy + (i - lx) / this.cells.width);
+  }
+
+  /** То же по месту в мире. */
+  markAt(x: number, y: number): void {
     for (const dy of [-1, 0, 1]) {
       for (const dx of [-1, 0, 1]) {
-        const cx = Math.floor((x + dx) / CHUNK);
-        const cy = Math.floor((y + dy) / CHUNK);
-        if (cx < 0 || cy < 0 || cx >= this.cols || cy >= this.rows) continue;
-        const c = this.list[cy * this.cols + cx];
+        const c = this.byKey.get(tileKey(Math.floor((x + dx) / CHUNK), Math.floor((y + dy) / CHUNK)));
         if (!c) continue;
         c.dirty = true;
         // Начатая выпечка этого куска шла по прежним данным.
         if (this.job?.c === c) this.job = null;
+        if (this.ahead?.c === c) this.ahead = null;
       }
     }
+  }
+
+  /** Прямоугольник участков мира изменился: его куски и те, куда заходят обрывы, тени и край тумана. */
+  markRect(x0: number, y0: number, x1: number, y1: number): void {
+    const cx0 = Math.floor((x0 - 2) / CHUNK);
+    const cy0 = Math.floor((y0 - 2) / CHUNK);
+    const cx1 = Math.floor((x1 + 1) / CHUNK);
+    const cy1 = Math.floor((y1 + 3) / CHUNK);
+    for (const c of this.list) {
+      if (c.cx < cx0 || c.cx > cx1 || c.cy < cy0 || c.cy > cy1) continue;
+      c.dirty = true;
+      if (this.job?.c === c) this.job = null;
+      if (this.ahead?.c === c) this.ahead = null;
+    }
+  }
+
+  /** Кусок выпечки целиком (по его мировому номеру). */
+  markTile(cx: number, cy: number): void {
+    this.markAt(cx * CHUNK + 1, cy * CHUNK + 1);
   }
 
   /**
@@ -243,10 +331,42 @@ export class Chunks {
     return this.list.reduce((n, c) => n + (c.dirty ? 1 : 0), 0);
   }
 
-  /** Показывает только куски, попавшие в окно. */
+  /**
+   * Показывает куски, попавшие в прямоугольник участков мира: заводит те,
+   * которых ещё нет (если их участки загружены и хоть что-то в них открыто),
+   * и выбрасывает лишние — те, что ушли из окна данных, и самые дальние сверх
+   * предела `cap`.
+   */
   cull(x0: number, y0: number, x1: number, y1: number): void {
-    for (const c of this.list) {
-      c.sprite.visible = c.cx * CHUNK <= x1 && (c.cx + 1) * CHUNK >= x0 && c.cy * CHUNK <= y1 && (c.cy + 1) * CHUNK >= y0;
+    const cells = this.cells;
+    const cx0 = Math.floor(x0 / CHUNK);
+    const cy0 = Math.floor(y0 / CHUNK);
+    const cx1 = Math.floor(x1 / CHUNK);
+    const cy1 = Math.floor(y1 / CHUNK);
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        if (this.byKey.has(tileKey(cx, cy))) continue;
+        if (cells.knownAt(cx * CHUNK, cy * CHUNK) && cells.tileSeen(cx * CHUNK, cy * CHUNK, CHUNK)) this.make(cx, cy);
+      }
+    }
+    const midX = (cx0 + cx1) / 2;
+    const midY = (cy0 + cy1) / 2;
+    let over = this.list.length - Math.max(this.cap, (cx1 - cx0 + 3) * (cy1 - cy0 + 3));
+    let far: Chunk[] | null = null;
+    for (let k = this.list.length - 1; k >= 0; k--) {
+      const c = this.list[k] as Chunk;
+      const shown = c.cx >= cx0 && c.cx <= cx1 && c.cy >= cy0 && c.cy <= cy1;
+      c.sprite.visible = shown && c.baked;
+      // Данные куска ушли из окна (или его закрыл туман): картинку не из чего перепечь.
+      if (!cells.knownAt(c.cx * CHUNK, c.cy * CHUNK) || !cells.tileSeen(c.cx * CHUNK, c.cy * CHUNK, CHUNK)) this.drop(c);
+      else if (over > 0 && !shown) (far ??= []).push(c);
+    }
+    if (far && over > 0) {
+      far.sort((a, b) => Math.abs(b.cx - midX) + Math.abs(b.cy - midY) - (Math.abs(a.cx - midX) + Math.abs(a.cy - midY)));
+      for (const c of far) {
+        if (over-- <= 0) break;
+        this.drop(c);
+      }
     }
   }
 
@@ -339,6 +459,39 @@ export class Chunks {
     return done;
   }
 
+  /**
+   * Печёт по шагам пустые куски, которых на экране ещё нет (кайма вокруг
+   * вида), пока не наступит `until`: когда камера до них доедет, картинка уже
+   * готова, и кадр не ждёт целой выпечки. `rank` — как у остальных: меньше —
+   * раньше, отрицательное — не печь. Возвращает, сколько кусков допечено.
+   */
+  bakeAhead(rank: ChunkRank, until: number): number {
+    let done = 0;
+    if (this.ahead && (rank(this.ahead.c.cx, this.ahead.c.cy) < 0 || this.ahead.c.baked)) this.ahead = null;
+    while (performance.now() < until) {
+      if (!this.ahead) {
+        let pick: Chunk | null = null;
+        let best = Infinity;
+        for (const c of this.list) {
+          if (!c.dirty || c.baked) continue;
+          const r = rank(c.cx, c.cy);
+          if (r < 0 || r >= best) continue;
+          best = r;
+          pick = c;
+        }
+        if (!pick) break;
+        this.ahead = { c: pick, steps: this.steps(pick) };
+      }
+      const job = this.ahead;
+      if (!job.steps.next().done) continue;
+      this.ahead = null;
+      this.finish(job.c, false);
+      // За краем окна картинка готова, но показывать её рано: это решает `cull`.
+      done++;
+    }
+    return done;
+  }
+
   /** Отдаёт в видеопамять всё, что было испечено «в запас»; возвращает число кусков. */
   flushHeld(): number {
     let n = 0;
@@ -346,9 +499,54 @@ export class Chunks {
       if (!c.held) continue;
       c.held = false;
       c.source.update();
+      c.fogShown = c.fog;
       n++;
     }
     return n;
+  }
+
+  /**
+   * Раскладывает туман под окном (прямоугольник участков мира): картинка тумана
+   * кладётся только туда, где её видно, — где куска земли нет, он ещё не
+   * показан или в его картинке (новой либо той, что пока на экране) есть
+   * прозрачные точки. Рисунок тумана привязан к миру и сходится без швов.
+   */
+  layoutFog(rect: { x: number; y: number; w: number; h: number }): void {
+    // Запас в участок: холст бывает на пиксель-другой шире окна.
+    const cx0 = Math.floor((rect.x - 1) / CHUNK);
+    const cy0 = Math.floor((rect.y - 1) / CHUNK);
+    const cx1 = Math.floor((rect.x + rect.w + 1) / CHUNK);
+    const cy1 = Math.floor((rect.y + rect.h + 1) / CHUNK);
+    let n = 0;
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const c = this.byKey.get(tileKey(cx, cy));
+        if (c && c.sprite.visible && !c.fog && !c.fogShown) continue;
+        let s = this.fogSprites[n];
+        if (!s) {
+          this.fogTexture ??= new Texture({
+            source: new BufferImageSource({
+              resource: fogRaster(CHUNK_PX).rgba,
+              width: CHUNK_PX,
+              height: CHUNK_PX,
+              format: 'rgba8unorm',
+              alphaMode: 'no-premultiply-alpha',
+              scaleMode: 'nearest',
+              autoGenerateMipmaps: false,
+              antialias: false,
+            }),
+          });
+          s = new Sprite(this.fogTexture);
+          this.fogSprites.push(s);
+          this.fogRoot.addChild(s);
+        }
+        s.position.set(cx * CHUNK_PX, cy * CHUNK_PX);
+        s.visible = true;
+        n++;
+      }
+    }
+    for (let i = n; i < this.fogSprites.length; i++) (this.fogSprites[i] as Sprite).visible = false;
+    this.fogShown = n;
   }
 
   /** Есть ли куски, испечённые «в запас». */
@@ -370,6 +568,7 @@ export class Chunks {
   private bake(c: Chunk, hold = false): void {
     // Целиком, без пауз. Если этот кусок пёкся по шагам — та выпечка больше не нужна.
     if (this.job?.c === c) this.job = null;
+    if (this.ahead?.c === c) this.ahead = null;
     const steps = this.steps(c);
     while (!steps.next().done);
     this.finish(c, hold);
@@ -384,6 +583,8 @@ export class Chunks {
     else {
       c.held = false;
       c.source.update();
+      c.fogShown = c.fog;
+      c.sprite.visible = true;
     }
     c.baked = true;
   }
@@ -406,17 +607,15 @@ export class Chunks {
   /** Выпечка куска по шагам (строка клеток, ступени склона, обрывы, валуны и тени). */
   private *steps(c: Chunk): Generator<undefined, void, undefined> {
     const cells = this.cells;
-    if (!cells.skin || !cells.terrain) return;
     const x0 = c.cx * CHUNK;
     const y0 = c.cy * CHUNK;
+    if (!cells.skin || !cells.knownAt(x0, y0)) return;
     const dst = c.raster;
     this.prepare(c);
     // 1. Земля, вода и берег.
     for (let y = y0; y < y0 + CHUNK; y++) {
-      if (y >= cells.height) break;
       if (this.gridsOf !== c) this.prepare(c);
       for (let x = x0; x < x0 + CHUNK; x++) {
-        if (x >= cells.width) break;
         const gx = x - x0 + 1;
         const gy = y - y0 + 1;
         const ox = (x - x0) * CELL;
@@ -434,19 +633,72 @@ export class Chunks {
     if (this.gridsOf !== c) this.prepare(c);
     for (let y = y0 - 3; y <= y0 + CHUNK; y++) {
       for (let x = x0 - 1; x <= x0 + CHUNK; x++) {
-        if (x < 0 || y < 0 || x >= cells.width || y >= cells.height) continue;
-        this.paintCliffs(dst, (x - x0) * CELL, (y - y0) * CELL, y * cells.width + x, x, y);
+        if (!cells.knownAt(x, y)) continue;
+        this.paintCliffs(dst, (x - x0) * CELL, (y - y0) * CELL, cells.idx(x, y), x, y);
       }
     }
+    yield;
+    if (this.gridsOf !== c) this.prepare(c);
     // 3. Валуны и тени под высокими вещами.
     for (let y = y0 - 2; y <= y0 + CHUNK; y++) {
       for (let x = x0 - 1; x <= x0 + CHUNK; x++) {
-        if (x < 0 || y < 0 || x >= cells.width || y >= cells.height) continue;
-        const i = y * cells.width + x;
+        if (!cells.knownAt(x, y)) continue;
+        const i = cells.idx(x, y);
         this.paintBoulder(dst, (x - x0) * CELL, (y - y0) * CELL, i, x, y);
         this.paintShadow(dst, (x - x0) * CELL, (y - y0) * CELL, i, x, y);
       }
     }
+    yield;
+    if (this.gridsOf !== c) this.prepare(c);
+    // 4. Туман над неоткрытым: там картинка прозрачна, сквозь неё виден туман под землёй (`layoutFog`).
+    c.fog = this.paintFog(dst, x0, y0);
+  }
+
+  /**
+   * Туман: участки неоткрытых блоков прозрачны, а край открытого тает в тумане
+   * пиксельным размыванием на полтора участка вглубь открытого.
+   */
+  private paintFog(dst: Raster, x0: number, y0: number): boolean {
+    const cells = this.cells;
+    const rgba = dst.rgba;
+    /** Хоть одна точка стала прозрачной. */
+    let clear = false;
+    for (let y = y0; y < y0 + CHUNK; y++) {
+      for (let x = x0; x < x0 + CHUNK; x++) {
+        const ox = (x - x0) * CELL;
+        const oy = (y - y0) * CELL;
+        if (!cells.seenAt(x, y)) {
+          for (let py = 0; py < CELL; py++) rgba.fill(0, ((oy + py) * dst.w + ox) * 4, ((oy + py) * dst.w + ox + CELL) * 4);
+          clear = true;
+          continue;
+        }
+        // Какие из ближних участков (до двух в каждую сторону) закрыты.
+        let any = false;
+        for (let dy = -2; dy <= 2 && !any; dy++) for (let dx = -2; dx <= 2; dx++) if (!cells.seenAt(x + dx, y + dy)) any = true;
+        if (!any) continue;
+        const fog: Array<[number, number]> = [];
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if ((dx !== 0 || dy !== 0) && !cells.seenAt(x + dx, y + dy)) fog.push([dx, dy]);
+        for (let py = 0; py < CELL; py++) {
+          for (let px = 0; px < CELL; px++) {
+            // Расстояние от пикселя до ближайшего закрытого участка, в пикселях.
+            let best = FOG_EDGE;
+            for (const [dx, dy] of fog) {
+              const ex = dx > 0 ? dx * CELL - px : dx < 0 ? px - (dx + 1) * CELL + 1 : 0;
+              const ey = dy > 0 ? dy * CELL - py : dy < 0 ? py - (dy + 1) * CELL + 1 : 0;
+              const d = Math.hypot(ex, ey);
+              if (d < best) best = d;
+            }
+            if (best >= FOG_EDGE) continue;
+            const t = 1 - best / FOG_EDGE;
+            if (bayer(x * CELL + px, y * CELL + py) >= t * t * 17) continue;
+            const o = ((oy + py) * dst.w + ox + px) * 4;
+            rgba[o] = rgba[o + 1] = rgba[o + 2] = rgba[o + 3] = 0;
+            clear = true;
+          }
+        }
+      }
+    }
+    return clear;
   }
 
   // ---- сетки куска ----
@@ -456,12 +708,16 @@ export class Chunks {
     this.gx0 = x0 - 1;
     this.gy0 = y0 - 1;
     const W = cells.width;
-    const H = cells.height;
+    // Сетки — по месту в мире; за краем окна данных берётся его крайний участок.
+    const X0 = cells.ox;
+    const X1 = cells.ox + cells.width - 1;
+    const Y0 = cells.oy;
+    const Y1 = cells.oy + cells.height - 1;
     for (let gy = 0; gy < G; gy++) {
-      const y = Math.min(H - 1, Math.max(0, this.gy0 + gy));
+      const y = Math.min(Y1, Math.max(Y0, this.gy0 + gy));
       for (let gx = 0; gx < G; gx++) {
-        const x = Math.min(W - 1, Math.max(0, this.gx0 + gx));
-        const i = y * W + x;
+        const x = Math.min(X1, Math.max(X0, this.gx0 + gx));
+        const i = cells.idx(x, y);
         const g = gy * G + gx;
         const d = cells.depthAt(i);
         const flags = cells.flagsAt(i);
@@ -481,7 +737,7 @@ export class Chunks {
         const slope = cells.slopeAt(i);
         // На узком уступе — и наискосок от стены, и на две клетки вниз (стена
         // свисает ниже своей клетки): кромки у её подножия висели бы обломками.
-        const wallAbove = (dx: number, dy: number): boolean => x + dx >= 0 && x + dx < W && y >= dy && (cells.edgesAt(i - dy * W + dx) & DROP_S) !== 0;
+        const wallAbove = (dx: number, dy: number): boolean => x + dx >= X0 && x + dx <= X1 && y - dy >= Y0 && (cells.edgesAt(i - dy * W + dx) & DROP_S) !== 0;
         const nearWall = (): boolean => {
           for (let dy = 1; dy <= 2; dy++) for (let dx = -1; dx <= 1; dx++) if (wallAbove(dx, dy)) return true;
           return false;
@@ -900,8 +1156,9 @@ export class Chunks {
     face.fill(0);
     const wx0 = x0 * CELL - LEDGE_M;
     const wy0 = y0 * CELL - LEDGE_M;
-    const clampX = (v: number): number => (v < 0 ? 0 : v >= W ? W - 1 : v);
-    const clampY = (v: number): number => (v < 0 ? 0 : v >= H ? H - 1 : v);
+    // Участок мира → столбец и строка окна данных (за краем — крайние).
+    const clampX = (v: number): number => (v < cells.ox ? 0 : v >= cells.ox + W ? W - 1 : v - cells.ox);
+    const clampY = (v: number): number => (v < cells.oy ? 0 : v >= cells.oy + H ? H - 1 : v - cells.oy);
     let any = false;
     let first = NO_LEVEL;
     for (let py = 0; py < side; py++) {
@@ -916,7 +1173,7 @@ export class Chunks {
         const wx = wx0 + px;
         const cx = Math.floor(wx / CELL);
         let level = NO_LEVEL;
-        const ok = cx >= 0 && cy >= 0 && cx < W && cy < H ? (this.ledgeOk[(cy - this.gy0) * G + (cx - this.gx0)] ?? 0) : 0;
+        const ok = cells.inside(cx, cy) ? (this.ledgeOk[(cy - this.gy0) * G + (cx - this.gx0)] ?? 0) : 0;
         if (ok) {
           const fx = (wx + 0.5) / CELL - 0.5;
           const ix = Math.floor(fx);
@@ -1077,8 +1334,8 @@ export class Chunks {
   /** Высота стены под клеткой, пикселей: 0 — обрыва нет, CELL — стена идёт дальше вниз. */
   private faceHeight(x: number, y: number): number {
     const cells = this.cells;
-    if (x < 0 || y < 0 || x >= cells.width || y + 1 >= cells.height) return 0;
-    const i = y * cells.width + x;
+    if (!cells.inside(x, y) || !cells.inside(x, y + 1)) return 0;
+    const i = cells.idx(x, y);
     if ((cells.edgesAt(i) & DROP_S) === 0) return 0;
     if (cells.steepAt(i + cells.width) === STEEP_FACE) return CELL;
     return Math.max(10, Math.min(28, Math.round(10 + (cells.dropAt(i) - FALL_DROP_DM) * 0.6)));
@@ -1124,7 +1381,7 @@ export class Chunks {
     const cells = this.cells;
     if ((cells.edgesAt(i) & bit) === 0) return 0;
     const lx = x + dx;
-    if (lx < 0 || lx >= cells.width) return 0;
+    if (lx < cells.ox || lx >= cells.ox + cells.width) return 0;
     const j = i + dx;
     if (cells.steepAt(j) === STEEP_FACE) return 0;
     if (cells.slopeAt(j) && (cells.edgesAt(j) & bit) !== 0) return 0;
@@ -1172,7 +1429,7 @@ export class Chunks {
   /** Есть ли гребень над северным обрывом (нет — на стене и там, где склон идёт дальше вниз). */
   private ridgeAt(i: number, y: number): boolean {
     const cells = this.cells;
-    if (y <= 0 || (cells.edgesAt(i) & DROP_N) === 0 || cells.steepAt(i) === STEEP_FACE) return false;
+    if (y <= cells.oy || (cells.edgesAt(i) & DROP_N) === 0 || cells.steepAt(i) === STEEP_FACE) return false;
     const j = i - cells.width;
     // Склон идёт дальше вниз: тёмная черта будет у его подножия.
     return !(cells.slopeAt(j) && (cells.edgesAt(j) & DROP_N) !== 0);
@@ -1193,6 +1450,9 @@ export class Chunks {
     if (bits === 0 && steep === 0) return;
     const W = cells.width;
     const H = cells.height;
+    // Столбец и строка участка в окне данных (x, y — место в мире).
+    const lx0 = x - cells.ox;
+    const ly0 = y - cells.oy;
     const base = mix(CLIFF_RAMP[0], PAL['ink'] as RGB, 0.4);
     const own = skin.ground[KIND_NAME[cells.kindAt(i)]];
     const shade = Math.max(-1, cells.shadeAt(i));
@@ -1259,13 +1519,13 @@ export class Chunks {
     ] as const) {
       if ((bits & bit) === 0) continue;
       const lx = x + dx;
-      if (lx < 0 || lx >= W) continue;
+      if (lx < cells.ox || lx >= cells.ox + W) continue;
       const lit = dx < 0;
       const wide0 = this.sideWidth(i, x, bit, dx);
       // Граница клеток, по которой идёт обрыв: по ней считается волна края.
       const bx = dx > 0 ? x + 1 : x;
-      const up = y > 0 ? this.sideWidth(i - W, x, bit, dx) : 0;
-      const dn = y + 1 < H ? this.sideWidth(i + W, x, bit, dx) : 0;
+      const up = ly0 > 0 ? this.sideWidth(i - W, x, bit, dx) : 0;
+      const dn = ly0 + 1 < H ? this.sideWidth(i + W, x, bit, dx) : 0;
       // Под южной стеной (на клетку ниже её подножия) бока и бровки нет:
       // стену видно и так, а обломок грани у её подножия висел бы в воздухе.
       if (this.faceHeight(x, y - 1) > 0 || this.faceHeight(lx, y - 1) > 0 || this.faceHeight(x, y - 2) > 0 || this.faceHeight(lx, y - 2) > 0) continue;
@@ -1282,7 +1542,7 @@ export class Chunks {
         // Грань уходит вниз вместе со стеной под этой клеткой.
         let down = 0;
         const below = this.faceHeight(x, y);
-        if (below > 0 && y + 1 < H && cells.elevationAt(i) - cells.elevationAt(i + W + dx) >= FALL_DROP_DM) down = Math.min(CELL, below);
+        if (below > 0 && ly0 + 1 < H && cells.elevationAt(i) - cells.elevationAt(i + W + dx) >= FALL_DROP_DM) down = Math.min(CELL, below);
         for (let yy = 0; yy < CELL + down; yy++) {
           const wy = y * CELL + yy;
           // Подножие неровное; к соседней грани другой ширины подтягивается,
@@ -1348,8 +1608,8 @@ export class Chunks {
       const dark = mix(own[0] as RGB, PAL['ink'] as RGB, 0.4);
       const kind = cells.kindAt(i);
       const stone = kind === Kind.Rock || kind === Kind.Scree || kind === Kind.ScreeDark;
-      const freeL = !(x > 0 && this.ridgeAt(i - 1, y));
-      const freeR = !(x + 1 < W && this.ridgeAt(i + 1, y));
+      const freeL = !(lx0 > 0 && this.ridgeAt(i - 1, y));
+      const freeR = !(lx0 + 1 < W && this.ridgeAt(i + 1, y));
       for (let px = 0; px < CELL; px++) {
         const wx = x * CELL + px;
         const end = Math.min(freeL ? px : CELL, freeR ? CELL - 1 - px : CELL);
@@ -1393,7 +1653,7 @@ export class Chunks {
       if (h % 5 === 0) art = BOULDERS[1 + ((h >>> 4) % 2)] ?? null;
     }
     // Осыпь у подножия стены.
-    const foot = y > 0 ? this.faceHeight(x, y - 1) : 0;
+    const foot = this.faceHeight(x, y - 1);
     if (!art && foot > 0 && foot < CELL && h % 3 === 0) {
       art = BOULDERS[1 + ((h >>> 4) % 2)] ?? null;
       atY = Math.min(CELL - 2, foot + 1);
@@ -1428,7 +1688,7 @@ export class Chunks {
   /** Вершина: каменная клетка не ниже всех соседей и выше хотя бы одного. */
   private isPeak(x: number, y: number): boolean {
     const cells = this.cells;
-    const i = y * cells.width + x;
+    const i = cells.idx(x, y);
     if (cells.liftAt(i) < 2) return false;
     const e = cells.elevationAt(i);
     let higher = false;
@@ -1437,8 +1697,8 @@ export class Chunks {
         if (dx === 0 && dy === 0) continue;
         const nx = x + dx;
         const ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= cells.width || ny >= cells.height) continue;
-        const n = cells.elevationAt(ny * cells.width + nx);
+        if (!cells.knownAt(nx, ny)) continue;
+        const n = cells.elevationAt(cells.idx(nx, ny));
         // При равной высоте вершиной считается одна клетка — первая по порядку.
         if (n > e || (n === e && (dy < 0 || (dy === 0 && dx < 0)))) return false;
         if (n < e) higher = true;

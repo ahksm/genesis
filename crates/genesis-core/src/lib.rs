@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod chunk;
 pub mod climate;
 pub mod ecs;
 pub mod env;
@@ -42,22 +43,33 @@ pub use catalog::{
     Catalog, ClimatePreset, Disease, DiseaseKind, FoodProps, FoodSource, Growth, NO_SPECIES, PackRef, PlantSpecies,
     Symptoms,
 };
+pub use chunk::{
+    ACTIVE_RADIUS, BASE_CACHE_EXTRA, BLOCK, BaseCache, CHUNK, CHUNK_CELLS, COARSE_NO_SPECIES, COARSE_WATER_FULL,
+    ChunkBase, ChunkPos, ChunkSource, CoarseBlock, CoarseTile, MAX_COORD, chunk_of, pack2,
+};
 pub use climate::{ClimateTable, DayClimate, Now, WeatherKind};
 pub use ecs::Store;
+pub use env::{Env, Ground};
 pub use event::{DeathCause, Event, EventKind, Need, RejectReason, Transmission};
+pub use flora::{ChunkDelta, Eaten, FloraTable, PlantRecord, Settle};
 pub use health::{DayCounts, Feeling, Health, Illness, Injury, Stage};
 pub use ids::{EntityId, EventId};
 pub use input::{Action, CommandEnvelope, Decision, Dir, TickInputs, WorldCommand};
 pub use life::{Gene, GeneEffect, Genome, LifeHistory, LifeStages, Sex};
 pub use lifecycle::LifeStage;
 pub use obs::{AgentObs, CellObs, FedObs, Observation, Temperament};
-pub use params::{CORE_NORMAL, NEED_MAX, Physiology, Preset, WorldConfig};
+pub use params::{CORE_NORMAL, NEED_MAX, Physiology, Preset, ProcParams, TerrainSpec, WorldConfig};
 pub use reproduction::{Lactation, Pregnancy, Reproduction};
 pub use stats::{DEATH_BANDS, DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
-pub use systems::{RuleSystem, system_list};
-pub use terrain::Terrain;
+pub use systems::{RuleSystem, SWEEP, Tuning, system_list};
+pub use terrain::{
+    FlatSource, Patch, ProceduralSource, START_CHUNKS, START_SIDE, StartWindow, find_start, peak_units, source_of,
+    step_drop,
+};
 pub use time::{Calendar, CalendarStart, Season, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick};
-pub use world::{Activity, Body, Life, MAX_AGENTS, Pos, StateHash, World, WorldState};
+pub use world::{
+    Activity, Body, Discovery, Life, MAX_AGENTS, Pos, StateHash, WindowStats, World, WorldError, WorldState,
+};
 
 /// Version of the simulation rules. Bump it whenever a change alters the
 /// outcome of any tick, so old runs are never replayed with new rules.
@@ -67,4 +79,8 @@ pub use world::{Activity, Body, Life, MAX_AGENTS, Pos, StateHash, World, WorldSt
 /// poisonous plants.
 /// 4: the life cycle: sexes, mating, pregnancy, births, nursing, carrying,
 /// growth, genes and kinship (life history in the catalog), presets.
-pub const RULES_VERSION: u32 = 4;
+/// 5: «Планета», stage 1: a cell is a 75 m patch; the ground has no edge
+/// and is made chunk by chunk; plant records per chunk with an exact
+/// catch-up of ground that sleeps; the discovery map; falls by the drop of
+/// a step; daily statistics on the census window.
+pub const RULES_VERSION: u32 = 5;

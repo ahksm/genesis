@@ -3,8 +3,8 @@
 
 use genesis_core::{
     CORE_NORMAL, Calendar, Catalog, DeathCause, DiseaseKind, Event, EventKind, Growth, LifeStage, LifeStages,
-    MAX_AGENTS, Need, Physiology, RejectReason, Season, Sex, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
-    Tick, Transmission, WeatherKind,
+    MAX_AGENTS, Need, Physiology, Pos, RejectReason, Season, Sex, SimTime, TICKS_PER_DAY, TICKS_PER_HOUR,
+    TICKS_PER_YEAR, Tick, Transmission, WeatherKind,
 };
 
 /// Month names in the genitive case, as in a date: «12 апреля».
@@ -191,6 +191,36 @@ pub fn plural<'a>(n: u64, one: &'a str, few: &'a str, many: &'a str) -> &'a str 
         (2..=4, _) => few,
         _ => many,
     }
+}
+
+/// «450 м», «3,2 км», «157 км»: how far `patches` patches are (75 m each).
+pub fn distance(patches: u64) -> String {
+    let m = patches * u64::from(crate::map::CELL_M);
+    if m < 1000 {
+        return format!("{m}\u{a0}м");
+    }
+    // Tenths of a kilometre below 100 km, whole kilometres from there.
+    let tenths = (m + 50) / 100;
+    if tenths < 1000 {
+        format!("{},{}\u{a0}км", tenths / 10, tenths % 10)
+    } else {
+        format!("{}\u{a0}км", int((m + 500) / 1000))
+    }
+}
+
+/// Where a patch is, from the start of the world: «3,2 км к востоку,
+/// 1,1 км к северу от старта»; «у старта» for the start itself. The y
+/// axis grows to the south.
+pub fn place(x: i32, y: i32, start: Pos) -> String {
+    let (dx, dy) = (i64::from(x) - i64::from(start.x), i64::from(y) - i64::from(start.y));
+    let mut parts = Vec::new();
+    if dx != 0 {
+        parts.push(format!("{} к {}", distance(dx.unsigned_abs()), if dx > 0 { "востоку" } else { "западу" }));
+    }
+    if dy != 0 {
+        parts.push(format!("{} к {}", distance(dy.unsigned_abs()), if dy > 0 { "югу" } else { "северу" }));
+    }
+    if parts.is_empty() { "у старта".into() } else { format!("{} от старта", parts.join(", ")) }
 }
 
 /// "1 такт", "3 такта", "25 тактов".
@@ -413,13 +443,20 @@ pub fn transmission(catalog: &Catalog, via: Transmission, sex: Option<Sex>) -> (
 
 /// What happened, without the time. Disease and plant names come from
 /// the world's catalog; verbs agree with the sex of the event's agent
-/// (`sex`; masculine when unknown): «агент A3 уснула».
-pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>) -> String {
+/// (`sex`; masculine when unknown): «агент A3 уснула». Places are told
+/// in metres and kilometres from `start`.
+pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>, start: Pos) -> String {
     let who = e.agent.map(|a| format!("агент {a}")).unwrap_or_default();
     let whose = e.agent.map(|a| format!("агента {a}")).unwrap_or_default();
     let v = |male: &'static str, female: &'static str| by_sex(sex, male, female);
     match &e.kind {
-        EventKind::Spawned { x, y } => format!("{who} {} в клетке ({x}, {y})", v("появился", "появилась")),
+        EventKind::Spawned { x, y } => format!("{who} {} ({})", v("появился", "появилась"), place(*x, *y, start)),
+        EventKind::ChunkDiscovered { cx, cy } => {
+            // The middle of the chunk: a chunk is 4,8 km wide.
+            let half = genesis_core::CHUNK / 2;
+            let at = place(cx * genesis_core::CHUNK + half, cy * genesis_core::CHUNK + half, start);
+            format!("{who} {} новые места: {at}", v("первым увидел", "первой увидела"))
+        }
         EventKind::FellAsleep => format!("{who} {}", v("уснул", "уснула")),
         EventKind::WokeUp { slept_ticks } => {
             format!("{who} {}, {} {}", v("проснулся", "проснулась"), v("спал", "спала"), span(*slept_ticks))
@@ -475,7 +512,7 @@ pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>) -> String {
         EventKind::BecameAdult => format!("{who}: исполнилось 16 лет, теперь {}", v("взрослый", "взрослая")),
         EventKind::CommandApplied { command_id, cells } => {
             if *cells > 0 {
-                format!("команда №{command_id} выполнена, клеток: {cells}")
+                format!("команда №{command_id} выполнена, участков: {cells}")
             } else {
                 format!("команда №{command_id} выполнена")
             }
@@ -489,7 +526,7 @@ pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>) -> String {
 /// Why the world did not apply a command.
 pub fn reject_reason(reason: RejectReason) -> String {
     match reason {
-        RejectReason::OutOfBounds => "место вне карты".into(),
+        RejectReason::OutOfBounds => "место слишком далеко от старта".into(),
         RejectReason::OutOfRange => "значение вне допустимых пределов".into(),
         RejectReason::NotLand => "на этом месте вода".into(),
         RejectReason::TooMany => format!("агентов уже слишком много (не больше {MAX_AGENTS})"),
@@ -504,15 +541,16 @@ pub fn reject_reason(reason: RejectReason) -> String {
 
 /// A log line: time, text and the cause reference; `sex` — of the
 /// event's agent.
-pub fn event(cal: &Calendar, catalog: &Catalog, e: &Event, sex: Option<Sex>) -> String {
+pub fn event(cal: &Calendar, catalog: &Catalog, e: &Event, sex: Option<Sex>, start: Pos) -> String {
     let cause = e.cause.map(|c| format!(" (причина: событие {c})")).unwrap_or_default();
-    format!("[{}] {}{}", when(cal, e.tick), event_text(e, catalog, sex), cause)
+    format!("[{}] {}{}", when(cal, e.tick), event_text(e, catalog, sex, start), cause)
 }
 
 /// Stable machine name of an event kind, as in the API.
 pub fn event_kind(kind: &EventKind) -> &'static str {
     match kind {
         EventKind::Spawned { .. } => "spawned",
+        EventKind::ChunkDiscovered { .. } => "chunk_discovered",
         EventKind::FellAsleep => "fell_asleep",
         EventKind::WokeUp { .. } => "woke_up",
         EventKind::Collapsed => "collapsed",
@@ -669,6 +707,55 @@ pub fn care(c: genesis_brain::CareKind, child: genesis_core::EntityId) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const START: Pos = Pos { x: 10, y: -20 };
+
+    /// The texts below are told from [`START`].
+    fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>) -> String {
+        super::event_text(e, catalog, sex, START)
+    }
+
+    #[test]
+    fn places_are_told_in_metres_and_kilometres_from_the_start() {
+        assert_eq!(distance(0), "0\u{a0}м");
+        assert_eq!(distance(6), "450\u{a0}м");
+        assert_eq!(distance(13), "975\u{a0}м");
+        assert_eq!(distance(14), "1,1\u{a0}км");
+        assert_eq!(distance(43), "3,2\u{a0}км");
+        assert_eq!(distance(1333), "100\u{a0}км");
+        assert_eq!(distance(2093), "157\u{a0}км");
+        assert_eq!(distance(1 << 24), "1 258 291\u{a0}км");
+        assert_eq!(place(10, -20, START), "у старта");
+        assert_eq!(place(53, -35, START), "3,2\u{a0}км к востоку, 1,1\u{a0}км к северу от старта");
+        assert_eq!(place(10, -14, START), "450\u{a0}м к югу от старта");
+        assert_eq!(place(-4, -20, START), "1,1\u{a0}км к западу от старта");
+        let e = |kind| Event {
+            id: genesis_core::EventId(1),
+            tick: 0,
+            agent: Some(genesis_core::EntityId(3)),
+            kind,
+            cause: None,
+        };
+        let c = genesis_pack::base();
+        assert_eq!(event_text(&e(EventKind::Spawned { x: 10, y: -20 }), &c, None), "агент A3 появился (у старта)");
+        assert_eq!(
+            event_text(&e(EventKind::Spawned { x: 16, y: -20 }), &c, Some(Sex::Female)),
+            "агент A3 появилась (450\u{a0}м к востоку от старта)"
+        );
+        // A chunk is named by its middle.
+        assert_eq!(
+            event_text(&e(EventKind::ChunkDiscovered { cx: 1, cy: -1 }), &c, None),
+            "агент A3 первым увидел новые места: 6,5\u{a0}км к востоку, 900\u{a0}м к северу от старта"
+        );
+        assert_eq!(
+            event_text(&e(EventKind::CommandApplied { command_id: 4, cells: 9 }), &c, None),
+            "команда №4 выполнена, участков: 9"
+        );
+        assert_eq!(reject_reason(RejectReason::OutOfBounds), "место слишком далеко от старта");
+        for text in [place(999, 999, START), distance(77), reject_reason(RejectReason::OutOfBounds)] {
+            assert!(!text.contains("клет") && !text.contains("шаг") && !text.contains("карт"), "{text}");
+        }
+    }
 
     #[test]
     fn numbers_and_times() {

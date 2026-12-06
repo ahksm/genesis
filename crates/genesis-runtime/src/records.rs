@@ -14,7 +14,14 @@ use serde::{Deserialize, Serialize};
 /// 5: rules v4 (life history in the catalog, the preset in the config;
 /// sexes, kinship, genes and reproduction in the state; `SpawnAgent`
 /// with sex and age; births and the population in the daily statistics).
-pub const FORMAT_VERSION: u32 = 5;
+/// 6: rules v5 («Планета», stage 1: the ground has no edge). The config
+/// names the source of the ground instead of a map size; the state holds
+/// the start, plant records by chunk, the discovery map, the census
+/// window and the sweep mark in place of the flat plant map; the daily
+/// statistics refer to the census window. A snapshot holds the agents,
+/// the global systems, the chunk differences and the discovery map, and
+/// never the generated ground.
+pub const FORMAT_VERSION: u32 = 6;
 
 pub const WAL_MAGIC: &[u8; 8] = b"GNWAL001";
 pub const HASHES_MAGIC: &[u8; 8] = b"GNHSH001";

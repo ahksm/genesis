@@ -69,10 +69,11 @@ export class WaterFx {
     const cells = this.cells;
     const glint = this.textures[`f_glint${this.frame & 3}`];
     if (!glint) return;
-    const x0 = Math.max(0, Math.floor(this.rect.x));
-    const x1 = Math.min(cells.width - 1, Math.ceil(this.rect.x + this.rect.w));
-    const y0 = Math.max(0, Math.floor(this.rect.y));
-    const y1 = Math.min(cells.height - 1, Math.ceil(this.rect.y + this.rect.h));
+    // У самого края окна данных блики не рисуем: соседей не видно.
+    const x0 = Math.max(cells.ox + 1, Math.floor(this.rect.x));
+    const x1 = Math.min(cells.ox + cells.width - 2, Math.ceil(this.rect.x + this.rect.w));
+    const y0 = Math.max(cells.oy + 1, Math.floor(this.rect.y));
+    const y1 = Math.min(cells.oy + cells.height - 2, Math.ceil(this.rect.y + this.rect.h));
     let n = 0;
     let r = 0;
     const W = cells.width;
@@ -82,12 +83,11 @@ export class WaterFx {
     const ripple = this.textures[`f_ripple${1 - (this.frame & 1)}`];
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
-        const i = y * W + x;
-        if (cells.depthAt(i) === 0) continue;
+        const i = cells.idx(x, y);
+        if (!cells.seen[i] || cells.depthAt(i) === 0) continue;
         if ((cells.flagsAt(i) & WATER_FROZEN) !== 0) continue;
         // У самого берега блики не рисуем: кромка воды скруглена, и блик
         // вылез бы на песок.
-        if (x === 0 || y === 0 || x + 1 >= W || y + 1 >= cells.height) continue;
         if (cells.depthAt(i - 1) === 0 || cells.depthAt(i + 1) === 0 || cells.depthAt(i - W) === 0 || cells.depthAt(i + W) === 0) continue;
         // Своя задержка у клетки: блики не мигают всем полем разом.
         if (n < MAX_GLINTS && (hash2(x, y, 17) + this.frame) % 3 === 0) {

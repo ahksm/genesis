@@ -102,6 +102,12 @@ pub enum EventKind {
     Weaned,
     /// Reached the adult age (16 years).
     BecameAdult,
+    /// Somebody saw ground of this chunk for the first time (the actor is
+    /// the one who saw it). Operator knowledge: agents are never told.
+    ChunkDiscovered {
+        cx: i32,
+        cy: i32,
+    },
 }
 
 impl EventKind {
@@ -125,7 +131,8 @@ impl EventKind {
             | EventKind::Conceived { .. }
             | EventKind::PregnancyNoticed
             | EventKind::Weaned
-            | EventKind::BecameAdult => 1,
+            | EventKind::BecameAdult
+            | EventKind::ChunkDiscovered { .. } => 1,
             EventKind::Miscarried => 2,
             EventKind::Born { .. } => 3,
         }
@@ -213,6 +220,8 @@ impl DeathCause {
 /// Why a command was not applied. Part of the stored format: only append.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RejectReason {
+    /// Beyond [`crate::chunk::MAX_COORD`]: the world has no edge, but its
+    /// coordinates have a limit.
     OutOfBounds,
     OutOfRange,
     /// The cell is water.
