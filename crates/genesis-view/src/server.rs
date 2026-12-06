@@ -66,6 +66,8 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/agents/{id}", Method::GET, get(agent)),
         ("/v1/agents/{id}/story", Method::GET, get(story)),
         ("/v1/agents/{id}/tree", Method::GET, get(tree)),
+        ("/v1/agents/{id}/dossier", Method::GET, get(dossier)),
+        ("/v1/agents/{id}/decisions", Method::GET, get(decisions)),
         ("/v1/lineages", Method::GET, get(lineages)),
         ("/v1/track", Method::GET, get(track)),
         ("/v1/stats", Method::GET, get(stats)),
@@ -547,6 +549,63 @@ async fn story(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, Pat
     let id = path_id(id)?;
     let out = s.live().history.story_out(id);
     out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "такого агента не было"))
+}
+
+async fn dossier(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathRejection>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let id = path_id(id)?;
+    let out = crate::why::dossier(&s.live(), &s.catalog, id);
+    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "no such agent"))
+}
+
+/// What an agent did and why, for ticks `from..=to` (at most a day; by
+/// default the last hour). The last day comes from memory, older ticks
+/// from the input log on disk.
+async fn decisions(
+    State(s): State<AppState>,
+    who: Caller,
+    id: Result<Path<u64>, PathRejection>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Reply {
+    use crate::why::{DECISIONS_MAX_TICKS, DecisionsOut, run_out, runs_of};
+    who.may(&s, &Action::ViewWorld)?;
+    let id = path_id(id)?;
+    let (cal, last, kept_from, mut runs, marks) = {
+        let live = s.live();
+        if live.history.families.get(id).is_none() {
+            return Err(Fail::new(StatusCode::NOT_FOUND, "no such agent"));
+        }
+        let Some(last) = live.decisions.last else {
+            return Ok(Json(DecisionsOut { agent: id, from: 0, to: 0, runs: Vec::new() }).into_response());
+        };
+        let to: u64 = param(&q, "to", last)?.min(last);
+        let from: u64 =
+            param(&q, "from", to.saturating_sub(59))?.min(to).max(to.saturating_sub(DECISIONS_MAX_TICKS - 1));
+        let kept_from = live.decisions.since.unwrap_or(last);
+        let runs = live.decisions.runs(id, from.max(kept_from), to);
+        (live.history.calendar(), (from, to), kept_from, runs, live.day_marks.clone())
+    };
+    let (from, to) = last;
+    if from < kept_from {
+        // Older than the memory: from the log on disk, without the lock.
+        let upto = to.min(kept_from - 1);
+        let rows = genesis_runtime::read_decisions(&s.root, from, upto, Some(EntityId(id)), &marks)
+            .map_err(|e| Fail::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let mut old = runs_of(rows.iter().map(|r| (r.tick, r.action, r.cause)));
+        // A run that goes on past the memory's start is one run.
+        if let (Some(a), Some(b)) = (old.last_mut(), runs.first())
+            && a.to + 1 == b.from
+            && a.cause == b.cause
+            && crate::why::runs_of([(a.to, a.action, a.cause), (b.from, b.action, b.cause)]).len() == 1
+        {
+            a.to = b.to;
+            runs.remove(0);
+        }
+        old.append(&mut runs);
+        runs = old;
+    }
+    let runs = runs.iter().map(|r| run_out(&cal, r)).collect();
+    Ok(Json(DecisionsOut { agent: id, from, to, runs }).into_response())
 }
 
 async fn tree(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathRejection>) -> Reply {

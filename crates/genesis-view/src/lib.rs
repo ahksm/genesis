@@ -14,6 +14,7 @@ pub mod map;
 pub mod model;
 pub mod server;
 pub mod text;
+pub mod why;
 
 use genesis_brain::Brain;
 use genesis_core::Event;

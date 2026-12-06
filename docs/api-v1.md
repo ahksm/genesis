@@ -1310,6 +1310,102 @@
   в день смерти; `children` — сколько у него детей всего.
 - `404`, если агента не было.
 
+### `GET /v1/agents/{id}/decisions?from=<tick>&to=<tick>`
+
+The decision trail («Why?»): what the agent did on each tick and the
+cause its brain recorded for it in the input log, next to the decision.
+Ticks in a row with the same action and the same cause are one run. At
+most 1440 ticks (a day) per answer; by default the last 60 ticks (`to` is
+the last tick decided, `from` is `to − 59`). Older ticks are read from the
+input log on disk, the last day from memory. Texts are in English. The
+rules, the needs and where targets come from are listed in
+[`decision-log.md`](decision-log.md).
+
+```json
+{
+  "agent": 3,
+  "from": 86340,
+  "to": 86399,
+  "runs": [
+    {"from_tick": 86340, "to_tick": 86351, "ticks": 12,
+     "time_text": "30 June, year 1, 14:00",
+     "action": "move", "action_text": "walks north-east",
+     "cause": {"rule": "go_to_food",
+               "rule_text": "hungry, it walks to the food most worth the walk",
+               "drive": {"kind": "hunger", "level": 62, "text": "hunger 62%"},
+               "target": {"x": 104, "y": -37, "from": "memory", "from_text": "a place it remembers"},
+               "who": null, "instead": null},
+     "text": "Walks north-east for 12 minutes: hungry, it walks to the food most worth the walk (hunger 62%); to (104, -37), a place it remembers"}
+  ]
+}
+```
+
+- `cause` — `null` for ticks recorded without a cause (a world of file
+  format 6, or a brain that does not tell). `rule` — the branch of the
+  brain that chose the action; `drive` — the need that drove it, with its
+  level (% of the scale; `cold`/`heat` in deci-°C, `felt_temperature` in
+  whole °C); `target` — where it walks to and where that place came from
+  (`sight`, `memory`, `unexplored`, `camp`, `home`, `agent`,
+  `last_seen`); `who` — another agent the rule went by; `instead` — the
+  plan a later rule overrode (a sore wound, care of a child, a target given
+  up).
+- `404` if the agent never lived.
+
+### `GET /v1/agents/{id}/dossier`
+
+The dossier: everything the world and its logs say about one agent, in
+English. Assembled from the world's records (sex, birth, kin, death), the
+event log (life story), the agent's body now and its brain's memory
+summary, and the decision trail.
+
+```json
+{
+  "id": 14, "name": null, "label": "A14", "sex": "female", "alive": true,
+  "origin": "born", "generation": 1,
+  "born_tick": 300100, "appeared_tick": 300100,
+  "born_date": {"year": 2, "month": 2, "day": 3, "...": "as date in /v1/state"},
+  "born_text": "born 3 February, year 2",
+  "age_ticks": 1300000, "age_days": 902, "age_years": 2, "age_text": "2 years 5 months",
+  "birthplace": null, "death": null,
+  "mother": {"agent": 3, "sex": "female", "alive": true, "age_years": 27,
+             "relation": "mother", "text": "mother A3, 27 years old"},
+  "father": {"agent": 6, "sex": "male", "alive": false, "age_years": 41,
+             "relation": "father", "text": "father A6, died aged 41 years"},
+  "siblings": [], "children": [], "partners": [],
+  "life_events": [{"tick": 300100, "date_text": "3 February, year 2", "age_text": "0 hours",
+                   "kind": "born", "agent": 3, "text": "Born; mother A3"}],
+  "life_events_omitted": 0,
+  "now": {"x": 12, "y": -4, "asleep": false, "hunger": 34, "thirst": 12, "energy": 80,
+          "health": 1000000, "health_max": 1000000, "core_temp": 371, "felt_temp": 182,
+          "life_stage": "child", "pregnant": false, "illnesses": [], "injury": null,
+          "text": "hunger 34%, thirst 12%, energy 80%"},
+  "doing": {"from_tick": 1600000, "...": "the latest run of /v1/agents/{id}/decisions"},
+  "places": {"water_places": 4, "food_places": 9, "water_dried": 0,
+             "home": {"x": 10, "y": -3}, "camp": {"x": 10, "y": -3}, "camp_nights": 310,
+             "text": "remembers 4 water and 9 food places; camp at (10, -3), 310 nights there"},
+  "learned": {"foods": [{"species": 2, "name": "…", "relief": 49, "bites": 120}],
+              "aversions": [], "bad_water": [], "kin": [{"agent": 3, "cues": ["nursed_me"]}],
+              "partners": [], "attached_to": 3},
+  "summary": ["A14, female, 2 years 5 months old; born 3 February, year 2.", "…"]
+}
+```
+
+- `origin` — `born` (in the world, has parents), `founder` (one of the
+  first agents) or `added` (by the operator). `born_tick` is the tick of
+  birth; for a founder or an added agent it is the tick it appeared minus
+  its age then (negative if it was born before the world began; then
+  `born_date` is `null`).
+- `birthplace` — where it was placed, for founders and added agents; the
+  logs keep no place for a birth, so for one born in the world it is
+  `null`.
+- `life_events` — the life story of `/v1/agents/{id}/story` (births,
+  pairings, children, illnesses, injuries, deaths of kin, …) with English
+  texts; `kind` as there.
+- `now`, `places` and `learned` are `null` for the dead (the body and the
+  memory are not kept). `learned.foods[].relief` is the hunger relief per
+  bite, ‰ of the scale.
+- `404` if the agent never lived.
+
 ### `GET /v1/lineages`
 
 Роды первых агентов: агенты без родителей (первые агенты мира и

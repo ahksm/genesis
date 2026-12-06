@@ -2230,7 +2230,26 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     assert_eq!(lin["founders"].as_array().unwrap().len(), 2);
     assert_eq!(lin["founders"][0]["descendants"], 1);
     assert_eq!(lin["people"].as_array().unwrap().len(), 3);
-    for path in ["/v1/agents/999/story", "/v1/agents/999/tree"] {
+    // The dossiers agree with the world: parents, children, age, origin.
+    let (s, d) = w.get(&format!("/v1/agents/{child}/dossier")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!((d["origin"].as_str(), d["sex"].as_str()), (Some("born"), Some(csex.as_str())));
+    assert_eq!((d["mother"]["agent"].as_u64(), d["father"]["agent"].as_u64()), (Some(mother), Some(father)));
+    assert_eq!(d["born_tick"].as_u64(), born["tick"].as_u64());
+    assert_eq!(d["age_days"].as_u64(), c["age_days"].as_u64());
+    assert_eq!(d["generation"], 1);
+    assert_eq!(d["life_events"][0]["kind"], "born");
+    assert_eq!(d["life_events"][0]["text"], format!("Born; mother A{mother}"));
+    assert!(d["birthplace"].is_null() && d["name"].is_null());
+    let (_, d) = w.get(&format!("/v1/agents/{mother}/dossier")).await;
+    assert_eq!(d["origin"], "founder");
+    assert_eq!(d["children"][0]["agent"].as_u64(), Some(child));
+    assert_eq!(d["children"][0]["relation"], "child");
+    assert_eq!(d["partners"][0]["agent"].as_u64(), Some(father));
+    assert_eq!(d["partners"][0]["children"], 1);
+    assert_eq!(d["age_years"].as_u64(), card_age_years(&w, mother).await);
+    assert!(d["birthplace"]["x"].is_i64(), "a founder was placed somewhere: {}", d["birthplace"]);
+    for path in ["/v1/agents/999/story", "/v1/agents/999/tree", "/v1/agents/999/dossier", "/v1/agents/999/decisions"] {
         assert_eq!(w.get(path).await.0, StatusCode::NOT_FOUND, "{path}");
     }
     assert_eq!(w.get("/v1/agents/x/story").await.0, StatusCode::BAD_REQUEST);
@@ -2690,4 +2709,72 @@ async fn a_page_looking_at_the_map_changes_no_hash() {
     assert_eq!(seen.len(), plain.len());
     assert!(seen == plain, "a hash differs at tick {:?}", seen.iter().zip(&plain).position(|(a, b)| a != b));
     assert!(verify(&root).unwrap().ok() && verify(alone.path()).unwrap().ok());
+}
+
+async fn card_age_years<B: Brain + Send + 'static>(w: &World<B>, id: u64) -> Option<u64> {
+    w.get(&format!("/v1/agents/{id}")).await.1["age_years"].as_u64()
+}
+
+/// The runs of a decisions answer, as (tick, rule) for every tick.
+fn rules_by_tick(v: &Value) -> Vec<(u64, String)> {
+    let mut out = Vec::new();
+    for r in v["runs"].as_array().unwrap() {
+        let rule = r["cause"]["rule"].as_str().unwrap_or("none").to_string();
+        for t in r["from_tick"].as_u64().unwrap()..=r["to_tick"].as_u64().unwrap() {
+            out.push((t, rule.clone()));
+        }
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn why_an_agent_did_what_it_did_and_its_dossier() {
+    let until = 2 * TICKS_PER_DAY + 100;
+    let w = start(BrainV0::new(5, 0), Pace::Max, Some(until));
+    w.wait_for("two days", |v| v["tick"].as_u64() == Some(until), "/v1/state").await;
+    // The last hour, from memory: one run after another, each with a cause.
+    let (s, recent) = w.get("/v1/agents/1/decisions").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!((recent["from"].as_u64(), recent["to"].as_u64()), (Some(until - 60), Some(until - 1)));
+    let ticks = rules_by_tick(&recent);
+    assert_eq!(ticks.iter().map(|t| t.0).collect::<Vec<_>>(), (until - 60..until).collect::<Vec<_>>());
+    for r in recent["runs"].as_array().unwrap() {
+        assert!(r["cause"]["rule_text"].is_string(), "{r}");
+        assert!(r["text"].as_str().unwrap().contains(r["cause"]["rule_text"].as_str().unwrap()), "{r}");
+    }
+    // Older than a day: from the log on disk; at most a day per answer.
+    let (_, old) = w.get("/v1/agents/1/decisions?from=100&to=2000").await;
+    assert_eq!((old["from"].as_u64(), old["to"].as_u64()), (Some(2000 - 1439), Some(2000)));
+    let (_, late) = w.get("/v1/agents/1/decisions?from=2970&to=99999").await;
+    assert_eq!((late["from"].as_u64(), late["to"].as_u64()), (Some(2970), Some(until - 1)));
+    let (_, old) = w.get("/v1/agents/1/decisions?from=100&to=400").await;
+    let old_ticks = rules_by_tick(&old);
+    assert_eq!(old_ticks.len(), 301);
+    assert!(old_ticks.iter().all(|(_, r)| r != "none" && r != "unknown"));
+    // A window across the edge of the memory is one trail.
+    let (_, edge) = w.get(&format!("/v1/agents/1/decisions?from={}&to={}", until - 1540, until - 101)).await;
+    let edge_ticks = rules_by_tick(&edge);
+    assert_eq!(edge_ticks.iter().map(|t| t.0).collect::<Vec<_>>(), (until - 1540..until - 100).collect::<Vec<_>>());
+    // The dossier.
+    let (s, d) = w.get("/v1/agents/1/dossier").await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, card) = w.get("/v1/agents/1").await;
+    assert_eq!((d["sex"].as_str(), d["alive"].as_bool()), (card["sex"].as_str(), Some(true)));
+    assert_eq!((d["origin"].as_str(), d["label"].as_str()), (Some("founder"), Some("A1")));
+    assert_eq!(d["age_years"], card["age_years"]);
+    assert_eq!(d["born_tick"].as_i64().unwrap(), -(d["age_ticks"].as_i64().unwrap() - until as i64));
+    assert!(d["now"]["text"].as_str().unwrap().starts_with("hunger "), "{}", d["now"]);
+    assert!(d["doing"]["cause"]["rule"].is_string(), "{}", d["doing"]);
+    assert!(d["places"]["water_places"].is_u64() && d["learned"]["foods"].is_array(), "{d}");
+    assert!(d["summary"][0].as_str().unwrap().starts_with("A1, "), "{}", d["summary"]);
+    let (root, _guard) = w.finish();
+    // What the API told is what the log on disk says, and a replay of the
+    // world gives the same causes.
+    let rows = genesis_runtime::read_decisions(&root, 100, 400, Some(EntityId(1)), &[]).unwrap();
+    let logged: Vec<(u64, String)> = rows.iter().map(|r| (r.tick, r.cause.unwrap().rule.id().to_string())).collect();
+    assert_eq!(logged, old_ticks);
+    let rows = genesis_runtime::read_decisions(&root, until - 1540, until - 101, Some(EntityId(1)), &[]).unwrap();
+    let logged: Vec<(u64, String)> = rows.iter().map(|r| (r.tick, r.cause.unwrap().rule.id().to_string())).collect();
+    assert_eq!(logged, edge_ticks);
+    assert!(verify(&root).unwrap().ok());
 }
