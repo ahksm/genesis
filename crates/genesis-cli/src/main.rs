@@ -1,7 +1,7 @@
 //! `genesis`: create, run, check and inspect worlds.
 
 /// `println!` that survives a closed reader (`genesis events | head`): see [`print_line`].
-/// Defined before `mod audit`, so that module prints through it too.
+/// Defined before `mod march`, so that module prints through it too.
 macro_rules! println {
     () => {
         $crate::print_line(format_args!(""))
@@ -11,8 +11,6 @@ macro_rules! println {
     };
 }
 
-mod audit;
-mod calibrate;
 mod march;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -20,12 +18,14 @@ use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
 use genesis_core::{Activity, EventKind, Preset, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+pub(crate) use genesis_lab::{PATCH_M, distance};
+use genesis_lab::{audit, calibrate};
 use genesis_log::chain::hex;
 use genesis_runtime::{
     Durability, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header, verify,
 };
 use genesis_view::{ViewOptions, text};
-use std::io::{self, Write as _};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -53,8 +53,38 @@ fn print_line(args: std::fmt::Arguments<'_>) {
             Err(e) => panic!("failed printing to stdout: {e}"),
         }
     }
+    reader_gone();
+}
+
+/// Stdout's reader has gone: a running world stops as on Ctrl+C.
+fn reader_gone() {
     if let Some(stop) = RUNNING.get() {
         stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Stdout as a writer for the lab's reports, with the rules of [`print_line`]:
+/// once the reader has gone, the rest is dropped.
+struct Stdout;
+
+impl Write for Stdout {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !STDOUT_GONE.load(Ordering::SeqCst) {
+            match io::stdout().lock().write_all(buf) {
+                Ok(()) => return Ok(buf.len()),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => STDOUT_GONE.store(true, Ordering::SeqCst),
+                Err(e) => return Err(e),
+            }
+        }
+        reader_gone();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match io::stdout().lock().flush() {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -230,7 +260,7 @@ fn real_main() -> Result<()> {
             keep,
         } => {
             if calibrate_terrain {
-                calibrate::calibrate_terrain()
+                calibrate::calibrate_terrain(&mut Stdout)
             } else if let Some(km) = march_km {
                 march::march(km, config(seed, agents, 0, climate.as_deref(), &preset)?, keep.as_deref())
             } else if audit {
@@ -254,7 +284,17 @@ fn real_main() -> Result<()> {
                     };
                     removed.push(config.catalog.diseases.remove(usize::from(d)).name);
                 }
-                audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })
+                let done = audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })?;
+                Stdout.write_all(done.report.as_bytes())?;
+                // The speed varies run to run: it goes to stderr, so that the
+                // report on stdout can be compared byte for byte.
+                let speed: Vec<String> = done
+                    .speed
+                    .iter()
+                    .map(|(seed, tps)| format!("зерно {seed} — {} тактов/с", text::int(*tps as u64)))
+                    .collect();
+                eprintln!("Скорость счёта (в отчёт не входит): {}.", speed.join(", "));
+                Ok(())
             } else {
                 bench(config(seed, agents, 0, climate.as_deref(), &preset)?, days)
             }
@@ -284,18 +324,6 @@ fn config(seed: u64, agents: Option<u32>, salt: u64, climate: Option<&str>, pres
     }
     c.validate().map_err(anyhow::Error::msg)?;
     Ok(c)
-}
-
-/// Side of a patch of ground, metres.
-pub(crate) const PATCH_M: i64 = 75;
-
-/// A distance for a reader: «750 м», «1,2 км», «57 км».
-pub(crate) fn distance(metres: i64) -> String {
-    match metres.abs() {
-        m if m < 1000 => format!("{m} м"),
-        m if m < 10_000 => format!("{},{} км", m / 1000, m % 1000 / 100),
-        m => format!("{} км", (m + 500) / 1000),
-    }
 }
 
 /// Bytes for a reader: «812 Б», «36,7 КБ», «44,1 МБ», «4,41 ГБ».
