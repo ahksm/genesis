@@ -197,6 +197,9 @@
 # мир для показа другим: профиль публикации public
 .\target\release\genesis.exe new worlds\show --seed 7 --profile public
 
+# мир с изменёнными числами правил (реестр чисел: docs/living-world.md, «Реестр чисел»)
+.\target\release\genesis.exe new worlds\near0 --seed 7 --set world.near_radius=0
+
 # запустить и смотреть в браузере (остановка — Ctrl+C в окне программы)
 .\target\release\genesis.exe view worlds\first
 
