@@ -137,7 +137,7 @@ pub fn verify(root: &Path) -> Result<VerifyReport> {
 
     while let Some(bytes) = wal.next_frame()? {
         let tick = world.tick();
-        let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else {
+        let Some(inputs) = decode::<WalRecord>("журнал ввода", &bytes)?.into_inputs() else {
             report.problem = Some(Problem::Input { tick, detail: "второй заголовок".into() });
             break;
         };
@@ -296,7 +296,7 @@ pub fn inspect(root: &Path) -> Result<Inspection> {
     };
     let mut bytes = Vec::new();
     while world.tick() < end && wal.next_into(&mut bytes)? {
-        if let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)?
+        if let Some(inputs) = decode::<WalRecord>("журнал ввода", &bytes)?.into_inputs()
             && inputs.tick == world.tick()
         {
             world.step(&inputs)?;

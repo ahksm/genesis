@@ -740,7 +740,7 @@ impl Mind {
             let beside = candidates.iter().any(|(_, o)| o.id == p && reach(o.dx, o.dy) <= 1);
             if beside && t < since + COURT_TICKS {
                 self.why_who(Rule::Court, p);
-                self.cause.drive = Some(Drive::Urge(self.urge));
+                self.cause.drive = Some(Drive::Urge(Drive::of(self.urge, URGE_MAX)));
                 return Some(Action::Mate(p));
             }
             if t >= since + COURT_TICKS
@@ -765,12 +765,12 @@ impl Mind {
             (Some((a, o)), Some((b, _))) if b < a + APPEAL_WALK => {
                 self.courting = Some((o.id, t));
                 self.why_who(Rule::Court, o.id);
-                self.cause.drive = Some(Drive::Urge(self.urge));
+                self.cause.drive = Some(Drive::Urge(Drive::of(self.urge, URGE_MAX)));
                 Some(Action::Mate(o.id))
             }
             (_, Some((_, o))) if reach(o.dx, o.dy) > 1 => {
                 self.why_who(Rule::GoToPartner, o.id);
-                self.cause.drive = Some(Drive::Urge(self.urge));
+                self.cause.drive = Some(Drive::Urge(Drive::of(self.urge, URGE_MAX)));
                 Some(self.step_near(view, i32::from(o.dx), i32::from(o.dy), false))
             }
             _ => None,
@@ -1300,7 +1300,7 @@ impl Mind {
         let bad_here = obs.thirst < THIRST_DESPERATE && self.bad_water_at((obs.x, obs.y), 0, obs.tick);
         if obs.thirst >= THIRST_SIP && view.water_near() && !bad_here {
             self.note_drink(obs);
-            self.why_by(Rule::ChildDrinks, Drive::Thirst(Drive::permille(obs.thirst)));
+            self.why_by(Rule::ChildDrinks, Drive::Thirst(Drive::percent(obs.thirst)));
             return Some(Action::Drink);
         }
         // Too small for solid food: it cries for the breast instead.
@@ -1311,12 +1311,12 @@ impl Mind {
             let shared = obs.others.iter().any(|o| o.dx == 0 && o.dy == 0);
             self.bite = Some(super::Bite { species: c.species, hunger: obs.hunger, shared });
             self.note_bite(c.species, obs.tick);
-            self.why_by(Rule::ChildEats, Drive::Hunger(Drive::permille(obs.hunger)));
+            self.why_by(Rule::ChildEats, Drive::Hunger(Drive::percent(obs.hunger)));
             return Some(Action::Eat);
         }
         let tired = obs.energy < ENERGY_RESTED_CHILD;
         if held || obs.size < WALK_SIZE {
-            self.why_by(Rule::ChildRestsInArms, Drive::Energy(Drive::permille(obs.energy)));
+            self.why_by(Rule::ChildRestsInArms, Drive::Energy(Drive::percent(obs.energy)));
             self.cause.who = obs.carried_by;
             return Some(if night || tired { Action::Sleep } else { Action::Rest });
         }
@@ -1393,7 +1393,7 @@ impl Mind {
         }
         self.care = Some(CareNow { kind: CareKind::Following, agent: carer });
         self.why_who(Rule::ChildCloseAtDusk, carer);
-        self.cause.drive = Some(Drive::Dark(obs.light));
+        self.cause.drive = Some(Drive::Dark(Drive::of_mille(obs.light)));
         Some(self.step_near(view, i32::from(o.dx), i32::from(o.dy), false))
     }
 

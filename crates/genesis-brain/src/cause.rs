@@ -119,35 +119,55 @@ pub enum Rule {
     GiveUpTarget,
 }
 
-/// What a need was when it drove the choice. Only append.
+/// What a need was when it drove the choice. Levels are whole percent
+/// (0..=100) of the need's scale, so that a level that creeps up by a hair
+/// does not make a new record every tick; body temperatures are deci-°C,
+/// the felt temperature whole °C. Only append.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Drive {
-    /// Hunger, ‰ of the scale.
-    Hunger(u16),
-    /// Thirst, ‰ of the scale.
-    Thirst(u16),
-    /// Energy left, ‰ of the scale (low is tired).
-    Energy(u16),
+    /// Hunger, %.
+    Hunger(u8),
+    /// Thirst, %.
+    Thirst(u8),
+    /// Energy left, % (low is tired).
+    Energy(u8),
     /// Core body temperature, deci-°C, low (cold).
     Cold(i16),
     /// Core body temperature, deci-°C, high (heat).
     Heat(i16),
-    /// Felt (skin) temperature, deci-°C.
-    Felt(i16),
-    /// Pain, ‰.
-    Pain(u16),
-    /// How unwell it feels, ‰.
-    Malaise(u16),
-    /// The mating urge, ‰.
-    Urge(u16),
-    /// Nightfall: the light it goes by, ‰ of full daylight.
-    Dark(u16),
+    /// Felt (skin) temperature, whole °C (it changes with every step and
+    /// every gust: tenths would make a new record every tick).
+    Felt(i8),
+    /// Pain, %.
+    Pain(u8),
+    /// How unwell it feels, %.
+    Malaise(u8),
+    /// The mating urge, % of its most.
+    Urge(u8),
+    /// Daylight, % of full daylight (nightfall).
+    Dark(u8),
 }
 
 impl Drive {
-    /// A need on the 0..=1 000 000 scale of the core, as ‰.
-    pub fn permille(v: u32) -> u16 {
-        (v / 1000).min(1000) as u16
+    /// A need on the 0..=1 000 000 scale of the core, in whole percent.
+    pub fn percent(v: u32) -> u8 {
+        (v / 10_000).min(100) as u8
+    }
+
+    /// A level in ‰, in whole percent, rounded up (any pain at all shows).
+    pub fn of_mille(v: u16) -> u8 {
+        v.div_ceil(10).min(100) as u8
+    }
+
+    /// A felt temperature in deci-°C, in whole °C (rounded to the nearest).
+    pub fn felt(t: i16) -> Drive {
+        let c = (i32::from(t) + if t < 0 { -5 } else { 5 }) / 10;
+        Drive::Felt(c.clamp(-128, 127) as i8)
+    }
+
+    /// `v` of `max`, in whole percent.
+    pub fn of(v: u16, max: u16) -> u8 {
+        (u32::from(v) * 100 / u32::from(max.max(1))).min(100) as u8
     }
 }
 
@@ -420,7 +440,7 @@ impl Drive {
         }
     }
 
-    /// The level as a number (‰, or deci-°C for temperatures).
+    /// The level as a number (%; deci-°C for the body, whole °C felt).
     pub fn level(self) -> i32 {
         match self {
             Drive::Hunger(v)
@@ -430,13 +450,14 @@ impl Drive {
             | Drive::Malaise(v)
             | Drive::Urge(v)
             | Drive::Dark(v) => i32::from(v),
-            Drive::Cold(t) | Drive::Heat(t) | Drive::Felt(t) => i32::from(t),
+            Drive::Cold(t) | Drive::Heat(t) => i32::from(t),
+            Drive::Felt(t) => i32::from(t),
         }
     }
 
     /// In plain English: «hunger 62%», «body 35.1 °C».
     pub fn text(self) -> String {
-        let pct = |v: u16| format!("{}%", v.div_ceil(10).min(100));
+        let pct = |v: u8| format!("{v}%");
         let deg = |t: i16| {
             let sign = if t < 0 { "-" } else { "" };
             let a = i32::from(t).abs();
@@ -448,7 +469,7 @@ impl Drive {
             Drive::Energy(v) => format!("energy {}", pct(v)),
             Drive::Cold(t) => format!("body cold at {}", deg(t)),
             Drive::Heat(t) => format!("body hot at {}", deg(t)),
-            Drive::Felt(t) => format!("feels {}", deg(t)),
+            Drive::Felt(t) => format!("feels {t} °C"),
             Drive::Pain(v) => format!("pain {}", pct(v)),
             Drive::Malaise(v) => format!("feels unwell {}", pct(v)),
             Drive::Urge(v) => format!("urge {}", pct(v)),
@@ -505,13 +526,13 @@ mod tests {
     fn a_cause_is_small_on_disk() {
         let c = Cause {
             rule: Rule::GoToFood,
-            drive: Some(Drive::Hunger(620)),
+            drive: Some(Drive::Hunger(62)),
             target: Some(Target { x: -120, y: 75, from: TargetFrom::Memory }),
             who: None,
             instead: None,
         };
-        assert_eq!(postcard::to_allocvec(&c).unwrap().len(), 13);
-        assert_eq!(Drive::Hunger(620).text(), "hunger 62%");
+        assert_eq!(postcard::to_allocvec(&c).unwrap().len(), 12);
+        assert_eq!(Drive::Hunger(62).text(), "hunger 62%");
         assert_eq!(Drive::Cold(-15).text(), "body cold at -1.5 °C");
     }
 }
