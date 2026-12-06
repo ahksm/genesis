@@ -201,9 +201,32 @@ fn get_varint(bytes: &[u8], at: &mut usize) -> Result<u64, String> {
     Err("число в плоскости слоя слишком длинное".into())
 }
 
-/// The value a patch is predicted from: its west neighbour, or at the
-/// west edge its north neighbour, 0 for the first patch.
-fn predicted(values: &[i64], li: usize) -> i64 {
+/// How a plane is packed: its first byte.
+///
+/// - [`PACK_DELTA`]: each value minus its west neighbour (at the west edge
+///   its north neighbour; the first value minus 0), zigzag, LEB128.
+///   Smooth relief: one or two bytes a patch.
+/// - [`PACK_OFFSET`]: the least value (zigzag, LEB128), then each value
+///   minus it, LEB128. Sparse layers and classes.
+/// - [`PACK_BYTES`]: the least value, then one byte a patch, the value
+///   minus it. Noise of small numbers.
+///
+/// In the first two a 0 token starts a run: the next number is its length
+/// minus one, of zero differences (delta) or of least values (offset).
+const PACK_DELTA: u8 = 0;
+const PACK_OFFSET: u8 = 1;
+const PACK_BYTES: u8 = 2;
+
+fn zigzag(d: i64) -> u64 {
+    ((d << 1) ^ (d >> 63)) as u64
+}
+
+fn unzigzag(z: u64) -> i64 {
+    ((z >> 1) as i64) ^ -((z & 1) as i64)
+}
+
+/// The west neighbour, at the west edge the north one, 0 for the first.
+fn neighbour(values: &[i64], li: usize) -> i64 {
     let side = CHUNK as usize;
     if !li.is_multiple_of(side) {
         values[li - 1]
@@ -214,52 +237,76 @@ fn predicted(values: &[i64], li: usize) -> i64 {
     }
 }
 
-/// A plane of [`CHUNK_CELLS`] values, compressed: each value minus its
-/// prediction, zigzag, LEB128; a run of zero differences is a 0 followed
-/// by the run length minus one. Smooth relief takes one or two bytes a
-/// patch, a constant layer a few bytes.
-pub fn encode_plane(values: &[i64]) -> Vec<u8> {
-    assert_eq!(values.len(), CHUNK_CELLS, "a plane has one value per patch");
-    let mut out = Vec::new();
+/// Tokens of numbers ≥ 0 where 0 starts a run of zeros.
+fn put_runs(out: &mut Vec<u8>, numbers: impl Iterator<Item = u64>) {
     let mut zeros = 0u64;
-    for li in 0..CHUNK_CELLS {
-        let d = values[li].wrapping_sub(predicted(values, li));
-        if d == 0 {
+    for n in numbers {
+        if n == 0 {
             zeros += 1;
             continue;
         }
         if zeros > 0 {
             out.push(0);
-            put_varint(&mut out, zeros - 1);
+            put_varint(out, zeros - 1);
             zeros = 0;
         }
-        put_varint(&mut out, ((d << 1) ^ (d >> 63)) as u64);
+        put_varint(out, n);
     }
     if zeros > 0 {
         out.push(0);
-        put_varint(&mut out, zeros - 1);
+        put_varint(out, zeros - 1);
     }
-    out
+}
+
+/// A plane of [`CHUNK_CELLS`] values, compressed the shortest of three
+/// ways ([`PACK_DELTA`], [`PACK_OFFSET`], [`PACK_BYTES`]). A constant
+/// layer takes a few bytes.
+pub fn encode_plane(values: &[i64]) -> Vec<u8> {
+    assert_eq!(values.len(), CHUNK_CELLS, "a plane has one value per patch");
+    let mut delta = vec![PACK_DELTA];
+    put_runs(&mut delta, (0..CHUNK_CELLS).map(|li| zigzag(values[li].wrapping_sub(neighbour(values, li)))));
+    let least = values.iter().copied().min().unwrap_or(0);
+    let mut offset = vec![PACK_OFFSET];
+    put_varint(&mut offset, zigzag(least));
+    put_runs(&mut offset, values.iter().map(|v| v.wrapping_sub(least) as u64));
+    let mut best = if offset.len() < delta.len() { offset } else { delta };
+    if values.iter().all(|v| v.wrapping_sub(least) <= 255) && CHUNK_CELLS + 11 < best.len() {
+        best = vec![PACK_BYTES];
+        put_varint(&mut best, zigzag(least));
+        best.extend(values.iter().map(|v| v.wrapping_sub(least) as u8));
+    }
+    best
 }
 
 /// The inverse of [`encode_plane`]; refuses anything that is not exactly
 /// one plane.
 pub fn decode_plane(bytes: &[u8]) -> Result<Vec<i64>, String> {
-    let mut values = Vec::with_capacity(CHUNK_CELLS);
+    let (&mode, bytes) = bytes.split_first().ok_or("пустая плоскость слоя")?;
     let mut at = 0;
+    let least = match mode {
+        PACK_DELTA => 0,
+        PACK_OFFSET | PACK_BYTES => unzigzag(get_varint(bytes, &mut at)?),
+        _ => return Err(format!("неизвестный способ сжатия плоскости слоя: {mode}")),
+    };
+    if mode == PACK_BYTES {
+        if bytes.len() - at != CHUNK_CELLS {
+            return Err("в плоскости слоя не столько значений, сколько участков в квадрате".into());
+        }
+        return Ok(bytes[at..].iter().map(|b| least.wrapping_add(i64::from(*b))).collect());
+    }
+    let mut values = Vec::with_capacity(CHUNK_CELLS);
     while at < bytes.len() {
         let token = get_varint(bytes, &mut at)?;
-        let (d, run) = if token == 0 {
-            (0, get_varint(bytes, &mut at)?.saturating_add(1))
-        } else {
-            (((token >> 1) as i64) ^ -((token & 1) as i64), 1)
-        };
+        let (n, run) = if token == 0 { (0, get_varint(bytes, &mut at)?.saturating_add(1)) } else { (token, 1) };
         if run > (CHUNK_CELLS - values.len()) as u64 {
             return Err("в плоскости слоя больше значений, чем участков в квадрате".into());
         }
         for _ in 0..run {
-            let li = values.len();
-            let v = predicted(&values, li).wrapping_add(d);
+            let v = if mode == PACK_DELTA {
+                neighbour(&values, values.len()).wrapping_add(unzigzag(n))
+            } else {
+                least.wrapping_add(n as i64)
+            };
             values.push(v);
         }
     }
@@ -580,14 +627,26 @@ mod tests {
             plane(|li| (li / 64) as i64 * 3 + (li % 64) as i64),
             plane(|li| if li % 3 == 0 { 1_000_000 } else { -1_000_000 }),
             plane(|li| if li == 4095 { i64::from(u16::MAX) } else { 0 }),
+            plane(|li| (li as i64 * 7919) % 250 - 3),
+            plane(|li| if li % 97 == 0 { 300 } else { 1 }),
+            plane(|li| if li % 2 == 0 { i64::from(i32::MIN) } else { i64::from(i32::MAX) }),
         ];
         for values in cases {
             let bytes = encode_plane(&values);
             assert_eq!(decode_plane(&bytes).unwrap(), values);
         }
         // A constant layer takes a few bytes.
-        assert!(encode_plane(&plane(|_| 255)).len() <= 6);
-        assert!(encode_plane(&plane(|_| 0)).len() <= 3);
+        assert!(encode_plane(&plane(|_| 255)).len() <= 7);
+        assert!(encode_plane(&plane(|_| 0)).len() <= 4);
+        // Noise of small numbers: one byte a patch, not two.
+        let noisy = plane(|li| (li as i64 * 7919) % 250 - 3);
+        assert!(encode_plane(&noisy).len() <= CHUNK_CELLS + 3);
+        assert_eq!(encode_plane(&noisy)[0], PACK_BYTES);
+        assert_eq!(encode_plane(&plane(|li| li as i64 * 1000))[0], PACK_DELTA);
+        // A sparse layer: a few values in a sea of the least one.
+        let sparse = plane(|li| if li % 97 == 0 { 300 } else { 1 });
+        assert_eq!(encode_plane(&sparse)[0], PACK_OFFSET);
+        assert!(encode_plane(&sparse).len() < 200);
     }
 
     #[test]
@@ -597,8 +656,15 @@ mod tests {
         let mut longer = bytes.clone();
         longer.push(2);
         assert!(decode_plane(&longer).is_err());
-        assert!(decode_plane(&[0x80; 11]).is_err());
+        assert!(decode_plane(&[0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80]).is_err());
         assert!(decode_plane(&[]).is_err());
+        assert!(decode_plane(&[0]).is_err());
+        let mut other = bytes.clone();
+        other[0] = 7;
+        assert!(decode_plane(&other).is_err());
+        let raw = encode_plane(&plane(|li| (li as i64 * 7919) % 250));
+        assert_eq!(raw[0], PACK_BYTES);
+        assert!(decode_plane(&raw[..raw.len() - 1]).is_err());
     }
 
     #[test]
