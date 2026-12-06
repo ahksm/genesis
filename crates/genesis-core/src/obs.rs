@@ -60,11 +60,38 @@ pub struct Observation {
     pub mated: bool,
     /// Temperament from its genes (0..=1000, 500 average), for the brain.
     pub temperament: Temperament,
-    /// Patches in sight, row by row: always the full square. Empty while asleep.
+    /// Patches in sight, row by row (ascending `dy`, then `dx`), within the
+    /// square of the sight radius: only those whose ground the eyes reach
+    /// over the hills and through the trees (`sight.rs`). The agent's own
+    /// patch and its eight neighbours are always there; the rest of the
+    /// square may have holes. Far patches show the ground, water and trees
+    /// but not the food on them, nor the species of small plants. Empty
+    /// while asleep.
     pub cells: Vec<CellObs>,
-    /// Other agents in sight. While asleep only young children crying
-    /// within the cry radius (they wake a sleeper who hears them).
+    /// Other agents in sight: in the line of sight and large enough at
+    /// their distance (moving ones are noticed farther than still ones,
+    /// adults farther than children). While asleep, and out of sight, only
+    /// young children crying within the cry radius (they wake a sleeper
+    /// who hears them).
     pub others: Vec<AgentObs>,
+    /// Smoke columns and fires seen beyond the patches in sight (up to
+    /// [`crate::sight::FAR_SIGHT`] patches): a smoke column by day when
+    /// its top shows over the ground between, a fire's light in the dark.
+    pub far: Vec<FarObs>,
+}
+
+/// Something seen far away: a smoke column or a fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FarObs {
+    pub dx: i8,
+    pub dy: i8,
+    pub kind: FarKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FarKind {
+    Smoke,
+    Fire,
 }
 
 /// A bite given by another agent.
@@ -111,10 +138,17 @@ pub struct CellObs {
     pub snow: bool,
     /// Trees here give shade.
     pub shade: bool,
-    /// Plant species index in the catalog, `u16::MAX` for none.
+    /// Plant species index in the catalog, `u16::MAX` for none, and also
+    /// when the patch is too far to tell the species (a tree's is told
+    /// across the whole sight, a bush's or herb's within about 270 m).
     pub species: u16,
-    /// Edible units here now (the plant plus food left by the operator).
+    /// Edible units here now (the plant plus food left by the operator),
+    /// when `food_seen`; 0 otherwise.
     pub food: u16,
+    /// Near enough to make out the food items: one's own patch and the
+    /// eight beside it. Farther, how much food there is is not known and
+    /// `food` is 0.
+    pub food_seen: bool,
 }
 
 impl CellObs {

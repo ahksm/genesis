@@ -510,7 +510,7 @@ fn a_world_with_old_rules_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 5 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 6 }), "{err}");
     assert!(
         err.to_string().starts_with("мир создан старой версией правил (v3); создайте новый мир командой genesis new"),
         "{err}"
@@ -533,7 +533,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     enum Record {
         Header(HeaderStart),
     }
-    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (6, 5));
+    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (6, 6));
     let dir = tempfile::tempdir().unwrap();
     let header = Record::Header(HeaderStart { format_version: 5, rules_version: 4, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
@@ -541,11 +541,11 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 5 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 6 }), "{err}");
     assert_eq!(
         err.to_string(),
         "мир создан старой версией правил (v4); создайте новый мир командой genesis new (эта версия программы \
-         считает по правилам v5)"
+         считает по правилам v6)"
     );
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { found: 4, .. })));
     assert!(matches!(inspect(dir.path()).err(), Some(RuntimeError::OldRules { found: 4, .. })));
@@ -825,4 +825,10 @@ fn golden_hash_is_stable_across_machines() {
 // that followed inside brain v16 (small children wait in the dark, the
 // wounded rest after forty steps, carers learn food from a child's
 // illness) acts after the first day of this world and did not move it.
-const GOLDEN_DAY_ONE: &str = "c962173311e0dd86816d1252006b20319379bc567f364976544807c0cc72541e";
+//
+// Changed on purpose by sight (#46: rules v6, thermo v4, brain version
+// 17): a line of sight over the ground and through trees, others seen by
+// their size and motion, food made out only beside the agent; the body
+// notes whether it moved. The value before was
+// c962173311e0dd86816d1252006b20319379bc567f364976544807c0cc72541e.
+const GOLDEN_DAY_ONE: &str = "63223ba95bb60e0cf85b4faea541f255778ba4b9864bd20b8b3a1350c8cf7cff";

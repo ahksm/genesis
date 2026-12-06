@@ -151,6 +151,10 @@ impl SignalField {
         &self.plume
     }
 
+    pub fn lights(&self) -> &[LightSource] {
+        &self.lights
+    }
+
     /// Total sound level on a patch: background and every source, `Db10`.
     pub fn sound_at(&self, p: Pos, cover: &mut impl CoverMap) -> Db10 {
         sound::total_at(&self.sounds, p, &self.air, cover)
