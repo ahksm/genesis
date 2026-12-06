@@ -18,7 +18,7 @@ use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
 use genesis_core::numbers::{self, parse_assignment};
-use genesis_core::{Activity, EventKind, Preset, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+use genesis_core::{Activity, EventKind, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
 pub(crate) use genesis_lab::{PATCH_M, distance};
 use genesis_lab::{audit, calibrate};
 use genesis_log::chain::hex;
@@ -226,6 +226,30 @@ enum Command {
         #[arg(long, value_name = "ПАПКА", requires = "march")]
         keep: Option<PathBuf>,
     },
+    /// Лаборатория: опыты «варианты × зёрна → одна таблица»
+    Lab {
+        #[command(subcommand)]
+        command: LabCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LabCommand {
+    /// Прожить все варианты опыта на всех зёрнах и напечатать таблицу; она же сохраняется в
+    /// <имя>.result.md и <имя>.result.json рядом с файлом опыта (или в папке --out)
+    Run {
+        /// Файл опыта (JSON), например experiments/example-meal-gap.json
+        file: PathBuf,
+        /// Папка для <имя>.result.md и <имя>.result.json (по умолчанию — папка файла опыта)
+        #[arg(long, value_name = "ПАПКА")]
+        out: Option<PathBuf>,
+        /// Сколько прогонов считать одновременно (по умолчанию — по числу ядер)
+        #[arg(long, value_name = "N")]
+        jobs: Option<usize>,
+        /// Прожить первое зерно каждого варианта дважды и сравнить цепочки хешей состояния
+        #[arg(long)]
+        check_replay: bool,
+    },
 }
 
 fn main() {
@@ -246,6 +270,9 @@ fn real_main() -> Result<()> {
         }
         Command::View { dir, speed, port, no_open, fsync } => {
             run(&dir, &speed, None, fsync.as_deref(), true, Some(View { port, open: !no_open }))
+        }
+        Command::Lab { command: LabCommand::Run { file, out, jobs, check_replay } } => {
+            lab_run(&file, out.as_deref(), jobs, check_replay)
         }
         Command::Verify { dir } => check(&dir),
         Command::Info { dir } => info(&dir),
@@ -309,27 +336,71 @@ fn real_main() -> Result<()> {
 }
 
 fn config(seed: u64, agents: Option<u32>, salt: u64, climate: Option<&str>, preset: &str) -> Result<WorldConfig> {
-    let Some(preset) = Preset::by_key(preset) else {
-        let known: Vec<&str> = Preset::ALL.iter().map(|p| p.key()).collect();
-        bail!("нет пресета «{preset}»; есть: {}", known.join(", "));
+    genesis_lab::world_config(seed, agents, salt, climate, preset)
+}
+
+/// `genesis lab run`: lives an experiment, prints its table and writes
+/// `<name>.result.md` and `<name>.result.json`. Broken rules make it fail after the files
+/// are written.
+fn lab_run(file: &Path, out: Option<&Path>, jobs: Option<usize>, check_replay: bool) -> Result<()> {
+    use genesis_lab::experiment;
+    let text = std::fs::read_to_string(file).with_context(|| format!("не читается файл опыта {}", file.display()))?;
+    let stem = file.file_stem().map_or_else(|| "опыт".into(), |s| s.to_string_lossy().into_owned());
+    let exp = experiment::parse(&text, &stem).with_context(|| format!("файл опыта {}", file.display()))?;
+    let base = exp.base_config()?;
+    let jobs = match jobs {
+        Some(0) => bail!("--jobs: нужен хотя бы один поток"),
+        Some(n) => n,
+        None => std::thread::available_parallelism().map_or(1, |n| n.get()),
     };
-    let mut c = genesis_pack::try_base().map(|catalog| WorldConfig::new(seed, catalog))?.with_preset(preset);
-    match (preset, agents) {
-        (Preset::Pair, Some(n)) if n != 2 => {
-            bail!("в пресете «{}» ровно два агента: уберите --agents или укажите 2", preset.name())
-        }
-        (_, Some(n)) => c.agent_count = n,
-        _ => {}
+    let dir = match out {
+        Some(d) => d.to_path_buf(),
+        None => file.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+    };
+    let runs = experiment::tasks(&exp, check_replay).len();
+    eprintln!(
+        "Опыт «{}»: вариантов {}, зёрен {}, прогонов {runs}, потоков {}.",
+        exp.name,
+        exp.variants.len(),
+        exp.seeds.len(),
+        jobs.min(runs)
+    );
+    let started = Instant::now();
+    let opts = experiment::RunOptions { jobs, check_replay };
+    let outcome = experiment::run(&exp, &base, &opts, &|r, k, n, tps| {
+        let what = if r.replay { " (повтор)" } else { "" };
+        let state = match (&r.error, r.violation_count) {
+            (Some(_), _) => "ОШИБКА".to_string(),
+            (None, 0) => "без нарушений".to_string(),
+            (None, v) => format!("НАРУШЕНИЙ {v}"),
+        };
+        eprintln!(
+            "  [{k}/{n}] «{}», зерно {}{what}: дней {}, {state}, {} тактов/с",
+            r.variant,
+            r.seed,
+            r.ticks / TICKS_PER_DAY,
+            text::int(tps as u64)
+        );
+    });
+    let md = experiment::markdown(&outcome);
+    Stdout.write_all(md.as_bytes())?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("не создаётся папка {}", dir.display()))?;
+    let (md_path, json_path) =
+        (dir.join(format!("{}.result.md", exp.name)), dir.join(format!("{}.result.json", exp.name)));
+    // Never over the experiment file itself.
+    let same = |p: &Path| std::fs::canonicalize(p).ok().is_some_and(|p| Some(p) == std::fs::canonicalize(file).ok());
+    if same(&md_path) || same(&json_path) {
+        bail!("файл результата совпал бы с файлом опыта {}: переименуйте опыт или укажите --out", file.display());
     }
-    c.rng_salt = salt;
-    if let Some(id) = climate {
-        if c.catalog.climate(id).is_none() {
-            bail!("нет климата «{id}»; есть: {}", genesis_pack::climate_ids(&c.catalog).join(", "));
-        }
-        c.climate = id.to_string();
+    std::fs::write(&md_path, &md).with_context(|| format!("не записывается {}", md_path.display()))?;
+    std::fs::write(&json_path, experiment::json(&outcome))
+        .with_context(|| format!("не записывается {}", json_path.display()))?;
+    eprintln!("Сохранено: {} и {} (за {} с).", md_path.display(), json_path.display(), started.elapsed().as_secs());
+    let red = experiment::red_lines(&outcome);
+    if !red.is_empty() {
+        bail!("нарушены правила мира в {} случаях — см. строки «НАРУШЕНИЕ» в таблице", red.len());
     }
-    c.validate().map_err(anyhow::Error::msg)?;
-    Ok(c)
+    Ok(())
 }
 
 /// Bytes for a reader: «812 Б», «36,7 КБ», «44,1 МБ», «4,41 ГБ».
