@@ -19,10 +19,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
+use genesis_core::numbers::{self, parse_assignment};
 use genesis_core::{Activity, EventKind, Preset, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
 use genesis_log::chain::hex;
 use genesis_runtime::{
-    Durability, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header, verify,
+    Durability, NumberOverride, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header,
+    verify,
 };
 use genesis_view::{ViewOptions, text};
 use std::io::{self, Write as _};
@@ -89,6 +91,10 @@ enum Command {
         /// Климат: warm_dry_summer (тёплый, сухое лето), temperate (умеренный) или harsh (суровый)
         #[arg(long)]
         climate: Option<String>,
+        /// Изменить число правил из реестра: --set имя=значение, можно несколько раз (например
+        /// --set world.near_radius=0); список чисел — docs/living-world.md, «Реестр чисел»
+        #[arg(long = "set", value_name = "ИМЯ=ЗНАЧЕНИЕ")]
+        set: Vec<String>,
     },
     /// Запустить или продолжить мир. Остановка: Ctrl+C
     Run {
@@ -201,8 +207,8 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, preset, salt, profile, climate } => {
-            new(&dir, config(seed, agents, salt, climate.as_deref(), &preset)?, &profile)
+        Command::New { dir, seed, agents, preset, salt, profile, climate, set } => {
+            new(&dir, config(seed, agents, salt, climate.as_deref(), &preset)?, &profile, &set)
         }
         Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open } => {
             let view = view.then_some(View { port, open: !no_open });
@@ -384,6 +390,21 @@ pub(crate) fn print_folder(root: &Path, ticks: Tick, indent: &str) -> (u64, u64)
     (logs, snaps)
 }
 
+/// Lines about the registry numbers a world changed (none: the default
+/// world).
+fn override_lines(overrides: &[NumberOverride]) -> Vec<String> {
+    if overrides.is_empty() {
+        return vec!["Числа правил: все по умолчанию.".into()];
+    }
+    let all = genesis_runtime::numbers::registry(genesis_brain::v0::NUMBERS);
+    let mut out = vec![format!("Числа правил, изменённые в этом мире ({}):", overrides.len())];
+    for o in overrides {
+        let unit = numbers::find(&all, &o.name).map_or(String::new(), |d| format!("; {}", d.unit));
+        out.push(format!("  {} = {} (по умолчанию {}{unit})", o.name, o.value, o.default));
+    }
+    out
+}
+
 fn brain_for(c: &WorldConfig) -> BrainV0 {
     BrainV0::new(c.seed, c.rng_salt)
 }
@@ -399,13 +420,24 @@ fn world_name(dir: &Path) -> String {
         .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
+fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String]) -> Result<()> {
+    let overrides =
+        set.iter().map(|s| parse_assignment(s)).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| anyhow!(e))?;
     let profile = Profile::by_name(profile)?;
     authorize(Actor::Owner, &Action::CreateWorld { preset: Some(c.preset.id().into()) }, &profile)?;
     let seed = c.seed;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     let start = text::when(&genesis_core::Calendar::new(c.start), 0);
-    let rt = Runtime::create(dir, &world_name(dir), c.clone(), profile, brain_for(&c), Options::default())?;
+    let rt = Runtime::create_with_numbers(
+        dir,
+        &world_name(dir),
+        c.clone(),
+        &overrides,
+        profile,
+        brain_for(&c),
+        Options::default(),
+    )?;
+    let changed = rt.manifest().overrides.clone();
     let alive = rt.world().alive();
     let profile_id = rt.profile().profile_id.clone();
     let from_origin = {
@@ -420,6 +452,9 @@ fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
     );
     println!("Место старта выбрано в {from_origin} от начала координат: там есть вода, еда и суша у берега.");
     println!("Начало: {start}.");
+    for line in override_lines(&changed) {
+        println!("{line}");
+    }
     println!("Запуск: genesis run {}", dir.display());
     Ok(())
 }
@@ -665,6 +700,11 @@ fn info(dir: &Path) -> Result<()> {
             p.profile.version
         ),
         Err(e) => println!("  ВНИМАНИЕ: паспорт мира или профиль изменены после создания: {e}"),
+    }
+    if let Ok(p) = &i.passport {
+        for line in override_lines(&p.manifest.overrides) {
+            println!("  {line}");
+        }
     }
     println!("  хеш паспорта мира (manifest.json): {}", i.header.manifest_hash);
     let cal = w.calendar();
