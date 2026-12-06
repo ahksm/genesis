@@ -541,6 +541,41 @@ pub struct DossierOut {
     pub learned: Option<LearnedOut>,
     /// The whole dossier in a few lines of English.
     pub summary: Vec<String>,
+    /// Fields the world does not track (yet) for this agent: they are
+    /// `null` or absent above, never guessed.
+    pub untracked: Vec<Untracked>,
+}
+
+/// A dossier field the world keeps no record of, and why.
+#[derive(Clone, Debug, Serialize)]
+pub struct Untracked {
+    pub field: &'static str,
+    pub text: &'static str,
+}
+
+/// What the dossier of an agent cannot say, and why.
+fn untracked(origin: &str, born_before_world: bool, alive: bool) -> Vec<Untracked> {
+    let mut out = vec![Untracked { field: "name", text: "agents have no names: nobody in the world gives them one" }];
+    if origin == "born" {
+        out.push(Untracked { field: "birthplace", text: "the logs keep no place for a birth" });
+    }
+    if born_before_world {
+        out.push(Untracked { field: "born_date", text: "born before the world began; the calendar starts at tick 0" });
+    }
+    if !alive {
+        out.push(Untracked { field: "now", text: "the body of the dead is not kept" });
+        out.push(Untracked { field: "places", text: "the memory of the dead is not kept" });
+        out.push(Untracked { field: "learned", text: "the memory of the dead is not kept" });
+    }
+    out.push(Untracked {
+        field: "skills",
+        text: "the world has no skills yet; what an agent learned (foods, aversions, bad water) is under learned",
+    });
+    out.push(Untracked {
+        field: "relations",
+        text: "no bonds but kin, partners and a child's attachment are tracked: no friends, rivals or standing",
+    });
+    out
 }
 
 fn kin_ref(p: &Person, relation: &'static str, now: Tick) -> KinRef {
@@ -802,6 +837,7 @@ pub fn dossier(live: &Live, catalog: &genesis_core::Catalog, id: u64) -> Option<
         places,
         learned,
         summary,
+        untracked: untracked(origin, born_tick < 0, p.alive()),
     })
 }
 

@@ -6912,6 +6912,26 @@
             "items": {
               "type": "string"
             }
+          },
+          "untracked": {
+            "description": "Fields the world does not track (yet) for this agent; they are null or empty above, never guessed.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "name, birthplace, born_date, now, places, learned, skills or relations."
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "text"
+              ]
+            }
           }
         },
         "required": [
@@ -6943,7 +6963,8 @@
           "doing",
           "places",
           "learned",
-          "summary"
+          "summary",
+          "untracked"
         ]
       }
     },

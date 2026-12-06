@@ -2241,6 +2241,12 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     assert_eq!(d["life_events"][0]["kind"], "born");
     assert_eq!(d["life_events"][0]["text"], format!("Born; mother A{mother}"));
     assert!(d["birthplace"].is_null() && d["name"].is_null());
+    let untracked: Vec<&str> =
+        d["untracked"].as_array().unwrap().iter().map(|u| u["field"].as_str().unwrap()).collect();
+    assert!(
+        untracked.contains(&"birthplace") && untracked.contains(&"name") && untracked.contains(&"skills"),
+        "{untracked:?}"
+    );
     let (_, d) = w.get(&format!("/v1/agents/{mother}/dossier")).await;
     assert_eq!(d["origin"], "founder");
     assert_eq!(d["children"][0]["agent"].as_u64(), Some(child));
@@ -2249,6 +2255,7 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     assert_eq!(d["partners"][0]["children"], 1);
     assert_eq!(d["age_years"].as_u64(), card_age_years(&w, mother).await);
     assert!(d["birthplace"]["x"].is_i64(), "a founder was placed somewhere: {}", d["birthplace"]);
+    assert!(d["untracked"].as_array().unwrap().iter().all(|u| u["field"] != "birthplace"), "{}", d["untracked"]);
     for path in ["/v1/agents/999/story", "/v1/agents/999/tree", "/v1/agents/999/dossier", "/v1/agents/999/decisions"] {
         assert_eq!(w.get(path).await.0, StatusCode::NOT_FOUND, "{path}");
     }

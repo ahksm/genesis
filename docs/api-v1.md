@@ -1386,7 +1386,9 @@ summary, and the decision trail.
   "learned": {"foods": [{"species": 2, "name": "…", "relief": 49, "bites": 120}],
               "aversions": [], "bad_water": [], "kin": [{"agent": 3, "cues": ["nursed_me"]}],
               "partners": [], "attached_to": 3},
-  "summary": ["A14, female, 2 years 5 months old; born 3 February, year 2.", "…"]
+  "summary": ["A14, female, 2 years 5 months old; born 3 February, year 2.", "…"],
+  "untracked": [{"field": "name", "text": "agents have no names: nobody in the world gives them one"},
+                {"field": "birthplace", "text": "the logs keep no place for a birth"}, "…"]
 }
 ```
 
@@ -1404,6 +1406,12 @@ summary, and the decision trail.
 - `now`, `places` and `learned` are `null` for the dead (the body and the
   memory are not kept). `learned.foods[].relief` is the hunger relief per
   bite, ‰ of the scale.
+- `untracked` — what the world keeps no record of for this agent, each
+  with a reason: `name` (agents have no names), `birthplace` (for one born
+  in the world), `born_date` (born before the world began), `now`,
+  `places`, `learned` (for the dead), `skills` (no skill system yet) and
+  `relations` (no bonds but kin, partners and a child's attachment). Such
+  fields are `null` or empty above, never guessed.
 - `404` if the agent never lived.
 
 ### `GET /v1/lineages`
