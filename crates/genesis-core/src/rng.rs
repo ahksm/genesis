@@ -19,12 +19,13 @@ pub type Stream = ChaCha8Rng;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum Subsystem {
+    /// The noise of the bounded map. Retired with it: never reused.
     Terrain = 1,
     Spawn = 2,
     Physiology = 3,
     /// Weather of the days (pure function of the calendar day).
     Weather = 4,
-    /// Plant placement at generation.
+    /// Plant placement on the bounded map. Retired with it: never reused.
     Flora = 5,
     /// Diseases: contagion, onset, recovery, first cases.
     Health = 6,
@@ -36,6 +37,12 @@ pub enum Subsystem {
     Reproduction = 9,
     /// Steps of the young and of those carrying a child.
     Growth = 10,
+    /// The noise lattices of the ground without an edge: one key per layer,
+    /// the lattice row selects the stream, the lattice column the word.
+    Lattice = 11,
+    /// Plant thinning of one chunk: one key per species, the chunk selects
+    /// the stream, the patch the word.
+    ChunkFlora = 12,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }

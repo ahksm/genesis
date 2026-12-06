@@ -100,29 +100,16 @@ pub struct Manifest {
 /// JSON keeps integers only up to 2^53.
 pub fn config_json(config: &WorldConfig) -> Value {
     // Spelled out so that a new field cannot be missed here.
-    let WorldConfig {
-        seed,
-        rng_salt,
-        width,
-        height,
-        preset,
-        agent_count,
-        sight_radius,
-        water_percent,
-        start,
-        climate,
-        physiology,
-        catalog,
-    } = config;
+    let WorldConfig { seed, rng_salt, terrain, preset, agent_count, sight_radius, start, climate, physiology, catalog } =
+        config;
     json!({
         "seed": seed.to_string(),
         "rng_salt": rng_salt.to_string(),
-        "width": width,
-        "height": height,
+        // Where the ground comes from: the world has no size.
+        "terrain": serde_json::to_value(terrain).expect("terrain serializes"),
         "preset": preset.id(),
         "agent_count": agent_count,
         "sight_radius": sight_radius,
-        "water_percent": water_percent,
         "start": { "day_of_year": start.day_of_year, "hour": start.hour },
         "climate": climate,
         // All 32-bit values.
@@ -296,7 +283,7 @@ mod tests {
         assert_eq!(v["seed"], "18446744073709551615");
         assert_eq!(v["rng_salt"], "1152921504606846976");
         assert_eq!(v["scenario"]["config"]["seed"], "18446744073709551615");
-        assert_eq!(v["scenario"]["config"]["width"], 128);
+        assert_eq!(v["scenario"]["config"]["terrain"]["Procedural"]["water_level_dm"], 300);
         assert_eq!(v["publication_profile"]["class"], "personal");
         assert_eq!(v["publication_profile"]["hash"], Profile::personal().hash());
         assert_eq!(v["parent"], Value::Null);

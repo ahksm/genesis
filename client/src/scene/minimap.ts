@@ -1,34 +1,57 @@
-// Мини-карта в углу карты: весь мир одной картинкой (той же, что вид
-// издали), рамка того, что сейчас видно, и точки агентов. Нажатие или
-// протяжка по ней двигает вид. В её же полоске — «Следить» (камера держится
-// на выбранном агенте) и кнопки приближения. Сворачивается; когда весь мир и
+// Мини-карта в углу карты: открытая местность грубой картой (пиксель на блок
+// 8 × 8 участков), под туманом — то, чего группа ещё не видела; рамка того,
+// что сейчас видно, точки агентов и отметка старта. Нажатие или протяжка по
+// ней двигает вид. В её же полоске — «Следить» (камера держится на выбранном
+// агенте) и кнопки приближения. Сворачивается; когда вся открытая местность и
 // так на виду, картинка прячется сама.
+//
+// Что она показывает: квадрат вокруг открытых кусков, от 3 × 3 до 16 × 16
+// кусков (77 км). Если открыто больше, это квадрат 16 × 16 кусков вокруг
+// середины вида, а отметка старта прижата к его краю с той стороны, где старт.
 
 import { el } from '../dom';
+import { BLOCKS, CHUNK_N } from '../mapapi';
+import type { WorldData } from '../worlddata';
+import { paintCoarse } from './overview';
 import type { SceneView } from './view';
 
 /** Не чаще этого перерисовываются точки агентов, мс. */
 const REDRAW_MS = 250;
 const STORE_KEY = 'genesis.minimap';
+/** Сторона показанного квадрата в кусках: самое меньшее и самое большее. */
+const MIN_SIDE = 3;
+const MAX_SIDE = 16;
+/** Цвет тумана на мини-карте. */
+const FOG_CSS = '#1b222a';
+
+interface Extent {
+  cx0: number;
+  cy0: number;
+  n: number;
+}
 
 export class Minimap {
   private readonly root: HTMLElement;
   private readonly map: SceneView;
+  private readonly data: WorldData;
   private readonly canvas: HTMLCanvasElement;
   private readonly followBtn: HTMLButtonElement;
   private readonly inBtn: HTMLButtonElement;
   private readonly outBtn: HTMLButtonElement;
   private readonly toggleBtn: HTMLButtonElement;
-  private picture: HTMLCanvasElement | null = null;
+  private readonly picture = document.createElement('canvas');
+  private pictureDirty = true;
+  private extent: Extent = { cx0: 0, cy0: 0, n: 0 };
   private collapsed = false;
   private selected: number | null = null;
   private queued = false;
   private side = 160;
   private dragging = false;
 
-  constructor(root: HTMLElement, map: SceneView) {
+  constructor(root: HTMLElement, map: SceneView, data: WorldData) {
     this.root = root;
     this.map = map;
+    this.data = data;
     try {
       this.collapsed = localStorage.getItem(STORE_KEY) === '0';
     } catch {
@@ -42,7 +65,10 @@ export class Minimap {
     this.outBtn = el('button', { class: 'btn btn-small mm-zoom', text: '−', attrs: { type: 'button', title: 'Отдалить', 'aria-label': 'Отдалить' } });
     this.inBtn = el('button', { class: 'btn btn-small mm-zoom', text: '+', attrs: { type: 'button', title: 'Приблизить', 'aria-label': 'Приблизить' } });
     this.toggleBtn = el('button', { class: 'btn btn-small mm-toggle', attrs: { type: 'button', 'aria-controls': 'mm-canvas' } });
-    this.canvas = el('canvas', { class: 'mm-canvas', attrs: { id: 'mm-canvas', role: 'img', 'aria-label': 'Мини-карта: весь мир, рамка — то, что видно на карте' } });
+    this.canvas = el('canvas', {
+      class: 'mm-canvas',
+      attrs: { id: 'mm-canvas', role: 'img', 'aria-label': 'Мини-карта: открытая местность, рамка — то, что видно на карте, ромб — старт' },
+    });
     root.append(el('div', { class: 'mm-bar' }, this.followBtn, this.outBtn, this.inBtn, this.toggleBtn), this.canvas);
 
     this.followBtn.addEventListener('click', () => map.setFollow(!map.follow));
@@ -56,16 +82,23 @@ export class Minimap {
         // не запомнится — не беда
       }
       this.sync();
+      this.queue();
     });
     map.onFollowChange(() => this.sync());
     map.onCameraChange(() => {
       this.sync();
       this.queue();
     });
-    map.onPictureChange(() => {
-      this.rebuildPicture();
+    // Краски времени года, новая грубая карта, новые открытия, туман: картинку рисуем заново.
+    const repaint = (): void => {
+      this.pictureDirty = true;
+      this.sync();
       this.queue();
-    });
+    };
+    map.onSkinChange(repaint);
+    data.on('coarse', repaint);
+    data.on('discovered', repaint);
+    data.on('reveal', repaint);
     this.bindPointer();
     const watch = new ResizeObserver(() => this.resize());
     watch.observe(root.parentElement ?? root);
@@ -76,9 +109,9 @@ export class Minimap {
   }
 
   /**
-   * Где будет полоска кнопок, когда весь мир на виду (мини-карта свёрнута,
-   * кнопки «Мини-карта» нет), — в точках страницы. По ней fit() кладёт
-   * обзорную картинку так, чтобы полоска не закрывала её угол.
+   * Где будет полоска кнопок, когда вся открытая местность на виду (мини-карта
+   * свёрнута, кнопки «Мини-карта» нет), — в точках страницы. По ней сцена
+   * кладёт открытую местность так, чтобы полоска не закрывала её угол.
    */
   overviewBox(): { left: number; top: number; right: number; bottom: number } | null {
     const r = this.root.getBoundingClientRect();
@@ -98,7 +131,7 @@ export class Minimap {
   }
 
   private get shown(): boolean {
-    return !this.collapsed && !this.map.seesAll && this.picture !== null;
+    return !this.collapsed && !this.map.seesAll;
   }
 
   private sync(): void {
@@ -113,10 +146,10 @@ export class Minimap {
     const all = this.map.seesAll;
     this.toggleBtn.textContent = this.collapsed ? 'Мини-карта ▴' : 'Мини-карта ▾';
     this.toggleBtn.disabled = all;
-    // Когда весь мир на виду, мини-карта не нужна, и кнопки её нет: полоска
-    // короче и не заходит на угол обзорной картинки (см. `overviewBox`).
+    // Когда вся открытая местность на виду, мини-карта не нужна, и кнопки её
+    // нет: полоска короче и не заходит на угол картинки (см. `overviewBox`).
     this.toggleBtn.hidden = all;
-    this.toggleBtn.title = all ? 'Весь мир и так на виду' : this.collapsed ? 'Показать мини-карту' : 'Свернуть мини-карту';
+    this.toggleBtn.title = all ? 'Вся открытая местность и так на виду' : this.collapsed ? 'Показать мини-карту' : 'Свернуть мини-карту';
     this.toggleBtn.setAttribute('aria-expanded', String(!this.collapsed && !all));
     this.canvas.hidden = !this.shown;
     this.root.classList.toggle('collapsed', !this.shown);
@@ -127,43 +160,59 @@ export class Minimap {
     const host = this.root.parentElement;
     if (!host) return;
     const r = host.getBoundingClientRect();
-    // Ширина мини-карты — для легенд слоёв и строки клетки: они кончаются до неё (app.css).
+    // Ширина мини-карты — для легенд слоёв и строки участка: они кончаются до неё (app.css).
     const own = this.root.offsetWidth;
     if (own > 0) host.style.setProperty('--mm-w', `${own}px`);
     const side = Math.round(Math.max(96, Math.min(200, r.height * 0.3, r.width * 0.24)));
     if (side === this.side && this.canvas.width > 0 && this.canvas.style.width !== '') return;
     this.side = side;
-    this.layoutCanvas();
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.style.width = `${side}px`;
+    this.canvas.style.height = `${side}px`;
+    this.canvas.width = Math.round(side * dpr);
+    this.canvas.height = Math.round(side * dpr);
     this.queue();
   }
 
-  private layoutCanvas(): void {
-    const { width, height } = this.map.worldSize;
-    const k = this.side / Math.max(width, height);
-    const w = Math.max(24, Math.round(width * k));
-    const h = Math.max(24, Math.round(height * k));
-    const dpr = window.devicePixelRatio || 1;
-    this.canvas.style.width = `${w}px`;
-    this.canvas.style.height = `${h}px`;
-    this.canvas.width = Math.round(w * dpr);
-    this.canvas.height = Math.round(h * dpr);
+  /** Какой квадрат кусков показать. */
+  private pickExtent(): Extent {
+    const data = this.data;
+    const start = data.start;
+    const sx = Math.floor(start.x / CHUNK_N);
+    const sy = Math.floor(start.y / CHUNK_N);
+    const b = data.bounds ?? { cx0: sx, cy0: sy, cx1: sx, cy1: sy };
+    const w = b.cx1 - b.cx0 + 1;
+    const h = b.cy1 - b.cy0 + 1;
+    const n = Math.max(MIN_SIDE, w, h);
+    const v = this.map.viewCells();
+    const mx = (v.x + v.w / 2) / CHUNK_N;
+    const my = (v.y + v.h / 2) / CHUNK_N;
+    if (n <= MAX_SIDE) {
+      const cx0 = b.cx0 - Math.floor((n - w) / 2);
+      const cy0 = b.cy0 - Math.floor((n - h) / 2);
+      // Туман снят, и вид ушёл за открытую местность: тогда квадрат идёт за видом.
+      if (mx >= cx0 && mx <= cx0 + n && my >= cy0 && my <= cy0 + n) return { cx0, cy0, n };
+    }
+    return { cx0: Math.round(mx - MAX_SIDE / 2), cy0: Math.round(my - MAX_SIDE / 2), n: MAX_SIDE };
   }
 
   private rebuildPicture(): void {
-    const r = this.map.worldPicture();
-    if (!r) return;
-    let pic = this.picture;
-    if (!pic || pic.width !== r.w || pic.height !== r.h) {
-      pic = document.createElement('canvas');
-      pic.width = r.w;
-      pic.height = r.h;
-      this.picture = pic;
-      this.layoutCanvas();
-      this.sync();
+    const { cx0, cy0, n } = this.extent;
+    const side = n * BLOCKS;
+    const pic = this.picture;
+    if (pic.width !== side || pic.height !== side) {
+      pic.width = side;
+      pic.height = side;
     }
     const ctx = pic.getContext('2d');
-    if (!ctx) return;
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(r.rgba), r.w, r.h), 0, 0);
+    const pal = this.map.coarseColours();
+    if (!ctx || !pal) return;
+    const img = ctx.createImageData(side, side);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) paintCoarse(img.data, side, i * BLOCKS, j * BLOCKS, this.data.coarseOf(cx0 + i, cy0 + j), this.data.shown(cx0 + i, cy0 + j), pal);
+    }
+    ctx.putImageData(img, 0, 0);
+    this.pictureDirty = false;
   }
 
   private queue(): void {
@@ -176,17 +225,29 @@ export class Minimap {
   }
 
   private draw(): void {
-    const pic = this.picture;
     const ctx = this.canvas.getContext('2d');
-    if (!pic || !ctx || !this.shown) return;
+    if (!ctx || !this.shown) return;
+    const ext = this.pickExtent();
+    const was = this.extent;
+    if (ext.cx0 !== was.cx0 || ext.cy0 !== was.cy0 || ext.n !== was.n) {
+      this.extent = ext;
+      this.pictureDirty = true;
+      this.data.setMini({ cx0: ext.cx0, cy0: ext.cy0, cx1: ext.cx0 + ext.n - 1, cy1: ext.cy0 + ext.n - 1 });
+    }
+    if (this.pictureDirty) this.rebuildPicture();
     const cw = this.canvas.width;
     const ch = this.canvas.height;
-    const { width, height } = this.map.worldSize;
-    const kx = cw / width;
-    const ky = ch / height;
+    const cells = ext.n * CHUNK_N;
+    const x0 = ext.cx0 * CHUNK_N;
+    const y0 = ext.cy0 * CHUNK_N;
+    const k = cw / cells;
+    // Для проверок: какой квадрат показан.
+    this.root.dataset['extent'] = `${ext.cx0},${ext.cy0},${ext.n}`;
     ctx.imageSmoothingEnabled = false;
     ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(pic, 0, 0, cw, ch);
+    ctx.fillStyle = FOG_CSS;
+    ctx.fillRect(0, 0, cw, ch);
+    if (this.picture.width > 0) ctx.drawImage(this.picture, 0, 0, cw, ch);
     // Ночью мини-карта темнеет вместе с миром (но не до черноты).
     const tint = this.map.lightTint;
     if (tint !== 0xffffff) {
@@ -195,14 +256,36 @@ export class Minimap {
       ctx.fillRect(0, 0, cw, ch);
       ctx.globalCompositeOperation = 'source-over';
     }
+    // Отметка старта: ромб; если старт за краем квадрата — прижат к краю.
+    const start = this.data.start;
+    const m = Math.max(5, Math.round(cw / 30));
+    const sx = Math.min(cw - m - 1, Math.max(m + 1, (start.x + 0.5 - x0) * k));
+    const sy = Math.min(ch - m - 1, Math.max(m + 1, (start.y + 0.5 - y0) * k));
+    const diamond = (r: number): void => {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - r);
+      ctx.lineTo(sx + r, sy);
+      ctx.lineTo(sx, sy + r);
+      ctx.lineTo(sx - r, sy);
+      ctx.closePath();
+      ctx.fill();
+    };
+    ctx.fillStyle = '#241c2b';
+    diamond(m);
+    ctx.fillStyle = '#f4f1e8';
+    diamond(m - 2);
+    this.root.dataset['start'] = `${Math.round(sx)},${Math.round(sy)}`;
     // Агенты: точки своего цвета в тёмной рамке; выбранный — крупнее и белый.
     const dot = Math.max(3, Math.round(cw / 52));
     this.map.eachAgent((id, x, y, colour, hidden) => {
       if (hidden) return;
+      const ax = (x + 0.5 - x0) * k;
+      const ay = (y + 0.5 - y0) * k;
+      if (ax < 0 || ay < 0 || ax > cw || ay > ch) return;
       const chosen = id === this.selected;
       const size = chosen ? dot + 2 : dot;
-      const px = Math.round((x + 0.5) * kx - size / 2);
-      const py = Math.round((y + 0.5) * ky - size / 2);
+      const px = Math.round(ax - size / 2);
+      const py = Math.round(ay - size / 2);
       ctx.fillStyle = '#241c2b';
       ctx.fillRect(px - 1, py - 1, size + 2, size + 2);
       ctx.fillStyle = chosen ? '#ffffff' : `#${colour.toString(16).padStart(6, '0')}`;
@@ -210,15 +293,16 @@ export class Minimap {
     });
     // Рамка видимого.
     const v = this.map.viewCells();
-    const x0 = Math.max(0, v.x) * kx;
-    const y0 = Math.max(0, v.y) * ky;
-    const x1 = Math.min(width, v.x + v.w) * kx;
-    const y1 = Math.min(height, v.y + v.h) * ky;
+    const fx0 = Math.max(0, (v.x - x0) * k);
+    const fy0 = Math.max(0, (v.y - y0) * k);
+    const fx1 = Math.min(cw, (v.x + v.w - x0) * k);
+    const fy1 = Math.min(ch, (v.y + v.h - y0) * k);
+    if (fx1 <= fx0 || fy1 <= fy0) return;
     const line = Math.max(1, Math.round(window.devicePixelRatio || 1));
-    const rx = Math.round(x0) + line / 2;
-    const ry = Math.round(y0) + line / 2;
-    const rw = Math.max(4, Math.round(x1 - x0) - line);
-    const rh = Math.max(4, Math.round(y1 - y0) - line);
+    const rx = Math.round(fx0) + line / 2;
+    const ry = Math.round(fy0) + line / 2;
+    const rw = Math.max(4, Math.round(fx1 - fx0) - line);
+    const rh = Math.max(4, Math.round(fy1 - fy0) - line);
     ctx.lineWidth = line * 3;
     ctx.strokeStyle = 'rgba(36, 28, 43, 0.7)';
     ctx.strokeRect(rx, ry, rw, rh);
@@ -232,10 +316,12 @@ export class Minimap {
     const go = (e: PointerEvent): void => {
       const r = this.canvas.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return;
-      const { width, height } = this.map.worldSize;
-      const x = ((e.clientX - r.left) / r.width) * width - 0.5;
-      const y = ((e.clientY - r.top) / r.height) * height - 0.5;
-      this.map.panTo(Math.max(0, Math.min(width - 1, x)), Math.max(0, Math.min(height - 1, y)));
+      const { cx0, cy0, n } = this.extent;
+      if (n === 0) return;
+      const cells = n * CHUNK_N;
+      const x = cx0 * CHUNK_N + ((e.clientX - r.left) / r.width) * cells - 0.5;
+      const y = cy0 * CHUNK_N + ((e.clientY - r.top) / r.height) * cells - 0.5;
+      this.map.panTo(x, y);
     };
     this.canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;

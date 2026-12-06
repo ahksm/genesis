@@ -483,8 +483,8 @@ impl ClimateTable {
 }
 
 /// Cooling with height: 6.5 °C per km. Elevation in dm, result deci-°C.
-pub fn lapse(elevation_dm: i16) -> i32 {
-    i32::from(elevation_dm.max(0)) * 65 / 10_000
+pub fn lapse(elevation_dm: i32) -> i32 {
+    (i64::from(elevation_dm.max(0)) * 65 / 10_000) as i32
 }
 
 #[cfg(test)]

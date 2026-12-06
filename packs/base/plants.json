@@ -16,6 +16,7 @@
         "patch_spacing": 6,
         "patch_threshold": 600,
         "richness_total": 117000,
+        "richness_scale": 985,
         "density": 1000,
         "habitats": [{ "water_dist": [1, 6] }, { "forest": [540, 649] }]
       }
@@ -36,6 +37,7 @@
         "patch_spacing": 10,
         "patch_threshold": 880,
         "richness_total": 10000,
+        "richness_scale": 842,
         "density": 700,
         "habitats": [{ "forest": [400, 700], "water_dist": [2, null] }]
       },
@@ -57,6 +59,7 @@
         "patch_spacing": 8,
         "patch_threshold": 650,
         "richness_total": 105000,
+        "richness_scale": 881,
         "density": 800,
         "habitats": [{ "slope": [14, null], "height": [30, null] }]
       },
@@ -74,7 +77,7 @@
         "drought": 300
       },
       "food": { "hunger_relief": 30000, "thirst_relief": 0, "units_per_eat": 1, "gather": 250 },
-      "placement": { "patch_spacing": 4, "patch_threshold": 720, "richness_total": 95000, "density": 600 }
+      "placement": { "patch_spacing": 4, "patch_threshold": 720, "richness_total": 95000, "richness_scale": 861, "density": 600 }
     },
     {
       "id": "greens",
@@ -92,6 +95,7 @@
         "patch_spacing": 5,
         "patch_threshold": 640,
         "richness_total": 92000,
+        "richness_scale": 906,
         "density": 900,
         "habitats": [{ "water_dist": [1, 12] }, { "forest": [450, 649] }]
       }
@@ -125,6 +129,7 @@
         "patch_spacing": 6,
         "patch_threshold": 440,
         "richness_total": 25000,
+        "richness_scale": 1334,
         "density": 1000,
         "habitats": [{ "water_dist": [1, 6] }, { "forest": [540, 649] }]
       }
@@ -146,6 +151,7 @@
         "patch_spacing": 5,
         "patch_threshold": 640,
         "richness_total": 20000,
+        "richness_scale": 753,
         "density": 500,
         "habitats": [{ "forest": [450, 649] }, { "water_dist": [2, 10] }]
       }
@@ -168,6 +174,7 @@
         "patch_spacing": 5,
         "patch_threshold": 640,
         "richness_total": 20000,
+        "richness_scale": 750,
         "density": 1000,
         "habitats": [{ "forest": [450, 649] }, { "water_dist": [2, 10] }]
       }
@@ -184,7 +191,7 @@
         "drought": 500
       },
       "food": { "hunger_relief": 12000, "thirst_relief": 0, "units_per_eat": 1, "gather": 700 },
-      "placement": { "patch_spacing": 16, "patch_threshold": 0, "richness_total": 870000, "density": 1000 }
+      "placement": { "patch_spacing": 16, "patch_threshold": 0, "richness_total": 870000, "richness_scale": 1239, "density": 1000 }
     }
   ]
 }

@@ -8,8 +8,8 @@ use crate::family::Families;
 use crate::model::{ChronicleEntry, InfectionOut, StoryEntryOut, StoryOut};
 use crate::text;
 use genesis_core::{
-    Calendar, Catalog, DayStats, DeathCause, Event, EventKind, Need, Sex, TICKS_PER_DAY, Tick, Transmission,
-    WeatherKind,
+    CHUNK, Calendar, Catalog, DayStats, DeathCause, Event, EventKind, Need, Pos, Sex, TICKS_PER_DAY, Tick,
+    Transmission, WeatherKind,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -36,10 +36,13 @@ pub const EPIDEMIC_SICK: usize = 3;
 pub const HEAT_DAYS: u64 = 3;
 /// Frost: at least this many days in a row with the minimum below 0 °C.
 pub const FROST_DAYS: u64 = 3;
-/// A drought starts when the water cells fall below this share of the
-/// wettest day (‰) and ends when they are back at `DROUGHT_END`.
+/// A drought starts when the patches with water around the group fall
+/// below this share of the basin patches there (‰) and ends when they
+/// are back at `DROUGHT_END`.
 pub const DROUGHT_START: u64 = 500;
 pub const DROUGHT_END: u64 = 600;
+/// «Группа ушла на N км от старта»: the marks, kilometres.
+pub const FAR_KM: [u32; 4] = [10, 25, 50, 100];
 /// A famine starts on a day when at least this share (‰) of the agents
 /// alive that day, and at least two of them, were critically hungry; it
 /// ends on a day when fewer than `FAMINE_END` were.
@@ -184,8 +187,10 @@ pub struct Chronicle {
     next_id: u64,
     catalog: Catalog,
     calendar: Calendar,
-    /// Water cells on the wettest day (every basin cell).
-    water_max: u64,
+    /// The patch the first agents were placed around.
+    start: Pos,
+    /// How many of [`FAR_KM`] the group has gone beyond.
+    far: usize,
     seen: BTreeSet<u16>,
     /// Open infections: `Infected` event → how it was caught (until the agent falls ill).
     caught: BTreeMap<u64, (Tick, Transmission)>,
@@ -226,13 +231,14 @@ struct LifeMarks {
 }
 
 impl Chronicle {
-    pub fn new(catalog: Catalog, calendar: Calendar, water_max: u64) -> Self {
+    pub fn new(catalog: Catalog, calendar: Calendar, start: Pos) -> Self {
         Self {
             entries: VecDeque::new(),
             next_id: 1,
             catalog,
             calendar,
-            water_max,
+            start,
+            far: 0,
             seen: BTreeSet::new(),
             caught: BTreeMap::new(),
             open: BTreeMap::new(),
@@ -604,18 +610,14 @@ impl Chronicle {
             self.add(t, "frost", text, None, None, None);
         }
 
-        // Drought: the water left on the map.
-        if let Some(share) = (u64::from(d.water_cells) * 1000).checked_div(self.water_max) {
+        // Drought: the water left around the group, as a share of the
+        // basins of the day's census window (it does not jump when the
+        // window moves).
+        if let Some(share) = (u64::from(d.water_cells) * 1000).checked_div(u64::from(d.basin_cells)) {
             match &mut self.drought {
                 None if share < DROUGHT_START => {
                     self.drought = Some(Drought { first: d.day, lowest: share });
-                    let max = self.water_max;
-                    let text = format!(
-                        "Засуха: воды на карте осталось меньше половины — {}\u{a0}% ({} из {max} {}).",
-                        share / 10,
-                        d.water_cells,
-                        text::plural(max, "клетки", "клеток", "клеток")
-                    );
+                    let text = format!("Засуха: воды вокруг группы осталось меньше половины — {}\u{a0}%.", share / 10);
                     self.add(t, "drought_start", text, None, None, None);
                 }
                 Some(dr) if share >= DROUGHT_END => {
@@ -632,6 +634,19 @@ impl Chronicle {
                 Some(dr) => dr.lowest = dr.lowest.min(share),
                 None => {}
             }
+        }
+
+        // How far the group has gone: the middle of the day's census
+        // window (the 2 × 2 chunks around the group) from the start, in a
+        // straight line. One entry per mark, the furthest of a day.
+        let (mx, my) = ((d.area.cx + 1) * CHUNK, (d.area.cy + 1) * CHUNK);
+        let (dx, dy) = (f64::from(mx) - f64::from(self.start.x), f64::from(my) - f64::from(self.start.y));
+        let km = dx.hypot(dy) * f64::from(crate::map::CELL_M) / 1000.0;
+        let reached = FAR_KM.iter().take_while(|mark| km >= f64::from(**mark)).count();
+        if reached > self.far {
+            self.far = reached;
+            let text = format!("Группа ушла на {}\u{a0}км от старта.", FAR_KM[reached - 1]);
+            self.add(t, "group_far", text, None, None, None);
         }
     }
 }
@@ -688,10 +703,10 @@ pub struct History {
 }
 
 impl History {
-    pub fn new(catalog: Catalog, calendar: Calendar, water_max: u64) -> Self {
+    pub fn new(catalog: Catalog, calendar: Calendar, start: Pos) -> Self {
         Self {
             infections: Infections::default(),
-            chronicle: Chronicle::new(catalog, calendar, water_max),
+            chronicle: Chronicle::new(catalog, calendar, start),
             fell_ill: BTreeMap::new(),
             families: Families::default(),
             stories: BTreeMap::new(),
@@ -906,6 +921,12 @@ impl History {
         self.chronicle.calendar
     }
 
+    /// The patch the first agents were placed around: places are told
+    /// from it.
+    pub fn start(&self) -> Pos {
+        self.chronicle.start
+    }
+
     /// The latest illness of `agent` that began at or before `tick` and no
     /// more than `within` ticks earlier.
     pub fn illness_before(&self, agent: u64, tick: Tick, within: Tick) -> Option<u16> {
@@ -926,7 +947,7 @@ mod tests {
 
     fn history() -> History {
         let cal = Calendar::new(CalendarStart { day_of_year: 90, hour: 6 });
-        History::new(genesis_pack::base(), cal, 1000)
+        History::new(genesis_pack::base(), cal, Pos { x: 0, y: 0 })
     }
 
     fn day(d: u64, weather: WeatherKind, min: i16, max: i16, water: u32) -> DayStats {
@@ -978,6 +999,13 @@ mod tests {
             first_birth_age_days: 0,
             birth_intervals: 0,
             birth_interval_days: 0,
+            // The window around the start, with 1 000 basin patches.
+            area: genesis_core::ChunkPos { cy: -1, cx: -1 },
+            food_peak: vec![],
+            basin_cells: 1000,
+            stored_chunks: 0,
+            records: 0,
+            discovered_chunks: 0,
         }
     }
 
@@ -1094,7 +1122,7 @@ mod tests {
         assert_eq!(t[0].1, "Голод: за день критически голодали 3 агента из 10.");
         assert_eq!(t[2].1, "Голод кончился. Он длился 2 дня, от голода умер 1 агент.");
         assert_eq!(t[3].1, "Жара: с 1 по 4 июля, 1-й год, 4 дня подряд, до +35,3\u{a0}°C.");
-        assert_eq!(t[4].1, "Засуха: воды на карте осталось меньше половины — 45\u{a0}% (450 из 1000 клеток).");
+        assert_eq!(t[4].1, "Засуха: воды вокруг группы осталось меньше половины — 45\u{a0}%.");
         assert_eq!(
             t[5].1,
             "Засуха кончилась: воды снова 62\u{a0}%. Она длилась 2 дня; меньше всего воды было 45\u{a0}%."
@@ -1281,5 +1309,32 @@ mod tests {
                 ("extinct", "В мире не осталось ни одного живого агента."),
             ]
         );
+    }
+
+    #[test]
+    fn the_chronicle_tells_how_far_the_group_has_gone() {
+        let mut h = history();
+        let at = |d: u64, cx: i32, cy: i32| {
+            let mut day = day(d, WeatherKind::Clear, 100, 200, 900);
+            day.area = genesis_core::ChunkPos { cy, cx };
+            day
+        };
+        // The window around the start, then its middle 9,6 km east (not
+        // yet 10), 14,4 km, 52,8 km (25 and 50 in one day: only the
+        // furthest is written), back home, and far to the north-west.
+        let days =
+            [at(100, -1, -1), at(101, 1, -1), at(102, 2, -1), at(103, 10, -1), at(104, -1, -1), at(105, -16, -16)];
+        h.feed(&[], &days);
+        let t = texts(&h);
+        let far: Vec<&str> = t.iter().filter(|(k, _)| *k == "group_far").map(|(_, text)| text.as_str()).collect();
+        assert_eq!(
+            far,
+            [
+                "Группа ушла на 10\u{a0}км от старта.",
+                "Группа ушла на 50\u{a0}км от старта.",
+                "Группа ушла на 100\u{a0}км от старта."
+            ]
+        );
+        assert_eq!(h.chronicle.entries().iter().find(|e| e.kind == "group_far").map(|e| e.day), Some(102));
     }
 }

@@ -2,16 +2,21 @@
 //! whole years and prints the balance numbers by month and by year.
 //! Floating point is fine here: nothing feeds back into a world.
 
+mod averted;
+mod cohesion;
 mod health;
 mod life;
+mod night;
+mod wounds;
 
 use anyhow::Result;
+use cohesion::CohesionTrack;
 use genesis_brain::Brain;
 use genesis_brain::v0::BrainV0;
 use genesis_core::flora::FloraTable;
 use genesis_core::{
-    Action, Activity, ClimateTable, CommandEnvelope, DeathCause, Growth, NO_SPECIES, Need, Pos, Preset, TICKS_PER_DAY,
-    TICKS_PER_YEAR, Tick, TickInputs, World, WorldCommand, WorldConfig,
+    Action, Activity, CHUNK_CELLS, ChunkPos, ClimateTable, CommandEnvelope, DeathCause, Growth, NO_SPECIES, Need,
+    Patch, Pos, Preset, TICKS_PER_DAY, TICKS_PER_YEAR, Tick, TickInputs, World, WorldCommand, WorldConfig,
 };
 use genesis_view::text;
 use health::{HealthTrack, WAYS};
@@ -180,9 +185,8 @@ impl Acc {
 /// Edible yield of a species over one year of the run if every cell were
 /// harvested as fast as it gives food, in units: fruiting species give
 /// their crop, vegetative ones their peak stock plus regrowth.
-fn production(world: &World, flora: &FloraTable, species: u16, first_day: u64) -> f64 {
-    let t = world.terrain();
-    let rich: u64 = (0..t.cells()).filter(|i| t.species_at(*i) == species).map(|i| u64::from(t.richness_at(i))).sum();
+fn production(world: &World, rich: &[u64], flora: &FloraTable, species: u16, first_day: u64) -> f64 {
+    let rich = rich.get(usize::from(species)).copied().unwrap_or(0);
     let Some(sp) = world.config().catalog.plant(species) else { return 0.0 };
     let days = first_day..first_day + 365;
     let per_cell = match &sp.growth {
@@ -199,6 +203,29 @@ fn production(world: &World, flora: &FloraTable, species: u16, first_day: u64) -
         }
     };
     per_cell * rich as f64 / 255.0
+}
+
+/// The patches of a window of 2 × 2 chunks, as the source made them.
+fn window_patches(world: &World, window: ChunkPos) -> Vec<Patch> {
+    let mut out = Vec::with_capacity(4 * CHUNK_CELLS);
+    for (wy, wx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let base = world.chunk_base(ChunkPos { cy: window.cy + wy, cx: window.cx + wx });
+        out.extend((0..CHUNK_CELLS).map(|li| Patch::of(&base, li)));
+    }
+    out
+}
+
+/// Sum of richness by species over the start window: the ground the
+/// yearly yield is estimated on (the census window moves with the group,
+/// the start window is one place for the whole run).
+fn richness_by_species(world: &World, window: ChunkPos) -> Vec<u64> {
+    let mut rich = vec![0u64; world.config().catalog.plants.len()];
+    for p in window_patches(world, window) {
+        if let Some(r) = rich.get_mut(usize::from(p.species)) {
+            *r += u64::from(p.richness);
+        }
+    }
+    rich
 }
 
 struct Run {
@@ -221,12 +248,22 @@ struct Run {
     learned_food: BTreeSet<(u64, u16, Tick)>,
     learned_water: BTreeSet<(u64, (i32, i32), Tick)>,
     life: LifeTrack,
+    /// The measures of the group's cohesion (plan «Планета», 8.2).
+    cohesion: CohesionTrack,
+    /// Falls, wounds and their infections by age class.
+    wounds: wounds::WoundTrack,
+    /// Diagnostic rows: the meals of a species after a poisoning by it, and
+    /// the steps of grown agents in the dark.
+    meals: averted::MealTrack,
+    night: night::NightTrack,
 }
 
 fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run> {
     let mut config = base.clone();
     config.seed = seed;
     let (mut world, _) = World::genesis(config)?;
+    // At tick 0 the census window is the start window.
+    let start_rich = richness_by_species(&world, world.state().census);
     let mut brain = BrainV0::new(seed, 0);
     let cal = world.calendar();
     let catalog = world.config().catalog.clone();
@@ -250,6 +287,10 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         learned_food: BTreeSet::new(),
         learned_water: BTreeSet::new(),
         life: LifeTrack::new(&world),
+        cohesion: CohesionTrack::default(),
+        wounds: wounds::WoundTrack::default(),
+        meals: averted::MealTrack::default(),
+        night: night::NightTrack::default(),
     };
     let mut last_body: BTreeMap<u64, genesis_core::Body> = BTreeMap::new();
     // The world's own tables reach only to tomorrow: a copy covering the
@@ -280,7 +321,8 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         if run.years.len() <= year {
             run.years.push(Acc::new(n_species, n_diseases));
             let first_day = cal.day(tick);
-            run.production.push((0..n_species as u16).map(|s| production(&world, &flora, s, first_day)).collect());
+            run.production
+                .push((0..n_species as u16).map(|s| production(&world, &start_rich, &flora, s, first_day)).collect());
         }
         let time = cal.time(tick);
         let key = (time.year, time.month);
@@ -305,9 +347,23 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
                 }
             }
         }
+        let light = world.now().light;
         let events = world.step(&TickInputs { tick, decisions: decisions.clone(), commands })?;
         run.health.tick(&world, tick, &before, &events);
         run.life.tick(&world, tick, &events);
+        run.wounds
+            .tick(&world, tick, light, &before, &events, &|id| brain.memory_summary(id).and_then(|m| m.attached_to));
+        run.cohesion.tick(
+            &world,
+            tick,
+            key,
+            light,
+            &before,
+            &cohesion::Minds {
+                carer_of: &|id| brain.memory_summary(id).and_then(|m| m.attached_to),
+                camp_of: &|id| brain.camp(id),
+            },
+        );
         for e in &events {
             if let (genesis_core::EventKind::Died { cause, age_ticks }, Some(a)) = (&e.kind, e.agent)
                 && let Some(b) = last_body.get(&a.0)
@@ -344,6 +400,20 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
             .map(|(id, p)| (id.0, *p, matches!(state.activity.get(id), Some(Activity::Asleep { .. }))))
             .collect();
         let action: BTreeMap<u64, Action> = decisions.iter().map(|d| (d.agent.0, d.action)).collect();
+        run.meals.tick(&world, tick, &before, &obs, &action, &events, &|id| brain.memory_summary(id));
+        run.night.tick(
+            &world,
+            tick,
+            light,
+            &before,
+            &obs,
+            &action,
+            &events,
+            &night::Minds {
+                camp_of: &|id| brain.camp(id),
+                cares: &|id| brain.memory_summary(id).is_some_and(|m| m.care.is_some()),
+            },
+        );
         let sample = match minute {
             240 => Some(0),
             900 => Some(1),
@@ -426,8 +496,15 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
 
         if cal.is_day_end(tick) {
             let ds = world.day_stats();
-            let total: f64 =
+            // Food and water of the census window (2 × 2 chunks around the
+            // group) as shares: of the peak of a normal year and of the
+            // basin patches. Shares do not jump when the window moves.
+            let units: f64 =
                 ds.food.iter().zip(&relief).map(|(u, r)| *u as f64 * r).sum::<f64>() + ds.food_extra as f64;
+            let peak: f64 = ds.food_peak.iter().zip(&relief).map(|(u, r)| *u as f64 * r).sum();
+            let total = if peak > 0.0 { units * 100.0 / peak } else { 0.0 };
+            let basin = u64::from(ds.basin_cells.max(1));
+            let (water, frozen) = (u64::from(ds.water_cells) * 1000 / basin, u64::from(ds.frozen_cells) * 1000 / basin);
             let eaten: Vec<u64> = ds.eaten.iter().zip(&prev_eaten).map(|(a, b)| a - b).collect();
             prev_eaten = ds.eaten.clone();
             let mut dried = 0u64;
@@ -451,8 +528,8 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
                 for (s, u) in eaten.iter().enumerate() {
                     acc.eaten[s] += u;
                 }
-                acc.water += u64::from(ds.water_cells);
-                acc.frozen += u64::from(ds.frozen_cells);
+                acc.water += water;
+                acc.frozen += frozen;
                 acc.snow_days += u64::from(ds.snow_cover);
                 acc.rain_mm += u64::from(ds.rain_mm);
                 acc.rain_days += u64::from(ds.rain_mm > 0);
@@ -483,11 +560,11 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
             visited.clear();
             let (m, d) = (ds.date.month, ds.date.day);
             if m == 8 && d >= 22 {
-                late.0 += u64::from(ds.water_cells);
+                late.0 += water;
                 late.1 += 1;
             }
             if m == 2 && d >= 19 {
-                late.2 += u64::from(ds.water_cells);
+                late.2 += water;
                 late.3 += 1;
             }
         }
@@ -498,6 +575,8 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
     }
     run.ticks_per_sec = ticks as f64 / started.elapsed().as_secs_f64();
     run.life.finish();
+    run.cohesion.finish();
+    run.night.finish();
     Ok(run)
 }
 
@@ -560,12 +639,12 @@ fn months_text(run: &Run, config: &WorldConfig, out: &mut String) {
     let short = |s: usize| catalog.plants[s].id.chars().take(7).collect::<String>();
     let _ = writeln!(
         out,
-        "\nеда (ст. ед. = {} голода; доступно — среднее за день на карте, съедено — за месяц)",
+        "\nеда в окне переписи 2 × 2 квадрата (9,6 × 9,6 км вокруг группы; ст. ед. = {} голода): доступно мин–макс — % пика обычного года, по видам — ст. ед. в среднем за день; съедено — за месяц; вода и лёд — ‰ участков-котловин",
         text::int(std_unit as u64)
     );
     let _ = writeln!(
         out,
-        "месяц       доступно мин–макс    {}  | съедено {}  опер.  | вода  лёд  снег дождь мм/дней",
+        "месяц       доступно мин–макс, % {}  | съедено {}  опер.  | вода  лёд  снег дождь мм/дней",
         food_species.iter().map(|s| format!("{:>8}", short(*s))).collect::<String>(),
         food_species.iter().map(|s| format!("{:>8}", short(*s))).collect::<String>(),
     );
@@ -648,7 +727,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         );
         let _ = writeln!(
             out,
-            "  еда на карте: мин {:.0}, макс {:.0} ст. ед. → мин/макс {:.0} %; съедено {:.0} ст. ед., видов съедено {}; ядовитого съедено {}",
+            "  еда вокруг группы (доля пика обычного года в окне переписи): мин {:.0} %, макс {:.0} % → мин/макс {:.0} %; съедено {:.0} ст. ед., видов съедено {}; ядовитого съедено {}",
             y.food_min,
             y.food_max,
             if y.food_max > 0.0 { y.food_min * 100.0 / y.food_max } else { 0.0 },
@@ -658,7 +737,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         );
         let _ = writeln!(
             out,
-            "  урожай за год (если собирать всё, без ядовитых): {:.0} ст. ед. = ×{} потребности {} агентов ({:.0}); по видам: {}",
+            "  урожай за год на стартовом окне (если собирать всё, без ядовитых): {:.0} ст. ед. = ×{} потребности {} агентов ({:.0}); по видам: {}",
             prod,
             dec(prod / (need_per_year * f64::from(config.agent_count)), 2),
             config.agent_count,
@@ -671,7 +750,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         );
         let _ = writeln!(
             out,
-            "  вода: клеток в конце августа {late_summer}, в конце февраля {late_winter} → {:.0} %; высохло запомненных мест с водой {} ({} на агента в год)",
+            "  вода вокруг группы (‰ участков-котловин с водой): в конце августа {late_summer}, в конце февраля {late_winter} → {:.0} %; высохло запомненных мест с водой {} ({} на агента в год)",
             pct(late_summer, late_winter),
             y.dried,
             dec(y.dried as f64 / (y.agent_ticks as f64 / TICKS_PER_YEAR as f64).max(1e-9), 1)
@@ -688,7 +767,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         let agent_days = y.agent_ticks as f64 / TICKS_PER_DAY as f64;
         let _ = writeln!(
             out,
-            "  соседи: в поле зрения в среднем {} (хоть один {:.0} % бодрствования), рядом во сне ночью {}; шагов в день {:.0} (не назад {:.0}), разных клеток в день {:.0}",
+            "  соседи: в поле зрения в среднем {} (хоть один {:.0} % бодрствования), рядом во сне ночью {}; шагов в день {:.0} (не назад {:.0}), разных участков в день {:.0}",
             dec(mean(y.in_sight as i64, y.awake), 2),
             pct(y.sight_any, y.awake),
             dec(mean(y.huddle as i64, y.night_asleep), 2),
@@ -699,7 +778,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         if let Some(t) = travel_of_year(run, i) {
             let _ = writeln!(
                 out,
-                "  меньше всего еды — {} ({:.0} ст. ед. в день), больше всего — {} ({:.0}); разных клеток в день {:.0} против {:.0}, ×{}",
+                "  меньше всего еды — {} ({:.0} % пика), больше всего — {} ({:.0} %); разных участков в день {:.0} против {:.0}, ×{}",
                 t.low.0,
                 t.low.1,
                 t.high.0,
@@ -842,7 +921,7 @@ fn health_text(run: &Run, config: &WorldConfig, out: &mut String) {
     let water = h.aversion(true);
     let _ = writeln!(
         out,
-        "  заражения от воды: {}; пил у того же места (±2 клетки) за 60 дней до {} раз в день ({} % питья), после {} ({} %) → {}",
+        "  заражения от воды: {}; пил у того же места (±2 участка) за 60 дней до {} раз в день ({} % питья), после {} ({} %) → {}",
         water.cases,
         dec(water.before, 2),
         dec(water.others_before, 0),
@@ -874,6 +953,7 @@ fn health_text(run: &Run, config: &WorldConfig, out: &mut String) {
         // Genitive after «после»: 1, 21 случая; 2, 5, 11 случаев.
         text::plural(waters.len() as u64, "случая", "случаев", "случаев")
     );
+    run.meals.text(&|s| catalog.plants.get(usize::from(s)).map_or("?".to_string(), |p| p.name.clone()), out);
     if let Some(t) = run.ended {
         let _ = writeln!(out, "  все агенты умерли к {}", text::when(&cal, t));
     }
@@ -949,6 +1029,8 @@ struct Targets {
     life: LifeTrack,
     population: u32,
     ended: Option<Tick>,
+    cohesion: CohesionTrack,
+    night: night::NightTrack,
 }
 
 fn targets(run: &Run, config: &WorldConfig) -> Targets {
@@ -1000,6 +1082,8 @@ fn targets(run: &Run, config: &WorldConfig) -> Targets {
         life: run.life.clone(),
         population: y.last().map_or(0, |a| a.alive_end),
         ended: run.ended,
+        cohesion: run.cohesion.clone(),
+        night: run.night.clone(),
     }
 }
 
@@ -1028,13 +1112,13 @@ fn targets_text(t: &Targets, plain: bool, group: bool, out: &mut String) {
     };
     let lines = [
         format!(
-            "еда на карте: минимум ≤ 30 % максимума — худший год {:.0} %: {}",
+            "еда вокруг группы (доля пика в окне переписи): минимум ≤ 30 % максимума — худший год {:.0} %: {}",
             t.food_ratio,
             yes(t.food_ratio <= 30.0)
         ),
         format!("съедено видов за год ≥ 4 — не меньше {}: {}", t.species, yes(t.species >= 4)),
         format!(
-            "в месяц, когда еды меньше всего, агенты обходят больше мест (разных клеток в день ≥ 1,5 × месяца, когда еды больше всего; лучший год) — {travel}"
+            "в месяц, когда еды меньше всего, агенты обходят больше мест (разных участков в день ≥ 1,5 × месяца, когда еды больше всего; лучший год) — {travel}"
         ),
         format!(
             "вода в конце августа ≤ 75 % конца февраля — худший год {:.0} %: {}",
@@ -1441,11 +1525,9 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
     let c = &opts.config;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     println!(
-        "Аудит: «{}», климат «{climate}», агентов {}, карта {}×{}, лет {}, зёрна {}; журналы на диск не пишутся.",
+        "Аудит: «{}», климат «{climate}», агентов {}, местность без края (участок 75 м), лет {}, зёрна {}; журналы на диск не пишутся.",
         c.preset.name(),
         c.agent_count,
-        c.width,
-        c.height,
         opts.years,
         opts.seeds.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
     );
@@ -1455,11 +1537,10 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
     if opts.feed {
         println!("Оператор кормит и поит агентов, когда голод или жажда выше 50 % (--feed).");
     }
-    let land = |w: &World| {
-        let t = w.terrain();
+    let land = |patches: &[Patch]| {
         let mut by: BTreeMap<u16, usize> = BTreeMap::new();
-        for i in 0..t.cells() {
-            *by.entry(t.species_at(i)).or_default() += 1;
+        for p in patches {
+            *by.entry(p.species).or_default() += 1;
         }
         by.iter()
             .map(|(s, n)| {
@@ -1483,6 +1564,7 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
     });
     let mut deaths = 0;
     let mut summary = Vec::new();
+    let mut wound_runs = Vec::new();
     for (seed, run) in opts.seeds.iter().zip(runs) {
         let run = run?;
         let t = targets(&run, c);
@@ -1493,6 +1575,8 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         let (w, _) = World::genesis(cfg)?;
         let mut out = String::new();
         report(&run, c, &mut out);
+        run.wounds.text(&mut out);
+        wound_runs.push((*seed, run.wounds.clone()));
         println!("{out}");
         if !run.deaths.is_empty() {
             println!("  смерти:");
@@ -1503,16 +1587,26 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
                 println!("    … и ещё {} (по годам — в таблице выше)", run.deaths.len() - DEATHS_LISTED);
             }
         }
-        println!("  клетки по видам: {}", land(&w));
-        let t = w.terrain();
+        // The start window: at tick 0 the census window is it.
+        let window = w.state().census;
+        let patches = window_patches(&w, window);
+        let (sx, sy) = (w.state().start.x, w.state().start.y);
+        println!(
+            "  стартовое окно: квадраты ({}, {})…({}, {}), старт на участке ({sx}, {sy}) — {} от начала координат",
+            window.cx,
+            window.cy,
+            window.cx + 1,
+            window.cy + 1,
+            crate::distance(i64::from(sx.abs().max(sy.abs())) * crate::PATCH_M)
+        );
+        println!("  участки стартового окна по видам: {}", land(&patches));
         let bounds = [3u8, 10, 15, 20, 25, 30, 40, 60, 255];
         let mut by = [0usize; 9];
-        for i in (0..t.cells()).filter(|i| t.is_basin_at(*i)) {
-            let d = t.basin_depth_at(i);
-            by[bounds.iter().position(|b| d <= *b).unwrap_or(8)] += 1;
+        for p in patches.iter().filter(|p| p.basin > 0) {
+            by[bounds.iter().position(|b| p.basin <= *b).unwrap_or(8)] += 1;
         }
         let parts: Vec<String> = bounds.iter().zip(by).map(|(b, n)| format!("≤{b} {n}")).collect();
-        println!("  котловины по глубине, дм: {}", parts.join(", "));
+        println!("  котловины стартового окна по глубине, дм: {}", parts.join(", "));
     }
     println!("\n=== Итог ===");
     let group = c.preset == Preset::Group;
@@ -1523,6 +1617,8 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         targets_text(t, plain, group, &mut out);
         targets2_text(t, c, opts.years, plain, &mut out);
         targets3_text(t, c.preset, full, &mut out);
+        t.cohesion.text(group && !opts.feed, &mut out);
+        t.night.text(&mut out);
         println!("Зерно {seed} ({} тактов/с):\n{}", text::int(*tps as u64), out.trim_end());
     }
     println!("Смертей за все зёрна: {deaths} (нужна хотя бы одна): {}", yes(deaths >= 1));
@@ -1540,5 +1636,9 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
     let harm: usize = summary.iter().map(|(_, _, t)| t.harm_deaths).sum();
     println!("Смертей от болезни и ран за все зёрна ≥ 2 — {harm}: {}", yes_plain(harm >= 2, plain));
     life_summary(&summary, c.preset, full);
+    let mut out = String::new();
+    let wound_runs: Vec<(u64, &wounds::WoundTrack)> = wound_runs.iter().map(|(s, t)| (*s, t)).collect();
+    wounds::summary(&wound_runs, opts.years <= 5 && !opts.feed && group, &mut out);
+    print!("{out}");
     Ok(())
 }

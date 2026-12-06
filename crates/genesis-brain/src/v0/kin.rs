@@ -93,7 +93,10 @@ const NURSE_PAUSE_PRESSED: Tick = 120;
 /// put down to eat and drink from [`SOLID_AGE`] (it can then eat and drink
 /// beside its mother). From this age it walks beside her: it is put down,
 /// and carried again only while a need presses her and her arms are free.
-const CARRY_UNTIL: Tick = 2 * TICKS_PER_YEAR;
+pub(super) const CARRY_UNTIL: Tick = 3 * TICKS_PER_YEAR;
+/// A small child of its own on foot that looked ill at its last sighting,
+/// this recently (minutes), keeps the carer's day short (see `Mind::lame`).
+const ILL_WALKER_SEEN: Tick = 60;
 const SOLID_AGE: Tick = TICKS_PER_YEAR / 2;
 /// Young ones up to this age are waited for: a step that would leave one
 /// farther than [`STAY_NEAR`] cells is not taken (unless a need presses).
@@ -109,6 +112,9 @@ const HAND_BACK_RANGE: i32 = 8;
 /// (or the child cries) puts a child that walks down by water or beside
 /// others; with one that does not walk it stays where it lost her.
 const HELP_LOST: Tick = 3 * 60;
+/// In the dark a carer goes back only for a young one lost from sight
+/// this recently (minutes), and only from [`HAND_BACK_RANGE`].
+pub(super) const NIGHT_FETCH: Tick = 60;
 /// A young one walks from about this age (by its birth, as far as known).
 const WALK_AGE: Tick = TICKS_PER_YEAR;
 /// A child under this age is waited for and looked for in a helper's arms
@@ -144,13 +150,20 @@ const CRY_ANSWER_WEAK: u32 = 200;
 /// [`CHILD_RANGE`] after.
 const WALK_SIZE: u16 = 300;
 pub(super) const CHILD_SIZE: u16 = 600;
-const CHILD_RANGE: i32 = 2;
+pub(super) const CHILD_RANGE: i32 = 2;
+/// A small child keeps beside the one it is attached to from this long
+/// before the hour of nightfall (minutes).
+pub(super) const CHILD_DUSK: Tick = 90;
 /// A small child naps below this energy and sleeps until this one.
 pub(super) const ENERGY_NAP_CHILD: u32 = 500_000;
 pub(super) const ENERGY_RESTED_CHILD: u32 = 850_000;
 /// One not in sight is looked for where it was last seen, this recently
 /// (a child under [`TODDLER_AGE`] of its own: however long ago).
 const LOOK_FOR: Tick = 12 * 60;
+/// A small child looks for the one it is attached to where it last saw
+/// that one this long: a night waited through in the dark (see
+/// `wait_in_dark`) and the next day.
+const LOOK_FOR_CARER: Tick = TICKS_PER_DAY;
 /// A baby too young to walk: below this body size (‰ of an adult's, about
 /// half a year) it does not eat (only milk), it cries for the breast.
 const SOLID_SIZE: u16 = 250;
@@ -292,6 +305,11 @@ impl Bond {
     /// an infant by its look.
     fn carry_age(&self, t: Tick) -> bool {
         self.age(t).map_or(self.stage == Some(LifeStage::Infant), |a| a < CARRY_UNTIL)
+    }
+
+    /// It looked ill (limping, feverish) at its last sighting.
+    fn looks_ill(&self) -> bool {
+        self.ill == Some(self.seen)
     }
 
     /// Age now, if its birth is known.
@@ -789,12 +807,14 @@ impl Mind {
         None
     }
 
-    /// A bite for a crying child: food underfoot, a child old enough for
-    /// it (as far as it knows), and not before its own meal when it is
-    /// hungry itself: every other tick then, and only every
-    /// [`FEED_EVERY_PRESSED`] while its hunger presses.
+    /// A bite for a crying child: food underfoot that it eats itself
+    /// («Ребёнку — только то, что ест сама»: a species it never ate is not
+    /// given, nor one it avoids), a child old enough for it (as far as it
+    /// knows), and not before its own meal when it is hungry itself: every
+    /// other tick then, and only every [`FEED_EVERY_PRESSED`] while its
+    /// hunger presses.
     fn can_feed(&self, obs: &Observation, view: &View<'_>, child: EntityId) -> bool {
-        let food = view.at(0, 0).is_some_and(|c| c.food > 0 && !self.avoids(c.species));
+        let food = view.at(0, 0).is_some_and(|c| c.food > 0 && !self.avoids(c.species) && self.own_food(c.species));
         let old_enough = self.bonds.get(&child).is_none_or(|b| b.age(obs.tick).is_none_or(|a| a >= SOLID_AGE));
         let every = match obs.hunger {
             h if h >= NIGHT_HUNGER => FEED_EVERY_PRESSED,
@@ -995,13 +1015,15 @@ impl Mind {
                 }
             }
         }
-        // A young one of its own lost from sight by day: back to where it
-        // was last seen, instead of an idle step.
+        // A young one of its own lost from sight: back to where it was
+        // last seen, instead of an idle step; in the dark also instead of
+        // lying down (a small child waits in the dark where it lost its
+        // carer: see `wait_in_dark`).
+        let dark = obs.light < NIGHT;
         if self.cares
             && !pressed
             && !obs.asleep
-            && obs.light >= NIGHT
-            && matches!(action, Action::Move(_) | Action::Rest | Action::Idle)
+            && (matches!(action, Action::Move(_) | Action::Rest | Action::Idle) || (dark && action == Action::Sleep))
         {
             let lost = self
                 .bonds
@@ -1013,6 +1035,10 @@ impl Mind {
                     (toddler || (!b.held && t < b.seen + LOOK_FOR)) && b.seen != t && (b.x, b.y) != (obs.x, obs.y)
                 })
                 .filter(|(_, b)| chebyshev(b.x, b.y, obs.x, obs.y) <= ROOST_RANGE)
+                // In the dark only one lost from sight a moment ago, close by.
+                .filter(|(_, b)| {
+                    !dark || (t < b.seen + NIGHT_FETCH && chebyshev(b.x, b.y, obs.x, obs.y) <= HAND_BACK_RANGE)
+                })
                 .max_by_key(|(id, b)| (b.birth, core::cmp::Reverse(**id)))
                 .map(|(id, b)| (*id, (b.x, b.y)));
             if let Some((c, spot)) = lost {
@@ -1261,13 +1287,62 @@ impl Mind {
             }
             return Some(if o.asleep || night || obs.energy < ENERGY_NAP_CHILD { Action::Sleep } else { Action::Rest });
         }
+        if let Some(a) = self.wait_in_dark(obs) {
+            return Some(a);
+        }
         let b = *self.bonds.get(&carer)?;
-        if obs.tick < b.seen + LOOK_FOR && (b.x, b.y) != (obs.x, obs.y) {
+        if obs.tick < b.seen + LOOK_FOR_CARER && (b.x, b.y) != (obs.x, obs.y) {
             self.care = Some(CareNow { kind: CareKind::Following, agent: carer });
             let (dx, dy) = (b.x - obs.x, b.y - obs.y);
             return Some(self.step_near(view, dx, dy, false));
         }
         None
+    }
+
+    /// A small child (smaller than [`CHILD_SIZE`]) awake in the dark with
+    /// the one it is attached to out of sight does not walk: it waits where
+    /// it is (asleep when tired) until that one comes back for it or the
+    /// light returns. A need that presses still sends it to water or food.
+    pub(super) fn wait_in_dark(&self, obs: &Observation) -> Option<Action> {
+        if obs.asleep || obs.light >= NIGHT || obs.size >= CHILD_SIZE || obs.carried_by.is_some() {
+            return None;
+        }
+        if obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER {
+            return None;
+        }
+        let carer = self.carer()?;
+        // Its carer walking off in the dark leaves its last place in view
+        // without it (`gone`): still waited for, unless not seen for a day.
+        let lost = |b: &Bond| obs.tick >= b.seen + LOOK_FOR_CARER;
+        if self.bonds.get(&carer).is_none_or(lost) || obs.others.iter().any(|o| o.id == carer) {
+            return None;
+        }
+        Some(if obs.energy < ENERGY_RESTED_CHILD { Action::Sleep } else { Action::Rest })
+    }
+
+    /// Towards nightfall (within [`CHILD_DUSK`] of the hour it remembers,
+    /// or just after it) a small child with the one it is attached to in
+    /// sight goes to that one's side: farther off it would lose it from
+    /// sight when the light goes.
+    pub(super) fn close_at_dusk(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
+        if obs.asleep || obs.size >= CHILD_SIZE || obs.carried_by.is_some() || obs.light < NIGHT {
+            return None;
+        }
+        if obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER {
+            return None;
+        }
+        let dusk = Tick::from(self.dusk?);
+        let left = (dusk + TICKS_PER_DAY - obs.tick % TICKS_PER_DAY) % TICKS_PER_DAY;
+        if left > CHILD_DUSK && left < TICKS_PER_DAY - super::DUSK_PASSED {
+            return None;
+        }
+        let carer = self.carer()?;
+        let o = obs.others.iter().find(|o| o.id == carer)?;
+        if reach(o.dx, o.dy) <= 1 {
+            return None;
+        }
+        self.care = Some(CareNow { kind: CareKind::Following, agent: carer });
+        Some(self.step_near(view, i32::from(o.dx), i32::from(o.dy), false))
     }
 
     /// A child (smaller than [`CHILD_SIZE`]) idle by day keeps within a
@@ -1283,6 +1358,54 @@ impl Mind {
             return Some(self.step_near(view, i32::from(o.dx), i32::from(o.dy), true));
         }
         Some(Action::Rest)
+    }
+
+    /// `id` is a child in its care.
+    pub(super) fn in_care(&self, id: EntityId) -> bool {
+        self.bonds.get(&id).is_some_and(|b| b.in_my_care() && !b.gone)
+    }
+
+    /// A child of its own (under [`STAY_NEAR_AGE`]) is in sight and neither
+    /// beside it nor in its arms: no time to walk off to the camp.
+    pub(super) fn dependant_astray(&self, obs: &Observation) -> bool {
+        self.cares
+            && obs.others.iter().any(|o| {
+                reach(o.dx, o.dy) > 1
+                    && obs.carrying != Some(o.id)
+                    && self
+                        .bonds
+                        .get(&o.id)
+                        .is_some_and(|b| b.in_my_care() && !b.gone && b.age(obs.tick).is_none_or(|a| a < STAY_NEAR_AGE))
+            })
+    }
+
+    /// A small child of its own (under [`STAY_NEAR_AGE`]) walks with it:
+    /// in sight, on the ground, not in its arms.
+    pub(super) fn small_walker(&self, obs: &Observation) -> bool {
+        self.cares
+            && obs.others.iter().any(|o| {
+                !o.carried
+                    && obs.carrying != Some(o.id)
+                    && self.bonds.get(&o.id).is_some_and(|b| {
+                        b.in_my_care() && !b.gone && b.age(obs.tick).is_some_and(|a| a < STAY_NEAR_AGE)
+                    })
+            })
+    }
+
+    /// A small child of its own (under [`STAY_NEAR_AGE`]) on foot looked
+    /// ill at its last sighting, within [`ILL_WALKER_SEEN`]: its day is
+    /// kept short (it would walk a wound open following her).
+    pub(super) fn ill_walker(&self, obs: &Observation) -> bool {
+        let t = obs.tick;
+        self.cares
+            && self.bonds.values().any(|b| {
+                b.in_my_care()
+                    && !b.gone
+                    && !b.held
+                    && b.looks_ill()
+                    && t < b.seen + ILL_WALKER_SEEN
+                    && b.age(t).is_some_and(|a| a < STAY_NEAR_AGE)
+            })
     }
 
     /// The carer in sight, for a child going to sleep.

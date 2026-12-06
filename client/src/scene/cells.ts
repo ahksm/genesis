@@ -3,18 +3,28 @@
 // земли, и высокие рисунки, и обзорная картинка.
 
 import { NO_PLANT, WATER_FROZEN, WATER_SNOW, WATER_STAGNANT, type Plant } from '../api';
-import type { PlantsMap, WaterDay } from '../worlddata';
-import type { Terrain } from '../terrain';
+import { BLOCK_N, BLOCKS, CHUNK_N, type LiveChunk, type StaticChunk } from '../mapapi';
 import type { Skin } from './palette';
 import { hash2 } from './pixels';
 
 /** Пикселей рисунка на клетку. */
 export const CELL = 16;
 /**
- * С какого перепада высот шаг вниз ранит агента (physiology.fall_drop ядра,
- * дециметры). Такие места сцена показывает обрывом: именно там агенты падают.
+ * С какой «неровности» участка шаг вниз ранит агента (WorldInfo.map.fall_drop_dm,
+ * дециметры; это значение — на случай, если сервер его не назвал). Такие места
+ * сцена показывает обрывом: именно там агенты падают.
  */
 export const FALL_DROP_DM = 30;
+/** Выше этой высоты (дм) земля — камень: как раньше, 74 % пути от воды (300 дм) до трёх четвертей самой большой высоты. */
+export const ROCK_LINE_DM = 633;
+export const ROCK_SPAN_DM = 367;
+/** На сколько участков вокруг изменившегося места пересчитывается всё, что зависит от соседей. */
+const MARGIN = 6;
+/** Куда от участка с обрывом смотрит самый высокий сосед (0 — обрыва нет). */
+const UP_N = 1;
+const UP_W = 2;
+const UP_E = 3;
+const UP_S = 4;
 /** Сколько крутых клеток подряд уже считаются каменистым склоном. */
 const SLOPE_MIN = 4;
 /**
@@ -23,7 +33,9 @@ const SLOPE_MIN = 4;
  * каменные кромки уступов, камни и тень у подножия. Залитая осыпью узкая
  * полоса читается дорогой или сухим руслом.
  */
-const NARROW_MAX = 3.2;
+const NARROW_MAX = 3;
+/** Дальше стольких участков в каждую сторону ширину склона не меряем. */
+const NARROW_RUN = 4;
 /** Значение в `slope` для клетки узкого уступа (земля своя, см. `kindAt`). */
 const NARROW = 255;
 /**
@@ -140,25 +152,66 @@ export function clump(x: number, y: number, salt: number, period = 4): number {
   return a + (b - a) * sy;
 }
 
+type Plane = Uint8Array | Int8Array | Uint16Array | Int32Array | Float32Array;
+
+/** Переносит прямоугольную сетку в новую со сдвигом (dx, dy); чего не было — нули. */
+function shifted<T extends Plane>(old: T, fresh: T, w0: number, h0: number, w1: number, h1: number, dx: number, dy: number): T {
+  const xa = Math.max(0, dx);
+  const xb = Math.min(w1, w0 + dx);
+  if (xb <= xa) return fresh;
+  for (let y = Math.max(0, dy); y < Math.min(h1, h0 + dy); y++) {
+    const from = (y - dy) * w0;
+    fresh.set(old.subarray(from + xa - dx, from + xb - dx) as never, y * w1 + xa);
+  }
+  return fresh;
+}
+
+/**
+ * Окно мира вокруг камеры: K × K кусков по 64 участка. Участок окна — номер
+ * `i = (y − oy)·width + (x − ox)`; всё, что рисуется по месту в мире (пятна,
+ * сдвиги вещей), берёт мировые координаты, поэтому картинка не меняется,
+ * когда окно сдвигается.
+ */
 export class Cells {
-  width: number;
-  height: number;
-  terrain: Terrain | null = null;
-  plants: PlantsMap | null = null;
-  water: WaterDay | null = null;
-  food: Uint8Array | null = null;
+  /** Левый верхний участок окна в мире (кратно куску). */
+  ox = 0;
+  oy = 0;
+  /** Сторона окна в кусках и в участках. */
+  k = 0;
+  width = 0;
+  height = 0;
   catalog: Plant[] = [];
   skin: Skin | null = null;
-  seaLevel = 0;
-  maxElevation = 1000;
   wadeDepth = 3;
+  fallDrop = FALL_DROP_DM;
 
-  /** Вид земли без воды и снега. */
+  // С сервера, по участку окна.
+  private elevation = new Int32Array(0);
+  /** Глубина котловины в самый влажный день, дм; 0 — суша. */
+  private basinDepth = new Uint8Array(0);
+  private rugged = new Uint8Array(0);
+  private hillshade = new Uint8Array(0);
+  private species = new Uint8Array(0);
+  private depth = new Uint8Array(0);
+  private flags = new Uint8Array(0);
+  private food = new Uint8Array(0);
+  /** Кусок этого участка загружен. */
+  known = new Uint8Array(0);
+  /** Участок открыт (или туман снят). */
+  seen = new Uint8Array(0);
+  /** По куску окна: пришли ли еда и вода; надо ли пересчитать высокие вещи. */
+  private live = new Uint8Array(0);
+  private tallDirty = new Uint8Array(0);
+
+  /** Вид земли без воды и снега: до сглаживания и после. */
+  private baseRaw = new Uint8Array(0);
   private base = new Uint8Array(0);
   /** Сдвиг освещённости −2…+1. */
   private shadeShift = new Int8Array(0);
   /** Та же отмывка, но без ступеней: по ней земля затеняется плавно. */
   private shadeSoft = new Float32Array(0);
+  /** Где у участка с обрывом самый высокий сосед (UP_*). */
+  private up = new Uint8Array(0);
   /** Биты обрывов (DROP) вокруг клетки. */
   private edges = new Uint8Array(0);
   private dropS = new Uint8Array(0);
@@ -168,7 +221,7 @@ export class Cells {
   private slope = new Uint8Array(0);
   /** Насколько высоко лежит камень: 0–3, чем выше, тем светлее. */
   private lift = new Uint8Array(0);
-  /** Котловина или вода: 1. По этому полю рисуется берег. */
+  /** Котловина: 1. По этому полю рисуется берег. */
   basin = new Uint8Array(0);
   /** Номер высокого рисунка + 1 (0 — ничего). */
   tall = new Uint16Array(0);
@@ -177,176 +230,369 @@ export class Cells {
   private tallIndex = new Map<string, number>();
   private classOf = new Uint8Array(256);
 
-  constructor(width: number, height: number) {
-    this.width = width;
-    this.height = height;
-  }
-
   get cells(): number {
     return this.width * this.height;
   }
 
-  /** Мир другого размера: всё придётся считать заново. */
-  resize(width: number, height: number): void {
-    if (width === this.width && height === this.height) return;
-    this.width = width;
-    this.height = height;
-    this.tall = new Uint16Array(width * height);
+  /** Окно задано (и есть краски): можно печь землю. */
+  get ready(): boolean {
+    return this.k > 0;
   }
 
-  setTerrain(t: Terrain): void {
-    this.terrain = t;
-    const n = this.cells;
-    this.base = new Uint8Array(n);
-    this.shadeShift = new Int8Array(n);
-    this.shadeSoft = new Float32Array(n);
-    this.edges = new Uint8Array(n);
-    this.dropS = new Uint8Array(n);
-    this.tall = new Uint16Array(n);
-    const span = Math.max(1, this.maxElevation * 0.75 - this.seaLevel);
-    for (let i = 0; i < n; i++) {
-      const hs = t.hillshade[i] ?? 180;
-      this.shadeShift[i] = hs >= 214 ? 1 : hs >= 162 ? 0 : hs >= 108 ? -1 : -2;
-      const h = ((t.elevation[i] ?? 0) - this.seaLevel) / span;
-      this.base[i] = h > 0.74 ? Kind.Rock : Kind.Meadow;
-    }
-    // Плавный свет берём по сглаженной отмывке: от клетки к клетке она скачет,
-    // и без сглаживания граница ступеней рассыпается рябью по всему полю.
-    const hsAt = (x: number, y: number): number =>
-      t.hillshade[Math.min(this.height - 1, Math.max(0, y)) * this.width + Math.min(this.width - 1, Math.max(0, x))] ?? 180;
-    for (let y = 0; y < this.height; y++) {
-      for (let x = 0; x < this.width; x++) {
-        let sum = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            sum += hsAt(x + dx, y + dy) * (2 - Math.abs(dx)) * (2 - Math.abs(dy));
-          }
-        }
-        this.shadeSoft[y * this.width + x] = softShade(sum / 16);
-      }
-    }
-    // Обрывы и ступени: перепад с соседом.
-    this.steep = new Uint8Array(n);
-    this.lift = new Uint8Array(n);
-    this.basin = new Uint8Array(n);
-    const W = this.width;
-    const H = this.height;
-    const at = (x: number, y: number): number => (t.elevation[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))] ?? 0);
-    const rockLine = this.seaLevel + span * 0.74;
-    const rockSpan = Math.max(1, this.maxElevation - rockLine);
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const i = y * W + x;
-        const e = at(x, y);
-        let bits = 0;
-        const south = e - at(x, y + 1);
-        const east = e - at(x + 1, y);
-        const west = e - at(x - 1, y);
-        const north = e - at(x, y - 1);
-        if (south >= FALL_DROP_DM && y + 1 < H) {
-          bits |= DROP_S;
-          this.dropS[i] = Math.min(255, south);
-        }
-        if (east >= FALL_DROP_DM && x + 1 < W) bits |= DROP_E;
-        if (west >= FALL_DROP_DM && x > 0) bits |= DROP_W;
-        if (north >= FALL_DROP_DM && y > 0) bits |= DROP_N;
-        this.edges[i] = bits;
-        // Крутизна — клетка посреди спуска: сосед с одной стороны выше на
-        // обрыв, а с другой — ниже на обрыв. К югу такая клетка целиком
-        // скала — отвесная стена; вбок и к северу — каменистый склон (осыпь
-        // с уступами). Одиночный обрыв клетку не занимает: он рисуется
-        // стеной или гранью на её краю.
-        let steep = 0;
-        if ((bits & DROP_S) !== 0 && y > 0 && -north >= FALL_DROP_DM) steep = STEEP_FACE;
-        else if ((bits & DROP_E) !== 0 && x > 0 && -west >= FALL_DROP_DM) steep = STEEP_E;
-        else if ((bits & DROP_W) !== 0 && x + 1 < W && -east >= FALL_DROP_DM) steep = STEEP_W;
-        else if ((bits & DROP_N) !== 0 && y + 1 < H && -south >= FALL_DROP_DM) steep = STEEP_N;
-        this.steep[i] = steep;
-        this.lift[i] = e <= rockLine ? 0 : Math.min(3, 1 + Math.floor(((e - rockLine) / rockSpan) * 3));
-        this.basin[i] = t.water[i] ? 1 : 0;
-      }
-    }
-    this.markSlopes();
-    this.applyPlantsToBase();
+  /** Номер участка окна по месту в мире (место должно быть внутри окна). */
+  idx(x: number, y: number): number {
+    return (y - this.oy) * this.width + (x - this.ox);
+  }
+
+  inside(x: number, y: number): boolean {
+    return x >= this.ox && y >= this.oy && x < this.ox + this.width && y < this.oy + this.height;
+  }
+
+  /** Данные участка загружены. */
+  knownAt(x: number, y: number): boolean {
+    return this.inside(x, y) && this.known[this.idx(x, y)] === 1;
+  }
+
+  /** Участок виден (кусок загружен и блок открыт). */
+  seenAt(x: number, y: number): boolean {
+    if (!this.inside(x, y)) return false;
+    const i = this.idx(x, y);
+    return this.known[i] === 1 && this.seen[i] === 1;
+  }
+
+  /** В куске выпечки со стороной `side` участков (левый верхний — x, y) открыт хоть один блок. */
+  tileSeen(x: number, y: number, side: number): boolean {
+    for (let dy = 0; dy < side; dy += BLOCK_N) for (let dx = 0; dx < side; dx += BLOCK_N) if (this.seenAt(x + dx, y + dy)) return true;
+    return false;
+  }
+
+  private slotOf(cx: number, cy: number): number {
+    const sx = cx - this.ox / CHUNK_N;
+    const sy = cy - this.oy / CHUNK_N;
+    return sx < 0 || sy < 0 || sx >= this.k || sy >= this.k ? -1 : sy * this.k + sx;
+  }
+
+  /** Кусок лежит в окне. */
+  holds(cx: number, cy: number): boolean {
+    return this.slotOf(cx, cy) >= 0;
+  }
+
+  /** В окне уже есть неизменная часть этого куска. */
+  loaded(cx: number, cy: number): boolean {
+    return this.holds(cx, cy) && this.known[this.idx(cx * CHUNK_N, cy * CHUNK_N)] === 1;
   }
 
   /**
-   * Каменистые склоны: крутые клетки вбок и к северу, если их набирается
-   * хотя бы SLOPE_MIN подряд (считая и стены рядом). Пятно в две-три клетки
-   * посреди луга склоном не выглядит — там остаётся обычная земля.
+   * Ставит окно: k × k кусков с левым верхним участком (ox, oy). То, что было
+   * в прежнем окне и осталось в новом, переносится; остальное пусто, пока не
+   * придут куски. true — окно сменилось.
    */
-  private markSlopes(): void {
+  setWindow(k: number, ox: number, oy: number): boolean {
+    if (k === this.k && ox === this.ox && oy === this.oy) return false;
+    const w0 = this.width;
+    const h0 = this.height;
+    const k0 = this.k;
+    const w1 = k * CHUNK_N;
+    const n = w1 * w1;
+    const dx = this.ox - ox;
+    const dy = this.oy - oy;
+    const cell = <T extends Plane>(old: T, fresh: T): T => shifted(old, fresh, w0, h0, w1, w1, dx, dy);
+    this.elevation = cell(this.elevation, new Int32Array(n));
+    this.basinDepth = cell(this.basinDepth, new Uint8Array(n));
+    this.rugged = cell(this.rugged, new Uint8Array(n));
+    this.hillshade = cell(this.hillshade, new Uint8Array(n));
+    this.species = cell(this.species, new Uint8Array(n));
+    this.depth = cell(this.depth, new Uint8Array(n));
+    this.flags = cell(this.flags, new Uint8Array(n));
+    this.food = cell(this.food, new Uint8Array(n));
+    this.known = cell(this.known, new Uint8Array(n));
+    this.seen = cell(this.seen, new Uint8Array(n));
+    this.baseRaw = cell(this.baseRaw, new Uint8Array(n));
+    this.base = cell(this.base, new Uint8Array(n));
+    this.shadeShift = cell(this.shadeShift, new Int8Array(n));
+    this.shadeSoft = cell(this.shadeSoft, new Float32Array(n));
+    this.up = cell(this.up, new Uint8Array(n));
+    this.edges = cell(this.edges, new Uint8Array(n));
+    this.dropS = cell(this.dropS, new Uint8Array(n));
+    this.steep = cell(this.steep, new Uint8Array(n));
+    this.slope = cell(this.slope, new Uint8Array(n));
+    this.lift = cell(this.lift, new Uint8Array(n));
+    this.basin = cell(this.basin, new Uint8Array(n));
+    this.tall = cell(this.tall, new Uint16Array(n));
+    this.live = shifted(this.live, new Uint8Array(k * k), k0, k0, k, k, dx / CHUNK_N, dy / CHUNK_N);
+    this.tallDirty = shifted(this.tallDirty, new Uint8Array(k * k).fill(1), k0, k0, k, k, dx / CHUNK_N, dy / CHUNK_N);
+    this.k = k;
+    this.width = w1;
+    this.height = w1;
+    this.ox = ox;
+    this.oy = oy;
+    return true;
+  }
+
+  /** Неизменная часть куска пришла с сервера. false — кусок не в окне. */
+  putStatic(c: StaticChunk): boolean {
+    const slot = this.slotOf(c.cx, c.cy);
+    if (slot < 0) return false;
+    const W = this.width;
+    const x0 = c.cx * CHUNK_N - this.ox;
+    const y0 = c.cy * CHUNK_N - this.oy;
+    for (let ly = 0; ly < CHUNK_N; ly++) {
+      const from = ly * CHUNK_N;
+      const to = (y0 + ly) * W + x0;
+      this.elevation.set(c.elevation.subarray(from, from + CHUNK_N), to);
+      this.basinDepth.set(c.basin.subarray(from, from + CHUNK_N), to);
+      this.rugged.set(c.rugged.subarray(from, from + CHUNK_N), to);
+      this.hillshade.set(c.hillshade.subarray(from, from + CHUNK_N), to);
+      this.species.set(c.species.subarray(from, from + CHUNK_N), to);
+      this.known.fill(1, to, to + CHUNK_N);
+      for (let lx = 0; lx < CHUNK_N; lx++) this.basin[to + lx] = (c.basin[from + lx] ?? 0) > 0 ? 1 : 0;
+    }
+    this.derive(x0 - MARGIN, y0 - MARGIN, x0 + CHUNK_N + MARGIN, y0 + CHUNK_N + MARGIN);
+    const sx = slot % this.k;
+    const sy = (slot - sx) / this.k;
+    for (let j = Math.max(0, sy - 1); j <= Math.min(this.k - 1, sy + 1); j++) {
+      for (let i = Math.max(0, sx - 1); i <= Math.min(this.k - 1, sx + 1); i++) this.tallDirty[j * this.k + i] = 1;
+    }
+    return true;
+  }
+
+  /**
+   * Еда и вода куска на этот такт. Возвращает куски земли 16 × 16 (в мировых
+   * номерах кусков выпечки), где изменилась вода или снег: их надо перепечь.
+   */
+  putLive(c: LiveChunk, tile: number): Array<[number, number]> {
+    const slot = this.slotOf(c.cx, c.cy);
+    const out: Array<[number, number]> = [];
+    if (slot < 0) return out;
+    const W = this.width;
+    const x0 = c.cx * CHUNK_N - this.ox;
+    const y0 = c.cy * CHUNK_N - this.oy;
+    const had = this.live[slot] === 1;
+    for (let ty = 0; ty < CHUNK_N; ty += tile) {
+      for (let tx = 0; tx < CHUNK_N; tx += tile) {
+        let changed = false;
+        for (let ly = ty; ly < ty + tile && !changed; ly++) {
+          for (let lx = tx; lx < tx + tile; lx++) {
+            const i = (y0 + ly) * W + x0 + lx;
+            const from = ly * CHUNK_N + lx;
+            const was = had ? (this.depth[i] ?? 0) : (this.basinDepth[i] ?? 0);
+            if (was !== c.depth[from] || (had ? this.flags[i] : 0) !== c.flags[from]) {
+              changed = true;
+              break;
+            }
+          }
+        }
+        if (changed) out.push([(c.cx * CHUNK_N + tx) / tile, (c.cy * CHUNK_N + ty) / tile]);
+      }
+    }
+    for (let ly = 0; ly < CHUNK_N; ly++) {
+      const from = ly * CHUNK_N;
+      const to = (y0 + ly) * W + x0;
+      this.depth.set(c.depth.subarray(from, from + CHUNK_N), to);
+      this.flags.set(c.flags.subarray(from, from + CHUNK_N), to);
+      this.food.set(c.food.subarray(from, from + CHUNK_N), to);
+    }
+    this.live[slot] = 1;
+    this.tallDirty[slot] = 1;
+    return out;
+  }
+
+  /**
+   * Что в куске открыто: маска блоков 8 × 8 (байт — ряд с севера, бит 0 —
+   * запад), 'all' — всё (туман снят), null — ничего. Возвращает прямоугольник
+   * участков мира, где видимость изменилась, или null.
+   */
+  setSeen(cx: number, cy: number, mask: Uint8Array | 'all' | null): { x0: number; y0: number; x1: number; y1: number } | null {
+    const slot = this.slotOf(cx, cy);
+    if (slot < 0) return null;
+    const W = this.width;
+    const x0 = cx * CHUNK_N - this.ox;
+    const y0 = cy * CHUNK_N - this.oy;
+    let bx0 = BLOCKS;
+    let by0 = BLOCKS;
+    let bx1 = -1;
+    let by1 = -1;
+    for (let by = 0; by < BLOCKS; by++) {
+      const row = mask === 'all' ? 255 : mask ? (mask[by] ?? 0) : 0;
+      for (let bx = 0; bx < BLOCKS; bx++) {
+        const now = (row >> bx) & 1;
+        const at = (y0 + by * BLOCK_N) * W + x0 + bx * BLOCK_N;
+        if (this.seen[at] === now) continue;
+        for (let ly = 0; ly < BLOCK_N; ly++) this.seen.fill(now, at + ly * W, at + ly * W + BLOCK_N);
+        bx0 = Math.min(bx0, bx);
+        by0 = Math.min(by0, by);
+        bx1 = Math.max(bx1, bx);
+        by1 = Math.max(by1, by);
+      }
+    }
+    if (bx1 < 0) return null;
+    this.tallDirty[slot] = 1;
+    return {
+      x0: cx * CHUNK_N + bx0 * BLOCK_N,
+      y0: cy * CHUNK_N + by0 * BLOCK_N,
+      x1: cx * CHUNK_N + (bx1 + 1) * BLOCK_N,
+      y1: cy * CHUNK_N + (by1 + 1) * BLOCK_N,
+    };
+  }
+
+  /**
+   * Всё, что зависит от соседей (свет, обрывы, склоны, вид земли), для
+   * прямоугольника окна. Значение зависит только от данных с сервера, поэтому
+   * пересчёт в любом порядке даёт одно и то же; сосед из ещё не загруженного
+   * куска считается таким же, как сам участок.
+   */
+  private derive(ax0: number, ay0: number, ax1: number, ay1: number): void {
     const W = this.width;
     const H = this.height;
-    const n = this.cells;
-    this.slope = new Uint8Array(n);
-    const seen = new Uint8Array(n);
-    const stack: number[] = [];
-    const group: number[] = [];
-    for (let start = 0; start < n; start++) {
-      if (seen[start] || !this.steep[start]) continue;
-      group.length = 0;
-      stack.push(start);
-      seen[start] = 1;
-      while (stack.length > 0) {
-        const i = stack.pop() as number;
-        group.push(i);
-        const x = i % W;
-        const y = (i - x) / W;
+    const clampRect = (m: number): [number, number, number, number] => [Math.max(0, ax0 - m), Math.max(0, ay0 - m), Math.min(W, ax1 + m), Math.min(H, ay1 + m)];
+    const known = this.known;
+    const elev = this.elevation;
+    // Высота соседа; неизвестный сосед — как сам участок.
+    const eAt = (x: number, y: number, own: number): number => {
+      if (x < 0 || y < 0 || x >= W || y >= H) return own;
+      const j = y * W + x;
+      return known[j] ? (elev[j] ?? own) : own;
+    };
+    // 1. Куда смотрит обрыв и вид земли до сглаживания.
+    let [x0, y0, x1, y1] = clampRect(4);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = y * W + x;
+        if (!known[i]) continue;
+        const e = elev[i] ?? 0;
+        let up = 0;
+        if ((this.rugged[i] ?? 0) >= this.fallDrop) {
+          let top = e;
+          const n = eAt(x, y - 1, e);
+          const w = eAt(x - 1, y, e);
+          const ea = eAt(x + 1, y, e);
+          const so = eAt(x, y + 1, e);
+          if (n > top) [top, up] = [n, UP_N];
+          if (w > top) [top, up] = [w, UP_W];
+          if (ea > top) [top, up] = [ea, UP_E];
+          if (so > top) [top, up] = [so, UP_S];
+        }
+        this.up[i] = up;
+        const s = this.species[i] ?? NO_PLANT;
+        const cls = s === NO_PLANT ? 0 : (this.classOf[s] ?? 0);
+        // tree(1), fruit(2), nut(3) — лесная подстилка; остальное — луг; без растения — земля.
+        this.baseRaw[i] = e > ROCK_LINE_DM ? Kind.Rock : s === NO_PLANT ? Kind.Soil : cls >= 1 && cls <= 3 ? Kind.Forest : Kind.Meadow;
+        this.lift[i] = e <= ROCK_LINE_DM ? 0 : Math.min(3, 1 + Math.floor(((e - ROCK_LINE_DM) / ROCK_SPAN_DM) * 3));
+        const hs = this.hillshade[i] ?? 180;
+        this.shadeShift[i] = hs >= 214 ? 1 : hs >= 162 ? 0 : hs >= 108 ? -1 : -2;
+      }
+    }
+    // 2. Обрывы на краях участка и крутизна.
+    const upAt = (x: number, y: number): number => (x < 0 || y < 0 || x >= W || y >= H ? 0 : (this.up[y * W + x] ?? 0));
+    [x0, y0, x1, y1] = clampRect(3);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = y * W + x;
+        if (!known[i]) continue;
+        let bits = 0;
+        this.dropS[i] = 0;
+        // Сосед — участок с обрывом, и самый высокий его сосед — этот участок.
+        if (upAt(x, y + 1) === UP_N) {
+          bits |= DROP_S;
+          this.dropS[i] = Math.min(255, this.rugged[i + W] ?? 0);
+        }
+        if (upAt(x + 1, y) === UP_W) bits |= DROP_E;
+        if (upAt(x - 1, y) === UP_E) bits |= DROP_W;
+        if (upAt(x, y - 1) === UP_S) bits |= DROP_N;
+        this.edges[i] = bits;
+        // Крутизна — участок посреди спуска: и сам под обрывом, и под ним обрыв
+        // в ту же сторону. К югу такой участок целиком скала — отвесная стена;
+        // вбок и к северу — каменистый склон. Одиночный обрыв участок не
+        // занимает: он рисуется стеной или гранью на его краю.
+        const up = this.up[i] ?? 0;
+        let steep = 0;
+        if ((bits & DROP_S) !== 0 && up === UP_N) steep = STEEP_FACE;
+        else if ((bits & DROP_E) !== 0 && up === UP_W) steep = STEEP_E;
+        else if ((bits & DROP_W) !== 0 && up === UP_E) steep = STEEP_W;
+        else if ((bits & DROP_N) !== 0 && up === UP_S) steep = STEEP_N;
+        this.steep[i] = steep;
+      }
+    }
+    // 3. Каменистые склоны, плавный свет, вид земли крупными пятнами, песок у воды.
+    const steepAt = (x: number, y: number): number => (x < 0 || y < 0 || x >= W || y >= H ? 0 : (this.steep[y * W + x] ?? 0));
+    const side = (s: number): boolean => s === STEEP_E || s === STEEP_W;
+    const count = new Uint8Array(KIND_COUNT);
+    [x0, y0, x1, y1] = clampRect(0);
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const i = y * W + x;
+        if (!known[i]) continue;
+        // Склон: крутых участков рядом набирается хотя бы SLOPE_MIN. Пятно в
+        // две-три клетки посреди луга склоном не выглядит.
+        const steep = this.steep[i] ?? 0;
+        let slope = 0;
+        if (steep !== 0 && steep !== STEEP_FACE) {
+          let near = 0;
+          for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) if (steepAt(x + dx, y + dy) !== 0) near++;
+          if (near >= SLOPE_MIN) {
+            // Ширина поперёк спуска: бок меряется по строке, склон к северу — по столбцу.
+            let run = 1;
+            if (side(steep)) {
+              for (let d = 1; d <= NARROW_RUN && side(steepAt(x - d, y)); d++) run++;
+              for (let d = 1; d <= NARROW_RUN && side(steepAt(x + d, y)); d++) run++;
+            } else {
+              for (let d = 1; d <= NARROW_RUN && steepAt(x, y - d) === STEEP_N; d++) run++;
+              for (let d = 1; d <= NARROW_RUN && steepAt(x, y + d) === STEEP_N; d++) run++;
+            }
+            // Свет с северо-запада: склон к востоку в тени, к западу и северу — на свету.
+            slope = run <= NARROW_MAX ? NARROW : steep === STEEP_E ? Kind.ScreeDark : Kind.Scree;
+          }
+        }
+        this.slope[i] = slope;
+        // Плавный свет — по сглаженной отмывке: от клетки к клетке она скачет.
+        const own = this.hillshade[i] ?? 180;
+        let sum = 0;
         for (let dy = -1; dy <= 1; dy++) {
           for (let dx = -1; dx <= 1; dx++) {
             const nx = x + dx;
             const ny = y + dy;
-            if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
             const j = ny * W + nx;
-            if (seen[j] || !this.steep[j]) continue;
-            seen[j] = 1;
-            stack.push(j);
+            const hs = nx < 0 || ny < 0 || nx >= W || ny >= H || !known[j] ? own : (this.hillshade[j] ?? own);
+            sum += hs * (2 - Math.abs(dx)) * (2 - Math.abs(dy));
           }
         }
-      }
-      if (group.length < SLOPE_MIN) continue;
-      const narrow = this.groupWidth(group) <= NARROW_MAX;
-      for (const i of group) {
-        const steep = this.steep[i] ?? 0;
-        if (steep === STEEP_FACE) continue;
-        // Свет с северо-запада: склон к востоку в тени, к западу и северу — на свету.
-        if (narrow) this.slope[i] = NARROW;
-        else if (steep === STEEP_E) this.slope[i] = Kind.ScreeDark;
-        else if (steep === STEEP_W || steep === STEEP_N) this.slope[i] = Kind.Scree;
+        this.shadeSoft[i] = softShade(sum / 16);
+        // Вид земли: преобладающий в округе (иначе рябь от клетки к клетке).
+        const raw = this.baseRaw[i] ?? Kind.Meadow;
+        let kind = raw;
+        if (raw !== Kind.Rock) {
+          count.fill(0);
+          let wet = false;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = x + dx;
+              const ny = y + dy;
+              if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+              const j = ny * W + nx;
+              if (!known[j]) continue;
+              const k = this.baseRaw[j] ?? Kind.Meadow;
+              count[k] = (count[k] ?? 0) + (dx === 0 && dy === 0 ? 2 : 1);
+              if (this.basin[j]) wet = true;
+            }
+          }
+          let bestN = count[kind] ?? 0;
+          for (let k = 0; k < 7; k++) {
+            const n = count[k] ?? 0;
+            if (n > bestN) {
+              bestN = n;
+              kind = k;
+            }
+          }
+          // Песок у воды: участки рядом с котловиной.
+          if (wet && !this.basin[i] && kind !== Kind.Rock && kind !== Kind.Forest) kind = Kind.Sand;
+        }
+        this.base[i] = kind;
       }
     }
   }
 
-  /**
-   * Средняя ширина склона поперёк спуска, клеток: бок к востоку или западу
-   * меряется по строкам, склон к северу — по столбцам; стены не в счёт.
-   */
-  private groupWidth(group: number[]): number {
-    const W = this.width;
-    const side = (i: number): boolean => {
-      const s = this.steep[i] ?? 0;
-      return s === STEEP_E || s === STEEP_W;
-    };
-    const inGroup = new Set(group);
-    let runs = 0;
-    let cells = 0;
-    for (const i of group) {
-      const x = i % W;
-      if (side(i)) {
-        cells++;
-        // Начало ряда — слева нет такой же клетки склона.
-        if (!(x > 0 && inGroup.has(i - 1) && side(i - 1))) runs++;
-      } else if ((this.steep[i] ?? 0) === STEEP_N) {
-        cells++;
-        if (!(i >= W && inGroup.has(i - W) && this.steep[i - W] === STEEP_N)) runs++;
-      }
-    }
-    return runs > 0 ? cells / runs : 0;
-  }
-
-  setPlants(plants: PlantsMap, catalog: Plant[]): void {
-    this.plants = plants;
+  /** Виды растений мира: по ним лес отличается от луга. Зовётся до первых кусков. */
+  setCatalog(catalog: Plant[]): void {
     this.catalog = catalog;
     this.classOf = new Uint8Array(256).fill(0);
     const order: PlantClass[] = ['none', 'tree', 'fruit', 'nut', 'bush', 'toxic', 'roots', 'greens', 'grass', 'mushroom', 'toadstool'];
@@ -355,107 +601,44 @@ export class Cells {
       const cls = CLASS_OF[p.id] ?? fallbackClass(p);
       this.classOf[p.index] = Math.max(0, order.indexOf(cls));
     }
-    this.applyPlantsToBase();
   }
 
-  /** Вид земли под растениями: лес темнее луга, голая клетка — земля. */
-  private applyPlantsToBase(): void {
-    const t = this.terrain;
-    if (!t || this.base.length === 0) return;
-    const sp = this.plants?.species ?? null;
-    for (let i = 0; i < this.cells; i++) {
-      if (this.base[i] === Kind.Rock) continue;
-      const s = sp ? (sp[i] ?? NO_PLANT) : NO_PLANT;
-      if (s === NO_PLANT) {
-        this.base[i] = Kind.Soil;
-        continue;
-      }
-      const cls = this.classOf[s] ?? 0;
-      // tree(1), fruit(2), nut(3) — лесная подстилка; остальное — луг.
-      this.base[i] = cls >= 1 && cls <= 3 ? Kind.Forest : Kind.Meadow;
-    }
-    // Виды земли идут от того, что растёт в клетке, а растения меняются от
-    // клетки к клетке — получается рябь. Берём преобладающий вид в округе:
-    // земля складывается в крупные пятна, как и должна.
-    const src = Uint8Array.from(this.base);
-    const count = new Uint8Array(7);
-    for (let y = 0; y < this.height; y++) {
-      for (let x = 0; x < this.width; x++) {
-        const i = y * this.width + x;
-        if (src[i] === Kind.Rock) continue;
-        count.fill(0);
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = x + dx;
-            const ny = y + dy;
-            if (nx < 0 || ny < 0 || nx >= this.width || ny >= this.height) continue;
-            const k = src[ny * this.width + nx] ?? Kind.Meadow;
-            count[k] = (count[k] ?? 0) + (dx === 0 && dy === 0 ? 2 : 1);
-          }
-        }
-        let bestKind = src[i] ?? Kind.Meadow;
-        let bestN = count[bestKind] ?? 0;
-        for (let k = 0; k < 7; k++) {
-          const n = count[k] ?? 0;
-          if (n > bestN) {
-            bestN = n;
-            bestKind = k;
-          }
-        }
-        this.base[i] = bestKind;
-      }
-    }
-    // Песок у воды: клетки рядом с котловиной.
-    for (let y = 0; y < this.height; y++) {
-      for (let x = 0; x < this.width; x++) {
-        const i = y * this.width + x;
-        if (t.water[i] || this.base[i] === Kind.Rock || this.base[i] === Kind.Forest) continue;
-        let near = false;
-        for (let dy = -1; dy <= 1 && !near; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = x + dx;
-            const ny = y + dy;
-            if (nx < 0 || ny < 0 || nx >= this.width || ny >= this.height) continue;
-            if (t.water[ny * this.width + nx]) {
-              near = true;
-              break;
-            }
-          }
-        }
-        if (near) this.base[i] = Kind.Sand;
-      }
-    }
-  }
-
-  setWater(w: WaterDay | null): void {
-    this.water = w;
-  }
-
-  setFood(food: Uint8Array): void {
-    this.food = food;
+  /** Вид растения — дерево: на обзорной картинке такой участок — лес. */
+  isTree(species: number): boolean {
+    const cls = this.classOf[species] ?? 0;
+    return cls >= 1 && cls <= 3;
   }
 
   setSkin(skin: Skin): void {
+    if (this.skin !== skin) this.tallDirty.fill(1);
     this.skin = skin;
   }
 
-  // ---- вопросы о клетке ----
+  // ---- вопросы о клетке (i — номер участка окна) ----
+
+  private liveAt(i: number): boolean {
+    const W = this.width;
+    const x = i % W;
+    return this.live[(((i - x) / W) >> 6) * this.k + (x >> 6)] === 1;
+  }
 
   depthAt(i: number): number {
-    if (this.water) return this.water.depth[i] ?? 0;
-    const t = this.terrain;
-    // Пока слой воды не пришёл: котловина полна.
-    return t && t.water[i] ? Math.max(1, this.seaLevel - (t.elevation[i] ?? 0)) : 0;
+    // Пока вода этого дня не пришла: котловина полна.
+    return this.liveAt(i) ? (this.depth[i] ?? 0) : (this.basinDepth[i] ?? 0);
   }
 
   flagsAt(i: number): number {
-    return this.water ? (this.water.flags[i] ?? 0) : 0;
+    return this.liveAt(i) ? (this.flags[i] ?? 0) : 0;
+  }
+
+  foodAt(i: number): number {
+    return this.liveAt(i) ? (this.food[i] ?? 0) : 0;
   }
 
   /** Вид земли с учётом снега и пересохшей котловины; для воды не вызывается. */
   kindAt(i: number): KindId {
     if ((this.flagsAt(i) & WATER_SNOW) !== 0) return Kind.Snow;
-    if (this.terrain?.water[i]) return Kind.Mud;
+    if (this.basin[i]) return Kind.Mud;
     // Склон вбок и к северу стены не показывает: там осыпь с уступами (на
     // узком уступе — своя земля). Склон к югу рисуется скалой поверх земли
     // (`chunks.ts`).
@@ -483,11 +666,16 @@ export class Cells {
     return this.lift[i] ?? 0;
   }
 
-  /** Котловина (с водой или сухая) — 1, остальная земля — 0; за краем мира — как на краю. */
+  /** Место в мире, прижатое к окну. */
+  private near(x: number, y: number): number {
+    const lx = x < this.ox ? 0 : x >= this.ox + this.width ? this.width - 1 : x - this.ox;
+    const ly = y < this.oy ? 0 : y >= this.oy + this.height ? this.height - 1 : y - this.oy;
+    return ly * this.width + lx;
+  }
+
+  /** Котловина (с водой или сухая) — 1, остальная земля — 0; за краем окна — как на краю. */
   basinAt(x: number, y: number): number {
-    const cx = x < 0 ? 0 : x >= this.width ? this.width - 1 : x;
-    const cy = y < 0 ? 0 : y >= this.height ? this.height - 1 : y;
-    const i = cy * this.width + cx;
+    const i = this.near(x, y);
     return this.basin[i] || this.depthAt(i) > 0 ? 1 : 0;
   }
 
@@ -497,9 +685,7 @@ export class Cells {
 
   /** Отмывка дробным числом (−2…1): по ней склон затеняется без ступеней. */
   shadeSoftAt(x: number, y: number): number {
-    const cx = x < 0 ? 0 : x >= this.width ? this.width - 1 : x;
-    const cy = y < 0 ? 0 : y >= this.height ? this.height - 1 : y;
-    return this.shadeSoft[cy * this.width + cx] ?? 0;
+    return this.shadeSoft[this.near(x, y)] ?? 0;
   }
 
   edgesAt(i: number): number {
@@ -512,7 +698,7 @@ export class Cells {
   }
 
   elevationAt(i: number): number {
-    return this.terrain?.elevation[i] ?? 0;
+    return this.elevation[i] ?? 0;
   }
 
   // ---- высокие вещи ----
@@ -528,45 +714,58 @@ export class Cells {
   }
 
   /**
-   * Пересчитывает, что стоит на клетках (время года, урожай, снег). Возвращает
-   * клетки, где появилось или пропало то, что отбрасывает тень: их куски земли
-   * надо перепечь.
+   * Пересчитывает, что стоит на участках (время года, урожай, снег), в кусках
+   * окна, которые задевает прямоугольник мира и где что-то менялось.
+   * Возвращает участки окна, где появилось или пропало то, что отбрасывает
+   * тень: их куски земли надо перепечь.
    */
-  recomputeTalls(): number[] {
+  recomputeTalls(x0: number, y0: number, x1: number, y1: number): number[] {
     const changed: number[] = [];
     const skin = this.skin;
-    const sp = this.plants?.species ?? null;
-    if (!skin || this.tall.length !== this.cells) return changed;
-    for (let y = 0; y < this.height; y++) {
-      for (let x = 0; x < this.width; x++) {
-        const i = y * this.width + x;
-        const was = this.tall[i] ?? 0;
-        const now = this.tallAt(i, x, y, sp, skin);
-        if (now !== was) {
-          this.tall[i] = now;
-          const wasShadow = was > 0 && (this.tallKinds[was - 1]?.shadow ?? 0) > 0;
-          const nowShadow = now > 0 && (this.tallKinds[now - 1]?.shadow ?? 0) > 0;
-          if (wasShadow !== nowShadow) changed.push(i);
+    if (!skin || this.k === 0) return changed;
+    const W = this.width;
+    const sx0 = Math.max(0, Math.floor((x0 - this.ox) / CHUNK_N));
+    const sy0 = Math.max(0, Math.floor((y0 - this.oy) / CHUNK_N));
+    const sx1 = Math.min(this.k - 1, Math.floor((x1 - this.ox) / CHUNK_N));
+    const sy1 = Math.min(this.k - 1, Math.floor((y1 - this.oy) / CHUNK_N));
+    for (let sy = sy0; sy <= sy1; sy++) {
+      for (let sx = sx0; sx <= sx1; sx++) {
+        const slot = sy * this.k + sx;
+        if (!this.tallDirty[slot]) continue;
+        this.tallDirty[slot] = 0;
+        for (let ly = sy * CHUNK_N; ly < (sy + 1) * CHUNK_N; ly++) {
+          for (let lx = sx * CHUNK_N; lx < (sx + 1) * CHUNK_N; lx++) {
+            const i = ly * W + lx;
+            const was = this.tall[i] ?? 0;
+            const now = this.tallAt(i, lx, ly, lx + this.ox, ly + this.oy, skin);
+            if (now !== was) {
+              this.tall[i] = now;
+              const wasShadow = was > 0 && (this.tallKinds[was - 1]?.shadow ?? 0) > 0;
+              const nowShadow = now > 0 && (this.tallKinds[now - 1]?.shadow ?? 0) > 0;
+              if (wasShadow !== nowShadow) changed.push(i);
+            }
+          }
         }
       }
     }
     return changed;
   }
 
-  private tallAt(i: number, x: number, y: number, sp: Uint8Array | null, skin: Skin): number {
+  private tallAt(i: number, lx: number, ly: number, x: number, y: number, skin: Skin): number {
+    if (!this.known[i] || !this.seen[i]) return 0;
     const depth = this.depthAt(i);
     const flags = this.flagsAt(i);
     const snow = (flags & WATER_SNOW) !== 0;
     if (depth > 0) {
       // Камыш у стоячей воды на мелком месте рядом с сушей.
-      if ((flags & WATER_STAGNANT) !== 0 && depth <= 12 && (flags & WATER_FROZEN) === 0 && this.nearLand(x, y)) {
+      if ((flags & WATER_STAGNANT) !== 0 && depth <= 12 && (flags & WATER_FROZEN) === 0 && this.nearLand(lx, ly)) {
         const h = hash2(x, y, 5);
         return this.tallId(reed(h & 1 ? 'reed_a' : 'reed_b'));
       }
       return 0;
     }
-    const food = this.food ? (this.food[i] ?? 0) : 0;
-    const s = sp ? (sp[i] ?? NO_PLANT) : NO_PLANT;
+    const food = this.foodAt(i);
+    const s = this.species[i] ?? NO_PLANT;
     if (s === NO_PLANT) {
       // Еда оператора лежит горкой.
       return food > 0 ? this.tallId(plant('pile', 10, false, false)) : 0;

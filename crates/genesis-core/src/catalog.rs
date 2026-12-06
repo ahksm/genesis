@@ -160,14 +160,40 @@ pub struct Placement {
     /// (in proportion to the area on other sizes): the richness placed is
     /// scaled to it, so that every seed gets about as much of the species.
     /// `None`: as placed.
+    ///
+    /// On ground without an edge there is no whole map to add up: this is
+    /// the documented target per 16 384 patches, and [`Placement::richness_scale`]
+    /// is the number that reaches it on average.
     pub richness_total: Option<u32>,
+    /// Ground without an edge: the richness placed is multiplied by this, ‰
+    /// (1000: as placed). Fitted by `genesis bench --calibrate-terrain` so
+    /// that the mean sum per 16 384 patches is `richness_total`.
+    ///
+    /// Not serialized yet: the bounded map does not read it, and a new
+    /// field would change the catalog digest and with it every state hash.
+    /// It becomes an ordinary field when the world moves to chunks (see the
+    /// check below).
+    #[serde(default = "richness_as_placed")]
+    pub richness_scale: u16,
     /// Index of an earlier species whose patch noise this one uses, so
     /// that it grows in and around the same patches (look-alikes).
     pub patch_of: Option<u16>,
 }
 
+/// [`Placement::richness_scale`] that leaves the richness as placed.
+pub const RICHNESS_AS_PLACED: u16 = 1000;
+
+fn richness_as_placed() -> u16 {
+    RICHNESS_AS_PLACED
+}
+
 /// Map area to which [`Placement::richness_total`] refers, cells.
 pub const RICHNESS_AREA: u64 = 128 * 128;
+
+/// A habitat may ask for water at most this many patches away: the ground
+/// without an edge knows the distance exactly up to here and only «far»
+/// beyond (`terrain::WATER_DIST_CAP`).
+pub const WATER_DIST_LIMIT: i32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Habitat {
@@ -371,6 +397,15 @@ impl Catalog {
             }
             if p.placement.richness_total.is_some_and(|t| t == 0 || u64::from(t) > 255 * RICHNESS_AREA) {
                 return Err(at("сумма богатства должна быть от 1 до 255 × 128 × 128"));
+            }
+            if p.placement.richness_scale == 0 {
+                return Err(at("доля богатства задаётся в промилле и не может быть нулём"));
+            }
+            let far = |b: i32| b != i32::MIN && b != i32::MAX && b > WATER_DIST_LIMIT;
+            if p.placement.habitats.iter().any(|h| far(h.water_dist.min) || far(h.water_dist.max)) {
+                return Err(at(
+                    "расстояние до воды задаётся не дальше 16 клеток, дальше оно известно только как «далеко»",
+                ));
             }
             if p.placement.patch_of.is_some_and(|o| usize::from(o) >= i) {
                 return Err(at("пятна можно брать только у вида, который стоит в каталоге раньше"));

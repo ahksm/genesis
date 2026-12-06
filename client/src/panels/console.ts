@@ -117,9 +117,9 @@ export class ConsolePanel {
         const radius = intIn(addRadius, 0, 16);
         const units = intIn(addUnits, 1, 250);
         if (radius === null) return 'Радиус — целое число от 0 до 16.';
-        if (units === null) return 'Еды на клетку — целое число от 1 до 250.';
+        if (units === null) return 'Еды на участок — целое число от 1 до 250.';
         return {
-          pick: { radius, hint: 'Нажмите на клетку, куда добавить еду.', landOnly: false },
+          pick: { radius, hint: 'Нажмите на место, куда добавить еду.', landOnly: false },
           command: (x, y) => ({ type: 'add_food', x, y, radius, units }),
         };
       },
@@ -135,7 +135,7 @@ export class ConsolePanel {
         const radius = intIn(clearRadius, 0, 16);
         if (radius === null) return 'Радиус — целое число от 0 до 16.';
         return {
-          pick: { radius, hint: 'Нажмите на клетку, откуда убрать еду.', landOnly: false },
+          pick: { radius, hint: 'Нажмите на место, откуда убрать еду.', landOnly: false },
           command: (x, y) => ({ type: 'clear_food', x, y, radius }),
         };
       },
@@ -155,8 +155,8 @@ export class ConsolePanel {
     spawnAge.placeholder = 'взрослый';
     this.spawnSex = spawnSex;
     const spawn: PickTool = {
-      btn: button('Выбрать клетку на карте', () => this.togglePick(spawn), 'btn btn-primary'),
-      idleText: 'Выбрать клетку на карте',
+      btn: button('Выбрать место на карте', () => this.togglePick(spawn), 'btn btn-primary'),
+      idleText: 'Выбрать место на карте',
       error: errorBox(),
       begin: () => {
         const sex = spawnSex.value === 'female' || spawnSex.value === 'male' ? spawnSex.value : undefined;
@@ -164,7 +164,7 @@ export class ConsolePanel {
         const age = raw === '' ? undefined : intIn(spawnAge, 0, MAX_SPAWN_AGE);
         if (age === null) return `Возраст — целое число лет от 0 до ${MAX_SPAWN_AGE}; пустое поле — взрослый случайного возраста.`;
         return {
-          pick: { radius: 0, hint: 'Нажмите на клетку суши, где появится новый агент.', landOnly: true },
+          pick: { radius: 0, hint: 'Нажмите на сушу там, где появится новый агент.', landOnly: true },
           command: (x, y) => {
             const c: Command = { type: 'spawn_agent', x, y };
             if (sex !== undefined) c.sex = sex;
@@ -250,18 +250,18 @@ export class ConsolePanel {
         'section',
         { class: 'tool' },
         el('h3', { text: 'Добавить еду' }),
-        el('div', { class: 'form-row' }, field('Радиус (0–16)', addRadius), field('Еды на клетку (1–250)', addUnits)),
+        el('div', { class: 'form-row' }, field('Радиус (0–16 участков, до 1,2 км)', addRadius), field('Еды на участок (1–250)', addUnits)),
         el('div', { class: 'form-row' }, add.btn),
-        el('div', { class: 'hint', text: 'Еда появится на суше в квадрате вокруг выбранной клетки. Esc — отмена выбора.' }),
+        el('div', { class: 'hint', text: 'Еда появится на суше вокруг выбранного места, не дальше радиуса. Esc — отмена выбора.' }),
         add.error,
       ),
       el(
         'section',
         { class: 'tool' },
         el('h3', { text: 'Убрать еду' }),
-        el('div', { class: 'form-row' }, field('Радиус (0–16)', clearRadius)),
+        el('div', { class: 'form-row' }, field('Радиус (0–16 участков, до 1,2 км)', clearRadius)),
         el('div', { class: 'form-row' }, clearFood.btn),
-        el('div', { class: 'hint', text: 'Вся еда с суши в квадрате вокруг выбранной клетки пропадёт; растения потом отрастут заново.' }),
+        el('div', { class: 'hint', text: 'Вся еда с суши вокруг выбранного места (не дальше радиуса) пропадёт; растения потом отрастут заново.' }),
         clearFood.error,
       ),
       el(
@@ -272,7 +272,7 @@ export class ConsolePanel {
         el('div', { class: 'form-row' }, spawn.btn),
         el('div', {
           class: 'hint',
-          text: `Агент появится на выбранной клетке суши сытым и бодрым, без родителей в мире (поколение 0). Если пол не выбран, он случайный; если возраст не указан — взрослый случайного возраста, как у первых агентов. У добавленного агента нет матери: младенец без материнского молока, скорее всего, не выживет. Живых агентов может быть не больше 1000.`,
+          text: `Агент появится на выбранном участке суши сытым и бодрым, без родителей в мире (поколение 0). Если пол не выбран, он случайный; если возраст не указан — взрослый случайного возраста, как у первых агентов. У добавленного агента нет матери: младенец без материнского молока, скорее всего, не выживет. Живых агентов может быть не больше 1000.`,
         }),
         spawn.error,
       ),

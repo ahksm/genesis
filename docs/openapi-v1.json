@@ -14,7 +14,7 @@
   "tags": [
     {
       "name": "страница",
-      "description": "Встроенная страница с картой."
+      "description": "Встроенная страница с местностью."
     },
     {
       "name": "мир",
@@ -28,7 +28,7 @@
   "paths": {
     "/": {
       "get": {
-        "summary": "Страница с картой",
+        "summary": "Страница с местностью",
         "tags": [
           "страница"
         ],
@@ -52,7 +52,7 @@
     },
     "/index.html": {
       "get": {
-        "summary": "Страница с картой (то же, что /)",
+        "summary": "Страница с местностью (то же, что /)",
         "tags": [
           "страница"
         ],
@@ -90,12 +90,30 @@
                   "type": "string"
                 }
               }
+            },
+            "headers": {
+              "Content-Encoding": {
+                "description": "gzip, если запрос его принимает; иначе заголовка нет.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "gzip"
+                  ]
+                }
+              },
+              "Vary": {
+                "description": "Accept-Encoding.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "description": "Если запрос принимает gzip (заголовок Accept-Encoding, его шлёт любой браузер), файл приходит сжатым: Content-Encoding: gzip. Сжатая копия делается один раз при сборке программы."
       }
     },
     "/app.css": {
@@ -114,12 +132,30 @@
                   "type": "string"
                 }
               }
+            },
+            "headers": {
+              "Content-Encoding": {
+                "description": "gzip, если запрос его принимает; иначе заголовка нет.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "gzip"
+                  ]
+                }
+              },
+              "Vary": {
+                "description": "Accept-Encoding.",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "description": "Если запрос принимает gzip (заголовок Accept-Encoding, его шлёт любой браузер), файл приходит сжатым: Content-Encoding: gzip. Сжатая копия делается один раз при сборке программы."
       }
     },
     "/favicon.ico": {
@@ -167,7 +203,7 @@
     "/v1/world": {
       "get": {
         "summary": "Постоянные сведения о мире",
-        "description": "Размер карты, зерно, мозг, профиль публикации, хеш паспорта мира.",
+        "description": "Масштаб местности и старт, зерно, мозг, профиль публикации, хеш паспорта мира. Поле map.reveal — для того, кто спрашивает: true только у владельца (ключ X-Genesis-Token) в мире, чей профиль разрешает смотреть неоткрытую местность.",
         "tags": [
           "мир"
         ],
@@ -239,101 +275,130 @@
         }
       }
     },
-    "/v1/terrain": {
+    "/v1/map/discovered": {
       "get": {
-        "summary": "Рельеф",
-        "description": "Двоичный ответ, little-endian: «GNTR», версия u16 = 1, ширина W u16, высота H u16, затем высоты i16 (W·H), котловины (W·H байт: 1 — под водой в самый влажный день, 0 — всегда суша), отмывка рельефа (W·H байт), сколько еды держит растение клетки в разгар сезона в обычный год (W·H байт). Клетка (x, y) — по индексу y·W + x. Воду этого дня даёт /v1/layers/water.",
+        "summary": "Открытая местность",
+        "description": "Что в мире уже видели: по записи на квадрат (64 × 64 участка, 4,8 км), в порядке карты — по рядам с севера, в ряду с запада. Запись — [cx, cy, такт первой встречи, кто увидел первым, маска блоков]: маска — 16 шестнадцатеричных знаков, 8 байт; байт — ряд блоков 8 × 8 участков с севера, бит 0 — западный блок. version — сколько блоков открыто во всём мире: число только растёт и после перезапуска то же. С since приходят только записи, изменившиеся после этой версии (full: false); отметки изменений живут в памяти, поэтому после перезапуска изменившейся считается каждая запись; since больше текущей версии получает полный ответ. В одном ответе не больше 4096 записей; если остались ещё, next — [cx, cy] последней: продолжать с after=cx:cy.",
         "tags": [
           "мир"
         ],
         "security": [],
-        "responses": {
-          "200": {
-            "description": "Рельеф мира.",
-            "content": {
-              "application/octet-stream": {}
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Версия, которая уже есть у страницы: прийти должно только изменившееся после неё.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "cx:cy — продолжить после этого квадрата (поле next прошлого ответа).",
+            "schema": {
+              "type": "string",
+              "pattern": "^-?\\d+:-?\\d+$"
+            }
           }
-        }
-      }
-    },
-    "/v1/layers/food": {
-      "get": {
-        "summary": "Слой «Еда»",
-        "description": "W·H байт: сколько единиц еды на клетке в этот такт (растение и еда оператора), 0–250. Снимается раз в секунду и после шага на паузе.",
-        "tags": [
-          "мир"
         ],
-        "security": [],
         "responses": {
           "200": {
-            "description": "Еда по клеткам.",
+            "description": "Открытые квадраты.",
             "content": {
-              "application/octet-stream": {}
-            },
-            "headers": {
-              "X-Genesis-Tick": {
-                "description": "После какого такта снят слой.",
+              "application/json": {
                 "schema": {
-                  "type": "integer",
-                  "minimum": 0
+                  "$ref": "#/components/schemas/Discovered"
                 }
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
         }
       }
     },
-    "/v1/layers/water": {
+    "/v1/map/chunk/{cx}/{cy}": {
       "get": {
-        "summary": "Слой «Вода»",
-        "description": "2·W·H байт: глубина воды на клетке сегодня, дм (0 — сухо; вода подо льдом тоже), затем отметки (бит 0 — лёд, бит 1 — стоячая вода, бит 2 — суша под снегом). Меняется вместе с water.version кадра, не чаще раза в день мира.",
+        "summary": "Квадрат местности",
+        "description": "Нетронутая местность одного квадрата, 16 + 10 × 4096 = 40 976 байт, little-endian: «GNCK», версия u16 = 1, сторона квадрата N u16 = 64, cx i32, cy i32; затем слои по рядам с севера (участок (x, y) квадрата — по индексу y·64 + x): высота i32, дм над уровнем моря (4096 чисел); котловина u8 — глубина воды в самый влажный день, дм (0 — суша); неровность u8 — самый большой резкий перепад внутри участка, дм; отмывка рельефа u8; вид растения u8 (index из plants в /v1/world; 255 — растения нет); богатство u8; сколько еды держит растение участка в разгар сезона в обычный год u8. За жизнь мира не меняется: у ответа есть ETag, и повторный запрос с If-None-Match получает 304 без тела. Квадрат, который ещё никто не видел, отдаётся только по reveal=1 тому, кому это можно; иначе 403 с \"type\": \"undiscovered\". Квадратов дальше 262 144 от нуля нет (400).",
         "tags": [
           "мир"
         ],
         "security": [],
+        "parameters": [
+          {
+            "name": "cx",
+            "in": "path",
+            "required": true,
+            "description": "Номер квадрата с запада на восток: ⌊x / 64⌋.",
+            "schema": {
+              "type": "integer",
+              "minimum": -262145,
+              "maximum": 262144
+            }
+          },
+          {
+            "name": "cy",
+            "in": "path",
+            "required": true,
+            "description": "Номер квадрата с севера на юг: ⌊y / 64⌋.",
+            "schema": {
+              "type": "integer",
+              "minimum": -262145,
+              "maximum": 262144
+            }
+          },
+          {
+            "name": "reveal",
+            "in": "query",
+            "required": false,
+            "description": "1 — показать и местность, которую ещё никто не видел. Действует только для владельца (ключ X-Genesis-Token) в мире, чей профиль оставляет возможность ui.reveal_terrain включённой (map.reveal в /v1/world).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Вода этого дня.",
+            "description": "Квадрат.",
             "content": {
               "application/octet-stream": {}
             },
             "headers": {
-              "X-Genesis-Water-Version": {
-                "description": "Какую версию water.version показывает ответ.",
+              "ETag": {
+                "description": "Начало хеша паспорта мира и номер квадрата: \"<12 знаков>-<cx>-<cy>\".",
                 "schema": {
-                  "type": "integer",
-                  "minimum": 0
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "description": "no-cache: браузер хранит квадрат, но каждый раз спрашивает, тот ли он.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
           },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          }
-        }
-      }
-    },
-    "/v1/layers/plants": {
-      "get": {
-        "summary": "Слой «Растения»",
-        "description": "2·W·H байт, за жизнь мира не меняется: номер вида растения на клетке (index из plants в /v1/world; 255 — растения нет), затем богатство клетки 1–255 (0 — растения нет).",
-        "tags": [
-          "мир"
-        ],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Растения по клеткам.",
-            "content": {
-              "application/octet-stream": {}
-            }
+          "304": {
+            "description": "Квадрат тот же, что в If-None-Match; тела нет."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -341,20 +406,131 @@
         }
       }
     },
-    "/v1/layers/trail": {
+    "/v1/map/live": {
       "get": {
-        "summary": "Слой «Где ходили»",
-        "description": "W·H байт: как часто агенты стояли на клетке за последние сутки мира, 0–255.",
+        "summary": "Еда, вода и тропы квадратов",
+        "description": "То, что в квадратах меняется, на один такт для всего ответа: 24 байта заголовка — «GNLV», версия u16 = 1, N u16 = 64, такт u64, версия воды u32 (как water.version кадра), число квадратов в ответе u16, u16 = 0; затем на каждый отданный квадрат, в порядке запроса: cx i32, cy i32 и четыре слоя по 4096 байт — еда (единиц на участке: растение и еда оператора; 255 — столько или больше), глубина воды сегодня, дм (вода подо льдом тоже), отметки (бит 0 — лёд, бит 1 — стоячая вода, бит 2 — суша под снегом), тропы (255 × √(min(посещений за сутки, 24) / 24), не меньше 1 там, где кто-то стоял). В запросе от 1 до 16 квадратов: ответ не больше 262 296 байт. Квадрат, который ещё никто не видел, в ответ не попадает (кроме reveal=1 у того, кому можно). Состояние местности сервер получает раз в секунду и сразу после шага на паузе; еда спящих квадратов показана такой, какой она стала бы к этому такту.",
         "tags": [
           "мир"
         ],
         "security": [],
+        "parameters": [
+          {
+            "name": "chunks",
+            "in": "query",
+            "required": true,
+            "description": "От 1 до 16 квадратов: cx:cy через запятую.",
+            "schema": {
+              "type": "string",
+              "pattern": "^-?\\d+:-?\\d+(,-?\\d+:-?\\d+){0,15}$"
+            }
+          },
+          {
+            "name": "reveal",
+            "in": "query",
+            "required": false,
+            "description": "1 — показать и местность, которую ещё никто не видел. Действует только для владельца (ключ X-Genesis-Token) в мире, чей профиль оставляет возможность ui.reveal_terrain включённой (map.reveal в /v1/world).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Следы по клеткам.",
+            "description": "Слои квадратов.",
             "content": {
               "application/octet-stream": {}
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/map/coarse": {
+      "get": {
+        "summary": "Грубая карта",
+        "description": "Прямоугольник квадратов по блокам 8 × 8 участков (600 м), для дальних масштабов и мини-карты: 20 байт заголовка — «GNCO», версия u16 = 1, N u16 = 64, cx0 i32, cy0 i32, w u16, h u16; затем на каждый квадрат по рядам с севера байт присутствия — 0 квадрата нет (его ещё никто не видел), 1 полный, 2 только рельеф (неоткрытый квадрат по reveal=1) — и, если квадрат есть, 64 блока по 4 байта по рядам с севера: средняя высота i16, метры; вода u8 — сколько из 64 участков блока котловины; преобладающий вид растения u8 (255 — нет или не считался). Ответ не больше 20 + 256 × 257 = 65 812 байт.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "cx0",
+            "in": "query",
+            "required": true,
+            "description": "Западный квадрат прямоугольника.",
+            "schema": {
+              "type": "integer",
+              "minimum": -262145,
+              "maximum": 262144
+            }
+          },
+          {
+            "name": "cy0",
+            "in": "query",
+            "required": true,
+            "description": "Северный квадрат прямоугольника.",
+            "schema": {
+              "type": "integer",
+              "minimum": -262145,
+              "maximum": 262144
+            }
+          },
+          {
+            "name": "w",
+            "in": "query",
+            "required": true,
+            "description": "Ширина в квадратах.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            }
+          },
+          {
+            "name": "h",
+            "in": "query",
+            "required": true,
+            "description": "Высота в квадратах.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            }
+          },
+          {
+            "name": "reveal",
+            "in": "query",
+            "required": false,
+            "description": "1 — показать и местность, которую ещё никто не видел. Действует только для владельца (ключ X-Genesis-Token) в мире, чей профиль оставляет возможность ui.reveal_terrain включённой (map.reveal в /v1/world).",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Грубая карта прямоугольника.",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
@@ -1115,9 +1291,10 @@
           "type": {
             "type": "string",
             "enum": [
-              "disabled-by-publication-profile"
+              "disabled-by-publication-profile",
+              "undiscovered"
             ],
-            "description": "Есть только у отказа по профилю публикации (403)."
+            "description": "Есть только у 403: отказ по профилю публикации или квадрат местности, который ещё никто не видел."
           }
         },
         "required": [
@@ -1187,28 +1364,8 @@
             "minimum": 0,
             "description": "Соль ветки."
           },
-          "width": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Ширина карты в клетках."
-          },
-          "height": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Высота карты в клетках."
-          },
-          "sea_level": {
-            "type": "integer",
-            "description": "Уровень воды, дециметры."
-          },
-          "max_elevation": {
-            "type": "integer",
-            "description": "Наибольшая высота, дециметры."
-          },
-          "max_food_cap": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "Сколько еды держит самая богатая клетка в разгар своего сезона в обычный год (наибольшее в последней части /v1/terrain)."
+          "map": {
+            "$ref": "#/components/schemas/MapInfo"
           },
           "rules_version": {
             "type": "integer",
@@ -1281,7 +1438,7 @@
             "properties": {
               "lapse_per_km": {
                 "type": "integer",
-                "description": "Насколько холоднее на километр высоты, десятые °C. Воздух в клетке = weather.air − ⌊высота (дм, не меньше 0) × lapse_per_km / 10 000⌋."
+                "description": "Насколько холоднее на километр высоты, десятые °C. Воздух на участке = weather.air − ⌊высота (дм, не меньше 0) × lapse_per_km / 10 000⌋."
               },
               "comfort_low": {
                 "type": "integer",
@@ -1299,7 +1456,7 @@
               },
               "shade_air": {
                 "type": "integer",
-                "description": "…и воздухе в клетке не ниже этого, десятые °C."
+                "description": "…и воздухе на участке не ниже этого, десятые °C."
               }
             },
             "required": [
@@ -1309,7 +1466,7 @@
               "shade_light",
               "shade_air"
             ],
-            "description": "Как считать температуру по клеткам (отдельного слоя нет)."
+            "description": "Как считать температуру по участкам (отдельного слоя нет)."
           },
           "water": {
             "type": "object",
@@ -1353,11 +1510,7 @@
           "name",
           "seed",
           "salt",
-          "width",
-          "height",
-          "sea_level",
-          "max_elevation",
-          "max_food_cap",
+          "map",
           "rules_version",
           "brain",
           "created_by",
@@ -1641,11 +1794,11 @@
           },
           "x": {
             "type": "integer",
-            "minimum": 0
+            "description": "Участок: x растёт к востоку, y — к югу; бывает отрицательным."
           },
           "y": {
             "type": "integer",
-            "minimum": 0
+            "description": "Участок: x растёт к востоку, y — к югу; бывает отрицательным."
           },
           "asleep": {
             "type": "boolean"
@@ -1880,6 +2033,9 @@
               }
             ],
             "description": "Последнее звено цепочки хешей или null."
+          },
+          "map": {
+            "$ref": "#/components/schemas/FrameMap"
           }
         },
         "required": [
@@ -1895,7 +2051,8 @@
           "alive",
           "dead",
           "agents",
-          "last_link"
+          "last_link",
+          "map"
         ],
         "description": "Кадр: мир сейчас."
       },
@@ -1946,14 +2103,15 @@
               "born",
               "miscarried",
               "weaned",
-              "became_adult"
+              "became_adult",
+              "chunk_discovered"
             ]
           },
           "importance": {
             "type": "integer",
             "minimum": 0,
             "maximum": 3,
-            "description": "0 обычное, 1 заметное, 2 важное, 3 критическое."
+            "description": "0 обычное, 1 заметное, 2 важное, 3 критическое. У chunk_discovered — 0: в списке по умолчанию (min_importance=1) таких событий нет."
           },
           "text": {
             "type": "string",
@@ -1982,6 +2140,14 @@
               "minimum": 1
             },
             "description": "Другие агенты, о которых событие: пара у mated, отец у conceived, мать и отец у born; иначе пусто."
+          },
+          "cx": {
+            "type": "integer",
+            "description": "Только у chunk_discovered: квадрат, который агент увидел первым."
+          },
+          "cy": {
+            "type": "integer",
+            "description": "Только у chunk_discovered."
           }
         },
         "required": [
@@ -2052,11 +2218,11 @@
           },
           "x": {
             "type": "integer",
-            "minimum": 0
+            "description": "Участок, где агент (у умершего — где умер); бывает отрицательным."
           },
           "y": {
             "type": "integer",
-            "minimum": 0
+            "description": "Участок, где агент (у умершего — где умер); бывает отрицательным."
           },
           "asleep": {
             "type": "boolean"
@@ -2251,12 +2417,10 @@
                         "type": "object",
                         "properties": {
                           "x": {
-                            "type": "integer",
-                            "minimum": 0
+                            "type": "integer"
                           },
                           "y": {
-                            "type": "integer",
-                            "minimum": 0
+                            "type": "integer"
                           }
                         },
                         "required": [
@@ -2376,12 +2540,10 @@
                       "type": "object",
                       "properties": {
                         "x": {
-                          "type": "integer",
-                          "minimum": 0
+                          "type": "integer"
                         },
                         "y": {
-                          "type": "integer",
-                          "minimum": 0
+                          "type": "integer"
                         },
                         "since_tick": {
                           "type": "integer",
@@ -2655,6 +2817,17 @@
               }
             ],
             "description": "У умершего null."
+          },
+          "camp": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Camp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Стоянка живого агента по сводке его мозга; null, если стоянки нет (у мозга до v16 — всегда)."
           }
         },
         "required": [
@@ -2689,7 +2862,8 @@
           "death",
           "sex",
           "family",
-          "reproduction"
+          "reproduction",
+          "camp"
         ],
         "description": "Агент."
       },
@@ -2842,23 +3016,26 @@
           },
           "x": {
             "type": "integer",
-            "minimum": 0
+            "minimum": -16777216,
+            "maximum": 16777216,
+            "description": "Участок: от −16 777 216 до 16 777 216, открытый кем-то или нет."
           },
           "y": {
             "type": "integer",
-            "minimum": 0
+            "minimum": -16777216,
+            "maximum": 16777216
           },
           "radius": {
             "type": "integer",
             "minimum": 0,
             "maximum": 16,
-            "description": "Радиус квадрата вокруг клетки."
+            "description": "Радиус площадки вокруг участка, участков (до 1,2 км)."
           },
           "units": {
             "type": "integer",
             "minimum": 1,
             "maximum": 250,
-            "description": "Еды на каждую клетку суши."
+            "description": "Еды на каждый участок суши."
           }
         },
         "required": [
@@ -2868,7 +3045,7 @@
           "radius",
           "units"
         ],
-        "description": "Добавить еду на сушу в квадрате со стороной 2·radius + 1."
+        "description": "Добавить еду на сушу на площадке со стороной 2·radius + 1 участок."
       },
       "SetRegrowth": {
         "type": "object",
@@ -2897,16 +3074,19 @@
           },
           "x": {
             "type": "integer",
-            "minimum": 0
+            "minimum": -16777216,
+            "maximum": 16777216
           },
           "y": {
             "type": "integer",
-            "minimum": 0
+            "minimum": -16777216,
+            "maximum": 16777216
           },
           "radius": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16
+            "maximum": 16,
+            "description": "Радиус площадки вокруг участка, участков (до 1,2 км)."
           }
         },
         "required": [
@@ -2915,7 +3095,7 @@
           "y",
           "radius"
         ],
-        "description": "Убрать всю еду с суши в квадрате со стороной 2·radius + 1; растения отрастают с нуля."
+        "description": "Убрать всю еду с суши на площадке со стороной 2·radius + 1 участок; растения отрастают с нуля."
       },
       "SpawnAgent": {
         "type": "object",
@@ -2925,11 +3105,13 @@
           },
           "x": {
             "type": "integer",
-            "minimum": 0
+            "minimum": -16777216,
+            "maximum": 16777216
           },
           "y": {
             "type": "integer",
-            "minimum": 0
+            "minimum": -16777216,
+            "maximum": 16777216
           },
           "sex": {
             "type": "string",
@@ -2951,7 +3133,7 @@
           "x",
           "y"
         ],
-        "description": "Новый агент на клетке суши, поколение 0, без родителей; пол и возраст можно задать. Живых агентов не больше 1000."
+        "description": "Новый агент на участке суши, поколение 0, без родителей; пол и возраст можно задать. Живых агентов не больше 1000."
       },
       "TendAgent": {
         "type": "object",
@@ -3147,7 +3329,7 @@
           "index": {
             "type": "integer",
             "minimum": 0,
-            "description": "Номер вида: так он записан в /v1/layers/plants и в массивах /v1/stats."
+            "description": "Номер вида: так он записан в слое видов /v1/map/chunk и в массивах /v1/stats."
           },
           "id": {
             "type": "string",
@@ -3491,7 +3673,7 @@
           "version": {
             "type": "integer",
             "minimum": 1,
-            "description": "Растёт, когда меняется /v1/layers/water."
+            "description": "Растёт, когда меняется вода в /v1/map/live."
           }
         },
         "required": [
@@ -3853,7 +4035,7 @@
                 "minimum": 0
               }
             },
-            "description": "food[вид][день]: единиц еды вида на карте в конце дня."
+            "description": "food[вид][день]: единиц еды вида в окне переписи этого дня (area) в конце дня."
           },
           "food_operator": {
             "type": "array",
@@ -3861,7 +4043,7 @@
               "type": "integer",
               "minimum": 0
             },
-            "description": "Еда оператора на карте."
+            "description": "Еда оператора в окне переписи."
           },
           "eaten": {
             "type": "array",
@@ -3888,7 +4070,7 @@
               "type": "integer",
               "minimum": 0
             },
-            "description": "Клеток с водой (и подо льдом)."
+            "description": "Участков с водой (и подо льдом) в окне переписи."
           },
           "frozen_cells": {
             "type": "array",
@@ -3896,7 +4078,75 @@
               "type": "integer",
               "minimum": 0
             },
-            "description": "Клеток подо льдом."
+            "description": "Участков подо льдом в окне переписи."
+          },
+          "area": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "integer"
+              }
+            },
+            "description": "Окно переписи дня: северо-западный квадрат [cx, cy] окна 2 × 2 квадрата (9,6 × 9,6 км) вокруг группы. Мир без края, поэтому еда и вода считаются в этом окне; оно переезжает, когда середина группы выходит за него."
+          },
+          "food_peak": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Сколько единиц еды держат растения окна в разгар сезона в обычный год."
+          },
+          "basin_cells": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Участков-котловин в окне: столько воды в самый влажный день."
+          },
+          "food_share": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Еда растений окна от food_peak, ‰: не скачет, когда окно переезжает."
+          },
+          "water_share": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Участки с водой от basin_cells, ‰."
+          },
+          "stored_chunks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Квадратов всего мира, где хранится отличие от нетронутой местности."
+          },
+          "discovered_chunks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Квадратов, в которых что-нибудь открыто."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Записей о растениях в сохранённых квадратах."
           },
           "snow_cover": {
             "type": "array",
@@ -4320,6 +4570,14 @@
           "eaten_operator",
           "water_cells",
           "frozen_cells",
+          "area",
+          "food_peak",
+          "basin_cells",
+          "food_share",
+          "water_share",
+          "stored_chunks",
+          "discovered_chunks",
+          "records",
           "snow_cover",
           "temp_min",
           "temp_mean",
@@ -4826,12 +5084,10 @@
                   "type": "boolean"
                 },
                 "x": {
-                  "type": "integer",
-                  "minimum": 0
+                  "type": "integer"
                 },
                 "y": {
-                  "type": "integer",
-                  "minimum": 0
+                  "type": "integer"
                 },
                 "marks": {
                   "type": "integer",
@@ -5003,7 +5259,8 @@
               "world_born_parents",
               "population_record",
               "population_halved",
-              "extinct"
+              "extinct",
+              "group_far"
             ],
             "description": "Что за запись; пороги — в docs/api-v1.md."
           },
@@ -5829,11 +6086,243 @@
           "total",
           "max_people"
         ]
+      },
+      "MapInfo": {
+        "type": "object",
+        "description": "Местность без края: её масштаб, старт и что можно видеть этому посетителю.",
+        "properties": {
+          "cell_m": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Сторона участка, метров (75)."
+          },
+          "chunk": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Сторона квадрата, участков (64): квадрат — 4,8 км."
+          },
+          "block": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Сторона блока карты открытий и грубой карты, участков (8): 600 м."
+          },
+          "start": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "integer"
+              },
+              "y": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "description": "Участок, вокруг которого появились первые агенты: от него страница и тексты считают расстояния («3,2 км к востоку от старта»)."
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "procedural"
+                ]
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "kind",
+              "version"
+            ],
+            "description": "Чем построена местность."
+          },
+          "fall_drop_dm": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Перепад, дм, с которого шаг вниз может кончиться падением: там, где неровность участка не меньше, страница рисует обрыв."
+          },
+          "max_food_cap": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255,
+            "description": "Сколько еды держит самый богатый участок в разгар своего сезона в обычный год (наибольшее в последнем слое /v1/map/chunk)."
+          },
+          "reveal": {
+            "type": "boolean",
+            "description": "Тому, кто спрашивает, можно смотреть ещё не открытую местность (reveal=1 в адресах карты): владелец с ключом в мире, чей профиль оставляет ui.reveal_terrain включённой."
+          }
+        },
+        "required": [
+          "cell_m",
+          "chunk",
+          "block",
+          "start",
+          "source",
+          "fall_drop_dm",
+          "max_food_cap",
+          "reveal"
+        ]
+      },
+      "FrameMap": {
+        "type": "object",
+        "description": "Карта открытий в кадре: когда version растёт, страница перезапрашивает /v1/map/discovered.",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Сколько блоков открыто во всём мире (как раз в секунду узнаёт сервер)."
+          },
+          "chunks": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "В скольких квадратах что-нибудь открыто."
+          }
+        },
+        "required": [
+          "version",
+          "chunks"
+        ]
+      },
+      "Discovered": {
+        "type": "object",
+        "description": "Открытая местность по квадратам.",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Сколько блоков открыто во всём мире."
+          },
+          "tick": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "На какой такт."
+          },
+          "full": {
+            "type": "boolean",
+            "description": "true — в ответе все записи (с учётом after); false — только изменившиеся после since."
+          },
+          "bounds": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cx0": {
+                    "type": "integer"
+                  },
+                  "cy0": {
+                    "type": "integer"
+                  },
+                  "cx1": {
+                    "type": "integer"
+                  },
+                  "cy1": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "cx0",
+                  "cy0",
+                  "cx1",
+                  "cy1"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Крайние открытые квадраты, включительно; null, пока не открыто ничего."
+          },
+          "chunks": {
+            "type": "array",
+            "maxItems": 4096,
+            "description": "Записи в порядке карты: [cx, cy, такт первой встречи, номер агента, маска блоков].",
+            "items": {
+              "type": "array",
+              "minItems": 5,
+              "maxItems": 5,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{16}$"
+                }
+              ]
+            }
+          },
+          "next": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "integer"
+            },
+            "description": "Есть только когда остались ещё записи: [cx, cy] последней из этого ответа, для after."
+          }
+        },
+        "required": [
+          "version",
+          "tick",
+          "full",
+          "bounds",
+          "chunks"
+        ]
+      },
+      "Camp": {
+        "type": "object",
+        "description": "Стоянка агента: место, куда он возвращается на ночь (мозг v16).",
+        "properties": {
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          },
+          "nights": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Сколько ночей он там провёл."
+          },
+          "lean_nights": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Сколько ночей последнего месяца лёг спать голодным."
+          },
+          "text": {
+            "type": "string",
+            "description": "Словами, с местом в километрах от старта."
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "nights",
+          "lean_nights",
+          "text"
+        ]
       }
     },
     "responses": {
       "BadRequest": {
-        "description": "Тело запроса не JSON или неверный параметр адреса.",
+        "description": "Тело запроса не JSON или неверный параметр адреса (у адресов карты — не целое число, больше 16 квадратов, прямоугольник больше 16 × 16, квадрат дальше 262 144 от нуля).",
         "content": {
           "application/json": {
             "schema": {
@@ -5853,7 +6342,7 @@
         }
       },
       "Forbidden": {
-        "description": "Заголовок Host не 127.0.0.1:<порт> или localhost:<порт>; у POST — ещё и отказ по профилю публикации мира (тогда в ответе \"type\": \"disabled-by-publication-profile\").",
+        "description": "Заголовок Host не 127.0.0.1:<порт> или localhost:<порт>; отказ по профилю публикации мира (тогда в ответе \"type\": \"disabled-by-publication-profile\"); у /v1/map/chunk — квадрат, который ещё никто не видел (\"type\": \"undiscovered\").",
         "content": {
           "application/json": {
             "schema": {

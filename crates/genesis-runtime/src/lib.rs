@@ -77,6 +77,11 @@ pub enum RuntimeError {
     Divergence { log: &'static str, key: u64 },
     #[error("в журнале ввода пропуск: ожидался такт {expected}, найден {found}")]
     Gap { expected: u64, found: u64 },
+    #[error(
+        "снимок мира на такте {tick} занял {bytes} байт: это больше предела одной записи ({limit} байт), такой файл \
+         не прочитает ни одна версия программы. Мир остановлен; журнал ввода цел, всё прожитое сохранено"
+    )]
+    SnapshotTooLarge { tick: u64, bytes: u64, limit: u64 },
 }
 
 pub type Result<T> = std::result::Result<T, RuntimeError>;

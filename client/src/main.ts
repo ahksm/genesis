@@ -22,8 +22,9 @@ import {
 } from './api';
 import { WorldCalendar } from './calendar';
 import { button, byId, clear, el, setText } from './dom';
-import { agentName, formatInt, formatPercent, formatTemp, healthShare } from './format';
+import { agentName, formatDecimal, formatInt, formatPercent, formatTemp, healthShare } from './format';
 import { Layers } from './layers';
+import { fromStartText } from './mapapi';
 import { Minimap } from './scene/minimap';
 // [персонажи] настроения агентов: одно на карту, список, карточку и подсказку
 import { moodOf, moods } from './scene/mood';
@@ -217,60 +218,63 @@ async function main(): Promise<void> {
   let pickHandlers: { onPick: (x: number, y: number) => void; onCancel: () => void } | null = null;
   let hovered: { x: number; y: number } | null = null;
   const cellInfo = byId('cell-info');
-  /** Подпись клетки под мышью: что растёт, сколько еды, вода, воздух. */
+  const shadeOf = new Int16Array(256);
+  for (const p of world.plants) if (p.index >= 0 && p.index < 255) shadeOf[p.index] = p.shade;
+  /** Подпись участка под мышью: где он от старта, высота, что растёт, сколько еды, вода, воздух. */
   const renderCellInfo = (): void => {
-    const t = data.terrain;
-    if (!hovered || !t) {
+    if (!hovered) {
       cellInfo.hidden = true;
       return;
     }
     const { x, y } = hovered;
-    const i = y * world.width + x;
-    const parts = [`(${x}, ${y})`, `высота ${formatInt(Math.round((t.elevation[i] ?? 0) / 10))} м`];
-    const depth = data.water ? (data.water.depth[i] ?? 0) : t.water[i] ? 1 : 0;
-    const flags = data.water ? (data.water.flags[i] ?? 0) : 0;
-    const sp = data.plants ? (data.plants.species[i] ?? NO_PLANT) : NO_PLANT;
-    const plant = world.plants.find((p) => p.index === sp);
-    if (depth > 0) {
-      if (flags & WATER_FROZEN) parts.push(`лёд, вода ${formatInt(depth)} дм`);
-      else {
-        let w = `вода ${formatInt(depth)} дм`;
-        if (depth <= world.water.wade_depth) w += ', брод';
-        if (flags & WATER_STAGNANT) w += ', стоячая';
-        parts.push(w);
+    const parts = [fromStartText(x, y, world.map.start)];
+    const c = data.cell(x, y);
+    if (!data.seenAt(x, y)) parts.push('эта местность ещё не открыта');
+    else if (!c) parts.push('загружается…');
+    else {
+      parts.push(`высота ${formatInt(Math.round(c.elevation / 10))} м`);
+      if (c.rugged > 0) parts.push(c.rugged >= 255 ? 'неровность 25,5 м и больше' : `неровность ${formatDecimal(c.rugged / 10, 1)} м`);
+      // Пока вода этого дня не пришла, водой считается котловина.
+      const depth = c.depth ?? c.basin;
+      const plant = world.plants.find((p) => p.index === c.species);
+      if (depth > 0) {
+        if (c.flags & WATER_FROZEN) parts.push(`лёд, вода ${formatInt(depth)} дм`);
+        else {
+          let w = `вода ${formatInt(depth)} дм`;
+          if (depth <= world.water.wade_depth) w += ', брод';
+          if (c.flags & WATER_STAGNANT) w += ', стоячая';
+          parts.push(w);
+        }
+      } else {
+        if (c.basin > 0) parts.push('пересохший пруд');
+        if (plant) {
+          const eats = plant.kind !== 'none' && plant.hunger_relief > 0;
+          parts.push(!eats || c.food === null ? plant.name : c.food > 0 ? `${plant.name}: еды ${formatInt(c.food)} ед.` : `${plant.name}: еды нет`);
+        } else if ((c.food ?? 0) > 0) {
+          parts.push(`еда оператора: ${formatInt(c.food ?? 0)} ед.`);
+        }
+        if (c.flags & WATER_SNOW) parts.push('снег');
+        const f = store.frame;
+        if (f) {
+          const tr = world.temperature;
+          const air = cellAir(c.elevation, c.species === NO_PLANT ? 255 : c.species, shadeOf, {
+            air: f.weather.air,
+            light: f.weather.light,
+            lapsePerKm: tr.lapse_per_km,
+            comfortLow: tr.comfort_low,
+            comfortHigh: tr.comfort_high,
+            shadeLight: tr.shade_light,
+            shadeAir: tr.shade_air,
+          });
+          parts.push(air < f.weather.air - Math.floor((Math.max(0, c.elevation) * tr.lapse_per_km) / 10000) ? `${formatTemp(air)} в тени` : formatTemp(air));
+        }
       }
-    } else {
-      if (t.water[i]) parts.push('пересохший пруд');
-      if (plant) {
-        const units = data.food ? (data.food[i] ?? 0) : null;
-        const eats = plant.kind !== 'none' && plant.hunger_relief > 0;
-        parts.push(!eats || units === null ? plant.name : units > 0 ? `${plant.name}: еды ${formatInt(units)} ед.` : `${plant.name}: еды нет`);
-      } else if (data.food && (data.food[i] ?? 0) > 0) {
-        parts.push(`еда оператора: ${formatInt(data.food[i] ?? 0)} ед.`);
-      }
-      if (flags & WATER_SNOW) parts.push('снег');
-    }
-    const f = store.frame;
-    if (f && depth === 0) {
-      const tr = world.temperature;
-      const shadeOf = new Int16Array(256);
-      for (const p of world.plants) if (p.index >= 0 && p.index < 255) shadeOf[p.index] = p.shade;
-      const air = cellAir(t.elevation[i] ?? 0, sp, shadeOf, {
-        air: f.weather.air,
-        light: f.weather.light,
-        lapsePerKm: tr.lapse_per_km,
-        comfortLow: tr.comfort_low,
-        comfortHigh: tr.comfort_high,
-        shadeLight: tr.shade_light,
-        shadeAir: tr.shade_air,
-      });
-      parts.push(air < f.weather.air - Math.floor((Math.max(0, t.elevation[i] ?? 0) * tr.lapse_per_km) / 10000) ? `${formatTemp(air)} в тени` : formatTemp(air));
     }
     setText(cellInfo, parts.join(' · '));
     cellInfo.hidden = false;
   };
   let replayAgents = new Map<number, ReplayAgent>();
-  const map = new SceneView(byId('map-host'), byId('tooltip'), {
+  const map = new SceneView(byId('map-host'), byId('tooltip'), data, {
     select: (id) => {
       store.select(id);
       // На вкладке «Агенты» выбор с карты подсвечивает строку: список не прячем.
@@ -280,7 +284,6 @@ async function main(): Promise<void> {
     cancelPick: () => pickHandlers?.onCancel(),
     hoverCell: (c) => {
       hovered = c;
-      data.needFood('hover', c !== null);
       renderCellInfo();
     },
     tooltip: (id) => {
@@ -309,8 +312,26 @@ async function main(): Promise<void> {
   }
   map.setWorld(world, calendar.daysPerYear);
   byId('btn-fit').addEventListener('click', () => map.fit());
-  // Мини-карта в углу: весь мир, рамка видимого, «Следить» и приближение.
-  const minimap = new Minimap(byId('minimap'), map);
+  byId('btn-group').addEventListener('click', () => map.toGroup());
+  // Линейка масштаба: круглое расстояние, которое на этом приближении не длиннее 180 пикселей.
+  const scaleBar = byId('scale-bar');
+  const scaleLine = byId('scale-line');
+  const scaleText = byId('scale-text');
+  const SCALE_M = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000];
+  const renderScale = (): void => {
+    const pxPerM = map.cellPx / world.map.cell_m;
+    let m = SCALE_M[0] ?? 50;
+    for (const v of SCALE_M) if (v * pxPerM <= 180) m = v;
+    const w = m * pxPerM;
+    scaleLine.style.width = `${w.toFixed(2)}px`;
+    setText(scaleText, m >= 1000 ? `${formatInt(m / 1000)} км` : `${formatInt(m)} м`);
+    scaleBar.dataset['m'] = String(m);
+    scaleBar.dataset['px'] = w.toFixed(2);
+  };
+  map.onCameraChange(renderScale);
+  renderScale();
+  // Мини-карта в углу: открытая местность, рамка видимого, «Следить» и приближение.
+  const minimap = new Minimap(byId('minimap'), map, data);
   map.avoidCorner(() => minimap.overviewBox());
 
   const layers = new Layers(map, world, data, byId('layer-toggles'), byId('layer-legends'), byId('map-legend'));
@@ -330,26 +351,23 @@ async function main(): Promise<void> {
     legendLayout(true, true),
   ]);
 
-  // ---- мир сцены: рельеф, растения, вода этого дня, еда ----
-  const dayOfYear = (): number => (store.frame?.date?.day_of_year ?? calendar.date(world.calendar.start.calendar_day).doy + 1) - 1;
-  data.on('terrain', (t) => {
-    map.setDay(dayOfYear());
-    map.setTerrain(t);
+  // ---- мир сцены: квадраты мира приходят по мере того, как их видно ----
+  map.setDay((store.frame?.date?.day_of_year ?? calendar.date(world.calendar.start.calendar_day).doy + 1) - 1);
+  data.on('chunk', () => {
+    if (hovered) renderCellInfo();
   });
-  data.on('plants', (p) => map.setPlants(p, world.plants));
-  data.on('water', (w) => {
-    map.setWaterDay(w);
-    renderCellInfo();
+  data.on('live', () => {
+    if (hovered) renderCellInfo();
   });
-  data.on('food', (f) => {
-    map.setFood(f);
-    renderCellInfo();
+  data.on('discovered', () => {
+    if (hovered) renderCellInfo();
   });
-  // Еда нужна сцене, пока видно растения: по ней она рисует урожай на ветках.
-  window.setInterval(() => data.needFood('scene', map.showsPlants), 1000);
+  data.on('reveal', () => {
+    if (hovered) renderCellInfo();
+  });
   void data.load().catch((e: unknown) => {
     const why = e instanceof Error ? e.message : String(e);
-    showMapMessage(`Карта рельефа пришла с ошибкой: ${why}.`, true);
+    showMapMessage(`Карта открытой местности пришла с ошибкой: ${why}.`, true);
   });
 
   // ---- выбор места для команд консоли ----
@@ -458,6 +476,7 @@ async function main(): Promise<void> {
     },
   });
 
+  let pausedTick = -1;
   store.on('frame', (f) => {
     data.onFrame(f);
     // Сначала день года: от него зависят краски, а по ним рисуется легенда.
@@ -472,8 +491,10 @@ async function main(): Promise<void> {
         hour: f.date?.hour ?? f.time?.hour ?? 12,
       });
     }
-    // Шаг на паузе: еда поменялась сразу.
-    if (f.paused) data.refreshFood();
+    map.setSnowCover(f.water?.snow_cover === true);
+    // Шаг на паузе: еда и вода поменялись сразу.
+    if (f.paused && f.tick !== pausedTick) data.refreshLive();
+    pausedTick = f.paused ? f.tick : -1;
     if (hovered) renderCellInfo();
     if (timeline.active) return;
     map.updateAgents(frameAgents(f), f.paused);

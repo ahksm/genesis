@@ -24,3 +24,9 @@ getrandom.workspace = true
 genesis-pack.workspace = true
 tower.workspace = true
 tempfile.workspace = true
+# Tests unpack the compressed page the server sends.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[build-dependencies]
+# The page's script and style are compressed once, when the program is built.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

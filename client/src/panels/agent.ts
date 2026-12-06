@@ -5,6 +5,7 @@
 // «Вылечить»), память (вода, еда, дом, кого выбрал бы в пару, кого считает
 // родными), что любит есть, последние события.
 
+import { fromStartText } from '../mapapi';
 import { api, ApiError, type AgentDetail, type AgentMemory, type Command, type Condition, type Disease, type Family, type FrameAgent, type Need, type Partner, type Relative, type Story } from '../api';
 import { button, clear, el, setText } from '../dom';
 import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, healthShare, NO_BREAK, toPercent } from '../format';
@@ -182,6 +183,11 @@ function motive(action: string, asleep: boolean, hunger: number, thirst: number,
   if (feels === 'cool' && felt !== null) return `прохладно: ощущается ${formatTemp(felt)}`;
   if (feels === 'hot' && felt !== null) return `жарко: ощущается ${formatTemp(felt)}`;
   return 'ничего срочного: потребности в норме';
+}
+
+/** Старт мира: от него карточка отсчитывает расстояния. */
+function startOf(): { x: number; y: number } {
+  return store.world?.map.start ?? { x: 0, y: 0 };
 }
 
 export class AgentPanel {
@@ -419,7 +425,7 @@ export class AgentPanel {
     const src = live ?? d;
     if (!src) return;
     const alive = live ? true : d ? d.alive : true;
-    setText(v.pos, `(${src.x}, ${src.y})`);
+    setText(v.pos, fromStartText(src.x, src.y, startOf()));
     const sex = live?.sex ?? d?.sex ?? '';
     const state = !alive ? stateWord(sex, 'dead') : src.asleep ? 'спит' : 'бодрствует';
     setText(v.stateChip, state);
@@ -502,9 +508,22 @@ export class AgentPanel {
     const home = el('dd', null);
     if (m.home) {
       const { x, y } = m.home;
-      home.append(`(${x}, ${y}), где последний раз ${bySex(d.sex, ['заснул', 'заснула'])} `, button('на карте', () => this.showCell(x, y), 'btn btn-link'));
+      home.append(`${fromStartText(x, y, startOf())}, где последний раз ${bySex(d.sex, ['заснул', 'заснула'])} `, button('на карте', () => this.showCell(x, y), 'btn btn-link'));
     } else {
       home.append(el('span', { class: 'muted', text: bySex(d.sex, ['пока не спал', 'пока не спала']) }));
+    }
+    // Стоянка: место, где агент ночует сейчас, сколько ночей подряд и сколько из них впроголодь.
+    const camp = el('dd', null);
+    if (d.camp) {
+      const { x, y, nights, lean_nights, text } = d.camp;
+      // Сервер говорит то же словами и добавляет, почему агент ищет новую стоянку: тогда показываем его текст.
+      const words = text ? text.replace(/^стоянка:\s*/, '') : `${fromStartText(x, y, startOf())}; ночей здесь: ${formatInt(nights)}, из них впроголодь: ${formatInt(lean_nights)}`;
+      camp.append(
+        `${words} `,
+        button('на карте', () => this.showCell(x, y), 'btn btn-link'),
+      );
+    } else {
+      camp.append(el('span', { class: 'muted', text: 'стоянки пока нет' }));
     }
     v.memory.append(
       el(
@@ -519,6 +538,8 @@ export class AgentPanel {
         el('dd', { text: `помнит ${count(m.food_places, ['место', 'места', 'мест'])}` }),
         el('dt', { text: 'Дом' }),
         home,
+        el('dt', { text: 'Стоянка' }),
+        camp,
       ),
     );
     if (m.foods.length === 0) {

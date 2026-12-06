@@ -10,6 +10,11 @@
 //
 // Этим же пользуется мини-карта: центр на клетку, прямоугольник видимого,
 // ступени приближения и оповещение о каждом изменении.
+//
+// У мира нет края. Камеру держат границы открытой местности (`setBounds`:
+// открытые куски и ещё один кусок вокруг), а когда туман снят, границ нет.
+// Ниже обзорных ступеней (2 точки на участок и больше) есть три дальние:
+// 1, 1/2 и 1/4 точки на участок — там мир показан грубой картой.
 
 import { CELL } from './cells';
 
@@ -17,6 +22,8 @@ import { CELL } from './cells';
 export const OVERVIEW_PX = 2;
 /** Обзорные ступени при масштабе экрана 100 %: точек на клетку. */
 const OVERVIEW_BASE = [2, 3, 4, 6, 8];
+/** Дальние ступени при масштабе экрана 100 %: точек на участок. Дальше 1/4 камера не отходит. */
+const FAR_BASE = [0.25, 0.5, 1];
 /** Сколько раз можно увеличить рисунок при масштабе экрана 100 %. */
 const DETAIL_MAX = 5;
 
@@ -32,15 +39,26 @@ interface Step {
   /** Точек экрана на клетку. */
   dev: number;
   overview: boolean;
+  /** Дальняя ступень: мир показан грубой картой (она тоже обзорная). */
+  far: boolean;
+}
+
+/** Границы для камеры в участках: x1, y1 — уже за краем. */
+export interface CameraBounds {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
 }
 
 function stepsFor(dpr: number): Step[] {
   // На плотных экранах самый мелкий пиксель рисунка — две точки и больше:
   // иначе рисунок вышел бы вдвое мельче, чем на обычном экране.
   const unit = Math.max(1, Math.round(dpr));
-  const out: Step[] = OVERVIEW_BASE.map((v) => ({ dev: v * unit, overview: true }));
+  const out: Step[] = FAR_BASE.map((v) => ({ dev: v * unit, overview: true, far: true }));
+  for (const v of OVERVIEW_BASE) out.push({ dev: v * unit, overview: true, far: false });
   const top = Math.max(unit, Math.ceil(DETAIL_MAX * dpr - 0.01));
-  for (let m = unit; m <= top; m++) out.push({ dev: CELL * m, overview: false });
+  for (let m = unit; m <= top; m++) out.push({ dev: CELL * m, overview: false, far: false });
   return out;
 }
 
@@ -52,8 +70,8 @@ export class Camera {
   y = 0;
   viewW = 1;
   viewH = 1;
-  worldW = 1;
-  worldH = 1;
+  /** Куда камере можно: открытая местность с запасом в кусок; null — границ нет (туман снят). */
+  bounds: CameraBounds | null = null;
   /** Точек экрана в пикселе страницы. */
   dpr = 1;
   /**
@@ -62,7 +80,7 @@ export class Camera {
    */
   marginTop = 0;
   private steps: Step[] = stepsFor(1);
-  private index = OVERVIEW_BASE.length;
+  private index = FAR_BASE.length + OVERVIEW_BASE.length;
   private readonly handlers = new Set<() => void>();
 
   onChange(fn: () => void): () => void {
@@ -81,6 +99,7 @@ export class Camera {
     const cx = (this.viewW / 2 - this.x) / this.s;
     const cy = (this.viewH / 2 - this.y) / this.s;
     const wasOverview = this.overview;
+    const wasFar = this.far;
     const want = this.s;
     this.dpr = d;
     this.steps = stepsFor(d);
@@ -88,7 +107,7 @@ export class Camera {
     let best = 0;
     let bestD = Infinity;
     this.steps.forEach((st, i) => {
-      if (st.overview !== wasOverview) return;
+      if (st.overview !== wasOverview || st.far !== wasFar) return;
       const diff = Math.abs(st.dev / d - want);
       if (diff < bestD) {
         bestD = diff;
@@ -109,9 +128,15 @@ export class Camera {
     if (before === `${this.s}|${this.x}|${this.y}`) this.changed();
   }
 
-  setWorld(w: number, h: number): void {
-    this.worldW = Math.max(1, w);
-    this.worldH = Math.max(1, h);
+  /** Границы открытой местности сменились: камера остаётся на месте, если она внутри них. */
+  setBounds(b: CameraBounds | null): void {
+    const was = this.bounds;
+    if (was === b || (was && b && was.x0 === b.x0 && was.y0 === b.y0 && was.x1 === b.x1 && was.y1 === b.y1)) return;
+    this.bounds = b;
+    const before = `${this.x}|${this.y}`;
+    this.place(this.s, this.x, this.y, true);
+    // Мини-карте и кнопкам границы тоже важны, даже если камера не сдвинулась.
+    if (before === `${this.x}|${this.y}`) this.changed();
   }
 
   private sizeOf(index: number): number {
@@ -134,6 +159,11 @@ export class Camera {
   /** Издали мир показывается обзорной картинкой, а не рисунками. */
   get overview(): boolean {
     return this.steps[this.index]?.overview ?? false;
+  }
+
+  /** Дальняя ступень: вместо обзорной картинки — грубая карта, слои участков выключены. */
+  get far(): boolean {
+    return this.steps[this.index]?.far ?? false;
   }
 
   /** Во сколько раз увеличен пиксель рисунка, в пикселях страницы. */
@@ -201,16 +231,15 @@ export class Camera {
   }
 
   /**
-   * Ставит мир. Он не уезжает за край окна: если мир больше окна, пустых
-   * полей нет, если меньше — он целиком остаётся внутри. `soft` — карту
-   * двигает рука: тогда мир можно увести вниз на полоску под переключателями
-   * слоёв (иначе клетки под ними было бы не достать).
+   * Ставит мир. Окно не уходит за границы открытой местности: если она больше
+   * окна, за границей ничего не видно, если меньше — она целиком остаётся
+   * внутри. Без границ (туман снят) камера свободна. `soft` — карту двигает
+   * рука: тогда мир можно увести вниз на полоску под переключателями слоёв
+   * (иначе участки под ними было бы не достать).
    */
   place(s: number, x: number, y: number, soft = false): void {
     this.index = this.indexOf(s);
     const size = this.sizeOf(this.index);
-    const ww = this.worldW * size;
-    const wh = this.worldH * size;
     const top = soft && !this.overview ? this.marginTop : 0;
     // Мир встаёт на целый пиксель рисунка и при этом не выходит за границы:
     // если ближайший шаг за границей, берётся соседний внутри неё.
@@ -222,8 +251,23 @@ export class Camera {
       if (r > hi + 1e-6) r = Math.floor((hi + 1e-6) / u) * u;
       return r;
     };
-    const nx = ww >= this.viewW ? settle(x, this.viewW - ww, 0) : settle(x, 0, this.viewW - ww);
-    const ny = wh >= this.viewH ? settle(y, this.viewH - wh, top) : settle(y, 0, this.viewH - wh);
+    const b = this.bounds;
+    let nx: number;
+    let ny: number;
+    if (!b) {
+      nx = Math.round(x / u) * u;
+      ny = Math.round(y / u) * u;
+    } else {
+      const ww = (b.x1 - b.x0) * size;
+      const wh = (b.y1 - b.y0) * size;
+      // Положение мира, при котором левый (верхний) край границ стоит у края окна, и то же для правого (нижнего).
+      const left = -b.x0 * size;
+      const right = this.viewW - b.x1 * size;
+      const up = -b.y0 * size;
+      const down = this.viewH - b.y1 * size;
+      nx = ww >= this.viewW ? settle(x, right, left) : settle(x, left, right);
+      ny = wh >= this.viewH ? settle(y, down, up + top) : settle(y, up, down);
+    }
     if (size === this.s && nx === this.x && ny === this.y) return;
     this.s = size;
     this.x = nx;
@@ -280,9 +324,11 @@ export class Camera {
     return { x: x0, y: y0, w: this.viewW / this.s, h: this.viewH / this.s };
   }
 
-  /** Весь ли мир сейчас на виду (тогда мини-карта ни к чему). */
+  /** Вся ли открытая местность сейчас на виду (тогда мини-карта ни к чему). Без границ — никогда. */
   get seesAll(): boolean {
-    return this.worldW * this.s <= this.viewW + 0.5 && this.worldH * this.s <= this.viewH + 0.5;
+    const b = this.bounds;
+    if (!b) return false;
+    return this.x + b.x0 * this.s >= -0.5 && this.y + b.y0 * this.s >= -0.5 && this.x + b.x1 * this.s <= this.viewW + 0.5 && this.y + b.y1 * this.s <= this.viewH + 0.5;
   }
 
   /** Ставит клетку в середину окна; scale — желаемая ступень. */

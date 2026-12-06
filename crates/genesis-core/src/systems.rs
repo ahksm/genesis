@@ -4,25 +4,36 @@
 //!
 //! A system touches only its own part of the state plus the documented
 //! shared components (positions, bodies, activities, plant records).
+//!
+//! The ground has no edge. A chunk near a living agent is active; the rest
+//! sleeps. Nothing a rule reads lies in a sleeping chunk, and what a
+//! sleeping chunk stores carries its own clock, so the active set is only
+//! a way to do less work: it is a pure function of the positions in the
+//! state and is kept here in the scratch, never in the state.
 
 use crate::catalog::Growth;
+use crate::chunk::{ACTIVE_RADIUS, BLOCK, CHUNK, ChunkPos, MAX_COORD, chunk_of};
 use crate::climate::Now;
-use crate::env::{Env, SHADE_AIR, SHADE_LIGHT};
+use crate::env::{Env, Ground, SHADE_AIR, SHADE_LIGHT};
 use crate::event::{DeathCause, Event, EventKind, Need, RejectReason};
-use crate::flora::{Eaten, PlantRecord};
+use crate::flora::{Eaten, PlantRecord, hour_end_at_or_before, hour_end_before};
 use crate::health::{Harm, Health, HealthRules, infect_check, operator_heal, operator_infect};
 use crate::ids::{EntityId, EventId};
 use crate::input::{Action, CommandEnvelope, TickInputs, WorldCommand};
 use crate::life::{GeneEffect, Sex};
 use crate::lifecycle::{Lifecycle, draw_adult_age};
-use crate::params::{CORE_NORMAL, NEED_MAX};
+use crate::params::{CORE_NORMAL, NEED_MAX, WorldConfig};
 use crate::reproduction::{self, Reproduction, founder_draw};
 use crate::rng::{Subsystem, below, chance, stream};
+use crate::terrain::{Patch, step_drop};
 use crate::time::{TICKS_PER_DAY, Tick, is_segment_end};
 use crate::world::{
-    Activity, Body, DeadAgent, Life, MAX_AGENTS, MAX_CELL_FOOD, MAX_FOOD_RADIUS, Pos, RELIEF_MARGIN, WorldState,
+    Activity, Body, DeadAgent, Discovery, Life, MAX_AGENTS, MAX_CELL_FOOD, MAX_FOOD_RADIUS, Pos, RELIEF_MARGIN,
+    WorldState, sight_now,
 };
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 /// Collects the events of one tick and numbers them.
 pub struct Events<'a> {
@@ -60,8 +71,10 @@ pub struct Act {
     pub rested: bool,
     /// Ate snow: it chills.
     pub chilled: bool,
-    /// How far the step went down, dm (0 for level or up).
-    pub descent: u16,
+    /// The drop met on the step, dm: the broken ground of the patch
+    /// entered or the steepness between the two patches, whichever is
+    /// worse (0 for level or up). See [`step_drop`].
+    pub drop: u16,
     /// Species and units of a plant eaten in this tick.
     pub ate: Option<(u16, u16)>,
     /// Drank from stagnant water.
@@ -72,27 +85,80 @@ pub struct Act {
     pub mating: bool,
 }
 
-/// Per-tick working data shared by the systems; not part of the state.
+/// Stored chunks beyond the active ones that are settled at every hour end.
+pub const SWEEP: u32 = 2;
+
+/// Numbers of the chunk life cycle. They are not part of the config: the
+/// rules read the same food whatever they are (tests run worlds with other
+/// values and compare), only the amount of work and the set of records
+/// kept in store differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuning {
+    /// A chunk is active while an agent is within this many patches of it.
+    pub active_radius: i32,
+    /// Stored chunks settled per hour beyond the active ones.
+    pub sweep: u32,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { active_radius: ACTIVE_RADIUS, sweep: SWEEP }
+    }
+}
+
+/// Working data shared by the systems; not part of the state. The first
+/// part is per tick; the second is kept between ticks and holds caches of
+/// pure functions of the state (a world loaded from a snapshot starts
+/// with them empty and goes through the same states).
 #[derive(Clone, Debug, Default)]
 pub struct Scratch {
     pub acts: BTreeMap<EntityId, Act>,
     /// The worst harm of a need at its limit in this tick, for the health
     /// system's choice of a cause of death.
     pub need_harm: BTreeMap<EntityId, Harm>,
-    /// A plant record was set or dropped in this tick: the world hashes
-    /// the records again (they are the largest part of the state).
-    pub plants_changed: bool,
+    /// Chunks whose stored plant records changed in this tick: the world
+    /// hashes only these again.
+    pub dirty_chunks: BTreeSet<ChunkPos>,
+    /// Chunks whose discovery entry changed in this tick.
+    pub dirty_seen: BTreeSet<ChunkPos>,
+    /// Chunks that became active in this tick: settled before anyone
+    /// reads them.
+    woke: Vec<ChunkPos>,
+
+    pub tuning: Tuning,
+    /// The active set: chunks within the active radius of a living agent.
+    pub active: BTreeSet<ChunkPos>,
+    /// The chunk box of every living agent, in id order, as of the last
+    /// time the active set was worked out: `[cx0, cx1, cy0, cy1]`.
+    boxes: Vec<[i32; 4]>,
+    boxes_next: Vec<[i32; 4]>,
+    /// What discovery last saw of every living agent, in id order:
+    /// position and sight radius (0: asleep).
+    seen: Vec<(EntityId, Pos, i32)>,
 }
 
 impl Scratch {
+    /// An empty scratch for a world that runs with `tuning`.
+    pub(crate) fn with(tuning: Tuning) -> Self {
+        Self { tuning, ..Self::default() }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.acts.clear();
         self.need_harm.clear();
-        self.plants_changed = false;
+        self.dirty_chunks.clear();
+        self.dirty_seen.clear();
+        self.woke.clear();
     }
 
     fn act(&self, id: EntityId) -> Act {
         self.acts.get(&id).copied().unwrap_or_default()
+    }
+
+    /// Forgets which chunks just became active (a world that was loaded:
+    /// its active chunks were settled before it was saved).
+    pub(crate) fn forget_woke(&mut self) {
+        self.woke.clear();
     }
 }
 
@@ -100,6 +166,8 @@ impl Scratch {
 /// tick, the state, the inputs and the per-tick scratch.
 pub struct WorldMut<'a> {
     pub env: Env<'a>,
+    /// The untouched ground, generated on demand.
+    pub ground: Ground<'a>,
     pub now: &'a mut Now,
     pub state: &'a mut WorldState,
     pub inputs: &'a TickInputs,
@@ -115,8 +183,8 @@ pub trait RuleSystem {
 }
 
 /// The systems of these rules, in the order they run.
-pub static SYSTEMS: [&(dyn RuleSystem + Sync); 8] =
-    [&Commands, &Climate, &Actions, &Thermo, &Metabolism, &HealthRules, &Lifecycle, &Flora];
+pub static SYSTEMS: [&(dyn RuleSystem + Sync); 9] =
+    [&Commands, &Climate, &Actions, &Thermo, &Metabolism, &HealthRules, &Lifecycle, &Flora, &Chunks];
 
 /// Ids and versions of the systems, in order.
 pub fn system_list() -> Vec<(&'static str, u32)> {
@@ -207,28 +275,79 @@ impl RuleSystem for Commands {
     }
 }
 
-/// Land cells within `radius` of `(x, y)` (a square), row by row.
-fn land_around(w: &WorldMut<'_>, x: i32, y: i32, radius: u8) -> Vec<usize> {
+/// Beyond the limit of coordinates: nothing is placed and nobody walks there.
+fn beyond(x: i32, y: i32) -> bool {
+    x.unsigned_abs() > MAX_COORD as u32 || y.unsigned_abs() > MAX_COORD as u32
+}
+
+/// Land patches within `radius` of `(x, y)` (a square), row by row.
+fn land_around(w: &mut WorldMut<'_>, x: i32, y: i32, radius: u8) -> Vec<(Pos, Patch)> {
     let r = i32::from(radius);
-    let t = w.env.terrain;
-    (y - r..=y + r)
-        .flat_map(|cy| (x - r..=x + r).map(move |cx| (cx, cy)))
-        .filter(|(cx, cy)| t.in_bounds(*cx, *cy) && w.env.water_depth(w.now, t.idx(*cx, *cy)) == 0)
-        .map(|(cx, cy)| t.idx(cx, cy))
-        .collect()
-}
-
-fn set_record(w: &mut WorldMut<'_>, idx: usize, record: PlantRecord) {
-    if record == PlantRecord::default() {
-        w.state.plants.remove(&(idx as u32));
-    } else {
-        w.state.plants.insert(idx as u32, record);
+    let mut land = Vec::new();
+    for py in y - r..=y + r {
+        for px in x - r..=x + r {
+            let pos = Pos { x: px, y: py };
+            let patch = w.ground.patch(pos);
+            if w.env.water_depth(w.now, &patch) == 0 {
+                land.push((pos, patch));
+            }
+        }
     }
-    w.scratch.plants_changed = true;
+    land
 }
 
-fn record(state: &WorldState, idx: usize) -> PlantRecord {
-    state.plants.get(&(idx as u32)).copied().unwrap_or_default()
+fn set_record(w: &mut WorldMut<'_>, pos: Pos, record: PlantRecord) {
+    let (chunk, li) = chunk_of(pos);
+    if record == PlantRecord::default() {
+        if let Some(delta) = w.state.chunks.get_mut(&chunk) {
+            delta.plants.remove(&li);
+            if delta.plants.is_empty() {
+                w.state.chunks.remove(&chunk);
+            }
+        }
+    } else {
+        w.state.chunks.entry(chunk).or_default().plants.insert(li, record);
+    }
+    w.scratch.dirty_chunks.insert(chunk);
+}
+
+fn record(state: &WorldState, pos: Pos) -> PlantRecord {
+    let (chunk, li) = chunk_of(pos);
+    state.chunks.get(&chunk).and_then(|d| d.plants.get(&li)).copied().unwrap_or_default()
+}
+
+/// Catches the stored records of a chunk up with the hourly clean-up
+/// through the hour end `upto`, and remembers in the cache how far the
+/// chunk is settled. A chunk that stores nothing has nothing to settle.
+pub(crate) fn settle_chunk(w: &mut WorldMut<'_>, pos: ChunkPos, upto: Tick) {
+    let after = w.ground.cache.settled_through(pos);
+    if after.is_some_and(|a| a >= upto) {
+        return;
+    }
+    let regrowth = w.state.regrowth_percent;
+    let Some(delta) = w.state.chunks.get_mut(&pos) else { return };
+    let base = w.ground.base(pos);
+    if w.env.settle(regrowth).settle(delta, base, after, upto) {
+        w.scratch.dirty_chunks.insert(pos);
+        if delta.plants.is_empty() {
+            w.state.chunks.remove(&pos);
+        }
+    }
+    w.ground.cache.set_settled_through(pos, upto);
+}
+
+/// Before a command changes food around `(x, y)`: the chunks it touches
+/// are settled through the hour ends before this tick (the step's own
+/// pass tests this tick, as when commands ran before the hourly clean-up
+/// of a bounded map). A command neither wakes a chunk nor discovers it.
+fn settle_around(w: &mut WorldMut<'_>, x: i32, y: i32, radius: u8) {
+    let Some(upto) = hour_end_before(w.state.tick) else { return };
+    let r = i32::from(radius);
+    for cy in (y - r).div_euclid(CHUNK)..=(y + r).div_euclid(CHUNK) {
+        for cx in (x - r).div_euclid(CHUNK)..=(x + r).div_euclid(CHUNK) {
+            settle_chunk(w, ChunkPos { cy, cx }, upto);
+        }
+    }
 }
 
 /// Season index of a species today (fruiting only).
@@ -241,22 +360,22 @@ fn apply_command(w: &mut WorldMut<'_>, cmd: &CommandEnvelope, ev: &mut Events<'_
         ev.emit(None, EventKind::CommandRejected { command_id: cmd.id, reason }, None);
     };
     let t = w.state.tick;
-    let terrain = w.env.terrain;
     match cmd.command {
         WorldCommand::AddFood { x, y, radius, units } => {
-            if !terrain.in_bounds(x, y) {
+            if beyond(x, y) {
                 return reject(ev, RejectReason::OutOfBounds);
             }
             if radius > MAX_FOOD_RADIUS || units == 0 || units > MAX_CELL_FOOD {
                 return reject(ev, RejectReason::OutOfRange);
             }
+            settle_around(w, x, y, radius);
             let mut cells = 0;
-            for idx in land_around(w, x, y, radius) {
-                let plant = w.env.plant_units(w.state, w.now, idx);
-                let mut rec = record(w.state, idx);
+            for (pos, patch) in land_around(w, x, y, radius) {
+                let mut rec = record(w.state, pos);
+                let plant = w.env.plant_units_given(rec.eaten, w.state.regrowth_percent, w.now, &patch);
                 let value = (plant.saturating_add(rec.extra)).saturating_add(units).min(MAX_CELL_FOOD);
                 rec.extra = rec.extra.max(value.saturating_sub(plant));
-                set_record(w, idx, rec);
+                set_record(w, pos, rec);
                 cells += 1;
             }
             ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells }, None);
@@ -265,60 +384,75 @@ fn apply_command(w: &mut WorldMut<'_>, cmd: &CommandEnvelope, ev: &mut Events<'_
             if percent > 1000 {
                 return reject(ev, RejectReason::OutOfRange);
             }
-            // Freeze regrowth so far at the old rate, then switch rates.
-            // Fruiting crops do not depend on the rate.
-            let idxs: Vec<u32> = w.state.plants.keys().copied().collect();
-            for idx in idxs {
-                let idx = idx as usize;
-                let sp = terrain.species_at(idx);
-                let vegetative =
-                    w.env.config.catalog.plant(sp).is_some_and(|p| matches!(p.growth, Growth::Vegetative(_)));
-                let mut rec = record(w.state, idx);
-                if vegetative && rec.eaten.is_some() {
-                    let units = w.env.plant_units(w.state, w.now, idx);
-                    rec.eaten = Some(Eaten { units, since: t, season: 0 });
-                    set_record(w, idx, rec);
+            // Every stored chunk, asleep or not: settle it at the old rate,
+            // then freeze regrowth so far and switch rates, so that a record
+            // never spans two rates. Fruiting crops do not depend on the rate.
+            let stored: Vec<ChunkPos> = w.state.chunks.keys().copied().collect();
+            if let Some(upto) = hour_end_before(t) {
+                for pos in &stored {
+                    settle_chunk(w, *pos, upto);
+                }
+            }
+            let regrowth = w.state.regrowth_percent;
+            let catalog = &w.env.config.catalog;
+            for pos in stored {
+                let Some(delta) = w.state.chunks.get_mut(&pos) else { continue };
+                let base = w.ground.base(pos);
+                let mut changed = false;
+                for (li, rec) in delta.plants.iter_mut() {
+                    let patch = Patch::of(base, usize::from(*li));
+                    let vegetative =
+                        catalog.plant(patch.species).is_some_and(|p| matches!(p.growth, Growth::Vegetative(_)));
+                    if vegetative && let Some(e) = rec.eaten {
+                        let units = w.env.plant_units_given(Some(e), regrowth, w.now, &patch);
+                        rec.eaten = Some(Eaten { units, since: t, season: 0 });
+                        changed = true;
+                    }
+                }
+                if changed {
+                    w.scratch.dirty_chunks.insert(pos);
                 }
             }
             w.state.regrowth_percent = percent;
             ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
         }
         WorldCommand::ClearFood { x, y, radius } => {
-            if !terrain.in_bounds(x, y) {
+            if beyond(x, y) {
                 return reject(ev, RejectReason::OutOfBounds);
             }
             if radius > MAX_FOOD_RADIUS {
                 return reject(ev, RejectReason::OutOfRange);
             }
+            settle_around(w, x, y, radius);
             let mut cells = 0;
             // Plants regrow from nothing, as after eating; a crop is gone for the season.
-            for idx in land_around(w, x, y, radius) {
-                let sp = terrain.species_at(idx);
+            for (pos, patch) in land_around(w, x, y, radius) {
+                let sp = patch.species;
                 let eaten = match w.env.config.catalog.plant(sp).map(|p| &p.growth) {
                     Some(Growth::Fruiting(_)) => Some(Eaten { units: u16::MAX, since: t, season: season_today(w, sp) }),
                     Some(Growth::Vegetative(_)) => Some(Eaten { units: 0, since: t, season: 0 }),
                     _ => None,
                 };
-                set_record(w, idx, PlantRecord { eaten, extra: 0 });
+                set_record(w, pos, PlantRecord { eaten, extra: 0 });
                 cells += 1;
             }
             ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells }, None);
         }
         WorldCommand::SpawnAgent { x, y, sex, age_years } => {
-            if !terrain.in_bounds(x, y) {
+            if beyond(x, y) {
                 return reject(ev, RejectReason::OutOfBounds);
             }
             if age_years.is_some_and(|a| a > MAX_SPAWN_AGE) {
                 return reject(ev, RejectReason::OutOfRange);
             }
-            let idx = terrain.idx(x, y);
-            if w.env.water_depth(w.now, idx) > 0 {
+            let patch = w.ground.patch(Pos { x, y });
+            if w.env.water_depth(w.now, &patch) > 0 {
                 return reject(ev, RejectReason::NotLand);
             }
             if w.state.body.len() >= MAX_AGENTS {
                 return reject(ev, RejectReason::TooMany);
             }
-            let felt = w.env.air_at(w.now, idx) as i16;
+            let felt = w.env.air_at(w.now, &patch) as i16;
             add_agent(w, Pos { x, y }, Body::new(200_000, 200_000, 900_000, felt), sex, age_years, ev);
             ev.emit(None, EventKind::CommandApplied { command_id: cmd.id, cells: 0 }, None);
         }
@@ -390,11 +524,14 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 5: ground without an edge (no step beyond the coordinate limit);
+        // heights in whole dm of any size; the drop of a step for the fall
+        // rule; a record that outlives operator food starts its clock anew.
         // 4: a child in arms takes no food while its carrier is hungry.
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        4
+        5
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -436,7 +573,6 @@ fn act(
     let Some(pos) = w.state.pos.get(id).copied() else { return done };
     let phys = &w.env.config.physiology;
     let life = &w.env.config.catalog.life;
-    let terrain = w.env.terrain;
     let age = w.state.life.get(id).map_or(0, |l| l.age(t));
     let carried = w.state.reproduction.get(id).is_some_and(|r| r.carried_by.is_some());
     let solid = age >= u64::from(life.solid_food_days) * TICKS_PER_DAY;
@@ -459,9 +595,13 @@ fn act(
         }
         Action::Move(dir) => {
             let (dx, dy) = dir.delta();
-            let (nx, ny) = (pos.x + dx, pos.y + dy);
+            let to = Pos { x: pos.x + dx, y: pos.y + dy };
             // A carried child goes where it is carried.
-            if carried || !terrain.in_bounds(nx, ny) || !w.env.passable(w.now, terrain.idx(nx, ny)) {
+            if carried || beyond(to.x, to.y) {
+                return done;
+            }
+            let there = w.ground.patch(to);
+            if !w.env.passable(w.now, &there) {
                 return done;
             }
             // The young walk unsteadily (infants not at all); a carrier too.
@@ -476,10 +616,11 @@ fn act(
                     return done;
                 }
             }
-            let climb = i32::from(terrain.elevation(nx, ny)) - i32::from(terrain.elevation(pos.x, pos.y));
-            let mut cost = phys.energy_per_step + climb.max(0) as u32 * phys.energy_per_dm_climb;
-            if w.env.water_depth(w.now, terrain.idx(nx, ny)) > 0 {
-                cost += phys.energy_per_wading_step;
+            let here = w.ground.patch(pos);
+            let climb = (i64::from(there.elevation) - i64::from(here.elevation)).clamp(0, i64::from(u32::MAX)) as u32;
+            let mut cost = phys.energy_per_step.saturating_add(climb.saturating_mul(phys.energy_per_dm_climb));
+            if w.env.water_depth(w.now, &there) > 0 {
+                cost = cost.saturating_add(phys.energy_per_wading_step);
             }
             if let Some(body) = w.state.body.get_mut(id) {
                 body.energy = body.energy.saturating_sub(cost);
@@ -494,32 +635,32 @@ fn act(
                     return done;
                 }
             }
-            w.state.pos.insert(id, Pos { x: nx, y: ny });
+            w.state.pos.insert(id, to);
             done.moved = true;
-            done.descent = (-climb).clamp(0, i32::from(u16::MAX)) as u16;
+            done.drop = step_drop(here.elevation, there.elevation, there.rugged);
         }
         Action::Eat if !solid || carrier_eats_first(w, id) => {}
         Action::Eat => done.ate = eat(w, id, id, pos, ev),
         Action::Drink if !solid => {}
         Action::Drink => {
             // The agent drinks from the deepest water within reach.
-            let mut deepest: Option<(u8, usize)> = None;
+            let mut deepest: Option<(u8, Patch)> = None;
             for dy in -1..=1 {
                 for dx in -1..=1 {
-                    let (x, y) = (pos.x + dx, pos.y + dy);
-                    if !terrain.in_bounds(x, y) || !w.env.drinkable(w.now, terrain.idx(x, y)) {
+                    let patch = w.ground.patch(Pos { x: pos.x + dx, y: pos.y + dy });
+                    if !w.env.drinkable(w.now, &patch) {
                         continue;
                     }
-                    let idx = terrain.idx(x, y);
-                    let depth = w.env.water_depth(w.now, idx);
+                    let depth = w.env.water_depth(w.now, &patch);
                     if deepest.is_none_or(|(d, _)| depth > d) {
-                        deepest = Some((depth, idx));
+                        deepest = Some((depth, patch));
                     }
                 }
             }
-            let snow = w.env.snow(w.now, terrain.idx(pos.x, pos.y));
-            let relief = if let Some((_, idx)) = deepest {
-                done.drank_stagnant = w.env.stagnant(w.now, idx);
+            let here = w.ground.patch(pos);
+            let snow = w.env.snow(w.now, &here);
+            let relief = if let Some((_, patch)) = deepest {
+                done.drank_stagnant = w.env.stagnant(w.now, &patch);
                 phys.thirst_relief_per_tick
             } else if snow {
                 done.chilled = true;
@@ -563,7 +704,7 @@ fn act(
     done
 }
 
-/// A child in arms eats from the cell only once its carrier is not hungry:
+/// A child in arms eats from the patch only once its carrier is not hungry:
 /// the carrier eats first.
 fn carrier_eats_first(w: &WorldMut<'_>, id: EntityId) -> bool {
     let carrier = w.state.reproduction.get(id).and_then(|r| r.carried_by);
@@ -577,17 +718,32 @@ fn carrier_eats_first(w: &WorldMut<'_>, id: EntityId) -> bool {
 /// digging by hand is the taker's.
 fn eat(w: &mut WorldMut<'_>, id: EntityId, eater: EntityId, pos: Pos, ev: &mut Events<'_>) -> Option<(u16, u16)> {
     let t = w.state.tick;
-    let idx = w.env.terrain.idx(pos.x, pos.y);
-    let mut rec = record(w.state, idx);
+    let patch = w.ground.patch(pos);
+    let mut rec = record(w.state, pos);
     let catalog = &w.env.config.catalog;
     let (units, hunger, thirst, slot) = if rec.extra > 0 {
         rec.extra -= 1;
-        set_record(w, idx, rec);
+        // The hourly clean-up leaves a record alone while operator food
+        // lies on it. A record that outlives the food starts its clock
+        // now, so that «every hour end since `since`» is exactly the hours
+        // at which the clean-up could have acted: a regrowing stock is
+        // re-based to what it is now, a crop keeps the amount taken.
+        if rec.extra == 0
+            && let Some(e) = rec.eaten
+        {
+            let regrowing = matches!(catalog.plant(patch.species).map(|p| &p.growth), Some(Growth::Vegetative(_)));
+            let units = match regrowing {
+                true => w.env.plant_units_given(Some(e), w.state.regrowth_percent, w.now, &patch),
+                false => e.units,
+            };
+            rec.eaten = Some(Eaten { units, since: t, season: e.season });
+        }
+        set_record(w, pos, rec);
         (1, w.env.config.physiology.hunger_relief_per_unit, 0, catalog.plants.len())
     } else {
-        let sp = w.env.terrain.species_at(idx);
+        let sp = patch.species;
         let species = catalog.plant(sp)?;
-        let available = w.env.plant_units(w.state, w.now, idx);
+        let available = w.env.plant_units_given(rec.eaten, w.state.regrowth_percent, w.now, &patch);
         if available == 0 {
             return None;
         }
@@ -608,7 +764,7 @@ fn eat(w: &mut WorldMut<'_>, id: EntityId, eater: EntityId, pos: Pos, ev: &mut E
             }
             _ => Some(Eaten { units: available - n, since: t, season: 0 }),
         };
-        set_record(w, idx, rec);
+        set_record(w, pos, rec);
         (n, food.hunger_relief, food.thirst_relief, usize::from(sp))
     };
     // A bigger body (size gene) takes more from a bite.
@@ -647,7 +803,6 @@ impl RuleSystem for Thermo {
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
         let phys = &w.env.config.physiology;
-        let terrain = w.env.terrain;
         let now = *w.now;
         // Agents per cell, for huddling.
         let mut per_cell: BTreeMap<(i32, i32), i16> = BTreeMap::new();
@@ -658,16 +813,16 @@ impl RuleSystem for Thermo {
         for id in ids {
             let Some(pos) = w.state.pos.get(id).copied() else { continue };
             let act = w.scratch.act(id);
-            let idx = terrain.idx(pos.x, pos.y);
-            let air = w.env.air_at(&now, idx);
+            let here = w.ground.patch(pos);
+            let air = w.env.air_at(&now, &here);
             let mut neighbours = -1; // not oneself
             for dy in -1..=1 {
                 for dx in -1..=1 {
                     neighbours += per_cell.get(&(pos.x + dx, pos.y + dy)).copied().unwrap_or(0);
                 }
             }
-            let wading = w.env.water_depth(&now, idx) > 0;
-            let shade = w.env.shade(idx);
+            let wading = w.env.water_depth(&now, &here) > 0;
+            let shade = w.env.shade(&here);
             // A fever raises the set point the core returns to.
             let fever = w.state.health.get(id).map_or(0, |h| h.fever(&w.env.config.catalog));
             let lh = &w.env.config.catalog.life;
@@ -884,8 +1039,57 @@ fn metabolize(w: &mut WorldMut<'_>, id: EntityId, ev: &mut Events<'_>) {
     }
 }
 
-/// Drops plant records that no longer differ from the untouched plant:
-/// fully regrown stock, or a crop of a season that is over.
+/// Works the active set out again from the positions: the chunks that
+/// touch the box of the active radius around a living agent, asleep or
+/// awake. A pure function of the positions: no memory, no hysteresis (the
+/// cache has those). The set is rebuilt only when the chunk box of some
+/// agent changed; chunks that became active are noted for the settle.
+pub(crate) fn refresh_active(state: &WorldState, scratch: &mut Scratch, ground: &mut Ground<'_>) {
+    let r = scratch.tuning.active_radius;
+    let mut boxes = std::mem::take(&mut scratch.boxes_next);
+    boxes.clear();
+    boxes.extend(state.pos.iter().map(|(_, p)| {
+        [
+            (p.x - r).div_euclid(CHUNK),
+            (p.x + r).div_euclid(CHUNK),
+            (p.y - r).div_euclid(CHUNK),
+            (p.y + r).div_euclid(CHUNK),
+        ]
+    }));
+    if boxes == scratch.boxes {
+        scratch.boxes_next = boxes;
+        return;
+    }
+    let mut active = BTreeSet::new();
+    for [cx0, cx1, cy0, cy1] in &boxes {
+        for cy in *cy0..=*cy1 {
+            for cx in *cx0..=*cx1 {
+                active.insert(ChunkPos { cy, cx });
+            }
+        }
+    }
+    scratch.boxes_next = std::mem::replace(&mut scratch.boxes, boxes);
+    if active != scratch.active {
+        scratch.woke.extend(active.difference(&scratch.active).copied());
+        ground.set_active(active.iter().copied());
+        scratch.active = active;
+    }
+}
+
+/// The clean-up of plant records that no longer differ from the untouched
+/// plant (fully regrown stock, a crop of a season that is over), on ground
+/// most of which sleeps:
+/// - at every hour end, every active chunk that stores records is settled
+///   through that hour end, as on a bounded map;
+/// - a chunk that becomes active is settled through the last hour end
+///   before anyone can read it;
+/// - at every hour end the next [`SWEEP`] stored chunks after the cursor
+///   `WorldState::sweep` (map order, wrapping) are settled too, so that
+///   records nobody returns to do not stay for ever.
+///
+/// The food a rule reads is the same as if every chunk were visited every
+/// hour (see [`crate::flora::Settle`]); which droppable records are still
+/// in store is a function of positions, commands and the cursor.
 pub struct Flora;
 
 impl RuleSystem for Flora {
@@ -893,39 +1097,147 @@ impl RuleSystem for Flora {
         "genesis.flora"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: records per chunk; sleeping chunks are caught up on waking
+        // and by the sweep.
+        2
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
-        if !is_segment_end(w.state.tick) {
-            return;
+        let t = w.state.tick;
+        // Positions are final: the active set of the next tick.
+        refresh_active(w.state, w.scratch, &mut w.ground);
+        if is_segment_end(t) {
+            let due: Vec<ChunkPos> =
+                w.scratch.active.iter().filter(|pos| w.state.chunks.contains_key(pos)).copied().collect();
+            for pos in due {
+                settle_chunk(w, pos, t);
+            }
+            for _ in 0..w.scratch.tuning.sweep {
+                let after = (Bound::Excluded(w.state.sweep), Bound::Unbounded);
+                let next = w.state.chunks.range(after).next().or_else(|| w.state.chunks.iter().next());
+                let Some(pos) = next.map(|(pos, _)| *pos) else { break };
+                settle_chunk(w, pos, t);
+                w.state.sweep = pos;
+            }
+        } else if !w.scratch.woke.is_empty()
+            && let Some(upto) = hour_end_at_or_before(t)
+        {
+            let woke = std::mem::take(&mut w.scratch.woke);
+            for pos in &woke {
+                settle_chunk(w, *pos, upto);
+            }
         }
-        let catalog = &w.env.config.catalog;
-        let done: Vec<u32> = w
-            .state
-            .plants
-            .iter()
-            .filter(|(idx, r)| {
-                let idx = **idx as usize;
-                let Some(e) = r.eaten else { return r.extra == 0 };
-                if r.extra > 0 {
-                    return false;
-                }
-                let sp = w.env.terrain.species_at(idx);
-                match catalog.plant(sp).map(|p| &p.growth) {
-                    Some(Growth::Fruiting(_)) => e.season != w.env.flora.get(w.now.day, sp).season,
-                    Some(Growth::Vegetative(_)) => {
-                        let regrowth = w.state.regrowth_percent;
-                        let left = w.env.plant_units_given(Some(e), regrowth, w.now, idx);
-                        left >= w.env.plant_units_given(None, regrowth, w.now, idx)
+    }
+}
+
+/// Blocks along one side of a chunk.
+const BLOCKS: i32 = CHUNK / BLOCK;
+
+/// Discovery: the blocks (8 × 8 patches) in the sight box of every awake
+/// agent are added to the map of what has been seen. A chunk's first entry
+/// keeps the tick and the lowest id among those who saw it then, and an
+/// event tells the operator. This is operator knowledge: no rule and no
+/// observation reads it.
+///
+/// Only agents whose position, sight or sleep changed since the last tick
+/// are looked at: the others' boxes are in the map already.
+pub(crate) fn discover(
+    config: &WorldConfig,
+    now: &Now,
+    state: &mut WorldState,
+    scratch: &mut Scratch,
+    ev: &mut Events<'_>,
+) {
+    let t = ev.tick();
+    let fresh = scratch.seen.len() != state.pos.len();
+    if fresh {
+        scratch.seen.clear();
+    }
+    let mut found: Vec<(ChunkPos, EntityId)> = Vec::new();
+    for (i, (id, pos)) in state.pos.iter().enumerate() {
+        let life = state.life.get(id).filter(|_| !is_asleep(state, id));
+        let r = life.map_or(0, |l| sight_now(config, now, l, state.health.get(id)));
+        let entry = (id, *pos, r);
+        if fresh {
+            scratch.seen.push(entry);
+        } else if scratch.seen[i] == entry {
+            continue;
+        } else {
+            scratch.seen[i] = entry;
+        }
+        if r == 0 {
+            continue;
+        }
+        let (bx0, bx1) = ((pos.x - r).div_euclid(BLOCK), (pos.x + r).div_euclid(BLOCK));
+        let (by0, by1) = ((pos.y - r).div_euclid(BLOCK), (pos.y + r).div_euclid(BLOCK));
+        for cy in by0.div_euclid(BLOCKS)..=by1.div_euclid(BLOCKS) {
+            for cx in bx0.div_euclid(BLOCKS)..=bx1.div_euclid(BLOCKS) {
+                let mut blocks = [0u8; 8];
+                for by in by0.max(cy * BLOCKS)..=by1.min(cy * BLOCKS + BLOCKS - 1) {
+                    for bx in bx0.max(cx * BLOCKS)..=bx1.min(cx * BLOCKS + BLOCKS - 1) {
+                        blocks[(by - cy * BLOCKS) as usize] |= 1 << (bx - cx * BLOCKS);
                     }
-                    _ => true,
                 }
-            })
-            .map(|(idx, _)| *idx)
-            .collect();
-        w.scratch.plants_changed |= !done.is_empty();
-        for idx in done {
-            w.state.plants.remove(&idx);
+                let chunk = ChunkPos { cy, cx };
+                match state.discovered.entry(chunk) {
+                    Entry::Vacant(v) => {
+                        v.insert(Discovery { tick: t, by: id, blocks });
+                        found.push((chunk, id));
+                        scratch.dirty_seen.insert(chunk);
+                    }
+                    Entry::Occupied(mut o) => {
+                        let known = &mut o.get_mut().blocks;
+                        if known.iter().zip(&blocks).any(|(k, b)| k | b != *k) {
+                            known.iter_mut().zip(&blocks).for_each(|(k, b)| *k |= b);
+                            scratch.dirty_seen.insert(chunk);
+                        }
+                    }
+                }
+            }
         }
+    }
+    // Event ids are part of the state: new chunks in map order.
+    found.sort_unstable();
+    for (chunk, by) in found {
+        ev.emit(Some(by), EventKind::ChunkDiscovered { cx: chunk.cx, cy: chunk.cy }, None);
+    }
+}
+
+/// The census window follows the group: at the end of a day, if the
+/// middle of the living (the lower median of x and of y) lies outside the
+/// window, the window is put on the 2 × 2 chunks centred nearest to it.
+fn move_census(state: &mut WorldState) {
+    let n = state.pos.len();
+    if n == 0 {
+        return;
+    }
+    let (mut xs, mut ys): (Vec<i32>, Vec<i32>) = state.pos.iter().map(|(_, p)| (p.x, p.y)).unzip();
+    xs.sort_unstable();
+    ys.sort_unstable();
+    let (mx, my) = (xs[(n - 1) / 2], ys[(n - 1) / 2]);
+    let inside = |v: i32, chunk: i32| v >= chunk * CHUNK && v < (chunk + 2) * CHUNK;
+    if !(inside(mx, state.census.cx) && inside(my, state.census.cy)) {
+        let corner = |v: i32| (v + CHUNK / 2).div_euclid(CHUNK) - 1;
+        state.census = ChunkPos { cy: corner(my), cx: corner(mx) };
+    }
+}
+
+/// What follows from where the agents ended the tick: the map of what has
+/// been seen, the census window of the daily statistics, and the cache of
+/// generated ground.
+pub struct Chunks;
+
+impl RuleSystem for Chunks {
+    fn id(&self) -> &'static str {
+        "genesis.chunks"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
+        discover(w.env.config, w.now, w.state, w.scratch, ev);
+        if w.env.calendar.is_day_end(w.state.tick) {
+            move_census(w.state);
+        }
+        w.ground.trim();
     }
 }
