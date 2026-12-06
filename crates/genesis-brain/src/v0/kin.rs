@@ -8,7 +8,7 @@ use super::{
     CORE_CHILLED, CORE_HOT, ENERGY_NAP, FEEL_COLD, FEEL_HOT, HUNGER_GOAL, HUNGER_NIBBLE, Mind, NIGHT, NIGHT_HUNGER,
     ROOST_RANGE, THIRST_DESPERATE, THIRST_GOAL, THIRST_SIP, THIRST_URGENT, View, Why, chebyshev, reach, unwell,
 };
-use crate::{CareKind, CareNow, KinCue, KinMemory, PartnerPreference};
+use crate::{CareKind, CareNow, Drive, KinCue, KinMemory, PartnerPreference, Rule};
 use genesis_core::rng::{Stream, chance};
 use genesis_core::{Action, AgentObs, Dir, EntityId, LifeStage, Observation, Sex, TICKS_PER_DAY, TICKS_PER_YEAR, Tick};
 use serde::{Deserialize, Serialize};
@@ -691,6 +691,12 @@ impl Mind {
 
     /// A step toward a place in sight, with no walk to remember: straight
     /// on, or a little to the side, on dry ground (or wading if `wade`).
+    /// Care overrides the plan made so far, for the young one `who`.
+    fn overrule_for(&mut self, rule: Rule, who: EntityId) {
+        self.overrule(rule);
+        self.cause.who = Some(who);
+    }
+
     pub(super) fn step_near(&mut self, view: &View<'_>, dx: i32, dy: i32, wade: bool) -> Action {
         let Some(direct) = Dir::towards(dx, dy) else { return Action::Rest };
         let open = |d: Dir| view.dry(d) || (wade && view.passable(d));
@@ -733,6 +739,8 @@ impl Mind {
         if let Some((p, since)) = self.courting {
             let beside = candidates.iter().any(|(_, o)| o.id == p && reach(o.dx, o.dy) <= 1);
             if beside && t < since + COURT_TICKS {
+                self.why_who(Rule::Court, p);
+                self.cause.drive = Some(Drive::Urge(self.urge));
                 return Some(Action::Mate(p));
             }
             if t >= since + COURT_TICKS
@@ -756,9 +764,13 @@ impl Mind {
         match (best(true), best(false)) {
             (Some((a, o)), Some((b, _))) if b < a + APPEAL_WALK => {
                 self.courting = Some((o.id, t));
+                self.why_who(Rule::Court, o.id);
+                self.cause.drive = Some(Drive::Urge(self.urge));
                 Some(Action::Mate(o.id))
             }
             (_, Some((_, o))) if reach(o.dx, o.dy) > 1 => {
+                self.why_who(Rule::GoToPartner, o.id);
+                self.cause.drive = Some(Drive::Urge(self.urge));
                 Some(self.step_near(view, i32::from(o.dx), i32::from(o.dy), false))
             }
             _ => None,
@@ -790,6 +802,7 @@ impl Mind {
                     }
                     self.note_nursing(c, t);
                     self.care = Some(CareNow { kind: CareKind::Nursing, agent: c });
+                    self.why_who(Rule::Nurse, c);
                     return Some(Action::Nurse(c));
                 }
             }
@@ -802,6 +815,7 @@ impl Mind {
             && self.can_feed(obs, view, c)
         {
             self.care = Some(CareNow { kind: CareKind::Feeding, agent: c });
+            self.why_who(Rule::FeedCarriedChild, c);
             return Some(Action::Feed(c));
         }
         None
@@ -872,7 +886,14 @@ impl Mind {
             let b = self.bonds.get(&c).copied();
             // A child it only helps with: it stays its mother's.
             if b.is_some_and(|b| !b.in_my_care()) {
-                return self.help_carry(obs, view, rng, action, c, b.and_then(|b| b.with));
+                let done = self.help_carry(obs, view, rng, action, c, b.and_then(|b| b.with));
+                if done != action {
+                    let target = self.cause.target.filter(|_| matches!(done, Action::Move(_)));
+                    self.overrule(Rule::HelpCarry);
+                    self.cause.who = Some(c);
+                    self.cause.target = target;
+                }
+                return done;
             }
             if b.is_none_or(|b| b.carry_age(t)) {
                 let long = match action {
@@ -882,11 +903,13 @@ impl Mind {
                 };
                 if long && b.is_some_and(|b| b.age(t).is_some_and(|a| a >= SOLID_AGE)) {
                     self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
+                    self.overrule_for(Rule::PutDownToEat, c);
                     return Action::PutDown;
                 }
             } else if !pressed {
                 // Of walking age: down it goes, to walk beside her.
                 self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
+                self.overrule_for(Rule::PutDownToWalk, c);
                 return Action::PutDown;
             }
             // Twins: on a trip one is taken and the other (too young to
@@ -901,6 +924,7 @@ impl Mind {
                 if let Some(o) = left.filter(|o| chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > 1) {
                     if self.swap == Some(o.id) {
                         self.care = Some(CareNow { kind: CareKind::PuttingDown, agent: c });
+                        self.overrule_for(Rule::PutDownTwin, c);
                         return Action::PutDown;
                     }
                     self.swap = Some(o.id);
@@ -913,6 +937,7 @@ impl Mind {
                 Some(o) if reach(o.dx, o.dy) <= 1 => {
                     if matches!(action, Action::Move(_) | Action::Sleep) {
                         self.care = Some(CareNow { kind: CareKind::PickingUp, agent: c });
+                        self.overrule_for(Rule::PickUpChild, c);
                         return Action::Carry(c);
                     }
                 }
@@ -920,10 +945,12 @@ impl Mind {
                 // is urgent right now.
                 Some(o) if !pressed || (free && back(&b)) => {
                     self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
+                    self.overrule_for(Rule::GoToChild, c);
                     return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
                 }
                 None if (!pressed || (free && back(&b))) && !obs.asleep && (b.x, b.y) != (obs.x, obs.y) => {
                     self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
+                    self.overrule_for(Rule::FetchChild, c);
                     let (x, y) = (b.x, b.y);
                     return self.step_towards(obs, view, (x, y), rng, false, super::Why::Spot);
                 }
@@ -943,6 +970,7 @@ impl Mind {
             });
             if let Some(o) = own.flatten() {
                 self.care = Some(CareNow { kind: CareKind::PickingUp, agent: o.id });
+                self.overrule_for(Rule::CarryChildAlong, o.id);
                 return Action::Carry(o.id);
             }
         }
@@ -974,9 +1002,11 @@ impl Mind {
             if let Some(o) = left {
                 if reach(o.dx, o.dy) <= 1 {
                     self.care = Some(CareNow { kind: CareKind::PickingUp, agent: o.id });
+                    self.overrule_for(Rule::PickUpKinChild, o.id);
                     return Action::Carry(o.id);
                 }
                 self.care = Some(CareNow { kind: CareKind::GoingTo, agent: o.id });
+                self.overrule_for(Rule::GoToKinChild, o.id);
                 return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
             }
         }
@@ -996,18 +1026,21 @@ impl Mind {
                         let near = if o.carried { STAY_NEAR } else { 1 };
                         if reach(o.dx, o.dy) > near {
                             self.care = Some(CareNow { kind: CareKind::GoingTo, agent: *c });
+                            self.overrule_for(Rule::KeepBesideBaby, *c);
                             return self.step_near(view, i32::from(o.dx), i32::from(o.dy), false);
                         }
                         if let Action::Move(d) = action {
                             let (dx, dy) = d.delta();
                             if chebyshev(dx, dy, i32::from(o.dx), i32::from(o.dy)) > near {
                                 self.care = Some(CareNow { kind: CareKind::Waiting, agent: *c });
+                                self.overrule_for(Rule::WaitForChild, *c);
                                 return Action::Rest;
                             }
                         }
                     }
                     None if !obs.asleep && (b.x, b.y) != (obs.x, obs.y) => {
                         self.care = Some(CareNow { kind: CareKind::GoingTo, agent: *c });
+                        self.overrule_for(Rule::KeepBesideBaby, *c);
                         let (x, y) = (b.x, b.y);
                         return self.step_towards(obs, view, (x, y), rng, false, super::Why::Spot);
                     }
@@ -1043,6 +1076,7 @@ impl Mind {
                 .map(|(id, b)| (*id, (b.x, b.y)));
             if let Some((c, spot)) = lost {
                 self.care = Some(CareNow { kind: CareKind::GoingTo, agent: c });
+                self.overrule_for(Rule::SearchLostChild, c);
                 return self.step_towards(obs, view, spot, rng, false, super::Why::Spot);
             }
         }
@@ -1067,6 +1101,7 @@ impl Mind {
             });
             if let Some(o) = lagging {
                 self.care = Some(CareNow { kind: CareKind::Waiting, agent: o.id });
+                self.overrule_for(Rule::WaitForWalker, o.id);
                 return Action::Rest;
             }
         }
@@ -1083,6 +1118,7 @@ impl Mind {
                 .min_by_key(|o| o.id);
             if let Some(o) = child {
                 self.care = Some(CareNow { kind: CareKind::Feeding, agent: o.id });
+                self.overrule_for(Rule::ShareBite, o.id);
                 return Action::Feed(o.id);
             }
         }
@@ -1223,19 +1259,24 @@ impl Mind {
                     }
                     self.note_nursing(crier.id, t);
                     self.care = Some(CareNow { kind: CareKind::Nursing, agent: crier.id });
+                    self.why_who(Rule::NurseCrier, crier.id);
                     return Some(Action::Nurse(crier.id));
                 }
                 if self.can_feed(obs, view, crier.id) {
                     self.care = Some(CareNow { kind: CareKind::Feeding, agent: crier.id });
+                    self.why_who(Rule::FeedCrier, crier.id);
                     return Some(Action::Feed(crier.id));
                 }
                 self.care = Some(CareNow { kind: CareKind::GoingTo, agent: crier.id });
+                self.why_who(Rule::GoToCrier, crier.id);
                 return Some(Action::Rest);
             }
             self.care = Some(CareNow { kind: CareKind::GoingTo, agent: crier.id });
+            self.why_who(Rule::GoToCrier, crier.id);
             return Some(self.step_near(view, i32::from(crier.dx), i32::from(crier.dy), false));
         }
         if d > 2 && chance(rng, CRY_ANSWER_WEAK) {
+            self.why_who(Rule::StepTowardCrier, crier.id);
             return Some(self.step_near(view, i32::from(crier.dx), i32::from(crier.dy), false));
         }
         None
@@ -1259,6 +1300,7 @@ impl Mind {
         let bad_here = obs.thirst < THIRST_DESPERATE && self.bad_water_at((obs.x, obs.y), 0, obs.tick);
         if obs.thirst >= THIRST_SIP && view.water_near() && !bad_here {
             self.note_drink(obs);
+            self.why_by(Rule::ChildDrinks, Drive::Thirst(Drive::permille(obs.thirst)));
             return Some(Action::Drink);
         }
         // Too small for solid food: it cries for the breast instead.
@@ -1269,10 +1311,13 @@ impl Mind {
             let shared = obs.others.iter().any(|o| o.dx == 0 && o.dy == 0);
             self.bite = Some(super::Bite { species: c.species, hunger: obs.hunger, shared });
             self.note_bite(c.species, obs.tick);
+            self.why_by(Rule::ChildEats, Drive::Hunger(Drive::permille(obs.hunger)));
             return Some(Action::Eat);
         }
         let tired = obs.energy < ENERGY_RESTED_CHILD;
         if held || obs.size < WALK_SIZE {
+            self.why_by(Rule::ChildRestsInArms, Drive::Energy(Drive::permille(obs.energy)));
+            self.cause.who = obs.carried_by;
             return Some(if night || tired { Action::Sleep } else { Action::Rest });
         }
         // Walking, it goes to water and food itself when the need presses.
@@ -1283,16 +1328,21 @@ impl Mind {
         if let Some(o) = obs.others.iter().find(|o| o.id == carer) {
             self.care = Some(CareNow { kind: CareKind::Following, agent: carer });
             if reach(o.dx, o.dy) > 1 {
+                self.why_who(Rule::ChildFollowsCarer, carer);
                 return Some(self.step_near(view, i32::from(o.dx), i32::from(o.dy), false));
             }
+            self.why_who(Rule::ChildBesideCarer, carer);
             return Some(if o.asleep || night || obs.energy < ENERGY_NAP_CHILD { Action::Sleep } else { Action::Rest });
         }
         if let Some(a) = self.wait_in_dark(obs) {
+            self.why_who(Rule::ChildWaitsInDark, carer);
             return Some(a);
         }
         let b = *self.bonds.get(&carer)?;
         if obs.tick < b.seen + LOOK_FOR_CARER && (b.x, b.y) != (obs.x, obs.y) {
             self.care = Some(CareNow { kind: CareKind::Following, agent: carer });
+            self.why_who(Rule::ChildLooksForCarer, carer);
+            self.cause.target = Some(crate::Target { x: b.x, y: b.y, from: crate::TargetFrom::LastSeen });
             let (dx, dy) = (b.x - obs.x, b.y - obs.y);
             return Some(self.step_near(view, dx, dy, false));
         }
@@ -1342,6 +1392,8 @@ impl Mind {
             return None;
         }
         self.care = Some(CareNow { kind: CareKind::Following, agent: carer });
+        self.why_who(Rule::ChildCloseAtDusk, carer);
+        self.cause.drive = Some(Drive::Dark(obs.light));
         Some(self.step_near(view, i32::from(o.dx), i32::from(o.dy), false))
     }
 
@@ -1354,6 +1406,7 @@ impl Mind {
         let carer = self.carer()?;
         let o = obs.others.iter().find(|o| o.id == carer)?;
         self.care = Some(CareNow { kind: CareKind::Following, agent: carer });
+        self.why_who(Rule::ChildStaysNearCarer, carer);
         if reach(o.dx, o.dy) > CHILD_RANGE {
             return Some(self.step_near(view, i32::from(o.dx), i32::from(o.dy), true));
         }
