@@ -49,6 +49,9 @@ pub enum Subsystem {
     /// Wind near the ground (a stand-in until the climate owns it): one
     /// key per noise channel, the lattice step selects the stream.
     Wind = 14,
+    /// Hearing: thunder claps (keyed by chunk) and the ear's bearing
+    /// error (keyed by listener); the tick selects the stream.
+    Hearing = 15,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }

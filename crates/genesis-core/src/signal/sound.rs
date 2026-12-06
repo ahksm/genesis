@@ -148,6 +148,17 @@ pub fn level_at(src: &SoundSource, at: Pos, air: &Air, cover: &mut impl CoverMap
 /// Background noise at a patch: quiet air, wind (more in a forest), rain,
 /// and the nearest open water, added by energy.
 pub fn background_at(at: Pos, air: &Air, cover: &mut impl CoverMap) -> Db10 {
+    let (air_noise, water) = background_parts(at, air, cover);
+    match water {
+        Some((_, w)) => add_db(air_noise, w),
+        None => air_noise,
+    }
+}
+
+/// The background at a patch in two parts: the air (quiet air, wind,
+/// rain), and the nearest unfrozen water within [`WATER_NOISE_RADIUS`]
+/// with its level here (hearing names water as a sound of its own).
+pub fn background_parts(at: Pos, air: &Air, cover: &mut impl CoverMap) -> (Db10, Option<(Pos, Db10)>) {
     let here = cover.cover(at);
     let wind_ms10 = air.wind.speed_cm_s as Db10 / 10; // tenths of m/s
     let mut wind = WIND_NOISE_BASE + WIND_NOISE_SLOPE * wind_ms10 / 10;
@@ -160,9 +171,10 @@ pub fn background_at(at: Pos, air: &Air, cover: &mut impl CoverMap) -> Db10 {
     } else if air.raining {
         level = add_db(level, RAIN_NOISE);
     }
-    // Nearest unfrozen water within the radius: its noise falls by
-    // spreading from the patch's mean distance.
-    let mut nearest: Option<i64> = None;
+    // Nearest unfrozen water within the radius (the first in row order
+    // among equals): its noise falls by spreading from the patch's mean
+    // distance.
+    let mut nearest: Option<(i64, Pos)> = None;
     let r = WATER_NOISE_RADIUS;
     for dy in -r..=r {
         for dx in -r..=r {
@@ -170,14 +182,14 @@ pub fn background_at(at: Pos, air: &Air, cover: &mut impl CoverMap) -> Db10 {
             let water = if dx == 0 && dy == 0 { here.water } else { cover.cover(p).water };
             if water {
                 let d = distance_cm(p, at);
-                nearest = Some(nearest.map_or(d, |n: i64| n.min(d)));
+                if nearest.is_none_or(|(n, _)| d < n) {
+                    nearest = Some((d, p));
+                }
             }
         }
     }
-    if let Some(d) = nearest {
-        level = add_db(level, WATER_NOISE - db20(d as u64, (NEAR_M * 100) as u64));
-    }
-    level
+    let water = nearest.map(|(d, p)| (p, WATER_NOISE - db20(d as u64, (NEAR_M * 100) as u64)));
+    (level, water)
 }
 
 /// Everything heard at a patch, loudest first (ties by emitter, then by

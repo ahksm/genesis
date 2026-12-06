@@ -114,6 +114,15 @@ impl SignalField {
         self.plume.advance(wind, active);
     }
 
+    /// Works out the air (temperature, rain, wind) of `now` without
+    /// starting a tick: the world calls it once a step is over and when it
+    /// is built, so that what is heard between steps belongs to the time
+    /// of the observation, also after a reload.
+    pub fn set_air(&mut self, now: &Now) {
+        let wind = self.wind_model.at(now);
+        self.air = Air::of(now, wind);
+    }
+
     // --- emission (rule systems) -------------------------------------------
 
     pub fn emit_sound(&mut self, src: SoundSource) {

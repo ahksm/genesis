@@ -173,9 +173,13 @@ fn a_neighbour_with_milk_nurses_a_toddler_that_stays_with_its_mother() {
         // make an orphan hers. (With the default seed the two mothers keep
         // close enough for that; elsewhere she may wander off. Every half
         // hour gave 61 ticks before sight had a line of sight (#46) and 59
-        // after: the families lose each other behind hills by day.)
+        // after: the families lose each other behind hills by day.) Illness
+        // is healed at the same moments: with hearing (#47) the toddler
+        // caught an illness on this seed and died of it, which is not what
+        // this test is about.
         if nursed < 60 && t < t0 + 6 * TICKS_PER_DAY && t.is_multiple_of(15) {
             let mut state = w.state().clone();
+            heal(&mut state);
             let b = state.body.get_mut(c).unwrap();
             b.hunger = b.hunger.max(hungry);
             w = World::from_state(w.config().clone(), state).unwrap();
