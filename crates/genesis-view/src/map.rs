@@ -719,6 +719,39 @@ mod tests {
         Ground::new(&genesis_pack::mvp(3), "0123456789abcdef", 0)
     }
 
+    /// A world on a pack that copies its procedural ground looks the same:
+    /// the planes and the shading, whose halo comes from the neighbours.
+    #[test]
+    fn a_pack_copy_of_the_ground_looks_the_same() {
+        use genesis_core::ground_pack::{KNOWN_LAYERS, PackBuilder, hex, pack_hash};
+        use genesis_core::{Fallback, PackSource, PackSpec, ProcParams};
+        let config = genesis_pack::mvp(3);
+        let procedural = ProceduralSource::new(3, ProcParams::default());
+        let species = config.catalog.plants.iter().map(|p| p.id.clone()).collect();
+        let mut builder = PackBuilder::new("t", 1, species);
+        let layers: Vec<&str> = KNOWN_LAYERS.iter().map(|k| k.name).collect();
+        let mut blob = Vec::new();
+        for cy in -1..=1 {
+            for cx in 4..=6 {
+                let base = procedural.generate(ChunkPos { cy, cx }, &config.catalog);
+                blob.extend(builder.add_base(&base, &config.catalog, &layers).unwrap());
+            }
+        }
+        let index = builder.finish().1;
+        let mut on_pack = config.clone();
+        // Flat land outside: the halo must come from the pack's neighbours.
+        let fallback = Fallback::Flat { elevation_dm: 0 };
+        on_pack.terrain =
+            TerrainSpec::Pack(PackSpec { id: "t".into(), version: 1, hash: hex(&pack_hash(&index)), fallback });
+        let source = PackSource::open(&on_pack.terrain, 3, &index, Arc::new(blob)).unwrap();
+        let g = Ground::with_source(&on_pack, Arc::new(source), "0123456789abcdef", 0);
+        let pos = ChunkPos { cy: 0, cx: 5 };
+        assert_eq!(g.encode_chunk(pos), ground().encode_chunk(pos));
+        assert_eq!(g.info(Pos { x: 0, y: 0 }, false).source.kind, "pack");
+        // At the edge of the pack the halo is the flat land.
+        assert_ne!(g.encode_chunk(ChunkPos { cy: 1, cx: 6 }), ground().encode_chunk(ChunkPos { cy: 1, cx: 6 }));
+    }
+
     #[test]
     fn the_chunk_layout_matches_the_contract() {
         let g = ground();
