@@ -65,3 +65,6 @@ are in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 - `docs/pack-format.md`: the ground pack: the format of tiles and layers,
   how the data reaches the core without input/output.
 - `docs/plan-*.md`: plans of completed stages (a history of decisions).
+- `docs/design/`: design documents written before code; `docs/design/mind-v1.md`
+  is mind v1: drives, affect, memory, attachment, and the social and moral
+  layers (#65).

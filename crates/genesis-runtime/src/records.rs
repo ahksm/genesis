@@ -1,6 +1,6 @@
 //! What the shell stores. Every type here is part of the on-disk format.
 
-use genesis_brain::BrainInfo;
+use genesis_brain::{BrainInfo, Cause};
 use genesis_core::{Event, StateHash, Tick, TickInputs, WorldConfig, WorldState};
 use genesis_log::Hash;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,19 @@ use serde::{Deserialize, Serialize};
 /// statistics refer to the census window. A snapshot holds the agents,
 /// the global systems, the chunk differences and the discovery map, and
 /// never the generated ground.
-pub const FORMAT_VERSION: u32 = 6;
+/// 7: the decision log. A tick of a brain that tells why it decided is
+/// written as [`WalRecord::Explained`]: the inputs and the cause of each
+/// decision, a cause repeating the tick before left out (see
+/// [`TickWhy`] and `docs/decision-log.md`). Nothing else changed: a world
+/// of format 6 still opens and goes on writing plain [`WalRecord::Tick`]
+/// records, so the version that made it can still open it.
+pub const FORMAT_VERSION: u32 = 7;
+
+/// The oldest format this version opens.
+pub const MIN_FORMAT_VERSION: u32 = 6;
+
+/// The first format whose input log may hold [`WalRecord::Explained`].
+pub const EXPLAINED_FORMAT: u32 = 7;
 
 pub const WAL_MAGIC: &[u8; 8] = b"GNWAL001";
 pub const HASHES_MAGIC: &[u8; 8] = b"GNHSH001";
@@ -51,6 +63,72 @@ pub enum WalRecord {
     /// an unboxed one.
     Header(Box<RunHeader>),
     Tick(TickInputs),
+    /// A tick with the cause of each decision (format 7 on).
+    Explained(TickInputs, TickWhy),
+}
+
+/// The causes of the decisions of one tick, in the order of the
+/// decisions. Most agents keep the cause of the tick before (a walk to the
+/// same place, a sleep), so only new causes are stored, with one bit per
+/// decision that says which ones are new. On the first tick of every day
+/// (a multiple of `TICKS_PER_DAY`, where the runtime keeps a mark of the
+/// record's place in the log) every cause is given, so the causes of any
+/// tick are known from the start of its day on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TickWhy {
+    /// Bit `i % 8` of byte `i / 8` is set when decision `i` has a new
+    /// cause (the next one in `causes`); clear: the same cause as this
+    /// agent's on the tick before. Empty: every decision has one.
+    pub fresh: Vec<u8>,
+    pub causes: Vec<Cause>,
+}
+
+impl TickWhy {
+    /// Every cause given.
+    pub fn full(causes: Vec<Cause>) -> Self {
+        Self { fresh: Vec::new(), causes }
+    }
+
+    /// Stores `causes`, leaving out those `same` says repeat the tick before.
+    pub fn new(causes: &[Cause], same: impl Fn(usize) -> bool) -> Self {
+        let mut fresh = vec![0u8; causes.len().div_ceil(8)];
+        let mut kept = Vec::new();
+        for (i, c) in causes.iter().enumerate() {
+            if !same(i) {
+                fresh[i / 8] |= 1 << (i % 8);
+                kept.push(*c);
+            }
+        }
+        if kept.len() == causes.len() { Self::full(kept) } else { Self { fresh, causes: kept } }
+    }
+
+    /// The entries of `n` decisions in order: `Some` a new cause, `None`
+    /// the same as the tick before (or nothing, if the record is short).
+    pub fn entries(&self, n: usize) -> impl Iterator<Item = Option<Cause>> + '_ {
+        let mut next = self.causes.iter();
+        (0..n).map(move |i| {
+            let fresh = self.fresh.is_empty() || self.fresh.get(i / 8).is_some_and(|b| b & (1 << (i % 8)) != 0);
+            if fresh { next.next().copied() } else { None }
+        })
+    }
+}
+
+impl WalRecord {
+    /// The inputs of a tick record.
+    pub fn inputs(&self) -> Option<&TickInputs> {
+        match self {
+            WalRecord::Tick(inputs) | WalRecord::Explained(inputs, _) => Some(inputs),
+            WalRecord::Header(_) => None,
+        }
+    }
+
+    /// The inputs of a tick record, taken out.
+    pub fn into_inputs(self) -> Option<TickInputs> {
+        match self {
+            WalRecord::Tick(inputs) | WalRecord::Explained(inputs, _) => Some(inputs),
+            WalRecord::Header(_) => None,
+        }
+    }
 }
 
 /// State hash after a tick.

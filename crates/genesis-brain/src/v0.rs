@@ -31,7 +31,8 @@
 //! uninterrupted one.
 
 use crate::{
-    BadWater, Brain, BrainError, BrainInfo, CampMemory, CampRelease, CareNow, FoodAversion, FoodValue, MemorySummary,
+    BadWater, Brain, BrainError, BrainInfo, CampMemory, CampRelease, CareNow, Cause, Drive, FoodAversion, FoodValue,
+    MemorySummary, Rule, Target, TargetFrom,
 };
 use genesis_core::numbers::{self, NumberDef, Override};
 use genesis_core::rng::{Stream, Subsystem, below, chance, stream};
@@ -785,6 +786,10 @@ struct Mind {
     /// `blame_from_child`), and when: given to no child for
     /// [`AVERSION_HOLD`], however familiar to the carer herself.
     spoiled: Vec<(u16, Tick)>,
+    /// Why it chose the action of this decision (taken out after each
+    /// decision; never part of a checkpoint).
+    #[serde(skip)]
+    cause: Cause,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1439,6 +1444,7 @@ impl Mind {
         wade: bool,
         why: Why,
     ) -> Action {
+        self.cause.target = Some(Target { x: target.0, y: target.1, from: self.target_from(obs, view, target, why) });
         let Some(direct) = Dir::towards(target.0 - obs.x, target.1 - obs.y) else { return Action::Rest };
         let d = chebyshev(target.0, target.1, obs.x, obs.y);
         // Someone walked to who took a step is still the same walk.
@@ -1467,6 +1473,9 @@ impl Mind {
         let here = (obs.x, obs.y);
         let round = (following || blocked) && (self.moved || nav.round.last() != Some(&here));
         if (round && nav.round.contains(&here)) || obs.tick.saturating_sub(nav.since) > GIVE_UP {
+            let given_up = self.cause.target;
+            self.overrule(Rule::GiveUpTarget);
+            self.cause.target = given_up;
             self.give_up(target, why, obs.tick);
             return self.wander(view, rng, 1000, wade);
         }
@@ -1500,6 +1509,25 @@ impl Mind {
         let side = if turn.abs() == 4 { first } else { turn.signum() } as i8;
         nav.follow = Some(Follow { heading: nd, side, from: d });
         self.walk(nav, nd)
+    }
+
+    /// Where the target of a walk came from, for the cause record.
+    fn target_from(&self, obs: &Observation, view: &View<'_>, target: (i32, i32), why: Why) -> TargetFrom {
+        if self.camp.is_some_and(|c| (c.x, c.y) == target) {
+            return TargetFrom::Camp;
+        }
+        if self.home == Some(target) && why == Why::Roost {
+            return TargetFrom::Home;
+        }
+        let in_sight = view.at(target.0 - obs.x, target.1 - obs.y).is_some();
+        match why {
+            Why::Roam => TargetFrom::Unexplored,
+            Why::Company if in_sight => TargetFrom::Agent,
+            Why::Roost | Why::Company => TargetFrom::LastSeen,
+            Why::Food | Why::Water | Why::Cool | Why::Spot if in_sight => TargetFrom::Sight,
+            Why::Spot => TargetFrom::LastSeen,
+            Why::Food | Why::Water | Why::Cool => TargetFrom::Memory,
+        }
     }
 
     /// A step of the walk `nav`, heading `d`.
@@ -1925,10 +1953,21 @@ impl Mind {
         let overheating = obs.core_temp >= CORE_OVERHEAT && !chills(obs) && obs.energy >= ENERGY_COLLAPSE;
         // Too tired to stay up and move, it would only lie down again.
         if obs.core_temp <= CORE_FREEZING && obs.energy >= ENERGY_COLLAPSE {
+            self.why_by(Rule::WokenByCold, Drive::Cold(obs.core_temp));
             self.woke_cold = Some(obs.tick);
             return Action::Idle;
         }
-        if need || overheating {
+        if need {
+            let drive = if obs.thirst >= WAKE_THIRST {
+                Drive::Thirst(Drive::percent(obs.thirst))
+            } else {
+                Drive::Hunger(Drive::percent(obs.hunger))
+            };
+            self.why_by(Rule::WokenByNeed, drive);
+            return Action::Idle;
+        }
+        if overheating {
+            self.why_by(Rule::WokenByHeat, Drive::Heat(obs.core_temp));
             return Action::Idle;
         }
         // Ill or hurt, it sleeps longer by day; so does a small child.
@@ -1939,7 +1978,16 @@ impl Mind {
         } else {
             ENERGY_RESTED
         };
-        if night || obs.energy < rested { Action::Sleep } else { Action::Idle }
+        if night || obs.energy < rested {
+            // At night the dark alone keeps it asleep.
+            let drive =
+                if night { Drive::Dark(Drive::of_mille(obs.light)) } else { Drive::Energy(Drive::percent(obs.energy)) };
+            self.why_by(Rule::KeepsSleeping, drive);
+            Action::Sleep
+        } else {
+            self.why_by(Rule::WakesRested, Drive::Energy(Drive::percent(obs.energy)));
+            Action::Idle
+        }
     }
 
     /// The food place worth walking to, if it is within a night's walk.
@@ -2006,13 +2054,41 @@ impl Mind {
         t
     }
 
+    /// The rule that chose the action (a later call replaces it: the last
+    /// rule reached is the one that fired).
+    fn why(&mut self, rule: Rule) {
+        self.cause.rule = rule;
+    }
+
+    /// The rule and the need that drove it.
+    fn why_by(&mut self, rule: Rule, drive: Drive) {
+        self.cause.rule = rule;
+        self.cause.drive = Some(drive);
+    }
+
+    /// The rule and the other agent it went by.
+    fn why_who(&mut self, rule: Rule, who: EntityId) {
+        self.cause.rule = rule;
+        self.cause.who = Some(who);
+    }
+
+    /// A later rule overrides the plan made so far: the plan is kept as
+    /// the alternative set aside.
+    fn overrule(&mut self, rule: Rule) {
+        let instead = self.cause.rule;
+        self.cause = Cause { rule, instead: Some(instead), ..Cause::default() };
+    }
+
     fn decide(&mut self, obs: &Observation, rng: &mut Stream) -> Action {
+        self.cause = Cause::default();
         let mut action = self.think(obs, rng);
         // Care comes first: a sore child still follows its carer, a sore
         // carer still goes to her child (and with a child in her arms she
         // is not stopped: measured, stopping her cost more babies to
         // thirst than it saved from infection).
         if matches!(action, Action::Move(_)) && self.care.is_none() && self.sore(obs) {
+            self.overrule(Rule::SpareWound);
+            self.cause.drive = Some(Drive::Pain(Drive::of_mille(obs.pain)));
             action = Action::Rest;
         }
         self.tried = matches!(action, Action::Move(_));
@@ -2061,6 +2137,8 @@ impl Mind {
             return a;
         }
         if let Some(a) = self.wait_in_dark(obs) {
+            self.cause.rule = Rule::ChildWaitsInDark;
+            self.cause.who = self.carer();
             return a;
         }
         if let Some(a) = self.close_at_dusk(obs, &view) {
@@ -2075,6 +2153,8 @@ impl Mind {
             && self.woke_cold.is_some_and(|t| obs.tick < t + COLD_AWAKE)
             && obs.energy >= ENERGY_COLD_AWAKE
         {
+            self.overrule(Rule::WarmUpAfterColdWake);
+            self.cause.drive = Some(Drive::Cold(obs.core_temp));
             action = self.warm_up(obs, &view, rng);
         }
         let done = self.keep_young(obs, &view, rng, action);
@@ -2146,11 +2226,13 @@ impl Mind {
         let drink = self.goal == Some(Goal::Drink) || obs.thirst >= THIRST_SIP;
         let bad_here = obs.thirst < THIRST_DESPERATE && self.bad_water_at((obs.x, obs.y), 0, obs.tick);
         if drink && view.water_near() && !bad_here {
+            self.why_by(Rule::DrinkHere, Drive::Thirst(Drive::percent(obs.thirst)));
             self.note_drink(obs);
             return Action::Drink;
         }
         let snow_here = view.at(0, 0).is_some_and(|c| c.snow);
         if snow_here && self.goal == Some(Goal::Drink) && obs.thirst >= THIRST_GOAL && self.water.is_empty() {
+            self.why_by(Rule::EatSnow, Drive::Thirst(Drive::percent(obs.thirst)));
             return Action::Drink;
         }
         if let Some(c) = view.at(0, 0)
@@ -2167,11 +2249,14 @@ impl Mind {
                     // Remembered, so that the walk there holds.
                     let t = (obs.x + dx, obs.y + dy);
                     self.food.insert(t, FoodPlace { species: b.species, units: b.food, seen: obs.tick });
+                    self.why_by(Rule::GoToBetterFood, Drive::Hunger(Drive::percent(obs.hunger)));
+                    self.cause.instead = Some(Rule::EatHere);
                     return self.step_towards(obs, view, t, rng, wade, Why::Food);
                 }
                 let shared = obs.others.iter().any(|o| o.dx == 0 && o.dy == 0);
                 self.bite = Some(Bite { species: c.species, hunger: obs.hunger, shared });
                 self.note_bite(c.species, obs.tick);
+                self.why_by(Rule::EatHere, Drive::Hunger(Drive::percent(obs.hunger)));
                 return Action::Eat;
             }
         }
@@ -2180,9 +2265,14 @@ impl Mind {
             && view.at(0, 0).is_some_and(|c| c.water)
             && let Some(d) = Dir::ALL.into_iter().find(|d| view.dry(*d))
         {
+            self.why(Rule::LeaveWater);
+            if cold {
+                self.cause.drive = Some(Drive::felt(obs.felt_temp));
+            }
             return Action::Move(d);
         }
         if obs.energy < ENERGY_COLLAPSE {
+            self.why_by(Rule::Collapse, Drive::Energy(Drive::percent(obs.energy)));
             return self.fall_asleep(obs);
         }
         if night {
@@ -2195,6 +2285,7 @@ impl Mind {
         }
         // The evening walk to the camp, in time for the dusk it remembers.
         if let Some(camp) = self.homeward(obs) {
+            self.why(Rule::WalkToCamp);
             return self.step_towards(obs, view, camp, rng, wade, Why::Roost);
         }
         match self.goal {
@@ -2205,8 +2296,10 @@ impl Mind {
     }
 
     fn go_drink(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream, wade: bool) -> Action {
+        self.cause.drive = Some(Drive::Thirst(Drive::percent(obs.thirst)));
         if let Some(t) = self.nearest_water(obs) {
             self.roam = None;
+            self.why(Rule::GoToWater);
             return self.step_towards(obs, view, t, rng, wade, Why::Water);
         }
         // No water known: look where the agent has not been lately.
@@ -2215,26 +2308,41 @@ impl Mind {
             self.roam = self.unseen_region(obs, true);
         }
         match self.roam {
-            Some(t) => self.step_towards(obs, view, t, rng, wade, Why::Roam),
-            None => self.downhill(obs, view, rng),
+            Some(t) => {
+                self.why(Rule::SearchWater);
+                self.step_towards(obs, view, t, rng, wade, Why::Roam)
+            }
+            None => {
+                self.why(Rule::Downhill);
+                self.downhill(obs, view, rng)
+            }
         }
     }
 
     fn go_eat(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream, wade: bool) -> Action {
+        self.cause.drive = Some(Drive::Hunger(Drive::percent(obs.hunger)));
         if let Some(t) = self.food_target(obs) {
             self.roam = None;
+            self.why(Rule::GoToFood);
             return self.step_towards(obs, view, t, rng, wade, Why::Food);
         }
         // Ill or lame, it does not go looking for food until hunger presses.
         if (obs.malaise >= MALAISE_ILL || self.lame) && obs.hunger < HUNGER_ILL_EXPLORE {
+            self.why(Rule::IllRestsHungry);
             return Action::Rest;
         }
         if self.roam.is_none_or(|r| chebyshev(r.0, r.1, obs.x, obs.y) <= 2) {
             self.roam = self.explore_target(obs);
         }
         match self.roam {
-            Some(t) => self.step_towards(obs, view, t, rng, wade, Why::Roam),
-            None => self.wander(view, rng, 1000, wade),
+            Some(t) => {
+                self.why(Rule::SearchFood);
+                self.step_towards(obs, view, t, rng, wade, Why::Roam)
+            }
+            None => {
+                self.why(Rule::WanderForFood);
+                self.wander(view, rng, 1000, wade)
+            }
         }
     }
 
@@ -2253,11 +2361,13 @@ impl Mind {
             && let Some(t) = self.nearest_water(obs)
             && chebyshev(t.0, t.1, obs.x, obs.y) <= ROOST_RANGE
         {
+            self.why_by(Rule::NightWater, Drive::Thirst(Drive::percent(obs.thirst)));
             return self.step_towards(obs, view, t, rng, wade, Why::Water);
         }
         if obs.hunger >= NIGHT_HUNGER
             && let Some(t) = self.food_near(obs)
         {
+            self.why_by(Rule::NightFood, Drive::Hunger(Drive::percent(obs.hunger)));
             return self.step_towards(obs, view, t, rng, wade, Why::Food);
         }
         let chilled = obs.core_temp < CORE_CHILLED;
@@ -2277,6 +2387,7 @@ impl Mind {
             let d = chebyshev(camp.0, camp.1, obs.x, obs.y);
             let sleeper = obs.others.iter().any(|o| o.asleep);
             if d > reached && d <= NIGHT_RETURN && !sleeper && obs.energy >= ENERGY_NIGHT_GIVE_UP {
+                self.why_by(Rule::NightToCamp, Drive::Dark(Drive::of_mille(obs.light)));
                 return self.step_towards(obs, view, camp, rng, wade, Why::Roost);
             }
         }
@@ -2295,31 +2406,51 @@ impl Mind {
         });
         if let Some(o) = near {
             let other = (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy));
+            self.cause.who = Some(o.id);
             if reach(o.dx, o.dy) <= 1 {
                 // Too cold to sleep: keep moving beside them.
                 if chilled {
+                    self.why_by(Rule::HuddleShuffle, Drive::Cold(obs.core_temp));
                     return self.shuffle(obs, view, other, rng);
                 }
                 // Lie where most others are within reach, as many as stay
                 // comfortable.
                 if let Some(d) = self.snuggle(obs, view, room as usize) {
+                    self.why(Rule::Snuggle);
                     return Action::Move(d);
                 }
+                self.why(Rule::SleepBeside);
                 return self.fall_asleep(obs);
             }
             // Someone it could not get to lately (across water): sleep here.
             if self.out_of_reach(other, obs.tick) {
-                return if chilled { self.wander(view, rng, 1000, false) } else { self.fall_asleep(obs) };
+                if chilled {
+                    self.why_by(Rule::KeepMovingCold, Drive::Cold(obs.core_temp));
+                    return self.wander(view, rng, 1000, false);
+                }
+                self.why(Rule::SleepHereOutOfReach);
+                return self.fall_asleep(obs);
             }
+            self.why_by(Rule::GoToSleeper, Drive::Dark(Drive::of_mille(obs.light)));
             return self.step_towards(obs, view, other, rng, wade, Why::Company);
         }
         if obs.energy < ENERGY_NIGHT_GIVE_UP {
+            self.why_by(Rule::SleepTired, Drive::Energy(Drive::percent(obs.energy)));
             return self.fall_asleep(obs);
         }
         match self.roost(obs) {
-            Some(t) if t != (obs.x, obs.y) => self.step_towards(obs, view, t, rng, wade, Why::Roost),
-            _ if chilled => self.wander(view, rng, 1000, false),
-            _ => self.fall_asleep(obs),
+            Some(t) if t != (obs.x, obs.y) => {
+                self.why_by(Rule::GoToRoost, Drive::Dark(Drive::of_mille(obs.light)));
+                self.step_towards(obs, view, t, rng, wade, Why::Roost)
+            }
+            _ if chilled => {
+                self.why_by(Rule::KeepMovingCold, Drive::Cold(obs.core_temp));
+                self.wander(view, rng, 1000, false)
+            }
+            _ => {
+                self.why_by(Rule::SleepHere, Drive::Dark(Drive::of_mille(obs.light)));
+                self.fall_asleep(obs)
+            }
         }
     }
 
@@ -2382,9 +2513,11 @@ impl Mind {
         if let Some(o) = near {
             let other = (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy));
             if reach(o.dx, o.dy) <= 1 {
+                self.cause.who = Some(o.id);
                 return self.shuffle(obs, view, other, rng);
             }
             if !self.out_of_reach(other, obs.tick) {
+                self.cause.who = Some(o.id);
                 return self.step_towards(obs, view, other, rng, false, Why::Company);
             }
         }
@@ -2452,9 +2585,12 @@ impl Mind {
             // one, each time away from where the others just were (a
             // heating body pauses less).
             let going = self.nav.as_ref().is_some_and(|n| n.target == t);
+            let drive = if heating { Drive::Heat(obs.core_temp) } else { Drive::felt(obs.felt_temp) };
             if going || chance(rng, if heating { COOL_SET_OFF_HEATING } else { COOL_SET_OFF }) {
+                self.why_by(Rule::SeekShade, drive);
                 return self.step_towards(obs, view, t, rng, heating, Why::Spot);
             }
+            self.why_by(Rule::WaitBeforeShade, drive);
             return Action::Rest;
         }
         let cool_here = view.at(0, 0).is_some_and(|c| c.water || (c.shade && obs.light >= SUN));
@@ -2463,11 +2599,19 @@ impl Mind {
             && let Some(t) = self.nearest_in(&self.cool, obs, |_| true)
             && chebyshev(t.0, t.1, obs.x, obs.y) <= COOL_RANGE
         {
+            self.why_by(Rule::GoToCoolPlace, Drive::Heat(obs.core_temp));
             return self.step_towards(obs, view, t, rng, true, Why::Cool);
         }
         // At night it sleeps here, apart; by day it naps when tired.
         let night = obs.light < NIGHT;
-        if !heating && (night || obs.energy < ENERGY_NAP + 200_000) { self.fall_asleep(obs) } else { Action::Rest }
+        if !heating && (night || obs.energy < ENERGY_NAP + 200_000) {
+            self.why_by(Rule::NapInHeat, Drive::felt(obs.felt_temp));
+            self.fall_asleep(obs)
+        } else {
+            let drive = if heating { Drive::Heat(obs.core_temp) } else { Drive::felt(obs.felt_temp) };
+            self.why_by(Rule::RestInShade, drive);
+            Action::Rest
+        }
     }
 
     /// Day with no need pressing: rest in the shade, apart, when hot (or
@@ -2484,6 +2628,7 @@ impl Mind {
             // its carer.
             if let Some(o) = self.carer_in_sight(obs).filter(|o| reach(o.dx, o.dy) > kin::CHILD_RANGE) {
                 let (dx, dy) = (i32::from(o.dx), i32::from(o.dy));
+                self.why_who(Rule::LameFollowsCarer, o.id);
                 return self.step_near(view, dx, dy, true);
             }
             return self.lie_low(obs, view, rng, cold);
@@ -2495,8 +2640,10 @@ impl Mind {
                 && !self.dependant_astray(obs)
                 && self.carer_in_sight(obs).is_none()
             {
+                self.why_by(Rule::TiredToCamp, Drive::Energy(Drive::percent(obs.energy)));
                 return self.step_towards(obs, view, camp, rng, true, Why::Roost);
             }
+            self.why_by(Rule::Nap, Drive::Energy(Drive::percent(obs.energy)));
             return self.fall_asleep(obs);
         }
         if let Some(a) = self.answer_crying(obs, view, rng) {
@@ -2519,18 +2666,25 @@ impl Mind {
             // Someone it could not get to lately (across water) is not
             // walked to again for a while.
             let reachable = !self.out_of_reach(other, obs.tick);
+            self.cause.who = Some(o.id);
             if cold {
+                self.cause.drive = Some(Drive::felt(obs.felt_temp));
                 return if d <= 1 {
+                    self.why(Rule::ColdHuddle);
                     self.shuffle(obs, view, other, rng)
                 } else if reachable {
+                    self.why(Rule::ColdToOthers);
                     self.step_towards(obs, view, other, rng, false, Why::Company)
                 } else {
+                    self.why(Rule::ColdWander);
                     self.wander(view, rng, 1000, false)
                 };
             }
             if d > self.company_range() && reachable {
+                self.why(Rule::RejoinCompany);
                 return self.step_towards(obs, view, other, rng, true, Why::Company);
             }
+            self.why(Rule::IdleNearOthers);
             return self.wander(view, rng, self.idle_wander(), true);
         }
         // Left alone at its camp, it remembers for days where it saw the others.
@@ -2548,15 +2702,23 @@ impl Mind {
             // Where the others were seen last: go there and stay around
             // (not off home and back again) until they turn up or the
             // sighting is old.
+            self.why(Rule::GoWhereOthersWere);
             if chebyshev(t.0, t.1, obs.x, obs.y) > 2 {
                 return self.step_towards(obs, view, t, rng, !cold, Why::Roost);
             }
+            self.cause.target = Some(Target { x: t.0, y: t.1, from: TargetFrom::LastSeen });
             return self.wander(view, rng, if cold { 1000 } else { self.idle_wander() }, !cold);
         }
         if let Some(h) = self.own_camp().or(self.home)
             && chebyshev(h.0, h.1, obs.x, obs.y) > HOME_RANGE
         {
+            self.why(Rule::GoHome);
             return self.step_towards(obs, view, h, rng, !cold, Why::Roost);
+        }
+        if cold {
+            self.why_by(Rule::ColdWander, Drive::felt(obs.felt_temp));
+        } else {
+            self.why(Rule::IdleWander);
         }
         self.wander(view, rng, if cold { 1000 } else { 300 }, !cold)
     }
@@ -2571,13 +2733,23 @@ impl Mind {
             if let Some(o) = obs.others.iter().min_by_key(|o| (reach(o.dx, o.dy), o.id)) {
                 let other = (obs.x + i32::from(o.dx), obs.y + i32::from(o.dy));
                 if reach(o.dx, o.dy) <= 1 {
-                    return if chilled { self.shuffle(obs, view, other, rng) } else { Action::Rest };
+                    if chilled {
+                        self.why_who(Rule::ColdHuddle, o.id);
+                        self.cause.drive = Some(Drive::Cold(obs.core_temp));
+                        return self.shuffle(obs, view, other, rng);
+                    }
+                    self.why_who(Rule::LieBesideOthers, o.id);
+                    self.cause.drive = Some(Drive::felt(obs.felt_temp));
+                    return Action::Rest;
                 }
                 if !self.out_of_reach(other, obs.tick) {
+                    self.why_who(Rule::ColdToOthers, o.id);
+                    self.cause.drive = Some(Drive::felt(obs.felt_temp));
                     return self.step_towards(obs, view, other, rng, false, Why::Company);
                 }
             }
             if chilled {
+                self.why_by(Rule::ColdWander, Drive::Cold(obs.core_temp));
                 return self.wander(view, rng, 1000, false);
             }
         }
@@ -2585,12 +2757,20 @@ impl Mind {
             && let Some(w) = self.nearest_water(obs)
             && chebyshev(w.0, w.1, obs.x, obs.y) > ILL_WATER_RANGE
         {
+            self.why_by(Rule::IllToWater, Drive::Malaise(Drive::of_mille(obs.malaise)));
             return self.step_towards(obs, view, w, rng, !cold, Why::Water);
         }
         let nap = if unwell(obs) { ENERGY_NAP_ILL } else { ENERGY_NAP };
         if obs.energy < nap && !cold {
+            self.why_by(Rule::NapUnwell, Drive::Energy(Drive::percent(obs.energy)));
             return self.fall_asleep(obs);
         }
+        let drive = if obs.pain >= obs.malaise {
+            Drive::Pain(Drive::of_mille(obs.pain))
+        } else {
+            Drive::Malaise(Drive::of_mille(obs.malaise))
+        };
+        self.why_by(Rule::LieStill, drive);
         Action::Rest
     }
 
@@ -2625,6 +2805,7 @@ impl Mind {
             return None;
         }
         self.shied = Some((first.id, obs.tick));
+        self.why_who(Rule::ShyFromIll, first.id);
         let d = open[below(rng, open.len() as u32) as usize];
         self.heading = Some(d);
         Some(Action::Move(d))
@@ -2662,19 +2843,27 @@ impl Brain for BrainV0 {
     }
 
     fn decide_batch(&mut self, tick: Tick, observations: &[Observation]) -> Vec<Decision> {
+        self.decide_batch_explained(tick, observations).0
+    }
+
+    fn decide_batch_explained(&mut self, tick: Tick, observations: &[Observation]) -> (Vec<Decision>, Vec<Cause>) {
         // Forget the dead.
         let alive: std::collections::BTreeSet<EntityId> = observations.iter().map(|o| o.agent).collect();
         self.minds.retain(|id, _| alive.contains(id));
 
-        observations
+        let mut causes = Vec::with_capacity(observations.len());
+        let decisions = observations
             .iter()
             .map(|obs| {
                 let mut rng = stream(self.seed, self.salt, Subsystem::Brain, obs.agent.0, tick);
                 let mind = self.minds.entry(obs.agent).or_default();
                 mind.n = self.numbers;
-                Decision { agent: obs.agent, action: mind.decide(obs, &mut rng) }
+                let action = mind.decide(obs, &mut rng);
+                causes.push(std::mem::take(&mut mind.cause));
+                Decision { agent: obs.agent, action }
             })
-            .collect()
+            .collect();
+        (decisions, causes)
     }
 
     fn checkpoint(&self) -> Vec<u8> {
@@ -2969,6 +3158,10 @@ mod tests {
         // One nut only: by amount the roots here look the better place.
         *cell(&mut obs, 2, 0) = CellObs { species: 2, food: 1, ..*cell(&mut obs, 2, 0) };
         assert_eq!(mind.decide(&obs, &mut rng), Action::Move(Dir::E));
+        assert_eq!(mind.cause.rule, Rule::GoToBetterFood);
+        assert_eq!(mind.cause.instead, Some(Rule::EatHere));
+        assert_eq!(mind.cause.drive, Some(Drive::Hunger(50)));
+        assert_eq!(mind.cause.target, Some(Target { x: 22, y: 20, from: TargetFrom::Sight }));
         // One step on, on bare ground, the nuts are still the target.
         let mut next = view_obs();
         next.tick += 1;
@@ -3528,6 +3721,109 @@ mod tests {
         assert_eq!(mind.shied.map(|(id, _)| id), Some(EntityId(2)));
     }
 
+    /// The cause of one decision of `mind` on `obs`.
+    fn decide_why(mind: &mut Mind, obs: &Observation) -> (Action, Cause) {
+        let mut rng = stream(1, 0, Subsystem::Brain, obs.agent.0, obs.tick);
+        let action = mind.decide(obs, &mut rng);
+        (action, std::mem::take(&mut mind.cause))
+    }
+
+    #[test]
+    fn the_cause_names_the_rule_for_needs_within_reach() {
+        // Thirsty beside water: it drinks, because of thirst.
+        let mut obs = view_obs();
+        obs.thirst = 500_000;
+        cell(&mut obs, 1, 0).water = true;
+        cell(&mut obs, 1, 0).water_depth_dm = 2;
+        let (a, c) = decide_why(&mut Mind::default(), &obs);
+        assert_eq!(a, Action::Drink);
+        assert_eq!((c.rule, c.drive, c.target), (Rule::DrinkHere, Some(Drive::Thirst(50)), None));
+        // Hungry on food: it eats.
+        let mut obs = view_obs();
+        obs.hunger = 400_000;
+        *cell(&mut obs, 0, 0) = CellObs { species: 3, food: 6, ..*cell(&mut obs, 0, 0) };
+        let (a, c) = decide_why(&mut Mind::default(), &obs);
+        assert_eq!(a, Action::Eat);
+        assert_eq!((c.rule, c.drive), (Rule::EatHere, Some(Drive::Hunger(40))));
+        // Exhausted: it falls asleep where it is.
+        let obs = Observation { energy: 10_000, ..view_obs() };
+        let (a, c) = decide_why(&mut Mind::default(), &obs);
+        assert_eq!(a, Action::Sleep);
+        assert_eq!((c.rule, c.drive), (Rule::Collapse, Some(Drive::Energy(1))));
+    }
+
+    #[test]
+    fn the_cause_names_a_remembered_target_out_of_sight() {
+        // Thirsty, no water in sight, water remembered six cells east: the
+        // agent walks there, and the record says the place is remembered.
+        let mut mind = Mind::default();
+        mind.water.insert((26, 20), 9_000);
+        let obs = Observation { thirst: 500_000, ..view_obs() };
+        let (a, c) = decide_why(&mut mind, &obs);
+        assert_eq!(a, Action::Move(Dir::E));
+        assert_eq!(c.rule, Rule::GoToWater);
+        assert_eq!(c.drive, Some(Drive::Thirst(50)));
+        assert_eq!(c.target, Some(Target { x: 26, y: 20, from: TargetFrom::Memory }));
+        // Hungry with no food known: it explores a region not seen lately.
+        let obs = Observation { hunger: 600_000, ..view_obs() };
+        let (a, c) = decide_why(&mut Mind::default(), &obs);
+        assert!(matches!(a, Action::Move(_)), "{a:?}");
+        assert_eq!(c.rule, Rule::SearchFood);
+        assert_eq!(c.target.map(|t| t.from), Some(TargetFrom::Unexplored));
+    }
+
+    #[test]
+    fn the_cause_tells_why_a_sleeper_sleeps_on_or_wakes() {
+        let night = Observation { asleep: true, light: 0, energy: 900_000, ..view_obs() };
+        let (a, c) = decide_why(&mut Mind::default(), &night);
+        assert_eq!((a, c.rule), (Action::Sleep, Rule::KeepsSleeping));
+        let thirsty = Observation { thirst: WAKE_THIRST, ..night.clone() };
+        let (a, c) = decide_why(&mut Mind::default(), &thirsty);
+        assert_eq!(a, Action::Idle);
+        assert_eq!((c.rule, c.drive), (Rule::WokenByNeed, Some(Drive::Thirst(Drive::percent(WAKE_THIRST)))));
+        let day = Observation { asleep: true, energy: 990_000, ..view_obs() };
+        let (a, c) = decide_why(&mut Mind::default(), &day);
+        assert_eq!((a, c.rule), (Action::Idle, Rule::WakesRested));
+    }
+
+    #[test]
+    fn a_wound_that_stops_a_step_keeps_the_plan_it_overrode() {
+        // Lame from walking, a hungry agent that would walk to food rests:
+        // the record names the wound and the walk it set aside.
+        let mut mind = Mind { limp: LIMP_SORE, ..Mind::default() };
+        mind.food.insert((26, 20), FoodPlace { species: 3, units: 11, seen: 9_990 });
+        mind.tastes.push(Taste { species: 3, value: 40_000, bites: 8, ..Taste::default() });
+        let obs = Observation { hunger: 300_000, pain: PAIN_SPARE, ..view_obs() };
+        let (a, c) = decide_why(&mut mind, &obs);
+        assert_eq!(a, Action::Rest);
+        assert_eq!(c.rule, Rule::SpareWound);
+        assert_eq!(c.instead, Some(Rule::GoToFood));
+        assert_eq!(c.drive, Some(Drive::Pain(Drive::of_mille(PAIN_SPARE))));
+    }
+
+    #[test]
+    fn every_decision_of_a_running_world_has_a_cause_and_the_same_action() {
+        let (mut world, _) = World::genesis(genesis_pack::mvp(7)).unwrap();
+        let mut plain = BrainV0::new(7, 0);
+        let mut told = BrainV0::new(7, 0);
+        let mut rules = std::collections::BTreeSet::new();
+        for _ in 0..2 * TICKS_PER_DAY {
+            let t = world.tick();
+            let obs = world.observations();
+            let decisions = plain.decide_batch(t, &obs);
+            let (same, causes) = told.decide_batch_explained(t, &obs);
+            assert_eq!(decisions, same);
+            assert_eq!(causes.len(), decisions.len());
+            for c in &causes {
+                assert_ne!(c.rule, Rule::Unknown, "tick {t}");
+                rules.insert(c.rule);
+            }
+            world.step(&TickInputs { tick: t, decisions, commands: vec![] }).unwrap();
+        }
+        assert_eq!(plain, told, "the cause record is not part of the memory");
+        assert!(rules.len() >= 15, "only {} rules fired: {rules:?}", rules.len());
+    }
+
     fn agent(id: u64, dx: i8, dy: i8, sex: Sex, stage: LifeStage) -> AgentObs {
         AgentObs {
             id: EntityId(id),
@@ -3679,6 +3975,7 @@ mod tests {
         let away = vec![agent(2, 3, 0, Sex::Female, LifeStage::Adult)];
         assert_eq!(mind.decide(&at(&toddler, toddler.tick, away), &mut rng), Action::Move(Dir::E));
         assert_eq!(mind.memory_care(), Some(crate::CareKind::Following));
+        assert_eq!((mind.cause.rule, mind.cause.who), (Rule::ChildFollowsCarer, Some(EntityId(2))));
         // Thirsty, it stays by her; only when thirst presses does it go to
         // the water it sees by itself.
         let mut thirsty = Observation {
@@ -3689,8 +3986,12 @@ mod tests {
             (c.water, c.water_depth_dm) = (true, 2);
         }
         assert_eq!(mind.decide(&thirsty, &mut rng), Action::Rest);
+        assert_eq!(mind.cause.rule, Rule::ChildBesideCarer);
         let pressed = Observation { thirst: 700_000, tick: thirsty.tick + 1, ..thirsty.clone() };
         assert_eq!(mind.decide(&pressed, &mut rng), Action::Move(Dir::W));
+        assert_eq!(mind.cause.rule, Rule::GoToWater);
+        assert_eq!(mind.cause.drive, Some(Drive::Thirst(70)));
+        assert_eq!(mind.cause.target.map(|t| t.from), Some(TargetFrom::Sight));
     }
 
     #[test]

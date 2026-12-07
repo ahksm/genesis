@@ -6,7 +6,7 @@ use crate::passport::{self, CORE_VERSION, Manifest, Passport};
 use crate::records::*;
 use crate::{Result, RuntimeError, decode, encode};
 use genesis_access::Profile;
-use genesis_brain::Brain;
+use genesis_brain::{Brain, Cause};
 use genesis_core::numbers::{Override, RuleNumbers, apply_world};
 use genesis_core::time::{is_segment_end, segment_of};
 use genesis_core::{
@@ -175,7 +175,12 @@ pub struct Runtime<B: Brain> {
     replaying: bool,
     brain_divergences: u64,
     last_decisions: Vec<Decision>,
+    /// The cause of each of `last_decisions`, when the brain tells.
+    last_causes: Vec<Cause>,
     last_commands: Vec<CommandEnvelope>,
+    /// Where the record of every tick that starts a day begins in the
+    /// input log, for readers of the decision log.
+    day_marks: Vec<(Tick, u64)>,
     /// Time the last tick spent handing logs and a snapshot to the disk.
     disk_wait: Duration,
 }
@@ -219,8 +224,8 @@ pub(crate) fn read_header(reader: &mut FrameReader) -> Result<(RunHeader, Vec<u8
     if start.rules_version < RULES_VERSION {
         return Err(RuntimeError::OldRules { found: start.rules_version, expected: RULES_VERSION });
     }
-    if found < FORMAT_VERSION {
-        return Err(RuntimeError::OldFormat { found, expected: FORMAT_VERSION });
+    if found < MIN_FORMAT_VERSION {
+        return Err(RuntimeError::OldFormat { found, expected: MIN_FORMAT_VERSION });
     }
     let WalRecord::Header(header) = decode("заголовок", &bytes)? else { return Err(RuntimeError::NoHeader) };
     let header = *header;
@@ -252,7 +257,7 @@ pub(crate) fn load_snapshot(
         .next_frame()?
         .ok_or(RuntimeError::Decode { what: "снимок", detail: "пустой файл".into() })?;
     let snap: Snapshot = decode("снимок", &bytes)?;
-    if snap.format_version != FORMAT_VERSION {
+    if !(MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&snap.format_version) {
         return Err(RuntimeError::Format { found: snap.format_version, expected: FORMAT_VERSION });
     }
     let world = ground.from_state(config, snap.world.clone())?.with_numbers(*numbers);
@@ -278,6 +283,9 @@ pub(crate) struct WalScan {
     /// Where the record of each tick asked for begins (for the last tick
     /// plus one: where the log ends).
     pub marks: std::collections::BTreeMap<Tick, u64>,
+    /// Where the record of every tick that starts a day (a multiple of
+    /// [`TICKS_PER_DAY`]) begins.
+    pub day_marks: Vec<(Tick, u64)>,
 }
 
 /// Reads the input log once: checks that the ticks follow each other and
@@ -291,17 +299,22 @@ pub(crate) fn scan_wal(dir: &RunDir, mark: &[Tick]) -> Result<WalScan> {
     let mut marks = std::collections::BTreeMap::new();
     let mut end_tick: Tick = 0;
     let mut next_command_id = 1;
+    let mut day_marks = Vec::new();
     let mut bytes = Vec::new();
     loop {
         if wanted.contains(&end_tick) {
             marks.insert(end_tick, reader.offset());
         }
+        let at = reader.offset();
         if !reader.next_into(&mut bytes)? {
             break;
         }
-        let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else {
+        let Some(inputs) = decode::<WalRecord>("журнал ввода", &bytes)?.into_inputs() else {
             return Err(RuntimeError::NoHeader);
         };
+        if end_tick.is_multiple_of(TICKS_PER_DAY) {
+            day_marks.push((end_tick, at));
+        }
         if inputs.tick != end_tick {
             return Err(RuntimeError::Gap { expected: end_tick, found: inputs.tick });
         }
@@ -315,7 +328,7 @@ pub(crate) fn scan_wal(dir: &RunDir, mark: &[Tick]) -> Result<WalScan> {
         Some(ReadOutcome::TornTail { bytes, .. }) => bytes,
         _ => 0,
     };
-    Ok(WalScan { header, header_bytes, end_tick, valid_len, torn_bytes, next_command_id, marks })
+    Ok(WalScan { header, header_bytes, end_tick, valid_len, torn_bytes, next_command_id, marks, day_marks })
 }
 
 /// Snapshots that could not be used: tick and reason.
@@ -365,12 +378,30 @@ impl<B: Brain> Runtime<B> {
     pub fn create_with_numbers(
         root: &Path,
         name: &str,
+        config: WorldConfig,
+        overrides: &[Override],
+        profile: Profile,
+        brain: B,
+        opts: Options,
+    ) -> Result<Self> {
+        Self::create_in_format(root, name, config, overrides, profile, brain, opts, FORMAT_VERSION)
+    }
+
+    /// [`Runtime::create_with_numbers`] writing an older file format that
+    /// this version still opens (for tests of old worlds).
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_in_format(
+        root: &Path,
+        name: &str,
         mut config: WorldConfig,
         overrides: &[Override],
         profile: Profile,
         mut brain: B,
         opts: Options,
+        format_version: u32,
     ) -> Result<Self> {
+        assert!((MIN_FORMAT_VERSION..=FORMAT_VERSION).contains(&format_version));
         let (world_set, brain_set) = numbers::split(brain.number_defs(), overrides).map_err(RuntimeError::Numbers)?;
         let rule_numbers = apply_world(&world_set, &mut config).map_err(RuntimeError::Numbers)?;
         brain.set_numbers(&brain_set)?;
@@ -396,9 +427,10 @@ impl<B: Brain> Runtime<B> {
         let (world, genesis_events) = ground.genesis(&config)?;
         let world = world.with_numbers(rule_numbers);
         ground.remember(&dir)?;
-        let manifest = Manifest::new(name, &config, &brain.describe(), &profile).with_overrides(record);
+        let mut manifest = Manifest::new(name, &config, &brain.describe(), &profile).with_overrides(record);
+        manifest.core.format_version = format_version;
         let header = RunHeader {
-            format_version: FORMAT_VERSION,
+            format_version,
             rules_version: RULES_VERSION,
             config,
             brain: brain.describe(),
@@ -441,7 +473,9 @@ impl<B: Brain> Runtime<B> {
             replaying: false,
             brain_divergences: 0,
             last_decisions: Vec::new(),
+            last_causes: Vec::new(),
             last_commands: Vec::new(),
+            day_marks: Vec::new(),
             disk_wait: Duration::ZERO,
         })
     }
@@ -458,7 +492,7 @@ impl<B: Brain> Runtime<B> {
         // Pass 1: how far does the input log go, and where do the records
         // after each snapshot begin?
         let snapshot_ticks: Vec<Tick> = dir.list_snapshots().into_iter().map(|(tick, _)| tick).collect();
-        let WalScan { header, header_bytes, end_tick, valid_len, torn_bytes, next_command_id, marks } =
+        let WalScan { header, header_bytes, end_tick, valid_len, torn_bytes, next_command_id, marks, day_marks } =
             scan_wal(&dir, &snapshot_ticks)?;
         report.torn_bytes = torn_bytes;
         // The profile decides what may happen in the world: a changed one is not trusted.
@@ -522,7 +556,9 @@ impl<B: Brain> Runtime<B> {
             replaying: true,
             brain_divergences: 0,
             last_decisions: Vec::new(),
+            last_causes: Vec::new(),
             last_commands: Vec::new(),
+            day_marks,
             disk_wait: Duration::ZERO,
         };
 
@@ -541,7 +577,11 @@ impl<B: Brain> Runtime<B> {
             if reader.offset() > valid_len {
                 break;
             }
-            let WalRecord::Tick(inputs) = decode::<WalRecord>("журнал ввода", &bytes)? else { continue };
+            let (inputs, why) = match decode::<WalRecord>("журнал ввода", &bytes)? {
+                WalRecord::Tick(inputs) => (inputs, None),
+                WalRecord::Explained(inputs, why) => (inputs, Some(why)),
+                WalRecord::Header(_) => continue,
+            };
             if inputs.tick < from {
                 continue;
             }
@@ -552,6 +592,13 @@ impl<B: Brain> Runtime<B> {
                 rt.brain_divergences += 1;
             }
             rt.apply(&inputs, &bytes)?;
+            // The causes as recorded, so the next record written leaves
+            // out the same repeats an uninterrupted run would.
+            rt.last_causes = match why {
+                Some(why) => rt.recorded_causes(&inputs.decisions, &why),
+                None => Vec::new(),
+            };
+            rt.last_decisions = inputs.decisions;
             report.replayed += 1;
         }
         report.dropped_entries = rt.hashes.finish_recovery()?
@@ -642,7 +689,7 @@ impl<B: Brain> Runtime<B> {
     /// Runs one tick and returns its events.
     pub fn step(&mut self) -> Result<Vec<Event>> {
         let tick = self.world.tick();
-        let decisions = self.brain.decide_batch(tick, &self.world.observations());
+        let (decisions, causes) = self.brain.decide_batch_explained(tick, &self.world.observations());
         let first_id = self.next_command_id - self.inbox.len() as u64;
         let commands = self
             .inbox
@@ -651,8 +698,19 @@ impl<B: Brain> Runtime<B> {
             .map(|(i, command)| CommandEnvelope { id: first_id + i as u64, command })
             .collect();
         let inputs = TickInputs { tick, decisions, commands };
-        let bytes = encode(&WalRecord::Tick(inputs.clone()));
+        let causes = if causes.len() == inputs.decisions.len() { causes } else { Vec::new() };
+        let record = if self.header.format_version >= EXPLAINED_FORMAT && !causes.is_empty() {
+            let why = self.why_record(tick, &inputs.decisions, &causes);
+            WalRecord::Explained(inputs, why)
+        } else {
+            WalRecord::Tick(inputs)
+        };
+        let bytes = encode(&record);
+        let inputs = record.into_inputs().expect("a tick record");
         self.disk_wait = Duration::ZERO;
+        if tick.is_multiple_of(TICKS_PER_DAY) {
+            self.day_marks.push((tick, self.wal.len()));
+        }
         self.wal.append(&bytes)?;
         // An operator command is on disk before it is applied, in any mode.
         if self.opts.durability == Durability::Tick || !inputs.commands.is_empty() {
@@ -662,8 +720,47 @@ impl<B: Brain> Runtime<B> {
         }
         let events = self.apply(&inputs, &bytes)?;
         self.last_decisions = inputs.decisions;
+        self.last_causes = causes;
         self.last_commands = inputs.commands;
         Ok(events)
+    }
+
+    /// The full causes of a recorded tick: an entry left out is the
+    /// agent's cause on the tick before ([`Runtime::last_causes`]).
+    fn recorded_causes(&self, decisions: &[Decision], why: &TickWhy) -> Vec<Cause> {
+        let mut before = self.last_decisions.iter().map(|d| d.agent).zip(&self.last_causes).peekable();
+        decisions
+            .iter()
+            .zip(why.entries(decisions.len()))
+            .map(|(d, w)| {
+                while before.next_if(|(a, _)| *a < d.agent).is_some() {}
+                match (w, before.peek()) {
+                    (Some(c), _) => c,
+                    (None, Some((a, c))) if *a == d.agent => **c,
+                    (None, _) => Cause::default(),
+                }
+            })
+            .collect()
+    }
+
+    /// The causes of a tick as stored: in full on the first tick of a day
+    /// and when the tick before is not known, else without those that
+    /// repeat the agent's cause on the tick before.
+    fn why_record(&self, tick: Tick, decisions: &[Decision], causes: &[Cause]) -> TickWhy {
+        if tick.is_multiple_of(TICKS_PER_DAY) || self.last_causes.is_empty() {
+            return TickWhy::full(causes.to_vec());
+        }
+        // Both lists go by ascending agent: the cause of each agent on the
+        // tick before, in the order of this tick's decisions.
+        let mut before = self.last_decisions.iter().map(|d| d.agent).zip(&self.last_causes).peekable();
+        let prev: Vec<Option<&Cause>> = decisions
+            .iter()
+            .map(|d| {
+                while before.next_if(|(a, _)| *a < d.agent).is_some() {}
+                before.peek().filter(|(a, _)| *a == d.agent).map(|(_, c)| *c)
+            })
+            .collect();
+        TickWhy::new(causes, |i| prev[i] == Some(&causes[i]))
     }
 
     fn apply(&mut self, inputs: &TickInputs, bytes: &[u8]) -> Result<Vec<Event>> {
@@ -750,7 +847,9 @@ impl<B: Brain> Runtime<B> {
         self.stats_log.sync()?;
         self.disk_wait += waited.elapsed();
         let snap = Snapshot {
-            format_version: FORMAT_VERSION,
+            // A world of an older format keeps it, so the version that made
+            // it can still open it.
+            format_version: self.header.format_version,
             tick,
             state_hash: self.world.state_hash(),
             prev_link: self.prev_link,
@@ -810,7 +909,8 @@ impl<B: Brain> Runtime<B> {
         self.disk_wait
     }
 
-    /// Decisions applied in the last tick run by [`Runtime::step`].
+    /// Decisions applied in the last tick run by [`Runtime::step`] (after
+    /// opening: the last tick replayed from the log).
     pub fn last_decisions(&self) -> &[Decision] {
         &self.last_decisions
     }
@@ -818,6 +918,20 @@ impl<B: Brain> Runtime<B> {
     /// Operator commands of the last tick run by [`Runtime::step`].
     pub fn last_commands(&self) -> &[CommandEnvelope] {
         &self.last_commands
+    }
+
+    /// The cause of each of [`Runtime::last_decisions`], in the same
+    /// order; empty when the brain does not tell.
+    pub fn last_causes(&self) -> &[Cause] {
+        &self.last_causes
+    }
+
+    /// Where the record of every tick that starts a day (a multiple of
+    /// [`TICKS_PER_DAY`]) begins in the input log, for
+    /// [`crate::decisions::read_decisions`]. Records are on disk once the
+    /// hour they belong to has closed.
+    pub fn day_marks(&self) -> &[(Tick, u64)] {
+        &self.day_marks
     }
 
     /// Stops cleanly: everything written so far reaches the disk.

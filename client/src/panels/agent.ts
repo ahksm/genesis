@@ -14,6 +14,7 @@ import { agentLink, bySex, descendantsText, linkify, sexMark, smallChildDoing, s
 import { diseaseHex, speciesHex } from '../palette';
 import { store } from '../state';
 import { buildCardFace, pageLook, renderCardFace, type CardFace } from './faces'; // [персонажи]
+import { renderDossier, renderTrail } from './dossier';
 
 interface Bar {
   fill: HTMLElement;
@@ -135,7 +136,17 @@ interface View {
   story_: Story | null;
   storyAt: number;
   storyBusy: boolean;
+  /** The dossier and the «Why?» trail, and when they were last asked for. */
+  dossier: HTMLElement;
+  trail: HTMLElement;
+  whyAt: number;
+  whyBusy: boolean;
+  /** The latest recorded cause, for the «Почему» line. */
+  whyNow: string | null;
 }
+
+/** The dossier and the «Why?» trail are asked for at most this often, ms. */
+const WHY_GAP_MS = 2000;
 
 /** Сколько последних записей «Истории жизни» видно, пока она свёрнута (плюс первая). */
 const STORY_SHORT = 10;
@@ -331,6 +342,11 @@ export class AgentPanel {
       story_: null,
       storyAt: 0,
       storyBusy: false,
+      dossier: el('div', { class: 'dossier', text: '…' }),
+      trail: el('div', { class: 'why-box', text: '…' }),
+      whyAt: 0,
+      whyBusy: false,
+      whyNow: null,
     };
     this.view = v;
     const showBtn = button('Показать на карте', () => this.centerOn(id), 'btn btn-small');
@@ -364,6 +380,10 @@ export class AgentPanel {
       heat,
       barsBox,
       care,
+      el('h3', { class: 'section-title', text: 'Why? (recent actions)' }),
+      v.trail,
+      el('h3', { class: 'section-title', text: 'Dossier' }),
+      v.dossier,
       el('h3', { class: 'section-title', text: 'Семья' }),
       v.family,
       el('h3', { class: 'section-title', text: 'История жизни' }),
@@ -440,7 +460,8 @@ export class AgentPanel {
     const thirst = live?.thirst ?? d?.thirst ?? null;
     const energy = live?.energy ?? d?.energy ?? null;
     const known = alive && action !== null && hunger !== null && thirst !== null && energy !== null;
-    setText(v.why, known ? motive(action, src.asleep, hunger, thirst, energy, d) : '—');
+    // The cause the brain recorded, when the log has it; else a reading of the body.
+    setText(v.why, known ? (v.whyNow ?? motive(action, src.asleep, hunger, thirst, energy, d)) : '—');
     // Тело умершего не хранится: о нём говорит причина смерти.
     v.barsBox.hidden = !alive;
     v.heat.hidden = !alive || !d || d.core_temp === null;
@@ -902,6 +923,29 @@ export class AgentPanel {
     return row;
   }
 
+  /** The dossier and the «Why?» trail, at most every WHY_GAP_MS. */
+  private async loadWhy(v: View): Promise<void> {
+    if (v.whyBusy || v.whyAt + WHY_GAP_MS > performance.now()) return;
+    v.whyBusy = true;
+    v.whyAt = performance.now();
+    try {
+      const [d, t] = await Promise.all([api.dossier(v.id), api.decisions(v.id)]);
+      if (this.view !== v) return;
+      renderDossier(v.dossier, d);
+      renderTrail(v.trail, t);
+      const last = t.runs[t.runs.length - 1];
+      v.whyNow = last && last.cause ? last.cause.rule_text : null;
+      if (v.whyNow) setText(v.why, v.whyNow);
+    } catch (e) {
+      if (this.view !== v) return;
+      const msg = e instanceof ApiError ? e.message : 'Could not load the dossier.';
+      clear(v.trail);
+      v.trail.append(el('div', { class: 'error-box', text: msg }));
+    } finally {
+      v.whyBusy = false;
+    }
+  }
+
   private async loadStory(v: View, key: string): Promise<void> {
     if (v.storyBusy) return;
     const wait = v.storyAt + STORY_GAP_MS - performance.now();
@@ -1015,6 +1059,8 @@ export class AgentPanel {
     const key = evs.map((e) => e.id).join(',');
     // «История жизни»: при открытии и когда у агента появились новые события.
     if (key !== v.storyKey) void this.loadStory(v, key);
+    // The dead do nothing more: their dossier and trail are asked for once.
+    if (d.alive || v.whyAt === 0) void this.loadWhy(v);
     if (key !== v.eventsKey) {
       v.eventsKey = key;
       clear(v.events);
