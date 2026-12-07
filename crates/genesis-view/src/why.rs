@@ -554,10 +554,26 @@ pub struct Untracked {
 }
 
 /// What the dossier of an agent cannot say, and why.
-fn untracked(origin: &str, born_before_world: bool, alive: bool) -> Vec<Untracked> {
+fn untracked(origin: &str, born_before_world: bool, alive: bool, parents_known: [bool; 2]) -> Vec<Untracked> {
     let mut out = vec![Untracked { field: "name", text: "agents have no names: nobody in the world gives them one" }];
     if origin == "born" {
         out.push(Untracked { field: "birthplace", text: "the logs keep no place for a birth" });
+    }
+    for (field, known) in [("mother", parents_known[0]), ("father", parents_known[1])] {
+        if origin != "born" && !known {
+            out.push(Untracked {
+                field,
+                text: "a parent who died before the world began or lives elsewhere is not kept: \
+                       the world holds no one from before tick 0",
+            });
+        }
+    }
+    if origin == "founder" {
+        out.push(Untracked {
+            field: "partners",
+            text: "matings before the world began are not kept: a founder's earlier partner is known \
+                   only as the other parent of a child in the band",
+        });
     }
     if born_before_world {
         out.push(Untracked { field: "born_date", text: "born before the world began; the calendar starts at tick 0" });
@@ -837,7 +853,7 @@ pub fn dossier(live: &Live, catalog: &genesis_core::Catalog, id: u64) -> Option<
         places,
         learned,
         summary,
-        untracked: untracked(origin, born_tick < 0, p.alive()),
+        untracked: untracked(origin, born_tick < 0, p.alive(), [p.mother.is_some(), p.father.is_some()]),
     })
 }
 
