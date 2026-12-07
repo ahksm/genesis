@@ -306,9 +306,12 @@ pub(crate) fn carry(w: &mut WorldMut<'_>, id: EntityId, child: EntityId) -> bool
     let (Some(l), Some(lc)) = (s.life.get(id), s.life.get(child)) else { return false };
     let young = lc.age(t) < u64::from(life.carry_below_years) * crate::TICKS_PER_YEAR;
     let able = l.age(t) >= u64::from(life.carry_min_years) * crate::TICKS_PER_YEAR;
+    // The child goes into the left arm: it must be free.
+    let left_busy = s.hands.get(id).is_some_and(|h| h.left.is_some());
     if id == child
         || !young
         || !able
+        || left_busy
         || r.carrying.is_some()
         || r.carried_by.is_some()
         || rc.carried_by.is_some()

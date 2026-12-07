@@ -510,6 +510,14 @@ pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>, start: Pos) ->
         EventKind::Miscarried => format!("у {whose} прервалась беременность"),
         EventKind::Weaned => format!("{who} больше не кормится грудью"),
         EventKind::BecameAdult => format!("{who}: исполнилось 16 лет, теперь {}", v("взрослый", "взрослая")),
+        EventKind::Picked { piece, stock } => {
+            let from = stock
+                .and_then(|s| catalog.stocks.get(usize::from(s)))
+                .map(|s| format!(" (из запаса «{}»)", s.id))
+                .unwrap_or_default();
+            format!("{who} {} кусок {piece}{from}", v("подобрал", "подобрала"))
+        }
+        EventKind::Dropped { piece } => format!("{who} {} кусок {piece}", v("бросил", "бросила")),
         EventKind::CommandApplied { command_id, cells } => {
             if *cells > 0 {
                 format!("команда №{command_id} выполнена, участков: {cells}")
@@ -574,6 +582,8 @@ pub fn event_kind(kind: &EventKind) -> &'static str {
         EventKind::Miscarried => "miscarried",
         EventKind::Weaned => "weaned",
         EventKind::BecameAdult => "became_adult",
+        EventKind::Picked { .. } => "picked",
+        EventKind::Dropped { .. } => "dropped",
     }
 }
 

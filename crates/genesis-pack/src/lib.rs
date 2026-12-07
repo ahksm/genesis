@@ -77,9 +77,9 @@ struct Tables {
     diseases: Option<String>,
     /// Life history and genes of the agents' species.
     life: String,
-    /// Substances with their measured properties
-    /// (`docs/design/material-culture.md`). Checked with the pack; not yet
-    /// part of the catalog, so worlds do not depend on it.
+    /// Substances with their measured properties and the stocks of loose
+    /// matter (`docs/design/material-culture.md`). A pack without it has
+    /// no matter: nothing can be picked up in its worlds.
     #[serde(default)]
     substances: Option<String>,
 }
@@ -938,9 +938,13 @@ pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<C
     let life_json: LifeJson = parse_json(&life_file, &text)?;
     let life = life(life_json).map_err(|m| err(&life_file, m))?;
 
-    if let Some(file) = pack.tables.substances.filter(|f| !f.is_empty()) {
-        substances::parse(&file, &load(&file)?)?;
-    }
+    let (substances, stocks) = match pack.tables.substances.filter(|f| !f.is_empty()) {
+        Some(file) => {
+            let t = substances::parse(&file, &load(&file)?)?;
+            (t.substances, t.stocks)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
 
     let catalog = Catalog {
         packs: vec![PackRef { id: pack.id, version: pack.version }],
@@ -948,6 +952,8 @@ pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<C
         climates,
         diseases,
         life,
+        substances,
+        stocks,
     };
     // The core's own checks (unique ids, ranges it divides by), each
     // reported in the file of its table.
@@ -1004,7 +1010,7 @@ mod tests {
     #[test]
     fn the_base_pack_parses() {
         let c = try_base().unwrap();
-        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 4 }]);
+        assert_eq!(c.packs, vec![PackRef { id: BASE_ID.into(), version: 5 }]);
         let plants = [
             "grass",
             "berry_bush",
