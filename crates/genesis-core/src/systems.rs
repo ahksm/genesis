@@ -20,9 +20,10 @@ use crate::event::{DeathCause, Event, EventKind, Need, RejectReason};
 use crate::flora::{Eaten, PlantRecord, hour_end_at_or_before, hour_end_before};
 use crate::health::{Harm, Health, HealthRules, infect_check, operator_heal, operator_infect};
 use crate::ids::{EntityId, EventId};
-use crate::input::{Action, CommandEnvelope, TickInputs, WorldCommand};
+use crate::input::{Action, CommandEnvelope, PickTarget, TickInputs, WorldCommand};
 use crate::life::{GeneEffect, Sex};
 use crate::lifecycle::{Lifecycle, draw_adult_age};
+use crate::matter::{self, Hand, Where};
 use crate::numbers::RuleNumbers;
 use crate::params::{CORE_NORMAL, NEED_MAX, WorldConfig};
 use crate::reproduction::{self, Reproduction, founder_draw};
@@ -209,6 +210,9 @@ pub(crate) fn kill(
 ) {
     let t = w.state.tick;
     let s = &mut *w.state;
+    for hand in Hand::BOTH {
+        drop_piece(s, id, hand, ev);
+    }
     let pos = s.pos.remove(id).unwrap_or(Pos { x: 0, y: 0 });
     let life = s.life.remove(id);
     s.body.remove(id);
@@ -530,9 +534,11 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
-        // 6: mating needs a body past puberty, conception follows the
+        // 7: mating needs a body past puberty, conception follows the
         // ovarian cycle (`crate::endocrine`), suckling counts toward the
         // mother's prolactin (#66).
+        // 6: `Pick` and `Drop` of pieces of matter; carrying a child needs
+        // a free left hand.
         // 5: ground without an edge (no step beyond the coordinate limit);
         // heights in whole dm of any size; the drop of a step for the fall
         // rule; a record that outlives operator food starts its clock anew.
@@ -540,7 +546,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        6
+        7
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -714,8 +720,108 @@ fn act(
         Action::PutDown => {
             reproduction::put_down(w.state, id);
         }
+        Action::Pick(target) => {
+            pick(w, id, pos, target, ev);
+        }
+        Action::Drop(hand) => {
+            drop_piece(w.state, id, hand, ev);
+        }
     }
     done
+}
+
+/// The free hand a piece goes into: the right first; the left is taken by
+/// a child in arms.
+fn free_hand(s: &WorldState, id: EntityId) -> Option<Hand> {
+    let hands = s.hands.get(id).copied().unwrap_or_default();
+    let carrying = s.reproduction.get(id).is_some_and(|r| r.carrying.is_some());
+    [Hand::Right, Hand::Left].into_iter().find(|h| hands.get(*h).is_none() && !(carrying && *h == Hand::Left))
+}
+
+fn hold(s: &mut WorldState, id: EntityId, hand: Hand, piece: EntityId) {
+    let mut hands = s.hands.get(id).copied().unwrap_or_default();
+    hands.set(hand, Some(piece));
+    s.hands.insert(id, hands);
+    if let Some(p) = s.pieces.get_mut(piece) {
+        p.at = Where::Held { agent: id, hand };
+    }
+}
+
+/// `Pick`: a piece on one's own patch, or the next one of a stock there,
+/// into a free hand, if the hand can hold its weight.
+fn pick(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, target: PickTarget, ev: &mut Events<'_>) {
+    let Some(hand) = free_hand(w.state, id) else { return };
+    let t = w.state.tick;
+    let size = w.state.life.get(id).map_or(1000, |l| w.env.config.catalog.life.size(l.age(t)));
+    let max_g = u64::from(w.numbers.hand_max_g) * u64::from(size) / 1000;
+    let key = (pos.x, pos.y);
+    match target {
+        PickTarget::Piece(piece) => {
+            let Some(p) = w.state.pieces.get(piece) else { return };
+            if p.at != (Where::Ground { x: pos.x, y: pos.y }) || u64::from(p.mass_g) > max_g {
+                return;
+            }
+            if let Some(m) = w.state.matter.get_mut(&key) {
+                m.pieces.retain(|q| *q != piece);
+                if m.is_empty() {
+                    w.state.matter.remove(&key);
+                }
+            }
+            hold(w.state, id, hand, piece);
+            ev.emit(Some(id), EventKind::Picked { piece, stock: None }, None);
+        }
+        PickTarget::Stock(stock) => {
+            let catalog = &w.env.config.catalog;
+            let Some(st) = catalog.stocks.get(usize::from(stock)) else { return };
+            let patch = w.ground.patch(pos);
+            if !matter::stocks_of(&patch, catalog).contains(&stock) {
+                return;
+            }
+            let m = w.state.matter.get(&key);
+            if matter::left_in(st, stock, m) == 0 {
+                return;
+            }
+            let n = m.map_or(0, |m| m.taken(stock));
+            let (seed, salt) = (w.env.config.seed, w.env.config.rng_salt);
+            let piece = matter::stock_piece(seed, salt, &catalog.substances, stock, st, key, n);
+            // The patch is searched either way; a piece too heavy for the
+            // hand stays where it lies.
+            let heavy = u64::from(piece.mass_g) > max_g;
+            let pid = EntityId(w.state.next_entity);
+            w.state.next_entity += 1;
+            let m = w.state.matter.entry(key).or_default();
+            m.take(stock);
+            w.state.pieces.insert(pid, piece);
+            if heavy {
+                let m = w.state.matter.entry(key).or_default();
+                m.pieces.push(pid);
+                m.pieces.sort_unstable();
+                return;
+            }
+            hold(w.state, id, hand, pid);
+            ev.emit(Some(id), EventKind::Picked { piece: pid, stock: Some(stock) }, None);
+        }
+    }
+}
+
+/// `Drop`: the piece in `hand` falls onto the holder's patch.
+pub(crate) fn drop_piece(s: &mut WorldState, id: EntityId, hand: Hand, ev: &mut Events<'_>) {
+    let Some(mut hands) = s.hands.get(id).copied() else { return };
+    let Some(piece) = hands.get(hand) else { return };
+    let Some(pos) = s.pos.get(id).copied() else { return };
+    hands.set(hand, None);
+    if hands.is_empty() {
+        s.hands.remove(id);
+    } else {
+        s.hands.insert(id, hands);
+    }
+    if let Some(p) = s.pieces.get_mut(piece) {
+        p.at = Where::Ground { x: pos.x, y: pos.y };
+    }
+    let m = s.matter.entry((pos.x, pos.y)).or_default();
+    m.pieces.push(piece);
+    m.pieces.sort_unstable();
+    ev.emit(Some(id), EventKind::Dropped { piece }, None);
 }
 
 /// A child in arms eats from the patch only once its carrier is not hungry:

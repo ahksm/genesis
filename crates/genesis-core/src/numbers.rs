@@ -106,6 +106,7 @@ pub fn normalize(defs: &[NumberDef], overrides: &[Override]) -> Result<Vec<Overr
 
 const LIVING_WORLD_SCALE: &str = "docs/living-world.md, «Числа правил в метрах»";
 const LIVING_WORLD_G: &str = "docs/living-world.md, «Известные несоответствия (G1–G3)»";
+const MATERIAL_CULTURE: &str = "docs/design/material-culture.md, section 7 (assumed until sourced)";
 
 const BODY_REPRODUCTION: &str = "docs/body-reproduction.md";
 
@@ -162,6 +163,15 @@ pub const WORLD_NUMBERS: &[NumberDef] = &[
         unit: "участки (75 м), по большей из осей",
         about: "«рядом»: касание и заражение, тепло соседей, пара, кормление, ношение (G3)",
         source: LIVING_WORLD_G,
+    },
+    NumberDef {
+        name: "body.hand_max_g",
+        default: 3000,
+        min: 0,
+        max: 50_000,
+        unit: "g, for an adult (scaled by body size)",
+        about: "heaviest piece one hand can pick up and hold",
+        source: MATERIAL_CULTURE,
     },
     endo!("body.balance_days", 60, 1, 365, "days", "energy balance is hunger smoothed over this many days"),
     endo!(
@@ -231,6 +241,8 @@ pub struct RuleNumbers {
     /// Chebyshev distance, patches, within which agents are «near»
     /// (`world.near_radius`).
     pub near_radius: i32,
+    /// Heaviest piece an adult's hand holds, g (`body.hand_max_g`).
+    pub hand_max_g: u32,
 }
 
 impl Default for RuleNumbers {
@@ -240,6 +252,7 @@ impl Default for RuleNumbers {
             hunger_per_step: d("body.hunger_per_step") as u32,
             gather_permille: d("food.gather_permille") as u32,
             near_radius: d("world.near_radius") as i32,
+            hand_max_g: d("body.hand_max_g") as u32,
         }
     }
 }
@@ -260,6 +273,7 @@ pub fn apply_world(overrides: &[Override], config: &mut WorldConfig) -> Result<R
             "body.hunger_per_step" => n.hunger_per_step = v as u32,
             "food.gather_permille" => n.gather_permille = v as u32,
             "world.near_radius" => n.near_radius = v as i32,
+            "body.hand_max_g" => n.hand_max_g = v as u32,
             name if config.physiology.endocrine.set(name, v as u32) => {}
             _ => return Err(unknown(&o.name)),
         }
@@ -275,6 +289,7 @@ pub fn world_values(config: &WorldConfig, n: &RuleNumbers) -> Vec<(&'static str,
         ("body.hunger_per_step", i64::from(n.hunger_per_step)),
         ("food.gather_permille", i64::from(n.gather_permille)),
         ("world.near_radius", i64::from(n.near_radius)),
+        ("body.hand_max_g", i64::from(n.hand_max_g)),
     ];
     v.extend(config.physiology.endocrine.values());
     v

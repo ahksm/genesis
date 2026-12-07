@@ -3145,6 +3145,9 @@ mod tests {
             others: Vec::new(),
             far: Vec::new(),
             heard: Vec::new(),
+            hands: [None, None],
+            pieces_here: Vec::new(),
+            stocks_here: Vec::new(),
         }
     }
 

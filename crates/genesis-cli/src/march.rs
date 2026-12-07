@@ -793,11 +793,11 @@ mod tests {
 /// The first line of the march. Every value goes by name: with positional
 /// `{}` the number of patches once took the place of the preset.
 fn header(preset: &str, seed: u64, founders: u32, km: u32, steps: i32, brain: &str, version: u32) -> String {
-    let patches = text::plural(steps as u64, "участок", "участка", "участков");
+    let patches = text::plural(steps as u64, "cell", "cells", "cells");
     format!(
-        "Переход: «{preset}», зерно {seed}, агентов {founders}; {km} км на восток ({steps} {patches} по {PATCH_M} м) и \
-         обратно по сценарию (спят в темноте, пьют и едят, что видят), затем {LIVE_DAYS} дней живёт мозг {brain} \
-         v{version}."
+        "March: «{preset}», seed {seed}, {founders} agents; {km} km east ({steps} {patches} of {PATCH_M} m) and \
+         back by a script (they sleep in the dark, drink and eat what they see), then brain {brain} v{version} lives \
+         for {LIVE_DAYS} days."
     )
 }
 
@@ -808,12 +808,9 @@ mod header_tests {
     #[test]
     fn the_header_names_the_preset_the_seed_and_the_patches() {
         let line = header("Группа", 1, 10, 40, 533, "genesis.brain.v0.associative", 16);
-        assert!(
-            line.starts_with("Переход: «Группа», зерно 1, агентов 10; 40 км на восток (533 участка по 75 м)"),
-            "{line}"
-        );
-        assert!(line.ends_with("дней живёт мозг genesis.brain.v0.associative v16."), "{line}");
-        assert!(header("Группа", 1, 10, 1, 13, "м", 1).contains("(13 участков по 75 м)"));
-        assert!(header("Группа", 1, 10, 1, 21, "м", 1).contains("(21 участок по 75 м)"));
+        assert!(line.starts_with("March: «Группа», seed 1, 10 agents; 40 km east (533 cells of 75 m)"), "{line}");
+        assert!(line.ends_with("brain genesis.brain.v0.associative v16 lives for 30 days."), "{line}");
+        assert!(header("Группа", 1, 10, 1, 13, "b", 1).contains("(13 cells of 75 m)"));
+        assert!(header("Группа", 1, 10, 1, 1, "b", 1).contains("(1 cell of 75 m)"));
     }
 }

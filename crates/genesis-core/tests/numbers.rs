@@ -10,8 +10,10 @@ fn defaults_are_the_rules_of_today() {
         find(WORLD_NUMBERS, "body.energy_per_step").unwrap().default,
         i64::from(Physiology::default().energy_per_step)
     );
-    let d = RuleNumbers::default();
-    assert_eq!((d.hunger_per_step, d.gather_permille, d.near_radius), (0, 1000, 1));
+    assert_eq!(
+        RuleNumbers::default(),
+        RuleNumbers { hunger_per_step: 0, gather_permille: 1000, near_radius: 1, hand_max_g: 3000 }
+    );
     let e = Physiology::default().endocrine;
     assert_eq!((e.balance_days, e.follicular_days, e.menopause_years), (60, 17, 50));
 }

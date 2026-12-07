@@ -1,0 +1,286 @@
+{
+  "format": "genesis.earth-habitats.v1",
+  "species": [
+    {
+      "id": "cordia_sinensis",
+      "cover": {
+        "20": 1.0,
+        "10": 0.4,
+        "30": 0.3,
+        "60": 0.1
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Fresh fruit ~92 kcal/100 g (Murray 2001 dry-matter value, moisture 71-73 %); women gather 2771 g/h (Hawkes 1995). Ripe May-June as the Konso tree fruits [2]; famine food at the Omo [1]."
+    },
+    {
+      "id": "grewia",
+      "cover": {
+        "20": 1.0,
+        "10": 0.4,
+        "30": 0.3,
+        "60": 0.1
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Dry matter 330-337 kcal/100 g at 24-26 % moisture (Murray 2001), so ~250 as eaten. Gathering rate not measured: estimate. Season as Konso tree fruits [2]."
+    },
+    {
+      "id": "salvadora_persica",
+      "cover": {
+        "20": 1.0,
+        "10": 0.6,
+        "90": 0.5,
+        "60": 0.2
+      },
+      "water_dist": [
+        0,
+        8
+      ],
+      "note": "Fresh berries 108 kcal/100 g (Galvin); women 1281 g/h (Hawkes 1995). Moisture not in sources: estimate 75 %. Second Konso fruit season Oct-Nov [2]."
+    },
+    {
+      "id": "balanites_rotundifolia",
+      "cover": {
+        "20": 0.8,
+        "60": 0.6,
+        "30": 0.4
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Balanites fruits Dec-Jan in southern Ethiopia [2]; famine food [1]. Composition and gathering rate not in sources: estimates."
+    },
+    {
+      "id": "tamarindus_indica",
+      "cover": {
+        "10": 1.0,
+        "20": 0.3,
+        "90": 0.3
+      },
+      "water_dist": [
+        0,
+        6
+      ],
+      "note": "Pulp 239 kcal/100 g, water 31 % (USDA). July-December at the Omo [1]. Gathering rate: estimate."
+    },
+    {
+      "id": "ficus_sycomorus",
+      "cover": {
+        "10": 1.0,
+        "20": 0.3,
+        "90": 0.3
+      },
+      "water_dist": [
+        0,
+        4
+      ],
+      "note": "Fresh fig 74 kcal/100 g, water 79 % (USDA, Ficus carica as substitute). Fruits several times a year; one long season here. Season and rate: estimates."
+    },
+    {
+      "id": "diospyros_mespiliformis",
+      "cover": {
+        "10": 1.0,
+        "20": 0.3,
+        "90": 0.3
+      },
+      "water_dist": [
+        0,
+        6
+      ],
+      "note": "Eaten cooked at the Omo [1]. Composition, season and rate not in sources: estimates."
+    },
+    {
+      "id": "celtis",
+      "cover": {
+        "10": 1.0,
+        "20": 0.3,
+        "90": 0.3
+      },
+      "water_dist": [
+        0,
+        6
+      ],
+      "note": "Raw fruit [1]. Composition, season and rate: estimates."
+    },
+    {
+      "id": "hyphaene_doum",
+      "cover": {
+        "10": 0.8,
+        "20": 0.6,
+        "90": 0.5,
+        "30": 0.3
+      },
+      "water_dist": [
+        0,
+        5
+      ],
+      "note": "Along rivers of Turkana [8]; pulp flour 296 kcal/100 g, water 10.7 % [7]; ripens 8-12 months, ~50 kg a tree a year [7]; a dry-season food [8]."
+    },
+    {
+      "id": "borassus_aethiopum",
+      "cover": {
+        "10": 1.0,
+        "20": 0.3,
+        "90": 0.3
+      },
+      "water_dist": [
+        0,
+        4
+      ],
+      "note": "Outer part of the fruit eaten raw [1]. Composition, season and rate: estimates."
+    },
+    {
+      "id": "ximenia_americana",
+      "cover": {
+        "20": 1.0,
+        "10": 0.4,
+        "30": 0.3,
+        "60": 0.1
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Fresh fruit pulp [1]. Composition and rate: estimates; Konso season [2]."
+    },
+    {
+      "id": "dobera_glabra",
+      "cover": {
+        "20": 0.8,
+        "60": 0.6,
+        "30": 0.3
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Famine food [1]; more fruit when rains are late [2] (the pack format cannot let a dry year give more, so the factor is nearly flat). The kernel eaten in quantity gives stomach pain unless boiled up to 24 h [2]: see diseases.json. Composition, season and rate: estimates."
+    },
+    {
+      "id": "uvaria_leptocladon",
+      "cover": {
+        "20": 1.0,
+        "10": 0.4,
+        "30": 0.3,
+        "60": 0.1
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Raw fruit, July-December [1]. Composition and rate: estimates."
+    },
+    {
+      "id": "flueggea_virosa",
+      "cover": {
+        "20": 0.7,
+        "10": 0.7,
+        "90": 0.4
+      },
+      "water_dist": [
+        0,
+        8
+      ],
+      "note": "Famine food, eaten cooked [1]. Composition, season and rate: estimates."
+    },
+    {
+      "id": "moringa_stenopetala",
+      "cover": {
+        "10": 0.6,
+        "20": 0.6,
+        "30": 0.2
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Leaves boiled several times [1]; Moringa oleifera leaves 64 kcal/100 g, water 79 % (USDA, substitute). Rate: estimate."
+    },
+    {
+      "id": "leptadenia_ipomoea",
+      "cover": {
+        "20": 0.5,
+        "30": 0.5,
+        "60": 0.2
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Boiled, all year [1]. Amaranth/Corchorus leaves 23-34 kcal/100 g (USDA) as substitute. Rate: estimate."
+    },
+    {
+      "id": "rain_greens",
+      "cover": {
+        "30": 1.0,
+        "20": 0.4,
+        "90": 0.6,
+        "40": 0.3
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Leafy greens up ~2 weeks after rain [2]; Corchorus leaves 34 kcal/100 g, water 87.7 % (USDA). Rate: estimate."
+    },
+    {
+      "id": "nymphaea",
+      "cover": {
+        "90": 1.0,
+        "80": 0.5,
+        "10": 0.2
+      },
+      "water_dist": [
+        0,
+        1
+      ],
+      "note": "Rhizome peeled and boiled, famine food [1]; grows in water: here on the shore patch. Composition from Hadza tubers (33-85 kcal/100 g raw, [4]); rate between tubers' 1000 kcal/h [10] and less."
+    },
+    {
+      "id": "cyphostemma_adenocaule",
+      "cover": {
+        "20": 1.0,
+        "10": 0.4,
+        "30": 0.3,
+        "60": 0.1
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Root peeled and boiled, famine food [1]. Tuber values of the Hadza (~33-42 kcal/100 g raw, [4]); digging ~1000 kcal/h [10]."
+    },
+    {
+      "id": "grass_seeds",
+      "cover": {
+        "30": 1.0,
+        "20": 0.3,
+        "60": 0.2
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "Grass seeds are eaten only in famine [1]. Grain ~340 kcal/100 g (substitute); stripping wild grass seed by hand is slow: estimate 200 kcal/h."
+    },
+    {
+      "id": "acacia_commiphora",
+      "cover": {
+        "20": 1.0,
+        "10": 0.8,
+        "60": 0.2
+      },
+      "water_dist": [
+        0,
+        16
+      ],
+      "note": "The bushland of ecoregions AT1313/AT0711: Acacia, Commiphora, Boswellia (WWF). Shade, no food."
+    }
+  ]
+}

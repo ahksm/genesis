@@ -99,6 +99,54 @@ pub struct MapInfo {
     pub max_food_cap: u8,
     /// This caller may ask for ground nobody has seen (`reveal=1`).
     pub reveal: bool,
+    /// Where on the Earth the patches lie: `null` for ground that is not
+    /// the Earth's (procedural, or a pack without a reference).
+    pub geo: Option<GeoOut>,
+}
+
+/// `map.geo`: patch (x, y) is x · `patch_m` metres east and y · `patch_m`
+/// metres south of the origin on an azimuthal equidistant projection of a
+/// sphere of radius `radius_m` centred on the origin.
+#[derive(Clone, Debug, Serialize)]
+pub struct GeoOut {
+    pub projection: String,
+    pub radius_m: f64,
+    pub origin_lat: f64,
+    pub origin_lon: f64,
+    pub patch_m: f64,
+    pub region: String,
+    pub places: Vec<PlaceOut>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PlaceOut {
+    pub name: String,
+    pub kind: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+impl GeoOut {
+    pub fn of(geo: &genesis_core::ground_pack::GeoRef) -> Self {
+        GeoOut {
+            projection: geo.projection.clone(),
+            radius_m: 6_371_008.8,
+            origin_lat: f64::from(geo.origin_lat_e7) / 1e7,
+            origin_lon: f64::from(geo.origin_lon_e7) / 1e7,
+            patch_m: f64::from(geo.patch_mm) / 1000.0,
+            region: geo.region.clone(),
+            places: geo
+                .places
+                .iter()
+                .map(|p| PlaceOut {
+                    name: p.name.clone(),
+                    kind: p.kind.clone(),
+                    lat: f64::from(p.lat_e7) / 1e7,
+                    lon: f64::from(p.lon_e7) / 1e7,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -423,6 +471,7 @@ impl Ground {
             fall_drop_dm: self.config.physiology.fall_drop,
             max_food_cap: richest.min(255) as u8,
             reveal,
+            geo: self.source.geo().map(GeoOut::of),
         }
     }
 

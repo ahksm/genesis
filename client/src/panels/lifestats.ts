@@ -44,11 +44,11 @@ class Figure {
 
   constructor(title: string) {
     this.sub = el('p', { class: 'chart-sub' });
-    this.tableBtn = el('button', { class: 'btn btn-small btn-table', text: 'Таблица', attrs: { type: 'button', 'aria-pressed': 'false' } });
+    this.tableBtn = el('button', { class: 'btn btn-small btn-table', text: 'Table', attrs: { type: 'button', 'aria-pressed': 'false' } });
     this.tableBtn.addEventListener('click', () => {
       this.tableOn = !this.tableOn;
       this.tableBtn.setAttribute('aria-pressed', String(this.tableOn));
-      this.tableBtn.textContent = this.tableOn ? 'График' : 'Таблица';
+      this.tableBtn.textContent = this.tableOn ? 'Chart' : 'Table';
       this.tableWrap.hidden = !this.tableOn;
       this.wrap.hidden = this.tableOn;
       this.render();
@@ -135,15 +135,15 @@ export class PyramidFigure extends Figure {
   private hovered: number | null = null;
 
   constructor(bus: HoverBus) {
-    super('Население по возрасту и полу');
-    this.slider = el('input', { class: 'range fig-range', attrs: { type: 'range', min: '0', max: '0', step: '1', value: '0', 'aria-label': 'День пирамиды' } });
+    super('Population by age and sex');
+    this.slider = el('input', { class: 'range fig-range', attrs: { type: 'range', min: '0', max: '0', step: '1', value: '0', 'aria-label': 'Pyramid day' } });
     this.dateLabel = el('span', { class: 'fig-date' });
     this.slider.addEventListener('input', () => {
       const v = Number(this.slider.value);
       this.picked = v >= this.i1 ? null : v;
       this.render();
     });
-    this.controls.append(el('span', { class: 'tools-title', text: 'День:' }), this.slider, this.dateLabel);
+    this.controls.append(el('span', { class: 'tools-title', text: 'Day:' }), this.slider, this.dateLabel);
     bus.on((i) => {
       const next = i !== null && i >= this.i0 && i <= this.i1 ? i : null;
       if (next === this.hovered) return;
@@ -195,19 +195,19 @@ export class PyramidFigure extends Figure {
     }
     const date = d.dateText[day] ?? '';
     const first = d.dateText[base] ?? '';
-    setText(this.dateLabel, this.hovered !== null ? `${date} (наведение)` : date);
+    setText(this.dateLabel, this.hovered !== null ? `${date} (hover)` : date);
     setText(
       this.sub,
-      `слева женщины, справа мужчины, по пятилетним группам возраста, старшие сверху; на ${date}: ${count(women, ['женщина', 'женщины', 'женщин'])} и ${count(men, ['мужчина', 'мужчины', 'мужчин'])}${day !== base ? `; контур — ${first}` : ''}`,
+      `women left, men right, in five-year age groups, oldest on top; on ${date}: ${count(women, ['woman', 'women', 'women'])} and ${count(men, ['man', 'men', 'men'])}${day !== base ? `; outline: ${first}` : ''}`,
     );
     clear(this.legend);
     this.legend.append(legendItem('area', LIFE.population, date));
-    if (day !== base) this.legend.append(legendItem('outline', VIZ.ink2, `${first} (начало периода)`));
+    if (day !== base) this.legend.append(legendItem('outline', VIZ.ink2, `${first} (start of the period)`));
     const rows = [];
     for (let b = top; b >= 0; b--) rows.push(b);
     if (this.tableOn) {
       this.table(
-        ['Возраст', `Женщин, ${date}`, `Мужчин, ${date}`, `Женщин, ${first}`, `Мужчин, ${first}`],
+        ['Age', `Women, ${date}`, `Men, ${date}`, `Women, ${first}`, `Men, ${first}`],
         rows.map((b) => [bands[b] ?? '', formatInt(at(d.pyrF, b, day)), formatInt(at(d.pyrM, b, day)), formatInt(at(d.pyrF, b, base)), formatInt(at(d.pyrM, b, base))]),
       );
       return;
@@ -238,9 +238,9 @@ export class PyramidFigure extends Figure {
       }
     }
     const hl = svg('text', { x: leftEdge - 4, y: 12, 'text-anchor': 'end', class: 'tick fig-side' });
-    hl.textContent = 'женщины';
+    hl.textContent = 'women';
     const hr = svg('text', { x: rightEdge + 4, y: 12, 'text-anchor': 'start', class: 'tick fig-side' });
-    hr.textContent = 'мужчины';
+    hr.textContent = 'men';
     s.append(hl, hr);
     const bandAt: Array<{ b: number; y: number }> = [];
     let outlineL = '';
@@ -277,10 +277,10 @@ export class PyramidFigure extends Figure {
         return;
       }
       const tipRows = [
-        { value: formatInt(at(d.pyrF, row.b, day)), label: plural(at(d.pyrF, row.b, day), ['женщина', 'женщины', 'женщин']) },
-        { value: formatInt(at(d.pyrM, row.b, day)), label: plural(at(d.pyrM, row.b, day), ['мужчина', 'мужчины', 'мужчин']) },
+        { value: formatInt(at(d.pyrF, row.b, day)), label: plural(at(d.pyrF, row.b, day), ['woman', 'women', 'women']) },
+        { value: formatInt(at(d.pyrM, row.b, day)), label: plural(at(d.pyrM, row.b, day), ['man', 'men', 'men']) },
       ];
-      if (day !== base) tipRows.push({ value: `${formatInt(at(d.pyrF, row.b, base))} и ${formatInt(at(d.pyrM, row.b, base))}`, label: `женщин и мужчин на ${first}` });
+      if (day !== base) tipRows.push({ value: `${formatInt(at(d.pyrF, row.b, base))} and ${formatInt(at(d.pyrM, row.b, base))}`, label: `women and men on ${first}` });
       this.showTip(`${bandYears(bands[row.b] ?? '')}, ${date}`, tipRows, e.clientX - r.left, y);
     });
     this.replaceSvg(s);
@@ -294,8 +294,8 @@ export class DeathAgeFigure extends Figure {
   private i1 = -1;
 
   constructor() {
-    super('Возраст при смерти');
-    this.legend.append(legendItem('area', LIFE.deaths, 'смерти'), legendItem('dash', VIZ.ink, 'средний возраст при смерти'));
+    super('Age at death');
+    this.legend.append(legendItem('area', LIFE.deaths, 'deaths'), legendItem('dash', VIZ.ink, 'mean age at death'));
   }
 
   setData(d: LifeData, i0: number, i1: number): void {
@@ -330,8 +330,8 @@ export class DeathAgeFigure extends Figure {
     setText(
       this.sub,
       total === 0
-        ? 'за выбранный период никто не умер'
-        : `${count(total, ['смерть', 'смерти', 'смертей'])} за период по возрасту умерших; в среднем ${meanWords(mean ?? 0)} (по серединам групп возраста)${infants > 0 ? `, до года — ${formatInt(infants)}` : ''}`,
+        ? 'nobody died in the chosen period'
+        : `${count(total, ['death', 'deaths', 'deaths'])} in the period by age at death; mean ${meanWords(mean ?? 0)} (from the middles of the age groups)${infants > 0 ? `, under one year: ${formatInt(infants)}` : ''}`,
     );
     const causeText = (b: number): string =>
       DEATH_CAUSES.filter((c) => (causes[b]?.get(c.id) ?? 0) > 0)
@@ -345,7 +345,7 @@ export class DeathAgeFigure extends Figure {
     for (let b = 0; b <= Math.min(n - 1, last); b++) shown.push(b);
     if (this.tableOn) {
       this.table(
-        ['Возраст', 'Смертей', 'Причины'],
+        ['Age', 'Deaths', 'Causes'],
         shown.filter((b) => (by[b] ?? 0) > 0).map((b) => [bands[b] ?? '', formatInt(by[b] ?? 0), causeText(b)]),
       );
       return;
@@ -385,7 +385,7 @@ export class DeathAgeFigure extends Figure {
       }
     });
     const yl = svg('text', { x: left + plotW, y: top + plotH + 30, 'text-anchor': 'end', class: 'tick' });
-    yl.textContent = 'возраст, лет';
+    yl.textContent = 'age, years';
     s.append(yl);
     if (mean !== null) {
       // Где на оси средний возраст: внутри своей группы — по её годам.
@@ -395,7 +395,7 @@ export class DeathAgeFigure extends Figure {
       // Подпись — над графиком, у верха линии; у правого края — влево от неё.
       const toLeft = xm > left + plotW * 0.7;
       const label = svg('text', { x: toLeft ? xx - 4 : xx + 4, y: top - 8, 'text-anchor': toLeft ? 'end' : 'start', class: 'tick fig-mean' });
-      label.textContent = mean < 1 ? 'в среднем меньше года' : `в среднем ≈ ${count(Math.round(mean), ['год', 'года', 'лет'])}`;
+      label.textContent = mean < 1 ? 'mean under one year' : `mean ≈ ${count(Math.round(mean), ['year', 'years', 'years'])}`;
       s.append(label);
     }
     s.addEventListener('pointermove', (e) => {
@@ -408,7 +408,7 @@ export class DeathAgeFigure extends Figure {
         return;
       }
       const v = by[b] ?? 0;
-      const rows = [{ value: formatInt(v), label: plural(v, ['смерть', 'смерти', 'смертей']) }];
+      const rows = [{ value: formatInt(v), label: plural(v, ['death', 'deaths', 'deaths']) }];
       const why = causeText(b);
       if (why) rows.push({ value: '', label: why });
       this.showTip(bandYears(bands[b] ?? ''), rows, x, e.clientY - r.top);
@@ -420,7 +420,7 @@ export class DeathAgeFigure extends Figure {
 /** Середина группы возраста при смерти, лет: до 1, 1–4, 5–9 … 100+. */
 /** «меньше года» или «около 26 лет»: средний возраст при смерти словами. */
 function meanWords(mean: number): string {
-  return mean < 1 ? 'меньше года' : `около ${count(Math.round(mean), ['года', 'лет', 'лет'])}`;
+  return mean < 1 ? 'under one year' : `about ${count(Math.round(mean), ['year', 'years', 'years'])}`;
 }
 
 function bandMid(b: number, n: number): number {
@@ -439,11 +439,10 @@ function bandPos(age: number, n: number): number {
 
 /** «20–24» → «20–24 лет», «до 1» → «до 1 года». */
 function bandYears(label: string): string {
-  if (/года?$|лет$/.test(label)) return label;
+  if (/years?$/.test(label)) return label;
   const m = /(\d+)\D*$/.exec(label);
   const last = m ? Number(m[1]) : 0;
-  if (label.startsWith('до')) return `${label} ${plural(last, ['года', 'лет', 'лет'])}`;
-  return `${label} ${plural(last, ['год', 'года', 'лет'])}`;
+  return `${label} ${last === 1 ? 'year' : 'years'}`;
 }
 
 /**

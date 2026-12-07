@@ -108,6 +108,17 @@ pub enum EventKind {
         cx: i32,
         cy: i32,
     },
+    /// Took a piece of matter into a hand: from the ground, or new from a
+    /// stock of the patch (`stock` is its index in the catalog).
+    Picked {
+        piece: EntityId,
+        stock: Option<u16>,
+    },
+    /// Let a piece fall onto the ground of its patch (also when the holder
+    /// died or needed the hand for a child).
+    Dropped {
+        piece: EntityId,
+    },
 }
 
 impl EventKind {
@@ -133,6 +144,7 @@ impl EventKind {
             | EventKind::Weaned
             | EventKind::BecameAdult
             | EventKind::ChunkDiscovered { .. } => 1,
+            EventKind::Picked { .. } | EventKind::Dropped { .. } => 0,
             EventKind::Miscarried => 2,
             EventKind::Born { .. } => 3,
         }

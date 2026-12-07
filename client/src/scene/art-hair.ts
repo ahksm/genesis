@@ -11,15 +11,15 @@ export const HAIR_STYLES: readonly HairStyle[] = ['crop', 'bob', 'long', 'topkno
 
 /** Как причёска называется в карточке агента. */
 export const HAIR_STYLE_NAMES: Record<HairStyle, string> = {
-  crop: 'короткие',
-  bob: 'до подбородка',
-  long: 'длинные',
-  topknot: 'собраны в пучок',
-  curly: 'пышные',
+  crop: 'short',
+  bob: 'chin-length',
+  long: 'long',
+  topknot: 'in a bun',
+  curly: 'full',
 };
 
 /** Как цвет волос называется в карточке (номер — лестница в палитре). */
-export const HAIR_COLOUR_NAMES: readonly string[] = ['чёрные', 'тёмно-каштановые', 'каштановые', 'рыжие', 'русые', 'светлые', 'седые'];
+export const HAIR_COLOUR_NAMES: readonly string[] = ['black', 'dark brown', 'brown', 'red', 'light brown', 'fair', 'grey'];
 
 type Grid = readonly string[];
 export type HeadView = 's' | 'n' | 'e';

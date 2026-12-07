@@ -1,6 +1,6 @@
 # Body hormones, puberty and the reproductive cycle
 
-Issue #66, rules v8. The rule system `genesis.endocrine`
+Issue #66, rules v9 (after matter, #36, took v8). The rule system `genesis.endocrine`
 (`crates/genesis-core/src/endocrine.rs`) keeps an integer hormonal state
 in every body and updates it once a day per agent. Sexual maturity,
 fertility and sexual interest follow from that state instead of from age
@@ -186,7 +186,9 @@ is part of `Reproduction` and of the state hash, and survives a reload
 ## What changed in the world
 
 `genesis lab run` of the default world, preset «Group», 6 seeds × 5
-years, before (rules v7) and after (rules v8); mean over the seeds (range).
+years, before (rules v7) and after (the hormones alone, measured before
+the merge with matter, #36, rules v8: brain v0 picks nothing up, so
+matter does not change these numbers); mean over the seeds (range).
 A record, not a gate: five years are too short for a child born in the
 world to reach puberty, so it shows the cycle and lactation, not menarche.
 

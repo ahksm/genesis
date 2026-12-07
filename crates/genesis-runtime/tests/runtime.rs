@@ -326,7 +326,7 @@ fn passport_and_profile_are_written() {
     assert_eq!(systems.first(), Some(&"genesis.commands"));
     assert!(systems.contains(&"genesis.climate") && systems.contains(&"genesis.thermo"));
     assert_eq!(m["data_packs"][0]["id"], "genesis.base");
-    assert_eq!(m["data_packs"][0]["version"], 4);
+    assert_eq!(m["data_packs"][0]["version"], 5);
     assert_eq!(m["data_packs"][0]["hash"].as_str().unwrap().len(), 64);
     assert_eq!(m["world"], "first");
     assert_eq!(m["branch"], "main");
@@ -512,7 +512,7 @@ fn a_world_with_old_rules_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 8 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 9 }), "{err}");
     assert!(
         err.to_string().starts_with("мир создан старой версией правил (v3); создайте новый мир командой genesis new"),
         "{err}"
@@ -535,7 +535,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     enum Record {
         Header(HeaderStart),
     }
-    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (7, 8));
+    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (8, 9));
     let dir = tempfile::tempdir().unwrap();
     let header = Record::Header(HeaderStart { format_version: 5, rules_version: 4, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
@@ -543,11 +543,11 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 8 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 9 }), "{err}");
     assert_eq!(
         err.to_string(),
         "мир создан старой версией правил (v4); создайте новый мир командой genesis new (эта версия программы \
-         считает по правилам v8)"
+         считает по правилам v9)"
     );
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { found: 4, .. })));
     assert!(matches!(inspect(dir.path()).err(), Some(RuntimeError::OldRules { found: 4, .. })));
@@ -563,7 +563,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     rt.close().unwrap();
     let snap = dir.path().join("snapshots").join(format!("snap-{:012}.bin", TICKS_PER_DAY));
     rewrite_frames(&snap, genesis_runtime::records::SNAPSHOT_MAGIC, |_, mut frame| {
-        assert_eq!(frame[0], 7, "a snapshot begins with its format version");
+        assert_eq!(frame[0], 8, "a snapshot begins with its format version");
         frame[0] = 5;
         frame
     });
@@ -887,14 +887,18 @@ fn golden_hash_is_stable_across_machines() {
 // from out of sight. The value before was
 // 63223ba95bb60e0cf85b4faea541f255778ba4b9864bd20b8b3a1350c8cf7cff.
 //
-// Changed on purpose by hormones (#66: rules v8, actions v6, commands v4,
+// Changed on purpose by hormones (#66: rules v9, actions v7, commands v4,
 // lifecycle v3, the new system genesis.endocrine, brain version 19): every
 // body holds an endocrine state (energy balance, puberty, an ovarian cycle
 // with a fertile window, suckling and prolactin, levels) that goes into
 // the state hash, the observation carries the hormones, and the cycle
 // draws its own random stream. The value before was
+// 5fe6dc481b8c8813df47e3b86871d5cd13efc1823bcc22cdb684c0b611413f89, set by
+// matter (#36: rules v8, actions v6, pack v5: the catalog holds substances
+// and stocks, the state holds pieces, hands and patch matter, all empty
+// under brain v0, which picks nothing up); before matter it was
 // 37d5b16b345f906cb9297573ec96d22fc3d42b74d348fef5b8a6e54cec2dba24.
-const GOLDEN_DAY_ONE: &str = "8d5b17be2ee2d66486352e8fbb2630ed0ce462c900945108d3944098c2f80dd9";
+const GOLDEN_DAY_ONE: &str = "15fe45a537e164ac9051bd5e33b095e1d4950bb12976185e868b8b8d10740071";
 
 /// Runs `rt` to `tick`, keeping what it decided and why at every tick.
 fn run_keeping_causes(
@@ -968,36 +972,24 @@ fn the_decision_log_gives_back_every_cause_after_a_restart_and_a_replay() {
 }
 
 #[test]
-fn a_world_of_format_6_opens_and_goes_on_without_causes() {
-    use genesis_runtime::read_decisions;
-    let dir = tempfile::tempdir().unwrap();
-    let mut rt =
-        Runtime::create_in_format(dir.path(), "old", mvp(SEED), &[], Profile::personal(), brain(), opts(), 6).unwrap();
-    run_to(&mut rt, 200);
-    rt.close().unwrap();
-    let (mut rt, _) = Runtime::open(dir.path(), brain(), opts()).unwrap();
-    assert_eq!(rt.header().format_version, 6);
-    run_to(&mut rt, TICKS_PER_DAY + 60);
-    // The brain still tells the live view why.
-    assert!(!rt.last_causes().is_empty());
-    rt.close().unwrap();
-    // Only plain tick records: the version that made it can still read it.
-    let mut reader = genesis_log::FrameReader::open(&dir.path().join("input.wal"), WAL_MAGIC).unwrap();
-    reader.next_frame().unwrap();
-    while let Some(frame) = reader.next_frame().unwrap() {
-        assert!(matches!(postcard::from_bytes(&frame).unwrap(), WalRecord::Tick(_)));
+fn a_world_of_format_7_is_refused_with_a_clear_message() {
+    // Format 8 (matter) changed the catalog and the state: a world written
+    // by rules v7 in format 7 cannot be read, and is told so.
+    #[derive(serde::Serialize)]
+    struct HeaderStart {
+        format_version: u32,
+        rules_version: u32,
+        rest: Vec<u8>,
     }
-    let snap = dir.path().join("snapshots").join(format!("snap-{:012}.bin", TICKS_PER_DAY));
-    rewrite_frames(&snap, genesis_runtime::records::SNAPSHOT_MAGIC, |_, frame| {
-        assert_eq!(frame[0], 6, "the snapshot keeps the world's format");
-        frame
-    });
-    assert!(verify(dir.path()).unwrap().ok());
-    let rows = read_decisions(dir.path(), 100, 110, Some(EntityId(1)), &[]).unwrap();
-    assert_eq!(rows.len(), 11);
-    assert!(rows.iter().all(|r| r.cause.is_none()));
-    // Same world, same hash as one written in today's format.
-    let (rt, _) = Runtime::open(dir.path(), brain(), opts()).unwrap();
-    assert_eq!(rt.world().state_hash(), uninterrupted(TICKS_PER_DAY + 60));
-    rt.close().unwrap();
+    #[derive(serde::Serialize)]
+    enum Record {
+        Header(HeaderStart),
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let header = Record::Header(HeaderStart { format_version: 7, rules_version: 7, rest: vec![1, 2, 3] });
+    let mut bytes = WAL_MAGIC.to_vec();
+    bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
+    fs::write(dir.path().join("input.wal"), bytes).unwrap();
+    let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
+    assert!(matches!(err, RuntimeError::OldRules { found: 7, expected: 9 }), "{err}");
 }

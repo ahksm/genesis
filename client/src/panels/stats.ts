@@ -47,11 +47,11 @@ const GEN_SHOWN = LIFE.generations.length - 1;
 
 type RangeKey = '30' | '90' | '365' | '730' | 'all';
 const RANGES: Array<{ key: RangeKey; label: string; days: number | null }> = [
-  { key: '30', label: '30 дней', days: 30 },
-  { key: '90', label: '90 дней', days: 90 },
-  { key: '365', label: 'Год', days: 365 },
-  { key: '730', label: '2 года', days: 730 },
-  { key: 'all', label: 'Всё время', days: null },
+  { key: '30', label: '30 days', days: 30 },
+  { key: '90', label: '90 days', days: 90 },
+  { key: '365', label: 'Year', days: 365 },
+  { key: '730', label: '2 years', days: 730 },
+  { key: 'all', label: 'All time', days: null },
 ];
 
 /** Полоса стопки; parts — виды, сложенные в одну полосу «другие». */
@@ -277,7 +277,7 @@ export class StatsPanel {
     this.deaths = new DeathsByCause(this.cols);
     this.pyramid = new PyramidFigure(this.bus);
     this.deathAge = new DeathAgeFigure();
-    const filters = el('div', { class: 'seg stats-range', attrs: { role: 'group', 'aria-label': 'Период' } });
+    const filters = el('div', { class: 'seg stats-range', attrs: { role: 'group', 'aria-label': 'Period' } });
     for (const r of RANGES) {
       const b = button(r.label, () => this.setRange(r.key), 'seg-btn');
       this.rangeBtns.set(r.key, b);
@@ -286,8 +286,8 @@ export class StatsPanel {
     this.status = el('div', { class: 'stats-status' });
     this.tiles = el('div', { class: 'tiles' });
     this.chartsBox = el('div', { class: 'charts' });
-    this.empty = el('div', { class: 'empty-hint', text: 'Загружаю сводку…' });
-    root.append(el('div', { class: 'stats-bar' }, el('span', { class: 'tools-title', text: 'Период:' }), filters), this.status, this.tiles, this.empty, this.chartsBox);
+    this.empty = el('div', { class: 'empty-hint', text: 'Loading the summary…' });
+    root.append(el('div', { class: 'stats-bar' }, el('span', { class: 'tools-title', text: 'Period:' }), filters), this.status, this.tiles, this.empty, this.chartsBox);
     this.buildCharts();
     this.setRange(this.range);
     store.on('frame', (f) => this.onFrame(f));
@@ -360,7 +360,7 @@ export class StatsPanel {
       void this.fetchPeople();
       this.error = null;
     } catch (e) {
-      if (!(e instanceof DOMException)) this.error = e instanceof ApiError ? e.message : 'Не удалось загрузить сводку.';
+      if (!(e instanceof DOMException)) this.error = e instanceof ApiError ? e.message : 'Could not load the summary.';
     } finally {
       this.busy = false;
       this.root.classList.remove('loading');
@@ -427,7 +427,7 @@ export class StatsPanel {
       this.empty.hidden = false;
       setText(
         this.empty,
-        this.error ?? (this.loadedOnce ? 'Сводка появится, когда кончится первый день мира (в 23:59 по времени мира).' : 'Загружаю сводку…'),
+        this.error ?? (this.loadedOnce ? 'The summary appears when the first world day ends (23:59 world time).' : 'Loading the summary…'),
       );
       setText(this.status, '');
       return;
@@ -438,8 +438,8 @@ export class StatsPanel {
     const shown = i1 - i0 + 1;
     const from = this.cols.dateText[i0] ?? '';
     const to = this.cols.dateText[i1] ?? '';
-    const err = this.error ? ` Не удалось обновить: ${this.error}` : '';
-    setText(this.status, `${count(shown, ['день', 'дня', 'дней'])}: с ${from} по ${to}. Сводка за день появляется в его конце.${err}`);
+    const err = this.error ? ` Could not update: ${this.error}` : '';
+    setText(this.status, `${count(shown, ['day', 'days', 'days'])}: ${from} to ${to}. Each day’s summary appears at its end.${err}`);
     const days: Days = { day: this.cols.day, dateText: this.cols.dateText };
     if (this.bus.index !== null && (this.bus.index < i0 || this.bus.index > i1)) this.bus.set(null, null);
     this.updateGens();
@@ -510,12 +510,12 @@ export class StatsPanel {
     // «Умерли» и «Родились» — одинаково: крупно за выбранный период, мелко — за всё время.
     const deathNote =
       f.dead === 0
-        ? 'смертей не было'
+        ? 'no deaths'
         : last < 0
-          ? 'причины — в «Событиях»'
-          : [top ? `за период чаще всего ${top.d.from}` : '', `за всё время ${formatInt(f.dead)}`].filter((x) => x).join('; ');
-    this.tiles.append(tile('Живы', formatInt(f.alive), last >= 0 ? `на ${this.cal.shortText(c.day[i0] ?? 0)}: ${formatInt(c.alive[i0] ?? 0)}` : ''));
-    this.tiles.append(tile(last >= 0 ? 'Умерли за период' : 'Умерли', formatInt(last >= 0 ? died : f.dead), deathNote));
+          ? 'causes are in the Event log'
+          : [top ? `most often ${top.d.from} in the period` : '', `all time ${formatInt(f.dead)}`].filter((x) => x).join('; ');
+    this.tiles.append(tile('Alive', formatInt(f.alive), last >= 0 ? `on ${this.cal.shortText(c.day[i0] ?? 0)}: ${formatInt(c.alive[i0] ?? 0)}` : ''));
+    this.tiles.append(tile(last >= 0 ? 'Died in the period' : 'Died', formatInt(last >= 0 ? died : f.dead), deathNote));
     // Болеют и ранены — сейчас, по кадру; заражения — за период.
     let sickNow = 0;
     let hurtNow = 0;
@@ -525,8 +525,8 @@ export class StatsPanel {
     }
     let caught = 0;
     for (const d of this.diseases) caught += sum(c.infections[d.index] ?? []);
-    const sickNote = [hurtNow > 0 ? `ранены ${formatInt(hurtNow)}` : 'ран нет', last >= 0 ? `заражений за период ${formatInt(caught)}` : ''].filter((x) => x).join(', ');
-    this.tiles.append(tile('Болеют', formatInt(sickNow), sickNote));
+    const sickNote = [hurtNow > 0 ? `injured ${formatInt(hurtNow)}` : 'no wounds', last >= 0 ? `${formatInt(caught)} infections in the period` : ''].filter((x) => x).join(', ');
+    this.tiles.append(tile('Ill', formatInt(sickNow), sickNote));
     // Рождения — за период; беременные — сейчас, по кадру (видит только наблюдатель).
     if (last >= 0) {
       const born = sum(c.births);
@@ -536,26 +536,26 @@ export class StatsPanel {
       // За всё время — по списку людей мира, если он загружен целиком.
       const ever = this.people ? this.people.filter((p) => p.mother !== null || p.father !== null).length : null;
       const bornNote = [
-        born > 0 ? `девочек ${formatInt(girls)}, мальчиков ${formatInt(boys)}${twins > 0 ? `, ${count(twins, ['двойня', 'двойни', 'двоен'])}` : ''}` : '',
-        ever !== null ? `за всё время ${formatInt(ever)}` : '',
+        born > 0 ? `girls ${formatInt(girls)}, boys ${formatInt(boys)}${twins > 0 ? `, ${count(twins, ['twin pair', 'twin pairs', 'twin pairs'])}` : ''}` : '',
+        ever !== null ? `all time ${formatInt(ever)}` : '',
       ]
         .filter((x) => x)
         .join('; ');
-      this.tiles.append(tile('Родились за период', formatInt(born), bornNote));
+      this.tiles.append(tile('Born in the period', formatInt(born), bornNote));
     }
     const pregnantNow = f.agents.filter((a) => a.pregnant).length;
-    const nursingNote = last >= 0 ? `кормят грудью ${formatInt(c.nursing[last] ?? 0)}` : '';
-    this.tiles.append(tile('Беременны', formatInt(pregnantNow), [nursingNote, `младшее поколение ${formatInt(last >= 0 ? (c.maxGen[last] ?? 0) : 0)}`].filter((x) => x).join(', ')));
+    const nursingNote = last >= 0 ? `breastfeeding ${formatInt(c.nursing[last] ?? 0)}` : '';
+    this.tiles.append(tile('Pregnant', formatInt(pregnantNow), [nursingNote, `youngest generation ${formatInt(last >= 0 ? (c.maxGen[last] ?? 0) : 0)}`].filter((x) => x).join(', ')));
     if (last >= 0) {
       const total = this.food.reduce((a, p) => a + this.std(p, c.food[p.index]?.[last] ?? 0), 0) + (c.foodOperator[last] ?? 0);
       this.tiles.append(
-        tile('Еда вокруг группы', formatCompact(Math.round(total)), `ед. в конце дня ${this.cal.shortText(c.day[last] ?? 0)}; ${formatInt(Math.round((c.foodShare[last] ?? 0) / 10))} % от самого богатого дня`),
+        tile('Food around the group', formatCompact(Math.round(total)), `units at the end of ${this.cal.shortText(c.day[last] ?? 0)}; ${formatInt(Math.round((c.foodShare[last] ?? 0) / 10))} % of the richest day`),
       );
       const water = c.water[last] ?? 0;
       const frozen = c.frozen[last] ?? 0;
-      const cells = plural(water, ['участок', 'участка', 'участков']);
-      const full = `${formatInt(Math.round((c.waterShare[last] ?? 0) / 10))} % от полной воды вокруг группы`;
-      this.tiles.append(tile('Вода', formatInt(water), frozen > 0 ? `${cells}, подо льдом ${formatInt(frozen)}; ${full}` : `${cells} с водой; ${full}`));
+      const cells = plural(water, ['cell', 'cells', 'cells']);
+      const full = `${formatInt(Math.round((c.waterShare[last] ?? 0) / 10))} % of full water around the group`;
+      this.tiles.append(tile('Water', formatInt(water), frozen > 0 ? `${cells}, under ice ${formatInt(frozen)}; ${full}` : `${cells} with water; ${full}`));
       // Учёт еды и воды идёт в окне 2 × 2 квадрата вокруг группы; оно переезжает вместе с ней.
       const [ax, ay] = c.area[last] ?? [0, 0];
       const start = this.world.map.start;
@@ -564,9 +564,9 @@ export class StatsPanel {
       const open = c.discovered[last] ?? 0;
       this.tiles.append(
         tile(
-          'Окно учёта',
+          'Accounting window',
           distanceBetween((ax + 1) * side, (ay + 1) * side, start.x, start.y),
-          `от старта: ${fromStartText((ax + 1) * side, (ay + 1) * side, start)}. Группа побывала в ${count(open, ['квадрате', 'квадратах', 'квадратах'])} местности по ${formatDecimal(km, 1)} × ${formatDecimal(km, 1)} км`,
+          `from the start: ${fromStartText((ax + 1) * side, (ay + 1) * side, start)}. The group has been in ${count(open, ['square', 'squares', 'squares'])} of ${formatDecimal(km, 1)} × ${formatDecimal(km, 1)} km`,
         ),
       );
     }
@@ -584,20 +584,20 @@ export class StatsPanel {
     // подсказка и таблица называют каждый вид отдельно.
     const own = this.food.filter(hasOwnColour);
     const rest = this.food.filter((p) => !hasOwnColour(p));
-    const restName = rest.length === 1 ? (rest[0]?.name ?? '') : `другие: ${rest.map((p) => p.name).join(', ')}`;
+    const restName = rest.length === 1 ? (rest[0]?.name ?? '') : `others: ${rest.map((p) => p.name).join(', ')}`;
     const bySpecies = (pick: (p: Plant) => number[] | undefined, operator: number[]): StackSeries[] => {
       const out: StackSeries[] = own.map((p) => ({ name: p.name, short: p.name, colour: speciesHex(p.id), value: (i: number) => this.std(p, pick(p)?.[i] ?? 0) }));
       if (rest.length > 0) {
         const parts = rest.map((p) => ({ name: p.name, value: (i: number) => this.std(p, pick(p)?.[i] ?? 0) }));
         out.push({
           name: restName,
-          short: rest.length === 1 ? restName : 'другие виды',
+          short: rest.length === 1 ? restName : 'other species',
           colour: OTHER_HEX,
           value: (i: number) => parts.reduce((a, q) => a + q.value(i), 0),
           parts,
         });
       }
-      out.push({ name: 'еда оператора', short: 'еда оператора', colour: OPERATOR_FOOD_HEX, value: (i: number) => operator[i] ?? 0 });
+      out.push({ name: 'operator’s food', short: 'operator’s food', colour: OPERATOR_FOOD_HEX, value: (i: number) => operator[i] ?? 0 });
       return out;
     };
     const foodSeries = bySpecies((p) => c.food[p.index], c.foodOperator);
@@ -612,7 +612,7 @@ export class StatsPanel {
     const stackTip = (series: StackSeries[], i: number): TipRow[] => {
       const rows: TipRow[] = [];
       const total = series.reduce((a, s) => a + s.value(i), 0);
-      rows.push({ value: formatInt(Math.round(total)), label: 'всего, ед.' });
+      rows.push({ value: formatInt(Math.round(total)), label: 'total, units' });
       for (const s of [...series].reverse()) {
         const v = s.value(i);
         if (v <= 0) continue;
@@ -629,11 +629,11 @@ export class StatsPanel {
       [...series].reverse().flatMap((s) => (s.parts && s.parts.length > 1 ? s.parts : [{ name: s.short, value: s.value }]));
 
     const alive: ChartSpec = {
-      title: 'Живые агенты',
-      subtitle: 'в конце каждого дня; значки внизу — смерти по причинам',
+      title: 'Living agents',
+      subtitle: 'at the end of each day; marks below are deaths by cause',
       height: 120,
       strip: 34,
-      stripLabel: 'смерти',
+      stripLabel: 'deaths',
       legend: DEATH_CAUSES.map((d) => ({ name: d.name, colour: d.hex, kind: 'mark', shape: d.shape })),
       domain: (i0, i1) => {
         let m = 0;
@@ -659,15 +659,15 @@ export class StatsPanel {
       },
       tooltip: (i) => {
         const alive = c.alive[i] ?? 0;
-        const rows: TipRow[] = [{ colour: VIZ.ink, kind: 'line', value: formatInt(alive), label: plural(alive, ['живой', 'живых', 'живых']) }];
+        const rows: TipRow[] = [{ colour: VIZ.ink, kind: 'line', value: formatInt(alive), label: plural(alive, ['alive', 'alive', 'alive']) }];
         for (const d of DEATH_CAUSES) {
           const n = c.deaths[d.id][i] ?? 0;
-          if (n > 0) rows.push({ colour: d.hex, kind: 'mark', shape: d.shape, value: formatInt(n), label: `${plural(n, ['умер', 'умерли', 'умерли'])} ${d.from}` });
+          if (n > 0) rows.push({ colour: d.hex, kind: 'mark', shape: d.shape, value: formatInt(n), label: `${plural(n, ['died', 'died', 'died'])} ${d.from}` });
         }
         return rows;
       },
       table: {
-        columns: ['Живых', 'Умерли'],
+        columns: ['Alive', 'Died'],
         row: (i) => {
           const died = DEATH_CAUSES.filter((d) => (c.deaths[d.id][i] ?? 0) > 0).map((d) => `${d.from}: ${formatInt(c.deaths[d.id][i] ?? 0)}`);
           return [formatInt(c.alive[i] ?? 0), died.length ? died.join(', ') : '—'];
@@ -677,16 +677,16 @@ export class StatsPanel {
 
     // ---- население по поколениям ----
     const genAt = (g: number, i: number): number => this.gens[g]?.[i] ?? 0;
-    const genName = (g: number): string => (g === 0 ? 'поколение 0 (без родителей в мире)' : g >= GEN_SHOWN ? `поколение ${GEN_SHOWN} и младше` : `поколение ${g}`);
-    const genShort = (g: number): string => (g === 0 ? 'поколение 0' : g >= GEN_SHOWN ? `поколение ${GEN_SHOWN}+` : `поколение ${g}`);
+    const genName = (g: number): string => (g === 0 ? 'generation 0 (no parents in the world)' : g >= GEN_SHOWN ? `generation ${GEN_SHOWN} and younger` : `generation ${g}`);
+    const genShort = (g: number): string => (g === 0 ? 'generation 0' : g >= GEN_SHOWN ? `generation ${GEN_SHOWN}+` : `generation ${g}`);
     const gensShown = (): number[] => {
       const out: number[] = [];
       for (let g = 0; g < this.gens.length; g++) if ((this.gens[g] ?? []).some((v) => v > 0)) out.push(g);
       return out;
     };
     const generations: ChartSpec = {
-      title: 'Население по поколениям',
-      subtitle: 'сколько живых в конце дня, по поколениям: 0 — первые агенты мира и добавленные оператором, у ребёнка — на 1 больше, чем у старшего из родителей',
+      title: 'Population by generation',
+      subtitle: 'living agents at the end of each day by generation: 0 is the founders and agents added by the operator; a child is one more than its older parent',
       height: 120,
       legend: LIFE.generations.map((colour, g) => ({ name: genName(g), colour, kind: 'area' as const })).reverse(),
       domain: (i0, i1) => {
@@ -710,10 +710,10 @@ export class StatsPanel {
       },
       tooltip: (i) => {
         const alive = c.alive[i] ?? 0;
-        const rows: TipRow[] = [{ value: formatInt(alive), label: plural(alive, ['живой', 'живых', 'живых']) }];
+        const rows: TipRow[] = [{ value: formatInt(alive), label: plural(alive, ['alive', 'alive', 'alive']) }];
         if (this.gens.length === 0) {
-          rows.push({ value: '', label: this.peopleComplete ? 'поколения загружаются…' : `в мире жило ${formatInt(this.peopleTotal)}: поколения не показаны` });
-          rows.push({ value: formatInt(c.maxGen[i] ?? 0), label: 'младшее поколение среди живых' });
+          rows.push({ value: '', label: this.peopleComplete ? 'loading generations…' : `${formatInt(this.peopleTotal)} have lived: generations not shown` });
+          rows.push({ value: formatInt(c.maxGen[i] ?? 0), label: 'youngest generation among the living' });
           return rows;
         }
         for (const g of gensShown().reverse()) {
@@ -723,7 +723,7 @@ export class StatsPanel {
         return rows;
       },
       table: {
-        columns: ['Живых', ...LIFE.generations.map((_, g) => genShort(g))],
+        columns: ['Alive', ...LIFE.generations.map((_, g) => genShort(g))],
         row: (i) => [formatInt(c.alive[i] ?? 0), ...LIFE.generations.map((_, g) => (this.gens.length > 0 ? formatInt(genAt(g, i)) : '—'))],
       },
     };
@@ -764,15 +764,15 @@ export class StatsPanel {
     const monthName = (i: number): string => {
       const d = this.cal.date(c.day[i] ?? 0);
       const name = this.world.calendar.months[d.month - 1]?.name ?? '';
-      return `${name.charAt(0).toUpperCase()}${name.slice(1)}, ${d.year}-й год`;
+      return `${name.charAt(0).toUpperCase()}${name.slice(1)}, year ${d.year}`;
     };
     const perMonth: ChartSpec = {
-      title: 'Рождения и смерти по месяцам',
-      subtitle: 'вверх — родились за месяц, вниз — умерли; у первого и последнего месяца периода — только его дни',
+      title: 'Births and deaths by month',
+      subtitle: 'up: born in the month, down: died; the first and last months of the period count only its days',
       height: 110,
       legend: [
-        { name: 'родились', colour: LIFE.births, kind: 'area' },
-        { name: 'умерли', colour: LIFE.deaths, kind: 'area' },
+        { name: 'born', colour: LIFE.births, kind: 'area' },
+        { name: 'died', colour: LIFE.deaths, kind: 'area' },
       ],
       domain: (i0, i1) => {
         let b = 0;
@@ -809,20 +809,20 @@ export class StatsPanel {
         for (let k = a; k <= b; k++) deaths += deathsOn(k);
         const rows: TipRow[] = [
           births > 0
-            ? { colour: LIFE.births, kind: 'area', value: formatInt(births), label: `${plural(births, ['родился', 'родились', 'родились'])}: девочек ${formatInt(girls)}, мальчиков ${formatInt(boys)}` }
-            : { colour: LIFE.births, kind: 'area', value: '', label: 'рождений не было' },
+            ? { colour: LIFE.births, kind: 'area', value: formatInt(births), label: `${plural(births, ['born', 'born', 'born'])}: girls ${formatInt(girls)}, boys ${formatInt(boys)}` }
+            : { colour: LIFE.births, kind: 'area', value: '', label: 'no births' },
         ];
-        if (twins > 0) rows.push({ value: formatInt(twins), label: plural(twins, ['двойня', 'двойни', 'двоен']) });
-        rows.push({ colour: LIFE.deaths, kind: 'area', value: deaths > 0 ? formatInt(deaths) : '', label: deaths > 0 ? plural(deaths, ['умер', 'умерли', 'умерли']) : 'смертей не было' });
+        if (twins > 0) rows.push({ value: formatInt(twins), label: plural(twins, ['twin pair', 'twin pairs', 'twin pairs']) });
+        rows.push({ colour: LIFE.deaths, kind: 'area', value: deaths > 0 ? formatInt(deaths) : '', label: deaths > 0 ? plural(deaths, ['died', 'died', 'died']) : 'no deaths' });
         const maternal = sumOf(c.maternalDeaths, a, b);
-        if (maternal > 0) rows.push({ value: formatInt(maternal), label: plural(maternal, ['мать умерла при родах', 'матери умерли при родах', 'матерей умерли при родах']) });
+        if (maternal > 0) rows.push({ value: formatInt(maternal), label: plural(maternal, ['mother died in childbirth', 'mothers died in childbirth', 'mothers died in childbirth']) });
         const lost = sumOf(c.miscarriages, a, b);
-        if (lost > 0) rows.push({ value: formatInt(lost), label: plural(lost, ['беременность прервалась', 'беременности прервались', 'беременностей прервались']) });
+        if (lost > 0) rows.push({ value: formatInt(lost), label: plural(lost, ['pregnancy lost', 'pregnancies lost', 'pregnancies lost']) });
         return rows;
       },
       table: {
-        labelTitle: 'Месяц',
-        columns: ['Родились', 'Девочек', 'Мальчиков', 'Двоен', 'Умерли', 'Умерли при родах', 'Выкидышей'],
+        labelTitle: 'Month',
+        columns: ['Born', 'Girls', 'Boys', 'Twins', 'Died', 'Maternal deaths', 'Miscarriages'],
         rows: (i0, i1) => months(i0, i1).map((m) => m.b),
         label: (i) => monthName(i),
         row: (i) => {
@@ -840,14 +840,14 @@ export class StatsPanel {
     const sickTotal = (i: number): number => dz.reduce((a, d) => a + (c.sick[d.index]?.[i] ?? 0), 0);
     const caughtOn = (i: number): number => dz.reduce((a, d) => a + (c.infections[d.index]?.[i] ?? 0), 0);
     const health: ChartSpec = {
-      title: 'Болезни',
-      subtitle: 'сколько агентов болеют в конце дня, по болезням; пунктир — с открытой раной; столбики внизу — новые заражения за день',
+      title: 'Diseases',
+      subtitle: 'agents ill at the end of each day by disease; dashed: with an open wound; bars below: new infections per day',
       height: 110,
       strip: 26,
-      stripLabel: 'новые',
+      stripLabel: 'new',
       legend: [
         ...[...dz].reverse().map((d) => ({ name: d.name, colour: diseaseHex(d.id), kind: 'area' as const, hatch: diseaseHatched(d.id) })),
-        { name: 'с открытой раной', colour: VIZ.ink, kind: 'line', dash: true },
+        { name: 'with an open wound', colour: VIZ.ink, kind: 'line', dash: true },
       ],
       domain: (i0, i1) => {
         let m = 0;
@@ -889,7 +889,7 @@ export class StatsPanel {
       tooltip: (i) => {
         const ill = c.sickAgents[i] ?? 0;
         const rows: TipRow[] = [
-          { value: formatInt(ill), label: ill === 0 ? 'никто не болеет' : plural(ill, ['агент болеет', 'агента болеют', 'агентов болеют']) },
+          { value: formatInt(ill), label: ill === 0 ? 'nobody ill' : plural(ill, ['agent ill', 'agents ill', 'agents ill']) },
         ];
         let incubating = 0;
         for (const d of [...dz].reverse()) {
@@ -898,19 +898,19 @@ export class StatsPanel {
           const cured = c.recoveries[d.index]?.[i] ?? 0;
           incubating += c.incubating[d.index]?.[i] ?? 0;
           if (sick === 0 && caught === 0 && cured === 0) continue;
-          const more = [caught > 0 ? `новых ${formatInt(caught)}` : '', cured > 0 ? `выздоровели ${formatInt(cured)}` : ''].filter((x) => x);
+          const more = [caught > 0 ? `new ${formatInt(caught)}` : '', cured > 0 ? `recovered ${formatInt(cured)}` : ''].filter((x) => x);
           rows.push({ colour: diseaseHex(d.id), kind: 'area', value: formatInt(sick), label: more.length ? `${d.name}, ${more.join(', ')}` : d.name });
         }
-        if (incubating > 0) rows.push({ value: formatInt(incubating), label: 'заражены, признаков ещё нет' });
+        if (incubating > 0) rows.push({ value: formatInt(incubating), label: 'infected, no symptoms yet' });
         const hurt = c.injured[i] ?? 0;
         const fresh = c.injuries[i] ?? 0;
         if (hurt > 0 || fresh > 0) {
-          rows.push({ colour: VIZ.ink, kind: 'line', dash: true, value: formatInt(hurt), label: fresh > 0 ? `с открытой раной, новых ран ${formatInt(fresh)}` : 'с открытой раной' });
+          rows.push({ colour: VIZ.ink, kind: 'line', dash: true, value: formatInt(hurt), label: fresh > 0 ? `with an open wound, new wounds ${formatInt(fresh)}` : 'with an open wound' });
         }
         return rows;
       },
       table: {
-        columns: ['Болеют', ...dz.map((d) => d.name), 'Заразились', 'Выздоровели', 'С раной', 'Новых ран'],
+        columns: ['Ill', ...dz.map((d) => d.name), 'Infected', 'Recovered', 'Wounded', 'New wounds'],
         row: (i) => [
           formatInt(c.sickAgents[i] ?? 0),
           ...dz.map((d) => formatInt(c.sick[d.index]?.[i] ?? 0)),
@@ -926,17 +926,17 @@ export class StatsPanel {
     const dpy = this.cal.daysPerYear;
     const years = (days: number): number => days / dpy;
     const living = (i: number): boolean => (c.alive[i] ?? 0) > 0;
-    const yearsText = (v: number): string => count(Math.floor(v), ['год', 'года', 'лет']);
+    const yearsText = (v: number): string => count(Math.floor(v), ['year', 'years', 'years']);
     const age: ChartSpec = {
-      title: 'Возраст',
-      subtitle: `возраст живых в конце дня: полоса — от младшего до старшего, линия — средний; пунктир — ${ELDER_YEARS} лет, с них агент пожилой; внизу — сколько пожилых`,
+      title: 'Age',
+      subtitle: `age of the living at the end of each day: band from youngest to oldest, line the mean; dashed: ${ELDER_YEARS} years, when an agent becomes an elder; below: number of elders`,
       height: 100,
       strip: 22,
-      stripLabel: 'пожил.',
+      stripLabel: 'elders',
       legend: [
-        { name: 'от младшего до старшего', colour: VIZ.ink2, kind: 'band' },
-        { name: 'средний', colour: VIZ.ink, kind: 'line' },
-        { name: `пожилые (${ELDER_YEARS} лет и старше)`, colour: VIZ.ink2, kind: 'area' },
+        { name: 'youngest to oldest', colour: VIZ.ink2, kind: 'band' },
+        { name: 'mean', colour: VIZ.ink, kind: 'line' },
+        { name: `elders (${ELDER_YEARS} years and older)`, colour: VIZ.ink2, kind: 'area' },
       ],
       domain: (i0, i1) => {
         let lo = Infinity;
@@ -992,16 +992,16 @@ export class StatsPanel {
         strip.append(svg('path', { d: line, fill: 'none', stroke: VIZ.ink2, 'stroke-width': 1.5 }));
       },
       tooltip: (i) => {
-        if (!living(i)) return [{ value: '—', label: 'живых нет' }];
+        if (!living(i)) return [{ value: '—', label: 'none alive' }];
         const elders = c.elders[i] ?? 0;
         return [
-          { colour: VIZ.ink, kind: 'line', value: yearsText(years(c.ageMean[i] ?? 0)), label: 'в среднем' },
-          { colour: VIZ.ink2, kind: 'area', value: `${formatInt(Math.floor(years(c.ageMin[i] ?? 0)))}–${yearsText(years(c.ageMax[i] ?? 0))}`, label: 'от младшего до старшего' },
-          { value: formatInt(elders), label: plural(elders, ['пожилой', 'пожилых', 'пожилых']) },
+          { colour: VIZ.ink, kind: 'line', value: yearsText(years(c.ageMean[i] ?? 0)), label: 'mean' },
+          { colour: VIZ.ink2, kind: 'area', value: `${formatInt(Math.floor(years(c.ageMin[i] ?? 0)))}–${yearsText(years(c.ageMax[i] ?? 0))}`, label: 'youngest to oldest' },
+          { value: formatInt(elders), label: plural(elders, ['elder', 'elders', 'elders']) },
         ];
       },
       table: {
-        columns: ['Средний', 'Младший', 'Старший', 'Пожилых'],
+        columns: ['Mean', 'Youngest', 'Oldest', 'Elders'],
         row: (i) =>
           living(i)
             ? [
@@ -1015,8 +1015,8 @@ export class StatsPanel {
     };
 
     const food: ChartSpec = {
-      title: 'Еда вокруг группы',
-      subtitle: 'что можно съесть сейчас, по видам; одна единица снимает 2,5 % голода',
+      title: 'Food around the group',
+      subtitle: 'what can be eaten now, by species; one unit relieves 2.5 % hunger',
       height: 150,
       legend: stackLegend,
       domain: (i0, i1) => [0, niceMax(stackMax(foodSeries, i0, i1), 10, tickCount(150))],
@@ -1030,8 +1030,8 @@ export class StatsPanel {
     };
 
     const eaten: ChartSpec = {
-      title: 'Съедено за день',
-      subtitle: 'в тех же единицах и цветах, что «Еда вокруг группы»',
+      title: 'Eaten per day',
+      subtitle: 'in the same units and colours as “Food around the group”',
       height: 90,
       legend: stackLegend,
       domain: (i0, i1) => [0, niceMax(stackMax(eatenSeries, i0, i1), 5, tickCount(90))],
@@ -1048,17 +1048,17 @@ export class StatsPanel {
     const comfortLow = tr?.comfort_low ?? 150;
     const comfortHigh = tr?.comfort_high ?? 280;
     const temp: ChartSpec = {
-      title: 'Температура воздуха',
-      subtitle: 'полоса — от самой низкой до самой высокой за день, линия — средняя; внизу — дождь и снег',
+      title: 'Air temperature',
+      subtitle: 'band: daily minimum to maximum, line: mean; below: rain and snow',
       height: 140,
       strip: 26,
-      stripLabel: 'осадки',
+      stripLabel: 'precipitation',
       legend: [
-        { name: 'от и до за день', colour: VIZ.ink2, kind: 'band' },
-        { name: 'средняя', colour: VIZ.ink, kind: 'line' },
-        { name: `удобно взрослому (${formatTemp(comfortLow)}…${formatTemp(comfortHigh)})`, colour: VIZ.comfort, kind: 'band' },
-        { name: 'дождь', colour: VIZ.water, kind: 'area' },
-        { name: 'снег', colour: '#dfe8f5', kind: 'area' },
+        { name: 'daily range', colour: VIZ.ink2, kind: 'band' },
+        { name: 'mean', colour: VIZ.ink, kind: 'line' },
+        { name: `comfortable for an adult (${formatTemp(comfortLow)}…${formatTemp(comfortHigh)})`, colour: VIZ.comfort, kind: 'band' },
+        { name: 'rain', colour: VIZ.water, kind: 'area' },
+        { name: 'snow', colour: '#dfe8f5', kind: 'area' },
       ],
       domain: (i0, i1) => {
         let lo = Infinity;
@@ -1115,22 +1115,22 @@ export class StatsPanel {
       },
       tooltip: (i) => {
         const rows: TipRow[] = [
-          { colour: VIZ.ink, kind: 'line', value: formatTemp(c.tMean[i] ?? 0, 1), label: 'средняя' },
-          { colour: VIZ.ink2, kind: 'area', value: `${formatTemp(c.tMin[i] ?? 0, 1)} … ${formatTemp(c.tMax[i] ?? 0, 1)}`, label: 'от и до' },
+          { colour: VIZ.ink, kind: 'line', value: formatTemp(c.tMean[i] ?? 0, 1), label: 'mean' },
+          { colour: VIZ.ink2, kind: 'area', value: `${formatTemp(c.tMin[i] ?? 0, 1)} … ${formatTemp(c.tMax[i] ?? 0, 1)}`, label: 'range' },
         ];
         const mm = c.rain[i] ?? 0;
         const w = this.weatherName(c.weather[i] ?? '');
-        rows.push({ value: mm > 0 ? `${formatDecimal(mm, 1)} мм` : 'без осадков', label: w ? `погода: ${w}` : '' });
-        if (c.snowCover[i]) rows.push({ value: 'снег', label: 'лежит на земле' });
+        rows.push({ value: mm > 0 ? `${formatDecimal(mm, 1)} mm` : 'no precipitation', label: w ? `weather: ${w}` : '' });
+        if (c.snowCover[i]) rows.push({ value: 'snow', label: 'lies on the ground' });
         return rows;
       },
       table: {
-        columns: ['Мин.', 'Средняя', 'Макс.', 'Осадки', 'Погода'],
+        columns: ['Min', 'Mean', 'Max', 'Precipitation', 'Weather'],
         row: (i) => [
           formatTemp(c.tMin[i] ?? 0, 1),
           formatTemp(c.tMean[i] ?? 0, 1),
           formatTemp(c.tMax[i] ?? 0, 1),
-          (c.rain[i] ?? 0) > 0 ? `${formatDecimal(c.rain[i] ?? 0, 1)} мм` : '—',
+          (c.rain[i] ?? 0) > 0 ? `${formatDecimal(c.rain[i] ?? 0, 1)} mm` : '—',
           this.weatherName(c.weather[i] ?? ''),
         ],
       },
@@ -1141,8 +1141,8 @@ export class StatsPanel {
       return a > 0 ? ((c.critical[i] ?? 0) / a) * 100 : null;
     };
     const critical: ChartSpec = {
-      title: 'Агенты в беде',
-      subtitle: 'доля живых, у кого в конце дня критическая потребность: голод, жажда, усталость, холод или жара',
+      title: 'Agents in distress',
+      subtitle: 'share of the living with a critical need at the end of the day: hunger, thirst, fatigue, cold or heat',
       height: 90,
       domain: (i0, i1) => {
         let m = 0;
@@ -1161,15 +1161,15 @@ export class StatsPanel {
             colour: VIZ.critical,
             kind: 'line',
             value: s === null ? '—' : `${formatDecimal(s, s < 10 ? 1 : 0)} %`,
-            label: `${formatInt(c.critical[i] ?? 0)} из ${formatInt(c.alive[i] ?? 0)}`,
+            label: `${formatInt(c.critical[i] ?? 0)} of ${formatInt(c.alive[i] ?? 0)}`,
           },
         ];
       },
       table: {
-        columns: ['Доля', 'Агентов'],
+        columns: ['Share', 'Agents'],
         row: (i) => {
           const s = share(i);
-          return [s === null ? '—' : `${formatDecimal(s, 1)} %`, `${formatInt(c.critical[i] ?? 0)} из ${formatInt(c.alive[i] ?? 0)}`];
+          return [s === null ? '—' : `${formatDecimal(s, 1)} %`, `${formatInt(c.critical[i] ?? 0)} of ${formatInt(c.alive[i] ?? 0)}`];
         },
       },
     };
@@ -1178,13 +1178,13 @@ export class StatsPanel {
     const waterPct = (i: number): number => (c.waterShare[i] ?? 0) / 10;
     const frozenPct = (i: number): number => ((c.frozen[i] ?? 0) * 100) / Math.max(1, c.basinCells[i] ?? 0);
     const water: ChartSpec = {
-      title: 'Вода вокруг группы',
-      subtitle: 'сколько воды осталось от самой полной, %: летом пруды мелеют и пересыхают, в мороз мелкая вода замерзает',
+      title: 'Water around the group',
+      subtitle: 'water left as % of the fullest: in summer ponds shrink and dry up, in frost shallow water freezes',
       height: 90,
       legend: this.world.climate?.freezes
         ? [
-            { name: 'вода', colour: VIZ.water, kind: 'line' },
-            { name: 'подо льдом', colour: VIZ.ice, kind: 'line' },
+            { name: 'water', colour: VIZ.water, kind: 'line' },
+            { name: 'under ice', colour: VIZ.ice, kind: 'line' },
           ]
         : undefined,
       domain: (i0, i1) => {
@@ -1205,12 +1205,12 @@ export class StatsPanel {
       tooltip: (i) => {
         const n = waterPct(i);
         const cells = c.water[i] ?? 0;
-        const rows: TipRow[] = [{ colour: VIZ.water, kind: 'line', value: `${formatInt(Math.round(n))} %`, label: `от полной воды (${formatInt(cells)} ${plural(cells, ['участок', 'участка', 'участков'])})` }];
-        if ((frozenPct(i)) > 0) rows.push({ colour: VIZ.ice, kind: 'line', value: `${formatInt(Math.round(frozenPct(i)))} %`, label: 'подо льдом' });
+        const rows: TipRow[] = [{ colour: VIZ.water, kind: 'line', value: `${formatInt(Math.round(n))} %`, label: `of full water (${formatInt(cells)} ${plural(cells, ['cell', 'cells', 'cells'])})` }];
+        if ((frozenPct(i)) > 0) rows.push({ colour: VIZ.ice, kind: 'line', value: `${formatInt(Math.round(frozenPct(i)))} %`, label: 'under ice' });
         return rows;
       },
       table: {
-        columns: ['Воды от полной, %', 'Подо льдом, %'],
+        columns: ['Water of full, %', 'Under ice, %'],
         row: (i) => [formatInt(Math.round(waterPct(i))), formatInt(Math.round(frozenPct(i)))],
       },
     };
@@ -1244,7 +1244,7 @@ class DeathsByCause {
     this.root = el(
       'figure',
       { class: 'chart deaths-chart' },
-      el('div', { class: 'chart-head' }, el('div', { class: 'chart-titles' }, el('h3', { class: 'chart-title', text: 'Смерти по причинам' }), this.sub)),
+      el('div', { class: 'chart-head' }, el('div', { class: 'chart-titles' }, el('h3', { class: 'chart-title', text: 'Deaths by cause' }), this.sub)),
       this.body,
     );
   }
@@ -1260,10 +1260,10 @@ class DeathsByCause {
     const total = rows.reduce((a, r) => a + r.n, 0);
     clear(this.body);
     if (total === 0) {
-      setText(this.sub, 'за выбранный период никто не умер');
+      setText(this.sub, 'nobody died in the chosen period');
       return;
     }
-    setText(this.sub, `за выбранный период: ${count(total, ['смерть', 'смерти', 'смертей'])}`);
+    setText(this.sub, `in the chosen period: ${count(total, ['death', 'deaths', 'deaths'])}`);
     const most = rows[0]?.n ?? 1;
     for (const { d, n } of rows) {
       const mark = svg('svg', { width: 12, height: 12, viewBox: '0 0 12 12', class: 'cause-mark' });
@@ -1274,7 +1274,7 @@ class DeathsByCause {
       this.body.append(
         el(
           'div',
-          { class: 'cause-row', title: `${d.from}: ${count(n, ['смерть', 'смерти', 'смертей'])}` },
+          { class: 'cause-row', title: `${d.from}: ${count(n, ['death', 'deaths', 'deaths'])}` },
           mark,
           el('span', { class: 'cause-name', text: d.from }),
           el('span', { class: 'cause-track' }, fill),

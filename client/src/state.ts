@@ -25,7 +25,8 @@ export class Emitter<M extends object> {
 }
 
 export type AuthState = 'ok' | 'missing' | 'rejected';
-export type TabName = 'agents' | 'agent' | 'events' | 'stats' | 'chronicle' | 'console';
+/** The view of the workspace; the agent record (inspector) is beside every view. */
+export type TabName = 'map' | 'agents' | 'events' | 'stats' | 'chronicle' | 'species' | 'console';
 
 interface StoreEvents {
   frame: Frame;
@@ -35,6 +36,7 @@ interface StoreEvents {
   offline: boolean;
   events: WorldEvent[];
   tab: TabName;
+  inspector: boolean;
   replay: { active: boolean; tick: number };
   /** Команда консоли выключена профилем публикации: тип команды и текст отказа. */
   off: { type: string; text: string };
@@ -52,8 +54,10 @@ export class Store extends Emitter<StoreEvents> {
   connected = false;
   /** Ни поток, ни опрос не отвечают: программа, видимо, остановлена. */
   offline = false;
-  /** Страница открывается на списке «Агенты»: это общий вид мира. */
-  tab: TabName = 'agents';
+  /** The workspace opens on the map. */
+  tab: TabName = 'map';
+  /** The agent record beside the workspace is shown. */
+  inspector = true;
   replay = { active: false, tick: 0 };
   /** Команды, которые профиль публикации мира выключил (узнаём по отказу 403): тип → текст отказа. */
   readonly off = new Map<string, string>();
@@ -124,6 +128,13 @@ export class Store extends Emitter<StoreEvents> {
   setTab(tab: TabName): void {
     this.tab = tab;
     this.emit('tab', tab);
+  }
+
+  /** Show the agent record (it stays beside whatever view is open). */
+  inspect(open = true): void {
+    if (this.inspector === open) return;
+    this.inspector = open;
+    this.emit('inspector', open);
   }
 
   /** Профиль мира не разрешает команду этого типа (профиль не меняется за жизнь мира). */

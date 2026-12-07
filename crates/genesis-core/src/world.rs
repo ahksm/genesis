@@ -17,9 +17,10 @@ use crate::ids::{EntityId, EventId};
 use crate::input::{Dir, TickInputs};
 use crate::life::{GeneEffect, Genome, Sex};
 use crate::lifecycle::{LifeStage, draw_adult_age};
+use crate::matter::{Hands, PatchMatter, Piece};
 use crate::numbers::RuleNumbers;
 use crate::obs::{
-    AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, SoundKind, Temperament,
+    AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, PieceObs, SoundKind, Temperament,
 };
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
 use crate::reproduction::{Reproduction, founder_draw, max_health};
@@ -45,6 +46,9 @@ pub const MAX_CELL_FOOD: u16 = 250;
 /// Most living agents for [`crate::WorldCommand::SpawnAgent`]: the operator adds
 /// none beyond it. Founders follow the config and may be more.
 pub const MAX_AGENTS: usize = 1000;
+
+/// Most pieces lying on a patch that an observation lists.
+pub const PIECES_SEEN: usize = 32;
 /// Largest radius of the food commands.
 pub(crate) const MAX_FOOD_RADIUS: u8 = 16;
 /// A need must fall this far below the critical level to count as relieved.
@@ -223,6 +227,15 @@ pub struct WorldState {
     /// Infections, recoveries, injuries and births of the current calendar day.
     pub day_counts: DayCounts,
     pub dead: Vec<DeadAgent>,
+    /// Pieces of matter that somebody took from a stock or made
+    /// (`docs/design/material-culture.md`).
+    pub pieces: Store<Piece>,
+    /// What agents hold. Only agents holding something have an entry.
+    pub hands: Store<Hands>,
+    /// Matter of the patches that differs from the untouched ground, by
+    /// patch `(x, y)`. A patch with nothing taken and nothing lying there
+    /// has no entry.
+    pub matter: BTreeMap<(i32, i32), PatchMatter>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,6 +408,9 @@ struct HashedState<'a> {
     day_counts: &'a DayCounts,
     dead_len: u32,
     dead_digest: &'a [u8; 32],
+    pieces: &'a Store<Piece>,
+    hands: &'a Store<Hands>,
+    matter: &'a BTreeMap<(i32, i32), PatchMatter>,
 }
 
 /// A chunk position that coordinates within [`MAX_COORD`] (and a command
@@ -576,6 +592,9 @@ impl World {
             eaten: vec![0; config.catalog.plants.len() + 1],
             day_counts: DayCounts::new(config.catalog.diseases.len()),
             dead: Vec::new(),
+            pieces: Store::default(),
+            hands: Store::default(),
+            matter: BTreeMap::new(),
         };
         let mut world = World::build(config, source, state)?;
         let events = world.spawn_founders(window)?;
@@ -645,6 +664,8 @@ impl World {
         if state.body.ids().any(|id| !complete(id) || id.0 >= state.next_entity) {
             return Err(WorldError::BadState("компоненты агентов не совпадают"));
         }
+        crate::matter::check_state(&state, config.catalog.substances.len(), config.catalog.stocks.len())
+            .map_err(WorldError::BadState)?;
         World::build(config, source, state)
     }
 
@@ -787,6 +808,9 @@ impl World {
             day_counts: &s.day_counts,
             dead_len: s.dead.len() as u32,
             dead_digest: &self.dead_digest,
+            pieces: &s.pieces,
+            hands: &s.hands,
+            matter: &s.matter,
         };
         let bytes = postcard::to_allocvec(&view).expect("state serializes");
         h.update(&bytes);
@@ -828,8 +852,23 @@ impl World {
             return Err(WorldError::NoLand);
         }
         let mut rng = stream(self.config.seed, 0, Subsystem::Spawn, 0, 0);
-        let center = candidates[below(&mut rng, candidates.len() as u32) as usize];
-        let (cx, cy) = (window.cx * CHUNK + (center % side) as i32, window.cy * CHUNK + (center / side) as i32);
+        let at = |i: usize| (window.cx * CHUNK + (i % side) as i32, window.cy * CHUNK + (i / side) as i32);
+        let center = if self.source.geo().is_some() {
+            // On the Earth: the land by water nearest the origin, the place
+            // research names (for the lower Omo, the bank nearest the Omo I
+            // site). The draw below still happens, so the stream is the same.
+            let _ = below(&mut rng, candidates.len() as u32);
+            *candidates
+                .iter()
+                .min_by_key(|i| {
+                    let (x, y) = at(**i);
+                    (i64::from(x) * i64::from(x) + i64::from(y) * i64::from(y), **i)
+                })
+                .expect("candidates are not empty")
+        } else {
+            candidates[below(&mut rng, candidates.len() as u32) as usize]
+        };
+        let (cx, cy) = at(center);
         let start = Pos { x: cx, y: cy };
 
         let pair = self.config.preset == Preset::Pair;
@@ -1544,7 +1583,42 @@ impl World {
             others,
             far,
             heard,
+            hands: self.held_obs(id),
+            pieces_here: if asleep { Vec::new() } else { self.pieces_obs(pos) },
+            stocks_here: if asleep { Vec::new() } else { self.stocks_obs(pos) },
         })
+    }
+
+    /// What an agent holds, left hand first.
+    fn held_obs(&self, id: EntityId) -> [Option<PieceObs>; 2] {
+        let h = self.state.hands.get(id).copied().unwrap_or_default();
+        let see = |p: Option<EntityId>| p.and_then(|p| self.state.pieces.get(p).map(|q| PieceObs::of(p, q)));
+        [see(h.left), see(h.right)]
+    }
+
+    /// Pieces lying on the agent's patch (at most [`PIECES_SEEN`], lowest
+    /// ids first).
+    fn pieces_obs(&self, pos: Pos) -> Vec<PieceObs> {
+        let Some(m) = self.state.matter.get(&(pos.x, pos.y)) else { return Vec::new() };
+        m.pieces
+            .iter()
+            .take(PIECES_SEEN)
+            .filter_map(|p| self.state.pieces.get(*p).map(|q| PieceObs::of(*p, q)))
+            .collect()
+    }
+
+    /// Stocks of loose matter on the agent's patch that still hold pieces.
+    fn stocks_obs(&self, pos: Pos) -> Vec<u16> {
+        let catalog = &self.config.catalog;
+        if catalog.stocks.is_empty() {
+            return Vec::new();
+        }
+        let patch = self.patch(pos.x, pos.y);
+        let m = self.state.matter.get(&(pos.x, pos.y));
+        crate::matter::stocks_of(&patch, catalog)
+            .into_iter()
+            .filter(|s| crate::matter::left_in(&catalog.stocks[usize::from(*s)], *s, m) > 0)
+            .collect()
     }
 
     /// Smoke columns (by day) and fires (in the dark, or by day within the

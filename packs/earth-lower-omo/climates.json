@@ -1,0 +1,62 @@
+{
+  "climates": [
+    {
+      "id": "lower_omo",
+      "name": "lower Omo (hot semi-arid, two rainy seasons)",
+      "monthly_mean": [
+        318,
+        328,
+        331,
+        326,
+        327,
+        320,
+        312,
+        314,
+        323,
+        328,
+        320,
+        315
+      ],
+      "diurnal_swing": 56,
+      "anomaly": 20,
+      "anomaly_days": 5,
+      "rain_chance": [
+        29,
+        45,
+        126,
+        293,
+        112,
+        54,
+        76,
+        31,
+        17,
+        31,
+        79,
+        67
+      ],
+      "wet_spell": 120,
+      "wet_spell_days": 10,
+      "rain_mm": [
+        3,
+        21
+      ],
+      "storm_chance": 500,
+      "cloud_chance": 150,
+      "fog_chance": 5,
+      "heat_wave": {
+        "anomaly": 20,
+        "mean": 340
+      },
+      "freezes": false,
+      "evaporation": {
+        "base": 100,
+        "per_deci": 3
+      },
+      "water_table": {
+        "balance_days": 60,
+        "mm_per_dm": 20,
+        "max_drop": 20
+      }
+    }
+  ]
+}

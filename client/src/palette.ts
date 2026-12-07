@@ -76,15 +76,15 @@ export function foodSpecies(plants: Plant[]): Plant[] {
  * причину словами, а сводка «Смерти по причинам» подписывает каждую строку.
  */
 export const DEATH_CAUSES: ReadonlyArray<{ id: DeathCause; name: string; from: string; hex: string; shape: MarkShape }> = [
-  { id: 'dehydration', name: 'жажда', from: 'от жажды', hex: '#3987e5', shape: 'circle' },
-  { id: 'starvation', name: 'голод', from: 'от голода', hex: '#d95926', shape: 'square' },
-  { id: 'exhaustion', name: 'истощение', from: 'от истощения', hex: '#9085e9', shape: 'diamond' },
-  { id: 'hypothermia', name: 'переохлаждение', from: 'от переохлаждения', hex: '#199e70', shape: 'down' },
-  { id: 'heatstroke', name: 'тепловой удар', from: 'от теплового удара', hex: '#c98500', shape: 'up' },
-  { id: 'old_age', name: 'старость', from: 'от старости', hex: '#d55181', shape: 'ring' },
-  { id: 'illness', name: 'болезнь', from: 'от болезни', hex: '#008300', shape: 'pill' },
-  { id: 'injury', name: 'рана', from: 'от раны', hex: '#e66767', shape: 'cross' },
-  { id: 'childbirth', name: 'роды', from: 'при родах', hex: '#a3824f', shape: 'hex' },
+  { id: 'dehydration', name: 'thirst', from: 'of thirst', hex: '#3987e5', shape: 'circle' },
+  { id: 'starvation', name: 'hunger', from: 'of hunger', hex: '#d95926', shape: 'square' },
+  { id: 'exhaustion', name: 'exhaustion', from: 'of exhaustion', hex: '#9085e9', shape: 'diamond' },
+  { id: 'hypothermia', name: 'hypothermia', from: 'of hypothermia', hex: '#199e70', shape: 'down' },
+  { id: 'heatstroke', name: 'heat stroke', from: 'of heat stroke', hex: '#c98500', shape: 'up' },
+  { id: 'old_age', name: 'old age', from: 'of old age', hex: '#d55181', shape: 'ring' },
+  { id: 'illness', name: 'disease', from: 'of disease', hex: '#008300', shape: 'pill' },
+  { id: 'injury', name: 'wound', from: 'of a wound', hex: '#e66767', shape: 'cross' },
+  { id: 'childbirth', name: 'childbirth', from: 'in childbirth', hex: '#a3824f', shape: 'hex' },
 ];
 
 export type MarkShape = 'circle' | 'square' | 'diamond' | 'down' | 'up' | 'pill' | 'ring' | 'cross' | 'hex';

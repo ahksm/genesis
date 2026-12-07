@@ -15,29 +15,29 @@ const POLL_MS = 3000;
 
 /** Ярлык и класс записи: слово рядом с датой, цвет — в CSS. */
 const KINDS: Record<string, { label: string; cls: string }> = {
-  first_case: { label: 'впервые', cls: 'health' },
-  epidemic_start: { label: 'эпидемия', cls: 'health' },
-  epidemic_end: { label: 'эпидемия', cls: 'health-end' },
-  death: { label: 'смерть', cls: 'death' },
-  first_elder: { label: 'старость', cls: 'elder' },
-  famine_start: { label: 'голод', cls: 'famine' },
-  famine_end: { label: 'голод', cls: 'famine-end' },
-  heat_wave: { label: 'жара', cls: 'heat' },
-  frost: { label: 'морозы', cls: 'frost' },
-  drought_start: { label: 'засуха', cls: 'drought' },
-  drought_end: { label: 'засуха', cls: 'drought-end' },
+  first_case: { label: 'first case', cls: 'health' },
+  epidemic_start: { label: 'epidemic', cls: 'health' },
+  epidemic_end: { label: 'epidemic ends', cls: 'health-end' },
+  death: { label: 'death', cls: 'death' },
+  first_elder: { label: 'old age', cls: 'elder' },
+  famine_start: { label: 'famine', cls: 'famine' },
+  famine_end: { label: 'famine ends', cls: 'famine-end' },
+  heat_wave: { label: 'heat wave', cls: 'heat' },
+  frost: { label: 'frost', cls: 'frost' },
+  drought_start: { label: 'drought', cls: 'drought' },
+  drought_end: { label: 'drought ends', cls: 'drought-end' },
   // Жизненный цикл.
-  maternal_death: { label: 'смерть при родах', cls: 'death' },
-  last_founder_died: { label: 'первые агенты', cls: 'elder' },
-  first_birth: { label: 'рождение', cls: 'birth' },
-  first_twins: { label: 'двойня', cls: 'birth' },
-  first_grandchild: { label: 'третье поколение', cls: 'birth' },
-  world_born_parents: { label: 'рождение', cls: 'birth' },
-  population_record: { label: 'население', cls: 'people' },
-  population_halved: { label: 'население', cls: 'people-down' },
-  extinct: { label: 'население', cls: 'people-down' },
+  maternal_death: { label: 'maternal death', cls: 'death' },
+  last_founder_died: { label: 'founders', cls: 'elder' },
+  first_birth: { label: 'first birth', cls: 'birth' },
+  first_twins: { label: 'twins', cls: 'birth' },
+  first_grandchild: { label: 'third generation', cls: 'birth' },
+  world_born_parents: { label: 'birth', cls: 'birth' },
+  population_record: { label: 'population', cls: 'people' },
+  population_halved: { label: 'population', cls: 'people-down' },
+  extinct: { label: 'extinction', cls: 'people-down' },
   // Мир без края.
-  group_far: { label: 'переход', cls: 'people' },
+  group_far: { label: 'migration', cls: 'people' },
 };
 
 interface SeasonBlock {
@@ -76,7 +76,7 @@ export class ChroniclePanel {
     this.more = el('div', { class: 'chron-more muted', hidden: true });
     this.error = el('div', { class: 'error-box', hidden: true });
     root.append(
-      el('p', { class: 'lead', text: 'Заметные события истории мира: рождения и новые поколения, смерти, болезни и эпидемии, старость, рост и убыль населения, голод, жара, морозы и засухи. Новые сверху.' }),
+      el('p', { class: 'lead', text: 'Notable events in the history of the world: births and new generations, deaths, diseases and epidemics, old age, population growth and decline, famine, heat, frost and drought. Newest first.' }),
       this.status,
       this.error,
       this.empty,
@@ -124,7 +124,7 @@ export class ChroniclePanel {
       }
     } catch (e) {
       this.error.hidden = false;
-      setText(this.error, e instanceof ApiError ? e.message : 'Не удалось загрузить летопись.');
+      setText(this.error, e instanceof ApiError ? e.message : 'Could not load the chronicle.');
     } finally {
       this.polling = false;
       this.renderStatus();
@@ -134,14 +134,14 @@ export class ChroniclePanel {
   private async loadOlder(): Promise<void> {
     if (!this.loaded || this.loadingOlder || this.nextBefore === null) return;
     this.loadingOlder = true;
-    setText(this.more, 'Загружаю записи старше…');
+    setText(this.more, 'Loading older entries…');
     try {
       const page = await api.chronicle({ before: this.nextBefore, limit: PAGE });
       this.total = page.total;
       this.append(page);
       this.nextBefore = page.next_before;
     } catch (e) {
-      setText(this.more, e instanceof ApiError ? e.message : 'Не удалось загрузить записи старше.');
+      setText(this.more, e instanceof ApiError ? e.message : 'Could not load older entries.');
       this.loadingOlder = false;
       return;
     }
@@ -231,20 +231,20 @@ export class ChroniclePanel {
     if (e.agent !== null) {
       const agent = e.agent;
       row.classList.add('clickable');
-      row.title = `Открыть агента ${agentName(agent)}`;
+      row.title = `Open agent ${agentName(agent)}`;
       row.addEventListener('click', () => {
         store.select(agent, true);
-        store.setTab('agent');
+        store.inspect();
       });
       // Если агент назван в тексте, его номер там уже ссылка.
       if (!new RegExp(`\\bA${agent}\\b`).test(e.text)) {
         actions.append(
           button(
-            `Агент ${agentName(agent)}`,
+            `Agent ${agentName(agent)}`,
             (ev) => {
               ev.stopPropagation();
               store.select(agent, true);
-              store.setTab('agent');
+              store.inspect();
             },
             'btn btn-link',
           ),
@@ -255,7 +255,7 @@ export class ChroniclePanel {
       const id = e.event;
       actions.append(
         button(
-          'Почему?',
+          'Why?',
           (ev) => {
             ev.stopPropagation();
             row.after(this.whySlot);
@@ -275,12 +275,12 @@ export class ChroniclePanel {
     if (this.loaded && shown === 0) {
       setText(
         this.empty,
-        'Летопись пока пуста: мир ещё молод. Сюда попадут первое рождение и новые поколения, смерти, первые болезни и эпидемии, первый агент, доживший до старости, рекорды и убыль населения, голод, жара, морозы и засухи.',
+        'The chronicle is empty: the world is young. It will record the first birth and new generations, deaths, first diseases and epidemics, the first agent to reach old age, population records and decline, famine, heat, frost and drought.',
       );
     }
-    const all = `В летописи ${count(this.total, ['запись', 'записи', 'записей'])}`;
-    setText(this.status, !this.loaded ? 'Загружаю летопись…' : shown === 0 ? '' : shown < this.total ? `${all}, показано ${formatInt(shown)}.` : `${all}.`);
+    const all = `The chronicle holds ${count(this.total, ['entry', 'entries', 'entries'])}`;
+    setText(this.status, !this.loaded ? 'Loading the chronicle…' : shown === 0 ? '' : shown < this.total ? `${all}, ${formatInt(shown)} shown.` : `${all}.`);
     this.more.hidden = !this.loaded || this.nextBefore === null;
-    if (!this.loadingOlder && this.nextBefore !== null) setText(this.more, 'Прокрутите ниже — покажу записи старше.');
+    if (!this.loadingOlder && this.nextBefore !== null) setText(this.more, 'Scroll down for older entries.');
   }
 }

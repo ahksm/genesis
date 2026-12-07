@@ -1,0 +1,12 @@
+{
+  "format": "genesis.pack.v1",
+  "id": "genesis.earth.lower-omo",
+  "version": 1,
+  "name": "Lower Omo valley: real plants and climate",
+  "tables": {
+    "plants": "plants.json",
+    "climates": "climates.json",
+    "diseases": "diseases.json",
+    "life": "life.json"
+  }
+}

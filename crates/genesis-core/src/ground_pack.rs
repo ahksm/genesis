@@ -25,8 +25,12 @@ use crate::terrain::{FlatSource, Patch, ProceduralSource};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Version of the index format.
+/// Version of the index format of a pack without an Earth reference.
 pub const INDEX_FORMAT: u32 = 1;
+/// Version of the index format of a pack tied to the Earth: format 1 and
+/// then [`GeoRef`]. A pack without one is still written as format 1, so the
+/// hashes of existing packs do not change.
+pub const INDEX_FORMAT_GEO: u32 = 2;
 /// Key of the pack hash.
 const PACK_HASH_KEY: &str = "genesis.ground-pack.index.v1";
 /// Key of a tile hash.
@@ -97,23 +101,121 @@ pub struct PackIndex {
     pub species: Vec<String>,
     /// Sorted by position (map order), one per chunk.
     pub tiles: Vec<TileEntry>,
+    /// Where on the Earth the patches lie (format 2); `None` for ground
+    /// that is not the Earth's (format 1).
+    pub geo: Option<GeoRef>,
+}
+
+/// Where the patches of a pack lie on the Earth. It is for people (the
+/// page shows latitude, longitude and the nearest named place): the world's
+/// rules do not read it. Angles are in 1e-7 degrees, so the index holds no
+/// floating point.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoRef {
+    /// How a patch maps to the Earth: [`PROJECTION_AEQD_SPHERE`].
+    pub projection: String,
+    /// Latitude of the centre of patch (0, 0), 1e-7 degrees, north positive.
+    pub origin_lat_e7: i32,
+    /// Longitude of the centre of patch (0, 0), 1e-7 degrees, east positive.
+    pub origin_lon_e7: i32,
+    /// Side of a patch on the ground, mm.
+    pub patch_mm: u32,
+    /// Name of the region the pack covers, for people.
+    pub region: String,
+    /// Named places, for «12 km north-west of …».
+    pub places: Vec<GeoPlace>,
+}
+
+/// Patch (x, y) is x · side metres east and y · side metres south of the
+/// origin, measured as an azimuthal equidistant projection of a sphere of
+/// radius 6 371 008.8 m (the IUGG mean radius) centred on the origin:
+/// distances and directions from the origin are true, other distances are
+/// off by less than 0.4 % within 500 km of it. The math is in the shell
+/// (`genesis_pack::earth`) and in the page: the core holds no floating point.
+pub const PROJECTION_AEQD_SPHERE: &str = "aeqd-sphere-v1";
+
+/// A named place of a [`GeoRef`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoPlace {
+    pub name: String,
+    /// What it is: `site`, `river`, `lake`, `park`, `country`, …
+    pub kind: String,
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+}
+
+/// Format 1 of the index: [`PackIndex`] without `geo`.
+#[derive(Serialize, Deserialize)]
+struct IndexV1 {
+    format: u32,
+    id: String,
+    version: u32,
+    layers: Vec<LayerInfo>,
+    species: Vec<String>,
+    tiles: Vec<TileEntry>,
 }
 
 impl PackIndex {
     pub fn encode(&self) -> Vec<u8> {
-        postcard::to_allocvec(self).expect("an index serializes")
+        match &self.geo {
+            None => postcard::to_allocvec(&IndexV1 {
+                format: self.format,
+                id: self.id.clone(),
+                version: self.version,
+                layers: self.layers.clone(),
+                species: self.species.clone(),
+                tiles: self.tiles.clone(),
+            }),
+            Some(_) => postcard::to_allocvec(self),
+        }
+        .expect("an index serializes")
     }
 
     /// Reads and checks an index.
     pub fn decode(bytes: &[u8]) -> Result<PackIndex, String> {
-        let index: PackIndex =
-            postcard::from_bytes(bytes).map_err(|e| format!("оглавление пакета не читается: {e}"))?;
-        if index.format != INDEX_FORMAT {
-            return Err(format!(
-                "оглавление пакета в формате v{}, эта программа понимает v{INDEX_FORMAT}",
-                index.format
-            ));
-        }
+        let unreadable = |e: postcard::Error| format!("оглавление пакета не читается: {e}");
+        let format: u32 = postcard::take_from_bytes::<u32>(bytes).map_err(unreadable)?.0;
+        let index = match format {
+            INDEX_FORMAT => {
+                let (v1, rest): (IndexV1, _) = postcard::take_from_bytes(bytes).map_err(unreadable)?;
+                if !rest.is_empty() {
+                    return Err("после оглавления пакета лишние байты".into());
+                }
+                PackIndex {
+                    format: v1.format,
+                    id: v1.id,
+                    version: v1.version,
+                    layers: v1.layers,
+                    species: v1.species,
+                    tiles: v1.tiles,
+                    geo: None,
+                }
+            }
+            INDEX_FORMAT_GEO => {
+                let (index, rest): (PackIndex, _) = postcard::take_from_bytes(bytes).map_err(unreadable)?;
+                if !rest.is_empty() {
+                    return Err("после оглавления пакета лишние байты".into());
+                }
+                let Some(geo) = &index.geo else {
+                    return Err("an index of format 2 must hold its Earth reference".into());
+                };
+                if geo.projection != PROJECTION_AEQD_SPHERE {
+                    return Err(format!("unknown projection «{}» of the Earth reference", geo.projection));
+                }
+                if geo.patch_mm == 0
+                    || !(-900_000_000..=900_000_000).contains(&geo.origin_lat_e7)
+                    || !(-1_800_000_000..=1_800_000_000).contains(&geo.origin_lon_e7)
+                {
+                    return Err("the Earth reference of the pack is out of range".into());
+                }
+                index
+            }
+            other => {
+                return Err(format!(
+                    "оглавление пакета в формате v{other}, эта программа понимает v{INDEX_FORMAT} и v{INDEX_FORMAT_GEO}"
+                ));
+            }
+        };
         for (i, layer) in index.layers.iter().enumerate() {
             if index.layers[..i].iter().any(|l| l.name == layer.name) {
                 return Err(format!("слой «{}» указан в пакете дважды", layer.name));
@@ -348,9 +450,22 @@ impl PackBuilder {
     /// A pack whose species layer names the species of `species` (ids, in
     /// the order of the values).
     pub fn new(id: &str, version: u32, species: Vec<String>) -> Self {
-        let index =
-            PackIndex { format: INDEX_FORMAT, id: id.into(), version, layers: Vec::new(), species, tiles: Vec::new() };
+        let index = PackIndex {
+            format: INDEX_FORMAT,
+            id: id.into(),
+            version,
+            layers: Vec::new(),
+            species,
+            tiles: Vec::new(),
+            geo: None,
+        };
         Self { index, end: 0 }
+    }
+
+    /// Ties the pack to the Earth (index format 2).
+    pub fn geo(&mut self, geo: GeoRef) {
+        self.index.format = INDEX_FORMAT_GEO;
+        self.index.geo = Some(geo);
     }
 
     /// Declares a layer (a known one must have its known version) and
@@ -598,6 +713,10 @@ impl ChunkSource for PackSource {
         &self.spec
     }
 
+    fn geo(&self) -> Option<&GeoRef> {
+        self.index.geo.as_ref()
+    }
+
     fn generate(&self, pos: ChunkPos, catalog: &Catalog) -> ChunkBase {
         self.try_generate(pos, catalog).unwrap_or_else(|why| panic!("{why}"))
     }
@@ -690,8 +809,40 @@ mod tests {
         let mut bad = index.clone();
         bad.layers[0].version = 9;
         assert!(PackIndex::decode(&bad.encode()).is_err());
-        let mut bad = index;
+        let mut bad = index.clone();
         bad.format = 2;
         assert!(PackIndex::decode(&bad.encode()).is_err());
+        let mut bad = index;
+        bad.format = 3;
+        assert!(PackIndex::decode(&bad.encode()).is_err());
+    }
+
+    #[test]
+    fn an_earth_reference_makes_format_2() {
+        let mut b = PackBuilder::new("t", 1, vec![]);
+        let (plain, plain_bytes) = PackBuilder::new("t", 1, vec![]).finish();
+        assert_eq!(plain.format, INDEX_FORMAT);
+        let geo = GeoRef {
+            projection: PROJECTION_AEQD_SPHERE.into(),
+            origin_lat_e7: 54_025_333,
+            origin_lon_e7: 359_302_000,
+            patch_mm: 75_000,
+            region: "Lower Omo".into(),
+            places: vec![GeoPlace { name: "KHS".into(), kind: "site".into(), lat_e7: 54_025_333, lon_e7: 359_302_000 }],
+        };
+        b.geo(geo.clone());
+        let (index, bytes) = b.finish();
+        assert_eq!(index.format, INDEX_FORMAT_GEO);
+        let back = PackIndex::decode(&bytes).unwrap();
+        assert_eq!(back.geo.as_ref(), Some(&geo));
+        assert_ne!(pack_hash(&bytes), pack_hash(&plain_bytes));
+        // A format-1 index stays byte for byte what it was.
+        assert_eq!(PackIndex::decode(&plain_bytes).unwrap().geo, None);
+        let mut far = index.clone();
+        far.geo.as_mut().unwrap().origin_lat_e7 = 900_000_001;
+        assert!(PackIndex::decode(&far.encode()).is_err());
+        let mut odd = index;
+        odd.geo.as_mut().unwrap().projection = "mercator".into();
+        assert!(PackIndex::decode(&odd.encode()).is_err());
     }
 }

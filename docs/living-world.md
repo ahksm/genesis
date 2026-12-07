@@ -747,13 +747,13 @@ new (эта версия программы считает по правилам
 
 - «Образовать пару» (`Mate(агент)`): оба должны выбрать это действие друг
   к другу в пределах 10 тактов (`mating.window_ticks`), стоя рядом
-  (соседние участки или один), оба телом созрели (с правил v8, #66:
+  (соседние участки или один), оба телом созрели (с правил v9, #66:
   женщина после менархе, мужчина после спермархе), разного пола,
   бодрствуют и никто их не несёт. Тогда у обоих — событие «образовали
   пару» (`mated`), и 12 часов (`mating.rest_hours`) они снова пару не
   образуют.
 - Зачатие — одна попытка на пару (жребий женщины в этот такт). С правил
-  v8 (#66) шанс даёт цикл женщины, а не таблицы по возрасту: только в
+  v9 (#66) шанс даёт цикл женщины, а не таблицы по возрасту: только в
   шесть плодных дней овуляторного цикла (0,10–0,33 за раз по дню), с
   поправкой на лютеиновую фазу (у худой ниже), возраст женщины (с 30 лет
   меньше, к 47 — ноль) и ген плодовитости. Кормление грудью и худоба
@@ -1161,6 +1161,42 @@ new (эта версия программы считает по правилам
 одного участка (все на одном расстоянии 39 м от источника на их участке),
 поиск воды на слух (мозг пока не использует звук воды).
 
+## Matter: substances, stocks and pieces
+
+Rules v8 (#36; design: [`design/material-culture.md`](design/material-culture.md)).
+Steps 2–3 of the design: matter exists and can be held; nothing can be
+made yet, and brain v0 never picks anything up, so worlds run by it behave
+as before (their hash differs because the state holds matter).
+
+**Substances.** `packs/base/substances.json`: 21 substances of the Omo start
+with measured properties (density, Mohs hardness, Young's modulus, fracture
+toughness, strengths, conductivity) as ranges, each with its source; values
+from a related material are marked as analogues; unknown values are left
+out. `genesis pack substances` lists them with their sources.
+
+**Stocks.** An untouched patch holds loose matter by its ground: a basin
+patch (river or lake bed) holds pebbles of the Kibish gravels (mostly basalt
+and rhyolite, some chert, jasper, chalcedony and quartz, after Shea 2008;
+the shares and counts are assumed), a patch with drops of 2 m or more holds
+basalt rubble (assumed until a rock map, #30), a patch with trees holds dead
+acacia branches (assumed). Each stock has a finite number of pieces per
+patch.
+
+**Pieces.** A piece is a substance with a measured shape (mass, three
+lengths, edges, cortex, wear) and a place: on the ground of a patch or in a
+hand. `Pick(Stock(s))` draws the next piece of the stock: a pure function
+of the seed, the patch, the stock and how many were taken, so a replay
+gives the same stone. A piece heavier than the hand holds
+(`body.hand_max_g` × body size) stays on the ground of the patch, and the
+stock counts it as taken. `Pick(Piece(p))` takes a piece lying on one's own
+patch; `Drop(hand)` lets it fall there. Two hands; a child in arms takes
+the left one (carrying a child needs it free). Held pieces fall where their
+holder dies.
+
+**Observation.** The agent feels what it holds (also asleep), sees the
+pieces lying on its own patch (up to 32) and the stocks there that still
+hold pieces; which piece a stock gives is not known before.
+
 ## Правила мира и их порядок
 
 Каждый такт ядро выполняет системы правил по порядку. Список и версии
@@ -1203,8 +1239,8 @@ new (эта версия программы считает по правилам
 считаются один раз за такт, после `genesis.lifecycle`, и служат обеим
 последним системам.
 
-С гормонами (#66, правила v8) версии стали: `genesis.commands` 4
-(добавленный агент получает гормоны своего возраста), `genesis.actions` 6
+С гормонами (#66, правила v9) версии стали: `genesis.commands` 4
+(добавленный агент получает гормоны своего возраста), `genesis.actions` 7
 (пара — только у созревших тел, зачатие по циклу, кормление грудью
 поднимает пролактин матери), `genesis.lifecycle` 3 (новорождённый — с
 гормонами ребёнка), и после `genesis.lifecycle` добавлена система
@@ -1277,6 +1313,7 @@ genesis new worlds/near0 --seed 7 --set world.near_radius=0 --set body.hunger_pe
 | `body.hunger_per_step` | 0 | 0–100 000 | ед. шкалы голода за шаг | голод от шага, цена ходьбы в еде (G1; рычаг из источника — 240–290) | «Известные несоответствия (G1–G3)» |
 | `food.gather_permille` | 1000 | 1–1000 | ‰ | множитель шанса сбора каждого вида: доля удачных укусов (G2) | «Известные несоответствия (G1–G3)» |
 | `world.near_radius` | 1 | 0–4 | участки (75 м) по большей из осей | «рядом»: касание и заражение, тепло соседей, пара, кормление грудью и едой, ношение (G3) | «Известные несоответствия (G1–G3)» |
+| `body.hand_max_g` | 3 000 | 0–50 000 | g, for an adult (scaled by body size) | heaviest piece one hand picks up and holds (assumed until sourced) | «Matter: substances, stocks and pieces» |
 | `brain.meal_gap` | 60 | 1–1 440 | такты | укусы одного вида дальше друг от друга — разные приёмы пищи | «Врождённое у агентов», отвращение к еде |
 | `brain.food_blame` | 720 (12 ч) | 1–10 080 | такты | пища, съеденная за столько до тошноты, считается виноватой | там же |
 | `brain.averse_risk` | 250 | 1–1000 | ‰ приёмов пищи | вид избегается, пока за такой долей приёмов шла тошнота | там же |
