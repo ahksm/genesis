@@ -5,9 +5,9 @@ import type { Calendar, SeasonId } from './api';
 import { pad2 } from './format';
 
 /** Короткие названия месяцев для осей графиков. */
-export const MONTH_SHORT = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+export const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /** Они же после числа: «12 мая», «3 янв». */
-export const MONTH_SHORT_OF = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+export const MONTH_SHORT_OF = MONTH_SHORT;
 
 export interface CalDate {
   year: number;
@@ -49,19 +49,25 @@ export class WorldCalendar {
     return { year, month, day: doy - (this.monthStart[month - 1] ?? 0) + 1, doy };
   }
 
-  /** «12 апреля, 1-й год» */
+  /** «12 April, year 1» */
   dateText(calendarDay: number): string {
     const d = this.date(calendarDay);
-    return `${d.day} ${this.cal.months[d.month - 1]?.genitive ?? ''}, ${d.year}-й год`;
+    return `${d.day} ${this.cal.months[d.month - 1]?.genitive ?? ''}, year ${d.year}`;
   }
 
-  /** «12 апреля, 1-й год, 06:00»; minuteOfDay — от полуночи. */
+  /** «12 Apr, yr 1» — for tables. */
+  compactText(calendarDay: number): string {
+    const d = this.date(calendarDay);
+    return `${d.day} ${MONTH_SHORT[d.month - 1] ?? ''}, yr ${d.year}`;
+  }
+
+  /** «12 April, year 1, 06:00»; minuteOfDay — от полуночи. */
   dateTimeText(calendarDay: number, minuteOfDay: number): string {
     const m = Math.max(0, Math.floor(minuteOfDay));
     return `${this.dateText(calendarDay)}, ${pad2(Math.floor(m / 60) % 24)}:${pad2(m % 60)}`;
   }
 
-  /** «12 апр» — для подписей на осях. */
+  /** «12 Apr» — for chart axes. */
   shortText(calendarDay: number): string {
     const d = this.date(calendarDay);
     return `${d.day} ${MONTH_SHORT_OF[d.month - 1] ?? ''}`;

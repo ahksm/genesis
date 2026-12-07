@@ -57,26 +57,26 @@ function timeTextAt(tick: number, frame: Frame, world: WorldInfo, cal: WorldCale
   if (day < 1) day = 1;
   const hour = Math.floor(ofDay / tph);
   const minute = Math.floor(((ofDay % tph) * 60) / tph);
-  return `год ${year}, день ${day}, ${pad2(hour)}:${pad2(minute)}`;
+  return `year ${year}, day ${day}, ${pad2(hour)}:${pad2(minute)}`;
 }
 
 function agoText(ticks: number, world: WorldInfo): string {
-  if (ticks <= 0) return 'сейчас';
+  if (ticks <= 0) return 'now';
   const minutes = Math.round((ticks * 60) / world.ticks_per_hour);
   const d = Math.floor(minutes / 1440);
   const h = Math.floor((minutes % 1440) / 60);
   const m = minutes % 60;
   const parts: string[] = [];
-  if (d) parts.push(`${d} дн`);
-  if (h) parts.push(`${h} ч`);
-  if (m || parts.length === 0) parts.push(`${m} мин`);
-  return `${parts.join(' ')} назад`;
+  if (d) parts.push(`${d} d`);
+  if (h) parts.push(`${h} h`);
+  if (m || parts.length === 0) parts.push(`${m} min`);
+  return `${parts.join(' ')} ago`;
 }
 
 function spanText(ticks: number, world: WorldInfo): string {
-  if (ticks === world.ticks_per_day) return 'за последние сутки';
-  const ago = agoText(ticks, world).replace(/ назад$/, '');
-  return `за последние ${ago}`;
+  if (ticks === world.ticks_per_day) return 'in the last day';
+  const ago = agoText(ticks, world).replace(/ ago$/, '');
+  return `in the last ${ago}`;
 }
 
 /** Где кончаются данные сервера: на кадре `at` у него не было тактов новее `tick`. */
@@ -275,7 +275,7 @@ export class Timeline {
         // Ничего не пришло: у сервера нет тактов, начиная с from.
         this.edge = { tick: from - 1, at };
         if (this.cache.size === 0) {
-          this.liveNote = 'Перемотка появится, когда мир проживёт хотя бы несколько минут.';
+          this.liveNote = 'Rewind appears once the world has lived a few minutes.';
           this.goLive();
         }
       } else {
@@ -287,7 +287,7 @@ export class Timeline {
       }
     } catch (e) {
       failed = true;
-      this.error = e instanceof ApiError ? e.message : 'Не удалось загрузить дорожку.';
+      this.error = e instanceof ApiError ? e.message : 'Could not load the track.';
       this.retryAt = performance.now() + 2000;
       this.stopPlaying();
     } finally {
@@ -364,7 +364,7 @@ export class Timeline {
     this.slider.style.setProperty('--fill', `${pct}%`);
     this.liveBtn.disabled = !this.replay;
     setText(this.playBtn, this.playing ? '❚❚' : '▶');
-    this.playBtn.title = this.playing ? 'Остановить повтор' : 'Смотреть повтор';
+    this.playBtn.title = this.playing ? 'Stop the replay' : 'Play the replay';
     this.badge.hidden = !this.replay;
     if (!f) {
       setText(this.label, '—');
@@ -372,13 +372,13 @@ export class Timeline {
     }
     if (this.replay) {
       const when = timeTextAt(this.tick, f, this.world, this.cal);
-      const loadingNote = this.cache.has(this.tick) || this.error !== null ? '' : ' · загружаю…';
+      const loadingNote = this.cache.has(this.tick) || this.error !== null ? '' : ' · loading…';
       // Дата прошлого момента — в подписи слева; значок «Повтор» справа её не повторяет.
       setText(this.label, `${when} · ${agoText(f.tick - this.tick, this.world)}${loadingNote}`);
-      this.setMode(this.error ?? 'Мир при этом живёт дальше', this.error !== null);
+      this.setMode(this.error ?? 'The world keeps running meanwhile', this.error !== null);
     } else {
-      setText(this.label, `${f.time_text} · сейчас`);
-      const hint = `Потяните ползунок, чтобы посмотреть, что было ${spanText(this.world.track_ticks, this.world)}`;
+      setText(this.label, `${f.time_text} · now`);
+      const hint = `Drag the slider to see what happened ${spanText(this.world.track_ticks, this.world)}`;
       this.setMode(this.liveNote ?? this.error ?? hint, this.liveNote === null && this.error !== null);
     }
   }

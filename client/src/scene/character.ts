@@ -198,8 +198,8 @@ export function lookFeatures(l: CharacterLook): ReadonlyArray<string | number> {
   return [l.skin, l.hairStyle, hairRampIndex(l), l.build, l.garment, l.garmentColour];
 }
 
-const SKIN_NAMES = ['очень светлая', 'светлая', 'смуглая', 'оливковая', 'тёмная', 'очень тёмная'];
-const BUILD_NAMES: Record<Build, string> = { slim: 'худощавое', medium: 'среднее', sturdy: 'крепкое' };
+const SKIN_NAMES = ['very light', 'light', 'tan', 'olive', 'dark', 'very dark'];
+const BUILD_NAMES: Record<Build, string> = { slim: 'slim', medium: 'medium', sturdy: 'sturdy' };
 
 /** Облик словами — для карточки агента. */
 export function describeLook(l: CharacterLook): Array<{ name: string; value: string }> {
@@ -207,18 +207,18 @@ export function describeLook(l: CharacterLook): Array<{ name: string; value: str
   const colour = HAIR_COLOUR_NAMES[hairRampIndex(l)] ?? '';
   if (l.body === 'baby') {
     return [
-      { name: 'Кожа', value: SKIN_NAMES[mod(l.skin, SKIN_TONES)] ?? '' },
-      { name: 'Волосы', value: `${colour}, ещё короткие` },
-      { name: 'Одежда', value: `пелёнка (${g.fibreName}), край своего цвета` },
+      { name: 'Skin', value: SKIN_NAMES[mod(l.skin, SKIN_TONES)] ?? '' },
+      { name: 'Hair', value: `${colour}, still short` },
+      { name: 'Clothing', value: `swaddling cloth (${g.fibreName}), edge in its own colour` },
     ];
   }
   const out = [
-    { name: 'Кожа', value: SKIN_NAMES[mod(l.skin, SKIN_TONES)] ?? '' },
-    { name: 'Волосы', value: l.body === 'toddler' ? `${colour}, ещё короткие` : `${colour}, ${HAIR_STYLE_NAMES[l.hairStyle]}` },
+    { name: 'Skin', value: SKIN_NAMES[mod(l.skin, SKIN_TONES)] ?? '' },
+    { name: 'Hair', value: l.body === 'toddler' ? `${colour}, still short` : `${colour}, ${HAIR_STYLE_NAMES[l.hairStyle]}` },
   ];
   // У детей сложение ещё не видно: они все худенькие.
-  if (l.body === 'adult' || l.body === 'youth') out.push({ name: 'Сложение', value: BUILD_NAMES[l.build] });
-  out.push({ name: 'Одежда', value: `${garmentName(g, l.sex)} (${g.fibreName}), ${g.accentName} своего цвета` });
+  if (l.body === 'adult' || l.body === 'youth') out.push({ name: 'Build', value: BUILD_NAMES[l.build] });
+  out.push({ name: 'Clothing', value: `${garmentName(g, l.sex)} (${g.fibreName}), ${g.accentName} in its own colour` });
   return out;
 }
 
@@ -229,9 +229,9 @@ export function cutFor(g: GarmentKind, sex: LookSex | null): GarmentKind {
 }
 
 function garmentName(g: GarmentKind, sex: LookSex | null): string {
-  if (sex === 'female' && g.id === 'tunic') return 'рубаха до колен';
-  if (sex === 'female' && g.id === 'wrap') return 'накидка через плечо до колен';
-  if (sex === 'male' && g.id === 'robe') return 'рубаха с длинным рукавом';
+  if (sex === 'female' && g.id === 'tunic') return 'knee-length tunic';
+  if (sex === 'female' && g.id === 'wrap') return 'knee-length shoulder wrap';
+  if (sex === 'male' && g.id === 'robe') return 'long-sleeved tunic';
   return g.name;
 }
 

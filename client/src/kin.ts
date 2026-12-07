@@ -3,7 +3,7 @@
 
 import type { Sex } from './api';
 import { el } from './dom';
-import { agentName, count, formatInt, plural } from './format';
+import { agentName, count, formatInt } from './format';
 import { store } from './state';
 
 /**
@@ -15,10 +15,10 @@ export function isMale(sex: Sex | string | null | undefined): boolean {
 }
 
 export function sexWord(sex: Sex | string | null | undefined): string {
-  return sex === 'male' ? 'мужчина' : sex === 'female' ? 'женщина' : '';
+  return sex === 'male' ? 'man' : sex === 'female' ? 'woman' : '';
 }
 
-/** Слово по полу: ['умер', 'умерла']. */
+/** Слово по полу: ['died', 'died']. */
 export function bySex(sex: Sex | string | null | undefined, forms: readonly [string, string]): string {
   return sex === 'female' ? forms[1] : forms[0];
 }
@@ -56,7 +56,7 @@ export function agentLink(id: number, dead = false): HTMLButtonElement {
   b.addEventListener('click', (ev) => {
     ev.stopPropagation();
     store.select(id, true);
-    store.setTab('agent');
+    store.inspect();
   });
   return b;
 }
@@ -82,19 +82,19 @@ export function linkify(text: string, cls = ''): HTMLElement {
 
 /** «5 потомков, из них живы 4»; «1 потомок, жив»; «3 потомка, живых нет». */
 export function descendantsText(all: number, alive: number): string {
-  if (all === 0) return 'потомков нет';
-  const living = alive === all ? (all === 1 ? 'жив' : 'все живы') : alive === 0 ? 'живых нет' : `из них ${plural(alive, ['жив', 'живы', 'живы'])} ${formatInt(alive)}`;
-  return `${count(all, ['потомок', 'потомка', 'потомков'])}, ${living}`;
+  if (all === 0) return 'no descendants';
+  const living = alive === all ? (all === 1 ? 'alive' : 'all alive') : alive === 0 ? 'none alive' : `${formatInt(alive)} of them alive`;
+  return `${count(all, ['descendant', 'descendants', 'descendants'])}, ${living}`;
 }
 
 /** Слова о состоянии по полу: «болен» / «больна». */
 const STATE_WORDS = {
-  sick: ['болен', 'больна'],
-  hurt: ['ранен', 'ранена'],
-  infected: ['заражён', 'заражена'],
-  infectious: ['заразен', 'заразна'],
-  healthy: ['здоров', 'здорова'],
-  dead: ['умер', 'умерла'],
+  sick: ['ill', 'ill'],
+  hurt: ['injured', 'injured'],
+  infected: ['infected', 'infected'],
+  infectious: ['infectious', 'infectious'],
+  healthy: ['healthy', 'healthy'],
+  dead: ['died', 'died'],
 } as const;
 
 export function stateWord(sex: Sex | string | null | undefined, key: keyof typeof STATE_WORDS): string {
@@ -112,7 +112,7 @@ const SMALL_BABY = 300;
 export function smallChildDoing(a: { action: string; asleep: boolean; carried_by?: number | null; size?: number }): string | null {
   const still = a.asleep || a.action === 'idle' || a.action === 'rest' || a.action === 'sleep';
   if (!still) return null;
-  if (a.carried_by !== undefined && a.carried_by !== null) return `${a.asleep ? 'спит ' : ''}на руках у ${agentName(a.carried_by)}`;
-  if (!a.asleep && a.action === 'idle' && a.size !== undefined && a.size < SMALL_BABY) return 'лежит';
+  if (a.carried_by !== undefined && a.carried_by !== null) return `${a.asleep ? 'sleeps, ' : ''}carried by ${agentName(a.carried_by)}`;
+  if (!a.asleep && a.action === 'idle' && a.size !== undefined && a.size < SMALL_BABY) return 'lies';
   return null;
 }

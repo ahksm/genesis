@@ -1317,6 +1317,12 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     let tick = world.tick();
     let decisions: BTreeMap<u64, &'static str> =
         rt.last_decisions().iter().map(|d| (d.agent.0, action_name(d.action))).collect();
+    // The causes come in the order of the decisions, or not at all.
+    let causes: BTreeMap<u64, Cause> = if rt.last_causes().len() == rt.last_decisions().len() {
+        rt.last_decisions().iter().zip(rt.last_causes()).map(|(d, c)| (d.agent.0, *c)).collect()
+    } else {
+        BTreeMap::new()
+    };
     let cal = world.calendar();
     let sim = cal.time(tick);
     let catalog = &world.config().catalog;
@@ -1365,6 +1371,8 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
                     .and_then(|r| r.pregnancy.as_ref())
                     .is_some_and(|p| p.day(tick) >= u64::from(lh.pregnancy_visible_days)),
                 age_days: age / TICKS_PER_DAY,
+                why: causes.get(&id.0).map(|c| c.rule.id()),
+                why_text: causes.get(&id.0).map(|c| c.rule.text()),
             })
         })
         .collect();

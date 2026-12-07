@@ -50,10 +50,10 @@ export interface GarmentKind {
 
 const tunic: GarmentKind = {
   id: 'tunic',
-  name: 'рубаха',
+  name: 'tunic',
   fibre: 'flax',
-  fibreName: 'лён',
-  accentName: 'пояс',
+  fibreName: 'flax',
+  accentName: 'belt',
   sleeves: 'short',
   long: false,
   paint: ({ view, row, rows, left, right }) => {
@@ -67,10 +67,10 @@ const tunic: GarmentKind = {
 
 const wrap: GarmentKind = {
   id: 'wrap',
-  name: 'накидка через плечо',
+  name: 'shoulder wrap',
   fibre: 'wool',
-  fibreName: 'шерсть',
-  accentName: 'кайма',
+  fibreName: 'wool',
+  accentName: 'border',
   sleeves: 'none',
   long: false,
   paint: ({ view, row, rows, left, right }) => {
@@ -90,10 +90,10 @@ const wrap: GarmentKind = {
 
 const robe: GarmentKind = {
   id: 'robe',
-  name: 'длинная рубаха',
+  name: 'long tunic',
   fibre: 'bast',
-  fibreName: 'луб',
-  accentName: 'ворот и подол',
+  fibreName: 'bast',
+  accentName: 'collar and hem',
   sleeves: 'long',
   long: true,
   paint: ({ row }) => (row === 0 ? 'accent' : 'fibre'),
