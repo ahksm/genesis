@@ -8,6 +8,7 @@ members = [
     "crates/genesis-log",
     "crates/genesis-runtime",
     "crates/genesis-view",
+    "crates/genesis-lab",
     "crates/genesis-cli",
 ]
 
@@ -26,6 +27,7 @@ genesis-brain = { path = "crates/genesis-brain" }
 genesis-log = { path = "crates/genesis-log" }
 genesis-runtime = { path = "crates/genesis-runtime" }
 genesis-view = { path = "crates/genesis-view" }
+genesis-lab = { path = "crates/genesis-lab" }
 
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", default-features = false, features = ["alloc"] }

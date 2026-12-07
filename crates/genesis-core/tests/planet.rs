@@ -374,7 +374,9 @@ fn settling_on_waking_equals_testing_every_hour() {
 /// without the sweep.
 #[test]
 fn ground_that_sleeps_gives_the_food_of_ground_that_never_does() {
-    const DAYS: u64 = 14;
+    // 21 days: since sight (#46) a forager makes out food only near and
+    // eats less, and 14 days no longer gave the sweep enough to drop.
+    const DAYS: u64 = 21;
     const RANGE: i32 = 120;
     let config = foragers(42);
     let world = |tuning: Tuning| {
@@ -544,9 +546,21 @@ fn what_awake_agents_see_goes_on_the_map_of_discovered_ground() {
 fn the_discovery_map_is_out_of_reach_of_rules_and_observations() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    // Sources of `src/` and of its module folders (e.g. `signal/`).
+    let mut paths = Vec::new();
+    let mut dirs = vec![dir.clone()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                paths.push(path);
+            }
+        }
+    }
+    for path in paths {
+        let name = path.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(&path).unwrap();
         files += 1;
         let between = |from: &str, to: &str| {

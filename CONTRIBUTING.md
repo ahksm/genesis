@@ -1,87 +1,97 @@
-# Как работать в Genesis
+# How to work on Genesis
 
-Этот файл для всех, кто пишет код в проекте: для людей и для Claude.
-Где проект сейчас и что дальше — в [`docs/ROADMAP.md`](docs/ROADMAP.md).
+This file is for everyone who writes code in the project: people and
+Claude. Where the project is now and what comes next is in
+[`docs/ROADMAP.md`](docs/ROADMAP.md).
 
-## С чего начать
+## Getting started
 
-1. Поставьте Rust (версия из `rust-version` в `Cargo.toml`, сейчас 1.89+).
-   Node.js нужен, только если меняете страницу в `client/`.
-2. `cargo test --workspace` — все тесты должны пройти.
-3. Прочитайте `README.md` (что умеет мир и команды) и разделы
-   `docs/living-world.md`, которые касаются вашей задачи. Этот файл —
-   главное описание правил мира: каждое число в нём имеет источник.
-4. Возьмите задачу (issue): назначьте её на себя (Assignees), чтобы двое
-   не делали одно и то же.
+1. Install Rust (the version from `rust-version` in `Cargo.toml`, currently
+   1.89+). Node.js is needed only if you change the page in `client/`.
+2. `cargo test --workspace`: all tests must pass.
+3. Read `README.md` (what the world can do, and the commands) and the
+   sections of `docs/living-world.md` that concern your task. That file is
+   the main description of the world's rules: every number in it has a
+   source.
+4. Take a task (issue): assign it to yourself (Assignees) so that two
+   people do not do the same thing.
 
-## Задачи (issues)
+## Tasks (issues)
 
-- Все задачи живут в Issues. Задача без исполнителя свободна.
-- Метки `area:*` — часть кода, `type:*` — вид работы, `prio:*` — срочность,
-  `size:*` — объём (S — до дня, M — несколько дней, L — неделя и больше;
-  L лучше сначала разбить).
-- `needs-owner` — задачу может решить или сделать только владелец
-  (решение, оплата, его компьютер). `blocked` — ждёт другую задачу,
-  какую — написано в тексте.
-- Вехи (Milestones) — крупные шаги дорожной карты.
-- Нашли ошибку или идею — заведите задачу по шаблону, не держите в голове.
+- All tasks live in Issues. A task without an assignee is free.
+- Labels: `area:*` is the part of the code, `type:*` the kind of work,
+  `prio:*` the urgency, `size:*` the volume (S: up to a day, M: several
+  days, L: a week or more; an L task is better split first).
+- `needs-owner`: the task can be decided or done only by the owner (a
+  decision, a payment, the owner's computer). `blocked`: waiting for
+  another task, named in the text.
+- Milestones are the large steps of the roadmap.
+- Found a bug or have an idea? Open an issue from a template; do not keep
+  it in your head.
 
-## Ветки и запросы на слияние (PR)
+## Branches and pull requests (PRs)
 
-- `main` всегда рабочий. Прямо в `main` не пишем.
-- Одна задача — одна ветка от свежего `main`, имя
-  `<кто>/<номер-задачи>-<коротко>`, например `ali/14-meal-on-bite`.
-- PR открывается в `main` (не в другую ветку), в тексте —
-  `Closes #<номер>`. Заполните шаблон PR.
-- Историю опубликованной ветки не переписываем (без force-push): только
-  новые коммиты. Свежий `main` вливаем через merge.
-- Сливает в `main` владелец (или тот, кому он это поручил), после проверки
-  вторым человеком.
-- CI на GitHub сейчас не запускается (ограничение оплаты аккаунта). Пока
-  это так, проверка — `cargo test --workspace` локально, результат пишется
-  в PR.
+- `main` always works. Nobody commits directly to `main`.
+- One task, one branch from a fresh `main`, named
+  `<who>/<issue-number>-<short>`, for example `ali/14-meal-on-bite`.
+- A PR is opened against `main` (not against another branch), with
+  `Closes #<number>` in the text. Fill in the PR template.
+- The history of a published branch is not rewritten (no force-push): only
+  new commits. A fresh `main` is brought in with a merge.
+- The owner (or someone the owner has delegated this to) merges into
+  `main`, after a review by a second person.
+- CI on GitHub does not run at the moment (an account billing
+  limitation). While this is so, the check is `cargo test --workspace`
+  run locally, and the result is written in the PR.
 
-## Правила кода, которые нельзя нарушать
+## Code rules that must not be broken
 
-Мир должен быть **побитово повторяемым**: одно зерно и один журнал дают
-один и тот же мир на любом компьютере.
+The world must be **bit-for-bit repeatable**: one seed and one log give the
+same world on any computer.
 
-- В `genesis-core` нет ввода-вывода, часов, потоков, `HashMap`/`HashSet`
-  и чисел с плавающей точкой. Это проверяет `crates/genesis-core/tests/purity.rs`.
-- Случайность — только из потоков ChaCha8 с ключом (зерно, соль ветки,
-  подсистема, сущность, такт). Обход сущностей — по возрастанию номера.
-- Решения мозга попадают в мир только через журнал.
-- Тест `golden_hash_is_stable_across_machines` хранит эталонный хеш
-  первого дня. Если правила мира или мозг меняются **намеренно**,
-  поднимите `RULES_VERSION` (и `FORMAT_VERSION`, если меняется формат
-  файлов), обновите эталон и напишите в PR, почему. Если эталон
-  изменился случайно — это ошибка.
-- Старые миры с другими версиями правил не открываются: это нормально,
-  но об этом пишется в PR.
+- `genesis-core` has no input/output, clocks, threads, `HashMap`/`HashSet`
+  or floating-point numbers. This is checked by
+  `crates/genesis-core/tests/purity.rs`.
+- Randomness only from ChaCha8 streams keyed by (seed, branch salt,
+  subsystem, entity, tick). Entities are traversed in increasing order of
+  number.
+- The brain's decisions enter the world only through the log.
+- The test `golden_hash_is_stable_across_machines` holds the reference
+  hash of the first day. If the world's rules or the brain change
+  **deliberately**, bump `RULES_VERSION` (and `FORMAT_VERSION` if the file
+  format changes), update the reference and explain why in the PR. If the
+  reference changed by accident, that is a bug.
+- Old worlds with other rules versions do not open: this is normal, but
+  it is stated in the PR.
 
-## Числа мира
+## World numbers
 
-Числа мира (смертность, рождаемость, сколько ходят и т.п.) — это **запись
-с причинами, а не цель**. Правила не подгоняют под желаемое число.
-Каждое правило опирается на источник (см. `docs/research/`), отклонение от
-реальности записывается как находка с причиной. Слить PR мешают только
-проверки механики (тесты, детерминизм, скорость), но не «красивые» числа.
+The world's numbers (mortality, fertility, how far agents walk and so on)
+are **a record with reasons, not a target**. Rules are not tuned to a
+desired number. Every rule rests on a source (see `docs/research/`), and a
+deviation from reality is recorded as a finding with its cause. Only
+checks of mechanics (tests, determinism, speed) block merging a PR, not
+"nice" numbers.
 
-## Режим C
+## Mode C
 
-В головах агентов нет языковых моделей и готовых знаний. Агент знает
-только то, что увидел, почувствовал и чему научился сам. Нельзя
-«подсказывать» агенту, какая ягода ядовита или какая звезда указывает
-на север. Врождённое поведение перечислено в `docs/living-world.md`,
-«Врождённое у агентов»; новое врождённое — только с записью там.
+There are no language models and no ready-made knowledge in the agents'
+heads. An agent knows only what it has seen, felt and learned by itself.
+The agent must not be "told" which berry is poisonous or which star points
+north. Innate behaviour is listed in `docs/living-world.md`, section
+"Innate in agents" (until that file is translated, its heading is
+"Врождённое у агентов"); anything new that is innate is added only with
+an entry there.
 
-## Данные
+## Data
 
-Берём только данные, лицензия которых разрешает коммерческое
-использование. Таблица лицензий — `docs/research/README.md`.
-Данные с условной лицензией — только чтобы вывести свои числа.
+We use only data whose licence permits commercial use. The licence table
+is `docs/research/README.md`. Data under a conditional licence is used
+only to derive our own numbers.
 
-## Язык
+## Language
 
-Документы, сообщения программы и тексты PR — по-русски. Имена в коде,
-комментарии в коде и сообщения коммитов — можно по-английски.
+The project language is English (decided on 2026-12-06): documents, code
+names, code comments, commit messages, PR texts and the program's
+messages are written in English. Russian is kept only as a translation of
+the interface.

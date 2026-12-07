@@ -16,6 +16,7 @@
 
 pub mod v0;
 
+use genesis_core::numbers::{NumberDef, Override};
 use genesis_core::{Decision, EntityId, Observation, Tick};
 use serde::{Deserialize, Serialize};
 
@@ -228,10 +229,30 @@ pub enum BrainError {
     BadCheckpoint(String),
     #[error("контрольная точка от другого мозга: {0}")]
     WrongBrain(String),
+    #[error("числа мозга: {0}")]
+    Number(String),
 }
 
 pub trait Brain {
     fn describe(&self) -> BrainInfo;
+
+    /// Numbers of this brain in the registry (`brain.*`), with defaults,
+    /// ranges and sources. A brain without such numbers lists none.
+    fn number_defs(&self) -> &'static [NumberDef] {
+        &[]
+    }
+
+    /// Runs with these values of its numbers instead of the defaults (the
+    /// overrides of the world passport; names from
+    /// [`Brain::number_defs`]). Decisions still enter the world only
+    /// through the log, so a replay does not depend on them. Called before
+    /// the first decision.
+    fn set_numbers(&mut self, overrides: &[Override]) -> Result<(), BrainError> {
+        match overrides.first() {
+            None => Ok(()),
+            Some(o) => Err(BrainError::Number(genesis_core::numbers::unknown(&o.name))),
+        }
+    }
 
     /// Decides what every observed agent does next. `observations` are in
     /// ascending agent order; the answer has one decision per agent, in

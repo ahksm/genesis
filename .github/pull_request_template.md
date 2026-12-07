@@ -1,16 +1,16 @@
 Closes #
 
-## Что сделано
+## What changed
 
-## Как проверено
+## How it was checked
 
-- [ ] `cargo test --workspace` проходит (вставьте итог: сколько тестов)
-- [ ] Детерминизм: эталонный хеш не изменился, **или** изменился намеренно — подняты `RULES_VERSION` / `FORMAT_VERSION`, причина ниже
-- [ ] Если менялась страница: `npm run build` в `client/`, `client/dist` закоммичен
+- [ ] `cargo test --workspace` passes (paste the result: how many tests)
+- [ ] Determinism: the reference hash did not change, **or** it changed deliberately: `RULES_VERSION` / `FORMAT_VERSION` bumped, reason below
+- [ ] If the page changed: `npm run build` in `client/`, `client/dist` committed
 
-## Что меняется для мира
+## What changes for the world
 
-Числа мира, которые сдвинулись, и почему (запись с причиной, не цель).
-Открываются ли старые миры.
+World numbers that shifted, and why (a record with a reason, not a target).
+Whether old worlds open.
 
-## Что не сделано / что дальше
+## Not done / what comes next

@@ -1,10 +1,26 @@
 //! `genesis bench --audit`: runs worlds in memory (no logs on disk) for
-//! whole years and prints the balance numbers by month and by year.
+//! whole years and writes the balance numbers by month and by year.
 //! Floating point is fine here: nothing feeds back into a world.
+//!
+//! The report is a `String` that depends only on the options: the speed of
+//! the runs (ticks per second of this computer) is kept out of it and
+//! returned beside it, so that two reports can be compared byte for byte.
+
+/// `println!` into a report: appends one line to a `String`.
+macro_rules! say {
+    ($out:expr) => {
+        $out.push('\n')
+    };
+    ($out:expr, $($arg:tt)*) => {{
+        let _ = writeln!($out, $($arg)*);
+    }};
+}
 
 mod averted;
+mod checks;
 mod cohesion;
 mod health;
+pub(crate) mod indicators;
 mod life;
 mod night;
 mod wounds;
@@ -12,8 +28,9 @@ mod wounds;
 use anyhow::Result;
 use cohesion::CohesionTrack;
 use genesis_brain::Brain;
-use genesis_brain::v0::BrainV0;
+use genesis_brain::v0::{BrainNumbers, BrainV0};
 use genesis_core::flora::FloraTable;
+use genesis_core::numbers::{self, NumberDef, Override, WORLD_NUMBERS, apply_world};
 use genesis_core::{
     Action, Activity, CHUNK_CELLS, ChunkPos, ClimateTable, CommandEnvelope, DeathCause, Growth, NO_SPECIES, Need,
     Patch, Pos, Preset, TICKS_PER_DAY, TICKS_PER_YEAR, Tick, TickInputs, World, WorldCommand, WorldConfig,
@@ -24,6 +41,7 @@ use life::{ADULT_CLASSES, HEREDITY, LifeTrack, slope};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+/// What a balance audit asks for.
 pub struct AuditOptions {
     pub seeds: Vec<u64>,
     pub years: u64,
@@ -33,6 +51,38 @@ pub struct AuditOptions {
     pub feed: bool,
     /// Names of the diseases taken out of the catalog (`--without`).
     pub without: Vec<String>,
+}
+
+/// Every registry number a lab run can override: the core's, then those
+/// of brain v0.
+pub fn all_numbers() -> Vec<NumberDef> {
+    WORLD_NUMBERS.iter().chain(genesis_brain::v0::NUMBERS).copied().collect()
+}
+
+/// Registry numbers a run lives with (`docs/living-world.md`, «Реестр
+/// чисел»): overrides of the core's numbers and of the brain's, checked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunNumbers {
+    pub world: Vec<Override>,
+    pub brain: Vec<Override>,
+}
+
+impl RunNumbers {
+    /// Checks `overrides` against the registry of the core and of brain v0
+    /// (known names, values in range, no name twice) and splits them; those
+    /// equal to the default are dropped.
+    pub fn split(overrides: &[Override]) -> Result<Self, String> {
+        let all = numbers::normalize(&all_numbers(), overrides)?;
+        let (world, brain) = all.into_iter().partition(|o| numbers::find(WORLD_NUMBERS, &o.name).is_some());
+        Ok(Self { world, brain })
+    }
+
+    /// The overrides together, sorted by name.
+    pub fn all(&self) -> Vec<Override> {
+        let mut all = [self.world.clone(), self.brain.clone()].concat();
+        all.sort();
+        all
+    }
 }
 
 /// Hunger or thirst at which `--feed` tends an agent.
@@ -256,15 +306,21 @@ struct Run {
     /// the steps of grown agents in the dark.
     meals: averted::MealTrack,
     night: night::NightTrack,
+    /// The invariants checked as the run went.
+    checks: checks::Checks,
 }
 
-fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run> {
+/// Lives one seed for `ticks` ticks: `years` whole years, or fewer ticks in
+/// the tests.
+fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool, numbers: &RunNumbers) -> Result<Run> {
     let mut config = base.clone();
     config.seed = seed;
-    let (mut world, _) = World::genesis(config)?;
+    let rules = apply_world(&numbers.world, &mut config).map_err(anyhow::Error::msg)?;
+    let (world, _) = World::genesis(config)?;
+    let mut world = world.with_numbers(rules);
     // At tick 0 the census window is the start window.
     let start_rich = richness_by_species(&world, world.state().census);
-    let mut brain = BrainV0::new(seed, 0);
+    let mut brain = BrainV0::with_numbers(seed, 0, BrainNumbers::apply(&numbers.brain).map_err(anyhow::Error::msg)?);
     let cal = world.calendar();
     let catalog = world.config().catalog.clone();
     let n_species = catalog.plants.len();
@@ -291,6 +347,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         wounds: wounds::WoundTrack::default(),
         meals: averted::MealTrack::default(),
         night: night::NightTrack::default(),
+        checks: checks::Checks::default(),
     };
     let mut last_body: BTreeMap<u64, genesis_core::Body> = BTreeMap::new();
     // The world's own tables reach only to tomorrow: a copy covering the
@@ -310,8 +367,9 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
     let mut earlier: BTreeMap<u64, Pos> = BTreeMap::new();
     let mut visited: BTreeMap<u64, BTreeSet<(i32, i32)>> = BTreeMap::new();
     let started = std::time::Instant::now();
+    let length = ticks;
     let mut ticks = 0;
-    for tick in 0..years * TICKS_PER_YEAR {
+    for tick in 0..length {
         if world.state().body.is_empty() {
             run.ended = Some(tick);
             break;
@@ -349,6 +407,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         }
         let light = world.now().light;
         let events = world.step(&TickInputs { tick, decisions: decisions.clone(), commands })?;
+        run.checks.tick(&world, tick);
         run.health.tick(&world, tick, &before, &events);
         run.life.tick(&world, tick, &events);
         run.wounds
@@ -496,6 +555,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
 
         if cal.is_day_end(tick) {
             let ds = world.day_stats();
+            run.checks.day(&world, &ds, &prev_eaten);
             // Food and water of the census window (2 × 2 chunks around the
             // group) as shares: of the peak of a normal year and of the
             // basin patches. Shares do not jump when the window moves.
@@ -505,7 +565,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
             let total = if peak > 0.0 { units * 100.0 / peak } else { 0.0 };
             let basin = u64::from(ds.basin_cells.max(1));
             let (water, frozen) = (u64::from(ds.water_cells) * 1000 / basin, u64::from(ds.frozen_cells) * 1000 / basin);
-            let eaten: Vec<u64> = ds.eaten.iter().zip(&prev_eaten).map(|(a, b)| a - b).collect();
+            let eaten: Vec<u64> = ds.eaten.iter().zip(&prev_eaten).map(|(a, b)| a.saturating_sub(*b)).collect();
             prev_eaten = ds.eaten.clone();
             let mut dried = 0u64;
             for id in world.state().body.ids() {
@@ -574,6 +634,7 @@ fn run_one(seed: u64, years: u64, base: &WorldConfig, feed: bool) -> Result<Run>
         }
     }
     run.ticks_per_sec = ticks as f64 / started.elapsed().as_secs_f64();
+    run.checks.finish(&world);
     run.life.finish();
     run.cohesion.finish();
     run.night.finish();
@@ -681,7 +742,7 @@ fn report(run: &Run, config: &WorldConfig, out: &mut String) {
         .filter(|s| !matches!(catalog.plants[*s].growth, Growth::None) && !toxic.contains(s))
         .collect();
     let need_per_year = f64::from(config.physiology.hunger_per_tick) * TICKS_PER_YEAR as f64 / std_unit;
-    let _ = writeln!(out, "\n=== Зерно {} · {} тактов/с ===", run.seed, text::int(run.ticks_per_sec as u64));
+    let _ = writeln!(out, "\n=== Зерно {} ===", run.seed);
     if run.years.len() as u64 > MONTHLY_YEARS {
         years_table(run, out);
         health_text(run, config, out);
@@ -1347,22 +1408,24 @@ fn adults_text(lives: &[&LifeTrack]) -> String {
 }
 
 /// Part 3 numbers over all seeds.
-fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
+fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool, out: &mut String) {
     let lives: Vec<&LifeTrack> = summary.iter().map(|(_, _, t)| &t.life).collect();
     let sum = |f: &dyn Fn(&LifeTrack) -> u32| lives.iter().map(|l| f(l)).sum::<u32>();
     let births = sum(&|l| l.births.len() as u32);
     let alive = summary.iter().filter(|(_, _, t)| t.ended.is_none()).count();
     let seeds = summary.len();
-    println!("Часть 3 за все зёрна («{}»):", preset.name());
-    println!("  {}", adults_text(&lives));
-    println!(
+    say!(out, "Часть 3 за все зёрна («{}»):", preset.name());
+    say!(out, "  {}", adults_text(&lives));
+    say!(
+        out,
         "  лет без взрослой женщины в конце года, по зёрнам: {}",
         lives.iter().map(|l| l.years_without_women().to_string()).collect::<Vec<_>>().join(" / ")
     );
     if preset == Preset::Group {
         let (nursing, other) = (starved_rate(&lives, 0), starved_rate(&lives, 1));
         let rate = |r: Option<f64>| r.map_or("—".to_string(), |r| dec(r, 1));
-        println!(
+        say!(
+            out,
             "  кормящие женщины умирают от голода не больше чем вдвое чаще остальных женщин — {} против {} на 100 чел.-лет: {}",
             rate(nursing),
             rate(other),
@@ -1378,60 +1441,72 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
                     .map(move |(from, n, _)| format!("зерно {seed}, годы {from}–{}", from + n - 1))
             })
             .collect();
-        println!(
+        say!(
+            out,
             "  больше {WOMEN_GAP} лет подряд без взрослой женщины, когда последние умерли от голода, — {}: {}",
             if starved_gaps.is_empty() { "нет".to_string() } else { starved_gaps.join("; ") },
             judged(starved_gaps.is_empty(), full)
         );
     }
-    println!(
+    say!(
+        out,
         "  дети, дожившие до года, — {}; из них умерли до 15 лет при живой матери — {}",
         sum(&|l| l.past_infancy),
         sum(&|l| l.left_alive_mother)
     );
     let (twins, lived) = lives.iter().map(|l| l.second_twins()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    println!("  вторые дети из двоен, родившиеся не позже чем за год до конца, — {twins}; дожили до года — {lived}");
+    say!(out, "  вторые дети из двоен, родившиеся не позже чем за год до конца, — {twins}; дожили до года — {lived}");
     if preset == Preset::Pair {
         let above = summary.iter().filter(|(_, _, t)| t.population > 2).count();
-        println!("  рождений ≥ 3 в каждом зерне: {}", judged(lives.iter().all(|l| l.births.len() >= 3), full));
-        println!(
+        say!(out, "  рождений ≥ 3 в каждом зерне: {}", judged(lives.iter().all(|l| l.births.len() >= 3), full));
+        say!(
+            out,
             "  живых в конце больше 2 хотя бы в 2 зёрнах из 3 — {above} из {seeds}: {}",
             judged(above >= 2.min(seeds), full)
         );
         return;
     }
-    println!("  рождений {births}; не вымерли {alive} из {seeds} (нужно ≥ 2): {}", judged(alive >= 2.min(seeds), full));
+    say!(
+        out,
+        "  рождений {births}; не вымерли {alive} из {seeds} (нужно ≥ 2): {}",
+        judged(alive >= 2.min(seeds), full)
+    );
     let (n1, d1) = lives.iter().map(|l| l.died_before(1)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
     let (n15, d15) = lives.iter().map(|l| l.died_before(15)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
     let infant = pct(d1.into(), n1.into());
     let young = pct(d15.into(), n15.into());
-    println!(
+    say!(
+        out,
         "  умерли до года 5–35 % — {}: {}",
         share_of(d1, n1),
         judged(n1 > 0 && (5.0..=35.0).contains(&infant), full)
     );
-    println!(
+    say!(
+        out,
         "  умерли до 15 лет 15–55 % — {}: {}",
         share_of(d15, n15),
         judged(n15 > 0 && (15.0..=55.0).contains(&young), full)
     );
     let maternal = sum(&|l| l.maternal_deaths);
     let m = pct(maternal.into(), births.into());
-    println!(
+    say!(
+        out,
         "  матери умерли при родах 0,3–4 % рождений — {}: {}",
         share_of(maternal, births),
         judged((0.3..=4.0).contains(&m), full)
     );
     let deliveries = sum(&|l| l.deliveries.len() as u32);
     let twins = sum(&LifeTrack::twin_deliveries);
-    println!(
+    say!(
+        out,
         "  двойни ≤ 3 % родов — {}: {}",
         share_of(twins, deliveries),
         judged(pct(twins.into(), deliveries.into()) <= 3.0, full)
     );
     let males = sum(&LifeTrack::males);
     let male = pct(males.into(), births.into());
-    println!(
+    say!(
+        out,
         "  мальчиков 40–60 % рождений — {}: {}",
         share_of(males, births),
         judged(births > 0 && (40.0..=60.0).contains(&male), full)
@@ -1444,30 +1519,35 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
         Some((m, n)) => format!("{} (случаев {n}): {}", dec(m, 1), judged((lo..=hi).contains(&m), full)),
         None => format!("случаев нет: {}", judged(false, full)),
     };
-    println!(
+    say!(
+        out,
         "  промежуток между родами, когда прежний ребёнок дожил до 2 лет, 2–5 лет — {}",
         years(pooled(&LifeTrack::intervals), 2.0, 5.0)
     );
-    println!(
+    say!(
+        out,
         "  возраст матери при первых родах 17–28 лет — {}",
         years(pooled(&LifeTrack::first_birth_ages), 17.0, 28.0)
     );
     let matings = sum(&|l| l.matings);
     let parent = sum(&|l| l.parent_child);
     let siblings = sum(&|l| l.siblings);
-    println!("  пар родителя с ребёнком нет — {parent} из {matings} пар: {}", yes(parent == 0));
-    println!(
+    say!(out, "  пар родителя с ребёнком нет — {parent} из {matings} пар: {}", yes(parent == 0));
+    say!(
+        out,
         "  пары детей одной матери < 5 % пар, когда есть неродственный взрослый другого пола — {}: {}",
         share_of(siblings, matings),
         yes(pct(siblings.into(), matings.into()) < 5.0)
     );
     let half = sum(&|l| l.half_siblings);
-    println!(
+    say!(
+        out,
         "  пары детей одного отца от разных матерей (то же условие; мозг узнаёт родню только по общему детству) — {}; вместе с детьми одной матери — {}",
         share_of(half, matings),
         share_of(siblings + half, matings)
     );
-    println!(
+    say!(
+        out,
         "  из пар двух рождённых в мире между детьми одной матери или одного отца — {}",
         share_of(sum(&|l| l.world_born_siblings), sum(&|l| l.world_born))
     );
@@ -1482,7 +1562,7 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
             Some(k) => format!("{} (детей {:.0}): {}", dec(k, 2), s[0], judged((0.3..=0.9).contains(&k), full)),
             None => format!("мало данных: {}", judged(false, full)),
         };
-        println!("  наследуемость {}: наклон «ребёнок от среднего родителей» 0,3–0,9 — {line}", e.id());
+        say!(out, "  наследуемость {}: наклон «ребёнок от среднего родителей» 0,3–0,9 — {line}", e.id());
     }
     let kept = lives
         .iter()
@@ -1491,7 +1571,8 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
         .map(|(f, e)| e * 100.0 / f)
         .fold(f64::MAX, f64::min);
     if kept < f64::MAX {
-        println!(
+        say!(
+            out,
             "  разброс признаков в конце ≥ 50 % основателей — худший {:.0} %: {}",
             kept,
             judged(kept >= 50.0, full)
@@ -1518,13 +1599,31 @@ fn life_summary(summary: &[(u64, f64, Targets)], preset: Preset, full: bool) {
         }
         _ => "случаев нет".to_string(),
     };
-    println!("  уход: дожили до года с живой матерью хотя бы вдвое чаще, чем без неё — {line}");
+    say!(out, "  уход: дожили до года с живой матерью хотя бы вдвое чаще, чем без неё — {line}");
 }
 
-pub fn audit(opts: &AuditOptions) -> Result<()> {
+/// A finished balance audit.
+pub struct Audit {
+    /// The report: the same options give the same text, byte for byte.
+    pub report: String,
+    /// Speed of every seed's run on this computer, ticks per second, in the
+    /// order of the seeds. Not part of the report: it varies run to run.
+    pub speed: Vec<(u64, f64)>,
+}
+
+/// Lives every seed of `opts` in memory (one thread per seed) and writes
+/// the balance report.
+pub fn audit(opts: &AuditOptions) -> Result<Audit> {
+    audit_ticks(opts, opts.years * TICKS_PER_YEAR)
+}
+
+/// [`audit`] with every run stopped after `ticks` ticks (the tests' short runs).
+fn audit_ticks(opts: &AuditOptions, ticks: Tick) -> Result<Audit> {
+    let mut doc = String::new();
     let c = &opts.config;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
-    println!(
+    say!(
+        doc,
         "Аудит: «{}», климат «{climate}», агентов {}, местность без края (участок 75 м), лет {}, зёрна {}; журналы на диск не пишутся.",
         c.preset.name(),
         c.agent_count,
@@ -1532,10 +1631,10 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         opts.seeds.iter().map(u64::to_string).collect::<Vec<_>>().join(", ")
     );
     if !opts.without.is_empty() {
-        println!("Без болезней (--without): {}.", opts.without.join(", "));
+        say!(doc, "Без болезней (--without): {}.", opts.without.join(", "));
     }
     if opts.feed {
-        println!("Оператор кормит и поит агентов, когда голод или жажда выше 50 % (--feed).");
+        say!(doc, "Оператор кормит и поит агентов, когда голод или жажда выше 50 % (--feed).");
     }
     let land = |patches: &[Patch]| {
         let mut by: BTreeMap<u16, usize> = BTreeMap::new();
@@ -1558,7 +1657,9 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         let handles: Vec<_> = opts
             .seeds
             .iter()
-            .map(|&seed| scope.spawn(move || run_one(seed, opts.years, &opts.config, opts.feed)))
+            .map(|&seed| {
+                scope.spawn(move || run_one(seed, opts.years, ticks, &opts.config, opts.feed, &RunNumbers::default()))
+            })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| anyhow::bail!("поток аудита упал"))).collect()
     });
@@ -1577,21 +1678,22 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         report(&run, c, &mut out);
         run.wounds.text(&mut out);
         wound_runs.push((*seed, run.wounds.clone()));
-        println!("{out}");
+        say!(doc, "{out}");
         if !run.deaths.is_empty() {
-            println!("  смерти:");
+            say!(doc, "  смерти:");
             for d in run.deaths.iter().take(DEATHS_LISTED) {
-                println!("    {d}");
+                say!(doc, "    {d}");
             }
             if run.deaths.len() > DEATHS_LISTED {
-                println!("    … и ещё {} (по годам — в таблице выше)", run.deaths.len() - DEATHS_LISTED);
+                say!(doc, "    … и ещё {} (по годам — в таблице выше)", run.deaths.len() - DEATHS_LISTED);
             }
         }
         // The start window: at tick 0 the census window is it.
         let window = w.state().census;
         let patches = window_patches(&w, window);
         let (sx, sy) = (w.state().start.x, w.state().start.y);
-        println!(
+        say!(
+            doc,
             "  стартовое окно: квадраты ({}, {})…({}, {}), старт на участке ({sx}, {sy}) — {} от начала координат",
             window.cx,
             window.cy,
@@ -1599,29 +1701,29 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
             window.cy + 1,
             crate::distance(i64::from(sx.abs().max(sy.abs())) * crate::PATCH_M)
         );
-        println!("  участки стартового окна по видам: {}", land(&patches));
+        say!(doc, "  участки стартового окна по видам: {}", land(&patches));
         let bounds = [3u8, 10, 15, 20, 25, 30, 40, 60, 255];
         let mut by = [0usize; 9];
         for p in patches.iter().filter(|p| p.basin > 0) {
             by[bounds.iter().position(|b| p.basin <= *b).unwrap_or(8)] += 1;
         }
         let parts: Vec<String> = bounds.iter().zip(by).map(|(b, n)| format!("≤{b} {n}")).collect();
-        println!("  котловины стартового окна по глубине, дм: {}", parts.join(", "));
+        say!(doc, "  котловины стартового окна по глубине, дм: {}", parts.join(", "));
     }
-    println!("\n=== Итог ===");
+    say!(doc, "\n=== Итог ===");
     let group = c.preset == Preset::Group;
     let plain = opts.years <= 5 && !opts.feed && group;
     let full = opts.years >= 30 && !opts.feed;
-    for (seed, tps, t) in &summary {
+    for (seed, _, t) in &summary {
         let mut out = String::new();
         targets_text(t, plain, group, &mut out);
         targets2_text(t, c, opts.years, plain, &mut out);
         targets3_text(t, c.preset, full, &mut out);
         t.cohesion.text(group && !opts.feed, &mut out);
         t.night.text(&mut out);
-        println!("Зерно {seed} ({} тактов/с):\n{}", text::int(*tps as u64), out.trim_end());
+        say!(doc, "Зерно {seed}:\n{}", out.trim_end());
     }
-    println!("Смертей за все зёрна: {deaths} (нужна хотя бы одна): {}", yes(deaths >= 1));
+    say!(doc, "Смертей за все зёрна: {deaths} (нужна хотя бы одна): {}", yes(deaths >= 1));
     let missing: Vec<&str> = c
         .catalog
         .diseases
@@ -1632,13 +1734,36 @@ pub fn audit(opts: &AuditOptions) -> Result<()> {
         .collect();
     let all =
         if missing.is_empty() { "да".to_string() } else { format!("НЕТ (не было: {})", missing.join(", ")) };
-    println!("Каждая болезнь хотя бы раз за все зёрна: {all}");
+    say!(doc, "Каждая болезнь хотя бы раз за все зёрна: {all}");
     let harm: usize = summary.iter().map(|(_, _, t)| t.harm_deaths).sum();
-    println!("Смертей от болезни и ран за все зёрна ≥ 2 — {harm}: {}", yes_plain(harm >= 2, plain));
-    life_summary(&summary, c.preset, full);
+    say!(doc, "Смертей от болезни и ран за все зёрна ≥ 2 — {harm}: {}", yes_plain(harm >= 2, plain));
+    life_summary(&summary, c.preset, full, &mut doc);
     let mut out = String::new();
     let wound_runs: Vec<(u64, &wounds::WoundTrack)> = wound_runs.iter().map(|(s, t)| (*s, t)).collect();
     wounds::summary(&wound_runs, opts.years <= 5 && !opts.feed && group, &mut out);
-    print!("{out}");
-    Ok(())
+    doc.push_str(&out);
+    Ok(Audit { report: doc, speed: summary.iter().map(|(seed, tps, _)| (*seed, *tps)).collect() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn short(seeds: Vec<u64>) -> Audit {
+        let options = AuditOptions { seeds, years: 1, config: genesis_pack::mvp(1), feed: false, without: Vec::new() };
+        // An hour of the world: a debug build lives a few dozen ticks a second.
+        audit_ticks(&options, genesis_core::TICKS_PER_HOUR).unwrap()
+    }
+
+    #[test]
+    fn report_is_deterministic_and_has_no_speed() {
+        let a = short(vec![1, 7]);
+        let b = short(vec![1, 7]);
+        assert_eq!(a.report, b.report);
+        assert!(a.report.contains("\n=== Зерно 1 ===\n"), "{}", a.report);
+        assert!(a.report.contains("\nЗерно 7:\n"), "{}", a.report);
+        assert!(!a.report.contains("тактов/с"), "{}", a.report);
+        assert_eq!(a.speed.iter().map(|(seed, _)| *seed).collect::<Vec<_>>(), [1, 7]);
+        assert!(a.speed.iter().all(|(_, tps)| *tps > 0.0));
+    }
 }

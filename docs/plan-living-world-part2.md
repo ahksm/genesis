@@ -1,4 +1,4 @@
-# «Живой мир», часть 2 — Тело и здоровье (engineering spec)
+# "Living world", part 2 — Body and health (engineering spec)
 
 Read first: `docs/plan-living-world.md` (the whole milestone; sections 0 and 1 are binding: determinism, mode C, catalog/data pack, rule systems, Russian text, versioning, performance, balance by measurement) and `docs/living-world.md` (what part 1 built). Part 1 is on branch living-1; part 2 is built on top of it (branch living-2).
 
@@ -12,15 +12,15 @@ Integer-only fields, validated with Russian errors naming the file. A disease de
 - `season` factor by month (‰, 1000 = normal) for contact transmission (cold season ×2–3 for respiratory illness).
 - Timeline: `incubation` min/max (hours), `infectious_before_symptoms` (hours), `sick` min/max (days), `immunity` min/max (days; 0 = none).
 - Symptoms while sick, scaled by severity 0..1000: extra energy use (‰ of awake use), hunger and thirst multipliers (‰), health loss per tick at full severity, chance to fail a step (‰), sight minus N cells, fever (core temperature offset in thousandths of °C, so body heat rules see it).
-- Severity draw at onset: base range, plus frailty (age, hunger above 60 %, cold stress, other illness, injury) pushes it up; a healthy rested adult rarely dies of «простуда», a frail starving elder can die of «лихорадка».
+- Severity draw at onset: base range, plus frailty (age, hunger above 60 %, cold stress, other illness, injury) pushes it up; a healthy rested adult rarely dies of "cold", a frail starving elder can die of "fever".
 Base pack diseases (tune numbers by measurement):
-- «простуда» (infection, contact, cold months ×3, mild, 4–8 days, immunity 60–120 days).
-- «лихорадка» (infection, contact, 7–14 days, serious: health loss and fever, immunity 1–3 years; rare introduction, see 3).
-- «кишечная инфекция» (infection, water from stagnant cells and contact at low rate, thirst ×3, 3–6 days, immunity 20–40 days).
-- «отравление» (poisoning, food: the new toxic plant species, onset in 1–3 hours, 1–2 days, no immunity, can kill only when the agent eats a lot while weak).
-- «воспаление раны» (wound_infection, from open injuries, health loss until the wound heals, no immunity).
+- "cold" (infection, contact, cold months ×3, mild, 4–8 days, immunity 60–120 days).
+- "fever" (infection, contact, 7–14 days, serious: health loss and fever, immunity 1–3 years; rare introduction, see 3).
+- "gut infection" (infection, water from stagnant cells and contact at low rate, thirst ×3, 3–6 days, immunity 20–40 days).
+- "poisoning" (poisoning, food: the new toxic plant species, onset in 1–3 hours, 1–2 days, no immunity, can kill only when the agent eats a lot while weak).
+- "wound inflammation" (wound_infection, from open injuries, health loss until the wound heals, no immunity).
 
-New plant species in `plants.json` (part 1 format): «ядовитые ягоды» (look-alike patches near berry bushes, summer–autumn, toxic) and «грибы» (autumn after rain, two species: «съедобные грибы» and «ядовитые грибы», appearing in the same places). Agents perceive each species as a distinct appearance (species id) and are NOT told which is toxic: they must learn (section 5).
+New plant species in `plants.json` (part 1 format): "poisonous berries" (look-alike patches near berry bushes, summer–autumn, toxic) and "mushrooms" (autumn after rain, two species: "edible mushrooms" and "poisonous mushrooms", appearing in the same places). Agents perceive each species as a distinct appearance (species id) and are NOT told which is toxic: they must learn (section 5).
 
 ## 2. Agent state and rules (genesis-core)
 
@@ -28,7 +28,7 @@ New plant species in `plants.json` (part 1 format): «ядовитые ягод�
 - New rule system `genesis.health` (after metabolism): progresses stages, applies symptoms (through the same body variables, so metabolism/thermo see fever and extra needs), draws contagion (keyed RNG `Subsystem::Health`, new value appended; draw per (susceptible agent, tick) so the order of agents never matters), applies wound infection, heals injuries (faster while resting or asleep; slower when hungry), emits events.
 - Injuries (`genesis.health` or a small `genesis.injury` system): a step down a steep drop (elevation difference ≥ N dm) in low light or while exhausted has a chance to injure; severity reduces step success and adds pain; heals in days to weeks. Part 4 adds attack injuries through the same component.
 - Ageing (`genesis.lifecycle` system, new): `Life` gains the age at the start of the world for founders (founders are adults aged 16–35, drawn per agent; store a signed birth tick or an `age_at_spawn`), life stage function (infant < 3, child < 12, adolescent < 16, adult < 45, elder ≥ 45, used by parts 3 and 6), senescence from 45: maximum health declines slowly, immunity weakens (frailty), a Gompertz-like daily death hazard (integer table by age; median death of old age around 70–75 for agents that never starve or fall ill). Death of old age is its own cause.
-- New `DeathCause` variants appended: `Illness`, `OldAge`, `Injury`. The specific disease is reachable through the cause chain (the `FellIll` event is the cause of the critical health / death) and through «Почему?» facts.
+- New `DeathCause` variants appended: `Illness`, `OldAge`, `Injury`. The specific disease is reachable through the cause chain (the `FellIll` event is the cause of the critical health / death) and through "Why?" facts.
 - New events appended (importance in brackets): `Infected { disease }` (1; invisible to agents, visible to the observer), `FellIll { disease, severity }` (2), `Recovered { disease }` (1), `Injured { severity }` (2), `WoundHealed` (1), `BecameElder` (1). `Died` keeps its shape.
 - Observations: `malaise` (0..1000, interoception: how unwell the agent feels), `pain` (0..1000), `fever` (bool); `AgentObs` gains `visibly_ill` (coughing/limping/feverish look: true while sick with severity above a threshold or injured) and `life_stage`.
 - Operator commands appended: `InfectAgent { agent, disease }` (starts incubation now; rejected if immune or already ill with it: new RejectReasons appended with Russian texts), `HealAgent { agent }` (ends all illnesses and injuries; leaves immunity as recovery would). genesis-access: new CommandKinds and features `console.infect_agent` (off in the public profile) and `console.heal_agent`.
@@ -48,11 +48,11 @@ Per day: sick count by disease, new infections by disease, recoveries, injuries 
 
 ## 5. View and page
 
-- Agent card: «Здоровье» section: age and life stage («взрослый, 27 лет»), each illness with stage («скрытый период», «болеет, 3-й день из ~6», «иммунитет до 12 марта»), injury («рана, заживёт примерно через 5 дней», «рана воспалилась»), malaise and pain bars, learned aversions («не ест: ядовитые ягоды — после отравления 14 июня»).
-- Map: sick agents get a small schematic mark (no faces), injured ones a limp mark; a «Болезни» layer that highlights infectious agents and recent infection links (who infected whom in the last N days, drawn as faint lines; only the observer sees this).
-- «Статистика»: new chart «Болезни» (stacked area: sick by disease, plus new infections marks) and deaths by cause including the new causes; age chart (mean/max age, elders).
-- «Летопись» tab (new, simple first version; part 6 polishes it): a readable list of notable world happenings derived from events and stats, newest first, grouped by season: first case of each disease, epidemic start/end (≥ 3 sick with the same disease at once / back to 0), deaths with cause and age, first elder, harsh weather streaks (heat waves, frosts, droughts when water cells fall below a threshold), famine (critical hunger share above a threshold). Server endpoint `/v1/chronicle?before=&limit=` (derived, rebuilt on load from the event and stats logs, bounded).
-- Console: «Заразить агента» (disease picker) and «Вылечить агента» in the agent tab and console, with profile gating (403 type disabled-by-publication-profile).
+- Agent card: "Health" section: age and life stage ("adult, 27 years"), each illness with stage ("latent period", "ill, day 3 of ~6", "immune until 12 March"), injury ("wound, will heal in about 5 days", "the wound is inflamed"), malaise and pain bars, learned aversions ("does not eat: poisonous berries — after poisoning on 14 June").
+- Map: sick agents get a small schematic mark (no faces), injured ones a limp mark; a "Diseases" layer that highlights infectious agents and recent infection links (who infected whom in the last N days, drawn as faint lines; only the observer sees this).
+- "Statistics": new chart "Diseases" (stacked area: sick by disease, plus new infections marks) and deaths by cause including the new causes; age chart (mean/max age, elders).
+- "Chronicle" tab (new, simple first version; part 6 polishes it): a readable list of notable world happenings derived from events and stats, newest first, grouped by season: first case of each disease, epidemic start/end (≥ 3 sick with the same disease at once / back to 0), deaths with cause and age, first elder, harsh weather streaks (heat waves, frosts, droughts when water cells fall below a threshold), famine (critical hunger share above a threshold). Server endpoint `/v1/chronicle?before=&limit=` (derived, rebuilt on load from the event and stats logs, bounded).
+- Console: "Infect agent" (disease picker) and "Cure agent" in the agent tab and console, with profile gating (403 type disabled-by-publication-profile).
 - Russian texts with correct numeral agreement everywhere.
 
 ## 6. Acceptance (default climate, 10 adults, seeds 1/7/42, 5 sim years; plus a 60-year ageing run)

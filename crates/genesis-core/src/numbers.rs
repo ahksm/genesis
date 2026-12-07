@@ -1,0 +1,203 @@
+//! The number registry: numbers of the rules as named data.
+//!
+//! Each number has a name (`<area>.<name>`, lowercase), a default, the
+//! range it may take, its units and the place in the documents its value
+//! comes from. A world may override some of them; the overrides are a
+//! separate record of the world passport, and a world without overrides
+//! is the default world (its state hash is the one it always had).
+//!
+//! The registry is code, not part of the data packs: a pack is content
+//! (species, diseases, climates) that is part of the config and of its
+//! digest, while a registry number names a constant whose meaning is fixed
+//! by the code that reads it. Putting the numbers into the catalog would
+//! change the catalog digest, and so the state hash, of every world.
+//!
+//! Numbers of the core are listed in [`WORLD_NUMBERS`]. Those of a body
+//! rule already in [`Physiology`](crate::Physiology) are written into the
+//! config when a world is made; the others live in [`RuleNumbers`], kept
+//! beside the world and folded into its config digest only when they
+//! differ from the defaults. Brain numbers are listed by the brain itself.
+//! All values are integers.
+
+use crate::params::{NEED_MAX, WorldConfig};
+use serde::{Deserialize, Serialize};
+
+/// A named number of the rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NumberDef {
+    /// `<area>.<name>`: `body.*` body rules, `food.*` food, `world.*` rules
+    /// between agents and places, `brain.*` the brain.
+    pub name: &'static str,
+    pub default: i64,
+    /// The values it may take (inclusive).
+    pub min: i64,
+    pub max: i64,
+    /// Units, for people.
+    pub unit: &'static str,
+    /// What it is, in a few words.
+    pub about: &'static str,
+    /// Where the value comes from: a section of `docs/living-world.md` or
+    /// a file of `docs/research/`.
+    pub source: &'static str,
+}
+
+impl NumberDef {
+    /// Checks that `value` is in range.
+    pub fn check(&self, value: i64) -> Result<(), String> {
+        if value < self.min || value > self.max {
+            return Err(format!(
+                "число «{}» должно быть от {} до {}, а задано {value} (единицы: {})",
+                self.name, self.min, self.max, self.unit
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The value of a number in one world, other than its default.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Override {
+    pub name: String,
+    pub value: i64,
+}
+
+/// The number of `name` among `defs`.
+pub fn find<'a>(defs: &'a [NumberDef], name: &str) -> Option<&'a NumberDef> {
+    defs.iter().find(|d| d.name == name)
+}
+
+/// Error for a name no registry knows.
+pub fn unknown(name: &str) -> String {
+    format!("неизвестное число «{name}»; список чисел и их значений — в docs/living-world.md, «Реестр чисел»")
+}
+
+/// Parses `name=value` (the value an integer; `_` between digits allowed).
+pub fn parse_assignment(text: &str) -> Result<Override, String> {
+    let Some((name, value)) = text.split_once('=') else {
+        return Err(format!("«{text}»: нужно имя=значение, например world.near_radius=0"));
+    };
+    let (name, value) = (name.trim(), value.trim());
+    let digits = value.replace('_', "");
+    let value: i64 = digits
+        .parse()
+        .map_err(|_| format!("«{text}»: значение числа «{name}» должно быть целым, а задано «{value}»"))?;
+    Ok(Override { name: name.into(), value })
+}
+
+/// Checks overrides against `defs`: every name known, every value in
+/// range, no name twice. Returns them sorted by name, without those equal
+/// to the default (a world that sets a number to its default is the
+/// default world).
+pub fn normalize(defs: &[NumberDef], overrides: &[Override]) -> Result<Vec<Override>, String> {
+    let mut out: Vec<Override> = Vec::with_capacity(overrides.len());
+    for o in overrides {
+        let def = find(defs, &o.name).ok_or_else(|| unknown(&o.name))?;
+        def.check(o.value)?;
+        if overrides.iter().filter(|x| x.name == o.name).count() > 1 {
+            return Err(format!("число «{}» задано дважды", o.name));
+        }
+        if o.value != def.default {
+            out.push(o.clone());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+const LIVING_WORLD_SCALE: &str = "docs/living-world.md, «Числа правил в метрах»";
+const LIVING_WORLD_G: &str = "docs/living-world.md, «Известные несоответствия (G1–G3)»";
+
+/// Numbers of the core rules.
+pub const WORLD_NUMBERS: &[NumberDef] = &[
+    NumberDef {
+        name: "body.energy_per_step",
+        default: 150,
+        min: 0,
+        max: NEED_MAX as i64,
+        unit: "ед. шкалы сил (1 000 000 — полные) за шаг",
+        about: "силы, потраченные на шаг сверх бодрствования",
+        source: LIVING_WORLD_SCALE,
+    },
+    NumberDef {
+        name: "body.hunger_per_step",
+        default: 0,
+        min: 0,
+        max: 100_000,
+        unit: "ед. шкалы голода (1 000 000 — предел) за шаг",
+        about: "голод от шага: цена ходьбы в еде (G1; в мире по умолчанию ходьба еды не стоит)",
+        source: LIVING_WORLD_G,
+    },
+    NumberDef {
+        name: "food.gather_permille",
+        default: 1000,
+        min: 1,
+        max: 1000,
+        unit: "‰ от шанса сбора вида",
+        about: "доля удачных укусов растения: множитель шанса сбора каждого вида (G2)",
+        source: LIVING_WORLD_G,
+    },
+    NumberDef {
+        name: "world.near_radius",
+        default: 1,
+        min: 0,
+        max: 4,
+        unit: "участки (75 м), по большей из осей",
+        about: "«рядом»: касание и заражение, тепло соседей, пара, кормление, ношение (G3)",
+        source: LIVING_WORLD_G,
+    },
+];
+
+/// Core numbers that are not part of the config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct RuleNumbers {
+    /// Hunger added by a step (`body.hunger_per_step`).
+    pub hunger_per_step: u32,
+    /// Factor of every species' gathering chance, ‰ (`food.gather_permille`).
+    pub gather_permille: u32,
+    /// Chebyshev distance, patches, within which agents are «near»
+    /// (`world.near_radius`).
+    pub near_radius: i32,
+}
+
+impl Default for RuleNumbers {
+    fn default() -> Self {
+        let d = |name| find(WORLD_NUMBERS, name).expect("registered").default;
+        Self {
+            hunger_per_step: d("body.hunger_per_step") as u32,
+            gather_permille: d("food.gather_permille") as u32,
+            near_radius: d("world.near_radius") as i32,
+        }
+    }
+}
+
+/// Applies overrides of core numbers: those of the body rules to
+/// `config.physiology`, the others to the returned [`RuleNumbers`].
+/// Names not in [`WORLD_NUMBERS`] are an error; so are values out of
+/// range.
+pub fn apply_world(overrides: &[Override], config: &mut WorldConfig) -> Result<RuleNumbers, String> {
+    let mut n = RuleNumbers::default();
+    for o in overrides {
+        let def = find(WORLD_NUMBERS, &o.name).ok_or_else(|| unknown(&o.name))?;
+        def.check(o.value)?;
+        // In range, so the casts are exact.
+        let v = o.value;
+        match def.name {
+            "body.energy_per_step" => config.physiology.energy_per_step = v as u32,
+            "body.hunger_per_step" => n.hunger_per_step = v as u32,
+            "food.gather_permille" => n.gather_permille = v as u32,
+            "world.near_radius" => n.near_radius = v as i32,
+            _ => return Err(unknown(&o.name)),
+        }
+    }
+    Ok(n)
+}
+
+/// The values of the core numbers in a world (for `genesis info`).
+pub fn world_values(config: &WorldConfig, n: &RuleNumbers) -> Vec<(&'static str, i64)> {
+    vec![
+        ("body.energy_per_step", i64::from(config.physiology.energy_per_step)),
+        ("body.hunger_per_step", i64::from(n.hunger_per_step)),
+        ("food.gather_permille", i64::from(n.gather_permille)),
+        ("world.near_radius", i64::from(n.near_radius)),
+    ]
+}

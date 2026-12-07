@@ -78,7 +78,7 @@ pub struct LifeTrack {
     pub founder_sd: [f64; 2],
     pub end_sd: [f64; 2],
     genes: [Option<usize>; 2],
-    end: Tick,
+    pub end: Tick,
 }
 
 /// Classes of adults in the mortality lines: women with milk, other

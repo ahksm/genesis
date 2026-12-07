@@ -1,11 +1,13 @@
 //! Running a world: create, resume after a shutdown, step, pace, stop.
 
 use crate::derived::Derived;
+use crate::numbers;
 use crate::passport::{self, CORE_VERSION, Manifest, Passport};
 use crate::records::*;
 use crate::{Result, RuntimeError, decode, encode};
 use genesis_access::Profile;
 use genesis_brain::Brain;
+use genesis_core::numbers::{Override, RuleNumbers, apply_world};
 use genesis_core::time::{is_segment_end, segment_of};
 use genesis_core::{
     Calendar, CommandEnvelope, DayStats, Decision, Event, RULES_VERSION, TICKS_PER_DAY, TICKS_PER_HOUR, Tick,
@@ -14,11 +16,12 @@ use genesis_core::{
 use genesis_log::chain::genesis_link;
 use genesis_log::{ChainLink, FrameReader, FrameWriter, Hash, ReadOutcome, SegmentHasher, atomic};
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::RunDir;
+use crate::ground::Ground;
 
 /// When logs are forced to disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,11 +42,14 @@ pub struct Options {
     pub snapshot_every: Tick,
     /// How many snapshots to keep.
     pub keep_snapshots: usize,
+    /// Folder of the ground pack of a world on a pack; without it, the
+    /// folder recorded beside the world (`ground.json`).
+    pub pack: Option<PathBuf>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { durability: Durability::Tick, snapshot_every: TICKS_PER_DAY, keep_snapshots: 7 }
+        Self { durability: Durability::Tick, snapshot_every: TICKS_PER_DAY, keep_snapshots: 7, pack: None }
     }
 }
 
@@ -235,7 +241,12 @@ pub fn read_run_header(root: &Path) -> Result<RunHeader> {
 }
 
 /// Reads a snapshot file and checks it against the world config.
-pub(crate) fn load_snapshot(path: &Path, config: &WorldConfig) -> Result<(Snapshot, World)> {
+pub(crate) fn load_snapshot(
+    path: &Path,
+    config: &WorldConfig,
+    ground: &Ground,
+    numbers: &RuleNumbers,
+) -> Result<(Snapshot, World)> {
     let mut reader = FrameReader::open(path, SNAPSHOT_MAGIC)?;
     let bytes = reader
         .next_frame()?
@@ -244,7 +255,7 @@ pub(crate) fn load_snapshot(path: &Path, config: &WorldConfig) -> Result<(Snapsh
     if snap.format_version != FORMAT_VERSION {
         return Err(RuntimeError::Format { found: snap.format_version, expected: FORMAT_VERSION });
     }
-    let world = World::from_state(config.clone(), snap.world.clone())?;
+    let world = ground.from_state(config, snap.world.clone())?.with_numbers(*numbers);
     if world.tick() != snap.tick || world.state_hash() != snap.state_hash || !snap.tick.is_multiple_of(TICKS_PER_HOUR) {
         return Err(RuntimeError::Decode {
             what: "снимок", detail: "хеш состояния не совпадает".into()
@@ -315,6 +326,8 @@ pub(crate) type Unreadable = Vec<(Tick, String)>;
 pub(crate) fn newest_snapshot(
     dir: &RunDir,
     config: &WorldConfig,
+    ground: &Ground,
+    numbers: &RuleNumbers,
     end_tick: Tick,
 ) -> (Option<(Snapshot, World)>, Unreadable) {
     let mut unreadable = Vec::new();
@@ -322,7 +335,7 @@ pub(crate) fn newest_snapshot(
         if tick > end_tick {
             continue;
         }
-        match load_snapshot(&path, config) {
+        match load_snapshot(&path, config, ground, numbers) {
             Ok(loaded) => return (Some(loaded), unreadable),
             Err(e) => unreadable.push((tick, e.to_string())),
         }
@@ -341,6 +354,27 @@ impl<B: Brain> Runtime<B> {
         brain: B,
         opts: Options,
     ) -> Result<Self> {
+        Self::create_with_numbers(root, name, config, &[], profile, brain, opts)
+    }
+
+    /// Creates a new world whose registry numbers differ from the
+    /// defaults by `overrides` (core and brain numbers together). Unknown
+    /// names and values out of range are refused before anything is
+    /// written. The overrides go to the passport as a separate record;
+    /// those of body rules are written into the config as well.
+    pub fn create_with_numbers(
+        root: &Path,
+        name: &str,
+        mut config: WorldConfig,
+        overrides: &[Override],
+        profile: Profile,
+        mut brain: B,
+        opts: Options,
+    ) -> Result<Self> {
+        let (world_set, brain_set) = numbers::split(brain.number_defs(), overrides).map_err(RuntimeError::Numbers)?;
+        let rule_numbers = apply_world(&world_set, &mut config).map_err(RuntimeError::Numbers)?;
+        brain.set_numbers(&brain_set)?;
+        let record = numbers::passport_record(brain.number_defs(), &[world_set, brain_set].concat());
         profile.validate(CORE_VERSION).map_err(RuntimeError::Profile)?;
         let dir = RunDir::new(root);
         fs::create_dir_all(dir.snapshots()).map_err(io(root))?;
@@ -358,8 +392,11 @@ impl<B: Brain> Runtime<B> {
         for (_, snap) in dir.list_snapshots() {
             fs::remove_file(&snap).map_err(io(&snap))?;
         }
-        let (world, genesis_events) = World::genesis(config.clone())?;
-        let manifest = Manifest::new(name, &config, &brain.describe(), &profile);
+        let ground = Ground::resolve(&dir, &config, opts.pack.as_deref())?;
+        let (world, genesis_events) = ground.genesis(&config)?;
+        let world = world.with_numbers(rule_numbers);
+        ground.remember(&dir)?;
+        let manifest = Manifest::new(name, &config, &brain.describe(), &profile).with_overrides(record);
         let header = RunHeader {
             format_version: FORMAT_VERSION,
             rules_version: RULES_VERSION,
@@ -426,9 +463,16 @@ impl<B: Brain> Runtime<B> {
         report.torn_bytes = torn_bytes;
         // The profile decides what may happen in the world: a changed one is not trusted.
         let passport = passport::open(&dir, &header)?;
+        // The registry numbers of the world, from its passport.
+        let (world_set, brain_set) = numbers::split(brain.number_defs(), &passport.manifest.number_overrides())
+            .map_err(RuntimeError::Numbers)?;
+        let rule_numbers = numbers::world_numbers(&header.config, &world_set).map_err(RuntimeError::Numbers)?;
+        brain.set_numbers(&brain_set)?;
 
         // The newest usable snapshot not beyond the log.
-        let (start, unreadable) = newest_snapshot(&dir, &header.config, end_tick);
+        let ground = Ground::resolve(&dir, &header.config, opts.pack.as_deref())?;
+        ground.remember(&dir)?;
+        let (start, unreadable) = newest_snapshot(&dir, &header.config, &ground, &rule_numbers, end_tick);
         report.bad_snapshots = unreadable.len() as u32;
         report.unreadable = unreadable;
         let (world, segment_events, prev_link, from) = match start {
@@ -440,8 +484,8 @@ impl<B: Brain> Runtime<B> {
                 (world, Vec::new(), snap.prev_link, snap.tick)
             }
             None => {
-                let (world, events) = World::genesis(header.config.clone())?;
-                (world, events, genesis_link(&header_bytes), 0)
+                let (world, events) = ground.genesis(&header.config)?;
+                (world.with_numbers(rule_numbers), events, genesis_link(&header_bytes), 0)
             }
         };
         let from_segment = segment_of(from);

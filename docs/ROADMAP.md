@@ -1,64 +1,70 @@
-# Дорожная карта Genesis: где мы и что дальше
+# Genesis roadmap: where we are and what comes next
 
-Состояние на 05.12.2026. Живой список задач — в
-[Issues](https://github.com/ahksm/genesis/issues) и
-[вехах](https://github.com/ahksm/genesis/milestones); этот файл — карта
-для нового человека, обновляется при закрытии вехи.
+State as of 05.12.2026. The live list of tasks is in
+[Issues](https://github.com/ahksm/genesis/issues) and
+[milestones](https://github.com/ahksm/genesis/milestones); this file is a
+map for a newcomer and is updated when a milestone is closed.
 
-## Что уже сделано (в `main` или в PR #9)
+## What is done (in `main` or in PR #9)
 
-| Шаг | PR | Что дал |
+| Step | PR | What it delivered |
 | --- | --- | --- |
-| Мир в браузере | #1 | Локальный API v1, страница с картой |
-| MVP-0 | #2, #4 | Детерминированное ядро, журналы, паспорт мира, консоль |
-| Живой мир 1 | #3 | Сезоны, погода, вода, растения, тепло тела |
-| Живой мир 2 | #5 | Болезни, раны, старение, обучение на опыте, «Летопись» |
-| Новый вид | #6 | Пиксельная сцена с высотой, список агентов, лица |
-| Живой мир 3 | #7 | Рождение, семьи, дети, наследование генов |
-| Планета 0 | #8 | Свод исследований `docs/research/` (источники, лицензии) |
-| Планета 1 | #9 (ждёт слияния) | Мир без края на участках 75 м, туман, мини-карта, мозг v16 |
+| World in the browser | #1 | Local API v1, a page with the map |
+| MVP-0 | #2, #4 | Deterministic core, logs, world manifest, console |
+| Living world 1 | #3 | Seasons, weather, water, plants, body heat |
+| Living world 2 | #5 | Diseases, wounds, ageing, learning from experience, the "Chronicle" |
+| New look | #6 | Pixel-art scene with elevation, agent list, faces |
+| Living world 3 | #7 | Birth, families, children, inheritance of genes |
+| Planet 0 | #8 | Research survey `docs/research/` (sources, licences) |
+| Planet 1 | #9 (awaiting merge) | A world without an edge on 75 m cells, fog, minimap, brain v16 |
 
-## Большая цель
+## The big goal
 
-Буквальная симуляция настоящей Земли с наибольшей посильной подробностью,
-на которой агенты без готовых знаний (режим C) сами выживают, учатся и
-расселяются; со временем — платформа опытов для учёных (многоуровневый
-движок: мир → участок → тонкий уровень → лаборатория).
+A literal simulation of the real Earth in the greatest feasible detail, in
+which agents without ready-made knowledge (mode C) survive, learn and
+spread by themselves; in time, a platform for scientists' experiments (a
+multi-level engine: world → cell → fine level → laboratory).
 
-## Порядок работ
+## Order of work
 
-1. **[Веха 0. Чистая точка](https://github.com/ahksm/genesis/milestone/1)** —
-   слить #9 (задача #10), вернуть CI (#11), обновить ПК владельца (#12),
-   добрать замер старения (#13).
-2. **[Веха 1. Лаборатория опытов](https://github.com/ahksm/genesis/milestone/2)** —
-   #14 → #15 → #16 → #17, #18. Без неё ни одно изменение мозга или правил
-   не мерится честно, поэтому она первая.
-3. **[Веха 2. Мозг и уход](https://github.com/ahksm/genesis/milestone/3)** —
-   долги: сироты (#19), малыши и двойни (#20), миграция (#21), скорость
-   (#22), факторы выживания (#23), G1–G3 (#24), рисунок (#25), Windows
-   (#26), хранение (#27). Каждое изменение — с таблицей лаборатории.
-4. **[Веха 3. Планета, этап 2](https://github.com/ahksm/genesis/milestone/4)** —
-   настоящий рельеф, вода, климат, растения вокруг старта на Омо (#28–#33).
-   Можно вести параллельно с вехами 1–2: другая часть кода.
-5. **[Позже](https://github.com/ahksm/genesis/milestone/5)** — этапы 3–8
-   «Планеты» (#34–#39) и шаги 6–16 движка (#40).
+1. **[Milestone 0. Clean slate](https://github.com/ahksm/genesis/milestone/1)**:
+   merge #9 (task #10), restore CI (#11), update the owner's PC (#12),
+   complete the ageing measurement (#13).
+2. **[Milestone 1. Experiment laboratory](https://github.com/ahksm/genesis/milestone/2)**:
+   #14 → #15 → #16 → #17, #18. Without it no change to the brain or the
+   rules is measured fairly, so it comes first.
+3. **[Milestone 2. Brain and care](https://github.com/ahksm/genesis/milestone/3)**:
+   debts: orphans (#19), toddlers and twins (#20), migration (#21), speed
+   (#22), survival factors (#23), G1–G3 (#24), drawing (#25), Windows
+   (#26), storage (#27). Every change comes with a laboratory table.
+4. **[Milestone 3. Planet, stage 2](https://github.com/ahksm/genesis/milestone/4)**:
+   real relief, water, climate and plants around the start on the Omo
+   (#28–#33). The ground pack format and loading it into the core:
+   [`pack-format.md`](pack-format.md) (#31). Can proceed in parallel with
+   milestones 1–2: a different part of the code.
+5. **[Later](https://github.com/ahksm/genesis/milestone/5)**: stages 3–8
+   of "Planet" (#34–#39) and steps 6–16 of the engine (#40).
 
-## Как делить работу вдвоём
+## How two people can split the work
 
-Вехи 1–2 (лаборатория, мозг) и веха 3 (данные Земли) почти не касаются
-одного и того же кода: первые — `genesis-brain`, новый `genesis-lab`,
-CLI; вторая — `genesis-pack`, источник земли в `genesis-core`, сборка
-пакета вне ядра. Это естественная граница, чтобы два человека не мешали
-друг другу. Правила работы — [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+Milestones 1–2 (laboratory, brain) and milestone 3 (Earth data) hardly
+touch the same code: the former are `genesis-brain`, the new
+`genesis-lab` and the CLI; the latter is `genesis-pack`, the land source in
+`genesis-core` and building the pack outside the core. This is a natural
+boundary so that two people do not get in each other's way. Working rules
+are in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
-## Главные документы
+## Main documents
 
-- `README.md` — что умеет мир, команды.
-- `docs/living-world.md` — все правила мира с числами и источниками,
-  приёмки, находки, известные несоответствия.
-- `docs/api-v1.md` — контракт API страницы (единственный источник правды).
-- `docs/research/` — свод исследований Земли, таблица лицензий данных.
-- `docs/plan-*.md` — планы пройденных этапов (история решений).
-- `docs/design/` — проектные документы до кода; `docs/design/mind-v1.md` —
-  разум v1: побуждения, чувства, память, привязанность, социальный и
-  нравственный слои (#65, на английском).
+- `README.md`: what the world can do, commands.
+- `docs/living-world.md`: all the world's rules with numbers and sources,
+  acceptance checks, findings, known discrepancies.
+- `docs/api-v1.md`: the page API contract (the single source of truth).
+- `docs/research/`: the survey of Earth research, a table of data
+  licences.
+- `docs/pack-format.md`: the ground pack: the format of tiles and layers,
+  how the data reaches the core without input/output.
+- `docs/plan-*.md`: plans of completed stages (a history of decisions).
+- `docs/design/`: design documents written before code; `docs/design/mind-v1.md`
+  is mind v1: drives, affect, memory, attachment, and the social and moral
+  layers (#65).

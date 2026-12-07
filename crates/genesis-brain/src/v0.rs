@@ -33,9 +33,11 @@
 use crate::{
     BadWater, Brain, BrainError, BrainInfo, CampMemory, CampRelease, CareNow, FoodAversion, FoodValue, MemorySummary,
 };
+use genesis_core::numbers::{self, NumberDef, Override};
 use genesis_core::rng::{Stream, Subsystem, below, chance, stream};
 use genesis_core::{
-    Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, Sex, TICKS_PER_DAY, Temperament, Tick,
+    Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, Sex, SoundKind, TICKS_PER_DAY,
+    Temperament, Tick,
 };
 use kin::Bond;
 use serde::{Deserialize, Serialize};
@@ -44,6 +46,12 @@ use std::collections::BTreeMap;
 mod kin;
 
 const NAME: &str = "genesis.brain.v0.associative";
+/// 18: hearing (#47): a cry heard from out of sight draws one whose young
+/// one is out of sight toward its bearing (others now and then, by day),
+/// and wakes it; thunder startles a sleeper awake.
+/// 17: sight with a line of sight (#46): the cells in sight may have
+/// holes, and the food of a cell is known only near (`food_seen`); a
+/// remembered food place is refreshed or forgotten only when seen near.
 /// 16: the world has no edge, so the memory of map edges is gone and an
 /// attachment to a camp holds the group instead: the camp is where the
 /// agent first slept at night, and it stays there until three nights in a
@@ -120,7 +128,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 16;
+const VERSION: u32 = 18;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -281,6 +289,143 @@ const TASTE_PRIOR: u32 = 12_000;
 const TASTE_WINDOW: u32 = 8;
 /// Bites are learned from only when hunger was above this (no fullness).
 const TASTE_MIN_HUNGER: u32 = 100_000;
+
+const SOURCE_AVERSION: &str =
+    "docs/living-world.md, «Врождённое у агентов», «Что агент умеет запоминать и выучивать» (отвращение к еде)";
+const SOURCE_TASTE: &str =
+    "docs/living-world.md, «Врождённое у агентов», «Что агент умеет запоминать и выучивать» (цена каждого вида)";
+
+/// Numbers of this brain in the registry (meals and learning about food:
+/// what the first experiment of the laboratory changes). The defaults are
+/// the constants above.
+pub const NUMBERS: &[NumberDef] = &[
+    NumberDef {
+        name: "brain.meal_gap",
+        default: MEAL_GAP as i64,
+        min: 1,
+        max: TICKS_PER_DAY as i64,
+        unit: "такты (минуты)",
+        about: "укусы одного вида дальше этого друг от друга — разные приёмы пищи",
+        source: SOURCE_AVERSION,
+    },
+    NumberDef {
+        name: "brain.food_blame",
+        default: FOOD_BLAME as i64,
+        min: 1,
+        max: 7 * TICKS_PER_DAY as i64,
+        unit: "такты (минуты)",
+        about: "пища, съеденная за столько до тошноты, считается виноватой",
+        source: SOURCE_AVERSION,
+    },
+    NumberDef {
+        name: "brain.averse_risk",
+        default: AVERSE_RISK as i64,
+        min: 1,
+        max: 1000,
+        unit: "‰ приёмов пищи",
+        about: "вид избегается, пока за такой долей его приёмов шла тошнота",
+        source: SOURCE_AVERSION,
+    },
+    NumberDef {
+        name: "brain.aversion_hold",
+        default: AVERSION_HOLD as i64,
+        min: 1,
+        max: 3 * 365 * TICKS_PER_DAY as i64,
+        unit: "такты (минуты)",
+        about: "сколько держится отвращение после последней тошноты (каждая следующая удваивает)",
+        source: SOURCE_AVERSION,
+    },
+    NumberDef {
+        name: "brain.taste_prior",
+        default: TASTE_PRIOR as i64,
+        min: 0,
+        max: 1_000_000,
+        unit: "ед. шкалы голода за укус",
+        about: "сколько голода, по ожиданию агента, снимет укус незнакомого вида",
+        source: SOURCE_TASTE,
+    },
+    NumberDef {
+        name: "brain.taste_window",
+        default: TASTE_WINDOW as i64,
+        min: 1,
+        max: 1000,
+        unit: "укусы",
+        about: "укусы, по которым ценность вида усредняется просто, дальше среднее забывает старое",
+        source: SOURCE_TASTE,
+    },
+    NumberDef {
+        name: "brain.taste_min_hunger",
+        default: TASTE_MIN_HUNGER as i64,
+        min: 0,
+        max: 1_000_000,
+        unit: "ед. шкалы голода",
+        about: "укус учит ценности вида, только если голод был выше этого (без сытости)",
+        source: SOURCE_TASTE,
+    },
+];
+
+/// Values of [`NUMBERS`] the brain runs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrainNumbers {
+    pub meal_gap: Tick,
+    pub food_blame: Tick,
+    pub averse_risk: u32,
+    pub aversion_hold: Tick,
+    pub taste_prior: u32,
+    pub taste_window: u32,
+    pub taste_min_hunger: u32,
+}
+
+impl Default for BrainNumbers {
+    fn default() -> Self {
+        Self {
+            meal_gap: MEAL_GAP,
+            food_blame: FOOD_BLAME,
+            averse_risk: AVERSE_RISK,
+            aversion_hold: AVERSION_HOLD,
+            taste_prior: TASTE_PRIOR,
+            taste_window: TASTE_WINDOW,
+            taste_min_hunger: TASTE_MIN_HUNGER,
+        }
+    }
+}
+
+impl BrainNumbers {
+    /// The defaults with `overrides` (names of [`NUMBERS`]) applied.
+    pub fn apply(overrides: &[Override]) -> Result<Self, String> {
+        let mut n = Self::default();
+        for o in overrides {
+            let def = numbers::find(NUMBERS, &o.name).ok_or_else(|| numbers::unknown(&o.name))?;
+            def.check(o.value)?;
+            // In range, so the casts are exact.
+            let v = o.value;
+            match def.name {
+                "brain.meal_gap" => n.meal_gap = v as Tick,
+                "brain.food_blame" => n.food_blame = v as Tick,
+                "brain.averse_risk" => n.averse_risk = v as u32,
+                "brain.aversion_hold" => n.aversion_hold = v as Tick,
+                "brain.taste_prior" => n.taste_prior = v as u32,
+                "brain.taste_window" => n.taste_window = v as u32,
+                "brain.taste_min_hunger" => n.taste_min_hunger = v as u32,
+                _ => return Err(numbers::unknown(&o.name)),
+            }
+        }
+        Ok(n)
+    }
+
+    /// Each number with its value, in the order of [`NUMBERS`].
+    pub fn values(&self) -> Vec<(&'static str, i64)> {
+        vec![
+            ("brain.meal_gap", self.meal_gap as i64),
+            ("brain.food_blame", self.food_blame as i64),
+            ("brain.averse_risk", i64::from(self.averse_risk)),
+            ("brain.aversion_hold", self.aversion_hold as i64),
+            ("brain.taste_prior", i64::from(self.taste_prior)),
+            ("brain.taste_window", i64::from(self.taste_window)),
+            ("brain.taste_min_hunger", i64::from(self.taste_min_hunger)),
+        ]
+    }
+}
 /// How far the agent walks back to sleep with the others or at home.
 const ROOST_RANGE: i32 = 32;
 /// With nothing to do, the agent stays this close to home.
@@ -392,21 +537,21 @@ struct Taste {
 }
 
 impl Taste {
-    fn new(species: u16) -> Self {
-        Self { species, value: TASTE_PRIOR, ..Self::default() }
+    fn new(species: u16, n: &BrainNumbers) -> Self {
+        Self { species, value: n.taste_prior, ..Self::default() }
     }
 
     /// Avoided at tick `t` (hunger aside): most meals of it made the agent
     /// sick, and not long ago.
-    fn averse(&self, t: Tick) -> bool {
+    fn averse(&self, t: Tick, n: &BrainNumbers) -> bool {
         self.sick > 0
-            && self.sick * 1000 >= AVERSE_RISK * self.meals.max(1)
-            && t.saturating_sub(self.sick_at) < self.hold()
+            && self.sick * 1000 >= n.averse_risk * self.meals.max(1)
+            && t.saturating_sub(self.sick_at) < self.hold(n)
     }
 
     /// How long the aversion holds after the last nausea.
-    fn hold(&self) -> Tick {
-        AVERSION_HOLD << self.sick.saturating_sub(1).min(4)
+    fn hold(&self, n: &BrainNumbers) -> Tick {
+        n.aversion_hold << self.sick.saturating_sub(1).min(4)
     }
 }
 
@@ -534,6 +679,10 @@ impl Camp {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Mind {
+    /// The brain's registry numbers, set before every decision. Not part
+    /// of the checkpoint: they come from the world passport.
+    #[serde(skip)]
+    n: BrainNumbers,
     water: BTreeMap<(i32, i32), Tick>,
     /// Places to cool down in the heat: shade or shallow water.
     cool: BTreeMap<(i32, i32), Tick>,
@@ -642,6 +791,9 @@ struct Mind {
 pub struct BrainV0 {
     seed: u64,
     salt: u64,
+    /// Registry numbers (the world passport's overrides of [`NUMBERS`]).
+    #[serde(skip)]
+    numbers: BrainNumbers,
     minds: BTreeMap<EntityId, Mind>,
 }
 
@@ -654,7 +806,17 @@ struct CheckpointHead {
 impl BrainV0 {
     /// `seed` and `salt` key the brain's own random streams.
     pub fn new(seed: u64, salt: u64) -> Self {
-        Self { seed, salt, minds: BTreeMap::new() }
+        Self::with_numbers(seed, salt, BrainNumbers::default())
+    }
+
+    /// A brain that runs with other registry numbers.
+    pub fn with_numbers(seed: u64, salt: u64, numbers: BrainNumbers) -> Self {
+        Self { seed, salt, numbers, minds: BTreeMap::new() }
+    }
+
+    /// The registry numbers it runs with.
+    pub fn numbers(&self) -> &BrainNumbers {
+        &self.numbers
     }
 
     /// Places an agent remembers (for tests and the observer).
@@ -682,26 +844,43 @@ impl BrainV0 {
     }
 }
 
-/// The cells in sight, indexed by offset.
+/// The cells in sight, indexed by offset. Cells come row by row inside
+/// the square of the sight radius, with holes where hills or trees hide
+/// the ground: a hole is unknown, like what lies beyond the square.
 struct View<'a> {
     cells: &'a [CellObs],
     x0: i32,
     y0: i32,
     w: i32,
     h: i32,
+    /// Index into `cells` of each place of the box, `u16::MAX` for a hole
+    /// (empty when the box is full).
+    index: Vec<u16>,
 }
 
 impl<'a> View<'a> {
     fn new(obs: &'a Observation) -> Self {
         let cells = obs.cells.as_slice();
         let (Some(first), Some(last)) = (cells.first(), cells.last()) else {
-            return Self { cells, x0: 0, y0: 0, w: 0, h: 0 };
+            return Self { cells, x0: 0, y0: 0, w: 0, h: 0, index: Vec::new() };
         };
-        let (x0, y0) = (i32::from(first.dx), i32::from(first.dy));
-        let (w, h) = (i32::from(last.dx) - x0 + 1, i32::from(last.dy) - y0 + 1);
-        // Cells come row by row over the whole square in sight: the ground has no edge.
-        debug_assert_eq!((w * h) as usize, cells.len());
-        Self { cells, x0, y0, w, h }
+        let (mut x0, mut x1) = (i32::MAX, i32::MIN);
+        for c in cells {
+            x0 = x0.min(i32::from(c.dx));
+            x1 = x1.max(i32::from(c.dx));
+        }
+        let y0 = i32::from(first.dy);
+        let (w, h) = (x1 - x0 + 1, i32::from(last.dy) - y0 + 1);
+        let index = if (w * h) as usize == cells.len() {
+            Vec::new()
+        } else {
+            let mut index = vec![u16::MAX; (w * h) as usize];
+            for (k, c) in cells.iter().enumerate() {
+                index[((i32::from(c.dy) - y0) * w + i32::from(c.dx) - x0) as usize] = k as u16;
+            }
+            index
+        };
+        Self { cells, x0, y0, w, h, index }
     }
 
     fn is_empty(&self) -> bool {
@@ -713,7 +892,12 @@ impl<'a> View<'a> {
         if i < 0 || j < 0 || i >= self.w || j >= self.h {
             return None;
         }
-        self.cells.get((j * self.w + i) as usize)
+        let k = (j * self.w + i) as usize;
+        if self.index.is_empty() {
+            self.cells.get(k)
+        } else {
+            self.index.get(k).filter(|k| **k != u16::MAX).and_then(|k| self.cells.get(usize::from(*k)))
+        }
     }
 
     fn dir(&self, d: Dir) -> Option<&'a CellObs> {
@@ -821,7 +1005,7 @@ impl Mind {
 
     /// Learned hunger relief of a bite of `species`, or the innate guess.
     fn taste(&self, species: u16) -> u32 {
-        self.tastes.iter().find(|t| t.species == species).map_or(TASTE_PRIOR, |t| t.value)
+        self.tastes.iter().find(|t| t.species == species).map_or(self.n.taste_prior, |t| t.value)
     }
 
     /// What a bite of `species` is worth now: nothing while it is avoided.
@@ -837,7 +1021,8 @@ impl Mind {
     fn update_avoid(&mut self, obs: &Observation) {
         self.avoid.clear();
         if obs.hunger < HUNGER_DESPERATE {
-            self.avoid.extend(self.tastes.iter().filter(|t| t.averse(obs.tick)).map(|t| t.species));
+            let n = self.n;
+            self.avoid.extend(self.tastes.iter().filter(|t| t.averse(obs.tick, &n)).map(|t| t.species));
         }
     }
 
@@ -845,7 +1030,7 @@ impl Mind {
     fn note_bite(&mut self, species: u16, t: Tick) {
         self.note_species(species);
         if let Some(ts) = self.tastes.iter_mut().find(|ts| ts.species == species) {
-            if ts.meals == 0 || t.saturating_sub(ts.last_bite) > MEAL_GAP {
+            if ts.meals == 0 || t.saturating_sub(ts.last_bite) > self.n.meal_gap {
                 ts.meals += 1;
             }
             ts.last_bite = t;
@@ -867,10 +1052,11 @@ impl Mind {
     /// suspect food was among them, the places drunk at.
     fn blame(&mut self, t: Tick) {
         let mut suspect = false;
-        for ts in self.tastes.iter_mut().filter(|ts| ts.meals > 0 && t.saturating_sub(ts.last_bite) <= FOOD_BLAME) {
+        let n = self.n;
+        for ts in self.tastes.iter_mut().filter(|ts| ts.meals > 0 && t.saturating_sub(ts.last_bite) <= n.food_blame) {
             ts.sick += 1;
             ts.sick_at = t;
-            suspect |= ts.averse(t);
+            suspect |= ts.averse(t, &n);
         }
         if suspect {
             return;
@@ -892,7 +1078,8 @@ impl Mind {
         if species == NO_SPECIES {
             return;
         }
-        self.gave.retain(|g| (g.0, g.1) != (child, species) && t.saturating_sub(g.2) <= FOOD_BLAME);
+        let blame = self.n.food_blame;
+        self.gave.retain(|g| (g.0, g.1) != (child, species) && t.saturating_sub(g.2) <= blame);
         if self.gave.len() == GAVE_LIMIT {
             self.gave.remove(0);
         }
@@ -907,7 +1094,8 @@ impl Mind {
     /// ill.
     fn blame_from_child(&mut self, obs: &Observation) {
         let t = obs.tick;
-        self.gave.retain(|g| t.saturating_sub(g.2) <= FOOD_BLAME);
+        let (blame, hold) = (self.n.food_blame, self.n.aversion_hold);
+        self.gave.retain(|g| t.saturating_sub(g.2) <= blame);
         let ill = |c: EntityId| obs.others.iter().any(|o| o.id == c && o.visibly_ill);
         let mut blamed: Vec<u16> = self.gave.iter().filter(|g| ill(g.0)).map(|g| g.1).collect();
         if blamed.is_empty() {
@@ -916,7 +1104,7 @@ impl Mind {
         self.gave.retain(|g| !ill(g.0));
         blamed.sort_unstable();
         blamed.dedup();
-        self.spoiled.retain(|(s, at)| !blamed.contains(s) && t.saturating_sub(*at) < AVERSION_HOLD);
+        self.spoiled.retain(|(s, at)| !blamed.contains(s) && t.saturating_sub(*at) < hold);
         self.spoiled.extend(blamed.iter().map(|s| (*s, t)));
         if self.spoiled.len() > GAVE_LIMIT {
             self.spoiled.remove(0);
@@ -941,7 +1129,8 @@ impl Mind {
     /// A species it has eaten itself (operator food, with no species, too)
     /// and that no child looked ill after lately: fit for a child.
     fn own_food(&self, species: u16) -> bool {
-        let spoiled = self.spoiled.iter().any(|(s, at)| *s == species && self.now.saturating_sub(*at) < AVERSION_HOLD);
+        let hold = self.n.aversion_hold;
+        let spoiled = self.spoiled.iter().any(|(s, at)| *s == species && self.now.saturating_sub(*at) < hold);
         species == NO_SPECIES || (!spoiled && self.tastes.iter().any(|t| t.species == species && t.meals > 0))
     }
 
@@ -953,20 +1142,21 @@ impl Mind {
     fn note_species(&mut self, species: u16) {
         if species != NO_SPECIES && !self.known_food(species) {
             let at = self.tastes.partition_point(|t| t.species < species);
-            self.tastes.insert(at, Taste::new(species));
+            self.tastes.insert(at, Taste::new(species, &self.n));
         }
     }
 
     /// Learns from the bite of the last tick: how much hunger went away.
     fn learn(&mut self, obs: &Observation) {
         let Some(bite) = self.bite.take() else { return };
-        if bite.hunger < TASTE_MIN_HUNGER || bite.shared {
+        if bite.hunger < self.n.taste_min_hunger || bite.shared {
             return;
         }
         let gain = bite.hunger.saturating_sub(obs.hunger);
         self.note_species(bite.species);
+        let window = self.n.taste_window;
         if let Some(t) = self.tastes.iter_mut().find(|t| t.species == bite.species) {
-            let n = t.bites.min(TASTE_WINDOW - 1);
+            let n = t.bites.min(window - 1);
             t.value = ((u64::from(t.value) * u64::from(n) + u64::from(gain)) / u64::from(n + 1)) as u32;
             t.bites += 1;
         }
@@ -1019,11 +1209,12 @@ impl Mind {
                 self.cool.remove(&k);
             }
         }
-        // Refresh remembered food in sight; eaten-bare places are forgotten.
+        // Refresh remembered food near enough to make out; eaten-bare places
+        // are forgotten. Farther, how much is left is not seen.
         let keys: Vec<(i32, i32)> =
             self.food.range((x0, i32::MIN)..=(x1, i32::MAX)).map(|(k, _)| *k).filter(in_view).collect();
         for k in keys {
-            let Some(c) = view.at(k.0 - obs.x, k.1 - obs.y) else { continue };
+            let Some(c) = view.at(k.0 - obs.x, k.1 - obs.y).filter(|c| c.food_seen) else { continue };
             if c.food > 0 {
                 self.food.insert(k, FoodPlace { species: c.species, units: c.food, seen: t });
             } else {
@@ -1441,14 +1632,15 @@ impl Mind {
     /// Where it goes for the night, and how close counts as there: its
     /// camp (`near` cells); left alone at the camp, where it last lay down
     /// beside another (if that was elsewhere), else where it last saw
-    /// anyone in the last days.
+    /// anyone in the last days, until beside that place: a hill or trees
+    /// may hide whoever lies there from farther (sight, #46).
     fn night_place(&self, obs: &Observation, near: i32) -> Option<((i32, i32), i32)> {
         let camp = self.camp?;
         match camp.free {
             None => self.own_camp().map(|c| (c, near)),
-            Some(Release::Lean) => self.trail(obs).map(|p| (p, BESIDE)),
+            Some(Release::Lean) => self.trail(obs).map(|p| (p, 1)),
             Some(Release::Alone) => {
-                self.sought_place(obs, &camp).map(|(p, _)| p).or_else(|| self.trail(obs)).map(|p| (p, BESIDE))
+                self.sought_place(obs, &camp).map(|(p, _)| p).or_else(|| self.trail(obs)).map(|p| (p, 1))
             }
         }
     }
@@ -1715,6 +1907,17 @@ impl Mind {
 
     fn sleeping(&mut self, obs: &Observation) -> Action {
         let night = obs.light < NIGHT;
+        // Asleep, only what is loud enough to wake is heard: thunder
+        // startles it awake; a cry wakes one whose young one is not beside
+        // it.
+        let woken = obs.heard.iter().any(|h| match h.kind {
+            SoundKind::Boom => true,
+            SoundKind::CryLike => self.young_astray(obs),
+            _ => false,
+        });
+        if woken && obs.size >= kin::CHILD_SIZE {
+            return Action::Idle;
+        }
         // At night hunger wakes only when food is known nearby: searching
         // in the dark is no use, and waking for nothing breaks the sleep.
         let hungry = obs.hunger >= WAKE_HUNGER && (!night || self.food_near(obs).is_some());
@@ -1911,12 +2114,13 @@ impl Mind {
     fn learn_fed(&mut self, obs: &Observation) {
         let Some(f) = obs.fed.filter(|f| f.species != NO_SPECIES) else { return };
         self.note_bite(f.species, obs.tick);
-        if self.last_hunger < TASTE_MIN_HUNGER {
+        if self.last_hunger < self.n.taste_min_hunger {
             return;
         }
         let gain = self.last_hunger.saturating_sub(obs.hunger);
+        let window = self.n.taste_window;
         if let Some(t) = self.tastes.iter_mut().find(|t| t.species == f.species) {
-            let n = t.bites.min(TASTE_WINDOW - 1);
+            let n = t.bites.min(window - 1);
             t.value = ((u64::from(t.value) * u64::from(n) + u64::from(gain)) / u64::from(n + 1)) as u32;
             t.bites += 1;
         }
@@ -2040,6 +2244,10 @@ impl Mind {
     fn night(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream, wade: bool, air: i32) -> Action {
         if obs.thirst >= WAKE_THIRST {
             return self.go_drink(obs, view, rng, wade);
+        }
+        // A cry in the dark from where its young one may be.
+        if let Some(a) = self.go_to_cry(obs, view, None) {
+            return a;
         }
         if obs.thirst >= NIGHT_THIRST
             && let Some(t) = self.nearest_water(obs)
@@ -2444,6 +2652,15 @@ impl Brain for BrainV0 {
         BrainInfo { name: NAME.into(), version: VERSION, deterministic: true }
     }
 
+    fn number_defs(&self) -> &'static [NumberDef] {
+        NUMBERS
+    }
+
+    fn set_numbers(&mut self, overrides: &[Override]) -> Result<(), BrainError> {
+        self.numbers = BrainNumbers::apply(overrides).map_err(BrainError::Number)?;
+        Ok(())
+    }
+
     fn decide_batch(&mut self, tick: Tick, observations: &[Observation]) -> Vec<Decision> {
         // Forget the dead.
         let alive: std::collections::BTreeSet<EntityId> = observations.iter().map(|o| o.agent).collect();
@@ -2454,6 +2671,7 @@ impl Brain for BrainV0 {
             .map(|obs| {
                 let mut rng = stream(self.seed, self.salt, Subsystem::Brain, obs.agent.0, tick);
                 let mind = self.minds.entry(obs.agent).or_default();
+                mind.n = self.numbers;
                 Decision { agent: obs.agent, action: mind.decide(obs, &mut rng) }
             })
             .collect()
@@ -2479,11 +2697,11 @@ impl Brain for BrainV0 {
         let aversions = mind
             .tastes
             .iter()
-            .filter(|ts| ts.averse(t))
+            .filter(|ts| ts.averse(t, &self.numbers))
             .map(|ts| FoodAversion {
                 species: ts.species,
                 since: ts.sick_at,
-                until: ts.sick_at.saturating_add(ts.hold()),
+                until: ts.sick_at.saturating_add(ts.hold(&self.numbers)),
                 meals: ts.meals,
                 sick: ts.sick,
             })
@@ -2615,6 +2833,45 @@ mod tests {
     }
 
     #[test]
+    fn registry_numbers_default_to_the_constants() {
+        let n = BrainNumbers::default();
+        for def in NUMBERS {
+            assert!(def.name.starts_with("brain.") && def.min <= def.default && def.default <= def.max, "{}", def.name);
+            let value = n.values().into_iter().find(|(name, _)| *name == def.name).unwrap().1;
+            assert_eq!(value, def.default, "{}", def.name);
+            // Every number is applied.
+            let other = if def.default < def.max { def.default + 1 } else { def.default - 1 };
+            let set = BrainNumbers::apply(&[Override { name: def.name.into(), value: other }]).unwrap();
+            assert_eq!(set.values().into_iter().find(|(name, _)| *name == def.name).unwrap().1, other);
+        }
+        assert_eq!(n.values().len(), NUMBERS.len());
+        assert_eq!((n.meal_gap, n.taste_window, n.aversion_hold), (60, 8, 180 * TICKS_PER_DAY));
+        let mut brain = BrainV0::new(1, 0);
+        let e = brain.set_numbers(&[Override { name: "brain.nothing".into(), value: 1 }]).unwrap_err();
+        assert!(e.to_string().contains("неизвестное число «brain.nothing»"), "{e}");
+        let e = brain.set_numbers(&[Override { name: "brain.averse_risk".into(), value: 0 }]).unwrap_err();
+        assert!(e.to_string().contains("от 1 до 1000"), "{e}");
+        brain.set_numbers(&[Override { name: "brain.meal_gap".into(), value: 30 }]).unwrap();
+        assert_eq!(brain.numbers().meal_gap, 30);
+    }
+
+    /// A meal gap of one tick makes every bite a meal: the brain reads its
+    /// numbers, and the defaults decide as before.
+    #[test]
+    fn the_meal_gap_is_read_from_the_numbers() {
+        let mut mind = Mind::default();
+        for k in 0..5 {
+            mind.note_bite(6, k * 2);
+        }
+        assert_eq!(mind.tastes[0].meals, 1);
+        let mut mind = Mind { n: BrainNumbers { meal_gap: 1, ..BrainNumbers::default() }, ..Mind::default() };
+        for k in 0..5 {
+            mind.note_bite(6, k * 2);
+        }
+        assert_eq!(mind.tastes[0].meals, 5);
+    }
+
+    #[test]
     fn checkpoint_restores_the_same_decisions() {
         let (mut world, mut brain, _) = run(5, 700);
         let mut copy = BrainV0::new(5, 0);
@@ -2647,6 +2904,7 @@ mod tests {
                     shade: false,
                     species: NO_SPECIES,
                     food: 0,
+                    food_seen: true,
                 });
             }
         }
@@ -2682,6 +2940,8 @@ mod tests {
             temperament: Temperament::default(),
             cells,
             others: Vec::new(),
+            far: Vec::new(),
+            heard: Vec::new(),
         }
     }
 
@@ -3075,9 +3335,14 @@ mod tests {
         assert_eq!(mind.decide(&on_food(later.clone(), 3, 8), &mut rng), Action::Eat);
         assert_eq!(mind.worth(6, 8), 0);
         // The observer sees what it avoids, and since when.
-        let summary = BrainV0 { seed: 1, salt: 0, minds: BTreeMap::from([(EntityId(1), mind.clone())]) }
-            .memory_summary(EntityId(1))
-            .unwrap();
+        let summary = BrainV0 {
+            seed: 1,
+            salt: 0,
+            numbers: BrainNumbers::default(),
+            minds: BTreeMap::from([(EntityId(1), mind.clone())]),
+        }
+        .memory_summary(EntityId(1))
+        .unwrap();
         assert_eq!(summary.aversions.len(), 1);
         assert_eq!((summary.aversions[0].species, summary.aversions[0].since), (6, sick.tick));
         assert!(summary.bad_water.is_empty(), "a new food was to blame, not the water");
@@ -3724,9 +3989,12 @@ mod tests {
         // Lost from sight two days ago, eleven cells away: she goes back.
         let away = |tick: Tick| Observation { x: base.x - 8, ..at(&base, tick, vec![]) };
         assert_eq!(step(&mut mind, &mut rng, &away(t + 2 * TICKS_PER_DAY)), Action::Move(Dir::E));
-        // The place is in sight and it is not there: she gives up.
-        assert_eq!(step(&mut mind, &mut rng, &at(&base, t + 2 * TICKS_PER_DAY + 1, vec![])), Action::Move(Dir::W));
-        assert_eq!(step(&mut mind, &mut rng, &away(t + 2 * TICKS_PER_DAY + 2)), Action::Move(Dir::W));
+        // Three cells off a small child lying still is not made out: she
+        // goes on until beside the place; it is not there: she gives up.
+        assert_eq!(step(&mut mind, &mut rng, &at(&base, t + 2 * TICKS_PER_DAY + 1, vec![])), Action::Move(Dir::E));
+        let beside = Observation { x: base.x + 2, ..at(&base, t + 2 * TICKS_PER_DAY + 2, vec![]) };
+        assert_eq!(step(&mut mind, &mut rng, &beside), Action::Move(Dir::W));
+        assert_eq!(step(&mut mind, &mut rng, &away(t + 2 * TICKS_PER_DAY + 3)), Action::Move(Dir::W));
     }
 
     /// Twins on a trip: the carried one is put down before the other is
@@ -4104,7 +4372,7 @@ mod tests {
         }
         assert_eq!(mind.camp.unwrap().free, Some(Release::Alone));
         let idle = Observation { tick: 20 * TICKS_PER_DAY + 600, x: 60, ..view_obs() };
-        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((20, 20), BESIDE)));
+        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((20, 20), 1)));
         // Beside another there: that is its camp again.
         sleep_at(&mut mind, 20, 21, 20, 0, friend());
         assert_eq!((mind.own_camp(), mind.moved_other), (Some((21, 20)), 2));
@@ -4139,7 +4407,7 @@ mod tests {
         let idle = Observation { tick: 5 * TICKS_PER_DAY + 600, ..view_obs() };
         assert_eq!(mind.decide(&idle, &mut rng), Action::Move(Dir::E));
         assert!(mind.in_range(20 + DAY_RANGE, 20) && !mind.in_range(21 + DAY_RANGE, 20));
-        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((50, 20), BESIDE)));
+        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((50, 20), 1)));
         // A night with nobody beside it does not settle it; the first
         // night beside another does.
         sleep_at(&mut mind, 5, 50, 20, 0, vec![]);
@@ -4156,7 +4424,7 @@ mod tests {
         }
         assert_eq!(mind.camp.unwrap().free, Some(Release::Alone));
         let idle = Observation { tick: 11 * TICKS_PER_DAY + 600, x: 52, ..view_obs() };
-        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((90, 20), BESIDE)));
+        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((90, 20), 1)));
         for day in 11..=16 {
             assert_eq!(mind.own_camp(), None, "night {day}");
             sleep_at(&mut mind, day, 90, 20, 0, vec![]);

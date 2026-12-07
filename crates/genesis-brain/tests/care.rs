@@ -168,12 +168,18 @@ fn a_neighbour_with_milk_nurses_a_toddler_that_stays_with_its_mother() {
     let (mut nursed, mut near, mut ticks, mut taken) = (0u64, 0u64, 0u64, 0u64);
     while w.tick() < t0 + 10 * TICKS_PER_DAY {
         let t = w.tick();
-        // The toddler is made hungry again every half hour (a shortcut)
-        // until she has nursed it for an hour: once enough to make an
-        // orphan hers. (With the default seed the two mothers keep close
-        // enough for that; elsewhere she may wander off.)
-        if nursed < 60 && t < t0 + 6 * TICKS_PER_DAY && t.is_multiple_of(30) {
+        // The toddler is made hungry again every quarter of an hour (a
+        // shortcut) until she has nursed it for an hour: once enough to
+        // make an orphan hers. (With the default seed the two mothers keep
+        // close enough for that; elsewhere she may wander off. Every half
+        // hour gave 61 ticks before sight had a line of sight (#46) and 59
+        // after: the families lose each other behind hills by day.) Illness
+        // is healed at the same moments: with hearing (#47) the toddler
+        // caught an illness on this seed and died of it, which is not what
+        // this test is about.
+        if nursed < 60 && t < t0 + 6 * TICKS_PER_DAY && t.is_multiple_of(15) {
             let mut state = w.state().clone();
+            heal(&mut state);
             let b = state.body.get_mut(c).unwrap();
             b.hunger = b.hunger.max(hungry);
             w = World::from_state(w.config().clone(), state).unwrap();
@@ -255,9 +261,13 @@ fn toddlers_sleep_beside_their_mothers_when_the_camp_moves() {
         let b = state.body.get_mut(id).unwrap();
         (b.hunger, b.thirst, b.energy) = (0, 0, 1_000_000);
     }
-    for (_, r) in state.reproduction.iter_mut() {
+    // Set down: neither carrier nor child is holding on any more.
+    for (id, r) in state.reproduction.iter_mut() {
         if r.carrying.is_some_and(|k| k == c || k == d) {
             r.carrying = None;
+        }
+        if id == c || id == d {
+            r.carried_by = None;
         }
     }
     let mut w = World::from_state(w.config().clone(), state).unwrap();

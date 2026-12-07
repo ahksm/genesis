@@ -1048,7 +1048,7 @@ async fn the_world_tells_its_calendar_climate_and_plants() {
     );
     assert_eq!(world["water"]["wade_depth"], 3);
     assert_eq!(world["stats_max_days"], 730);
-    assert_eq!(world["rules_version"], 5);
+    assert_eq!(world["rules_version"], 7);
     // The ground has no edge: its scale and the start instead of a size.
     let map = &world["map"];
     assert_eq!((map["cell_m"].as_u64(), map["chunk"].as_u64(), map["block"].as_u64()), (Some(75), Some(64), Some(8)));
@@ -2389,7 +2389,8 @@ async fn the_map_routes_have_the_documented_layouts_and_limits() {
     assert_eq!(&bytes[..4], b"GNCK");
     assert_eq!((u16_at(&bytes, 4), u16_at(&bytes, 6), i32_at(&bytes, 8), i32_at(&bytes, 12)), (1, 64, scx, scy));
     // The planes are the world's own ground, row by row.
-    let base = source_of(&config.terrain, config.seed).generate(ChunkPos { cy: scy, cx: scx }, &config.catalog);
+    let base =
+        source_of(&config.terrain, config.seed).unwrap().generate(ChunkPos { cy: scy, cx: scx }, &config.catalog);
     let n = 4096;
     for li in [0, 63, 64, 2000, n - 1] {
         assert_eq!(i32_at(&bytes, 16 + 4 * li), base.elevation[li], "height of patch {li}");

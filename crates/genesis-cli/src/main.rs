@@ -1,7 +1,7 @@
 //! `genesis`: create, run, check and inspect worlds.
 
 /// `println!` that survives a closed reader (`genesis events | head`): see [`print_line`].
-/// Defined before `mod audit`, so that module prints through it too.
+/// Defined before `mod march`, so that module prints through it too.
 macro_rules! println {
     () => {
         $crate::print_line(format_args!(""))
@@ -11,21 +11,24 @@ macro_rules! println {
     };
 }
 
-mod audit;
-mod calibrate;
 mod march;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
-use genesis_core::{Activity, EventKind, Preset, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+use genesis_core::numbers::{self, parse_assignment};
+use genesis_core::{Activity, EventKind, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+pub(crate) use genesis_lab::{PATCH_M, distance};
+use genesis_lab::{audit, calibrate};
 use genesis_log::chain::hex;
+use genesis_pack::ground::{self, GroundPack};
 use genesis_runtime::{
-    Durability, Options, Pace, Problem, Runtime, inspect, read_events, read_passport, read_run_header, verify,
+    Durability, NumberOverride, Options, Pace, Problem, Runtime, inspect, inspect_with, read_events, read_passport,
+    read_run_header, verify, verify_with,
 };
 use genesis_view::{ViewOptions, text};
-use std::io::{self, Write as _};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -53,8 +56,38 @@ fn print_line(args: std::fmt::Arguments<'_>) {
             Err(e) => panic!("failed printing to stdout: {e}"),
         }
     }
+    reader_gone();
+}
+
+/// Stdout's reader has gone: a running world stops as on Ctrl+C.
+fn reader_gone() {
     if let Some(stop) = RUNNING.get() {
         stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Stdout as a writer for the lab's reports, with the rules of [`print_line`]:
+/// once the reader has gone, the rest is dropped.
+struct Stdout;
+
+impl Write for Stdout {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !STDOUT_GONE.load(Ordering::SeqCst) {
+            match io::stdout().lock().write_all(buf) {
+                Ok(()) => return Ok(buf.len()),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => STDOUT_GONE.store(true, Ordering::SeqCst),
+                Err(e) => return Err(e),
+            }
+        }
+        reader_gone();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match io::stdout().lock().flush() {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -89,6 +122,22 @@ enum Command {
         /// Климат: warm_dry_summer (тёплый, сухое лето), temperate (умеренный) или harsh (суровый)
         #[arg(long)]
         climate: Option<String>,
+        /// Изменить число правил из реестра: --set имя=значение, можно несколько раз (например
+        /// --set world.near_radius=0); список чисел — docs/living-world.md, «Реестр чисел»
+        #[arg(long = "set", value_name = "ИМЯ=ЗНАЧЕНИЕ")]
+        set: Vec<String>,
+        /// Папка пакета местности: местность берётся из него, а не строится из зерна
+        #[arg(long, value_name = "ПАПКА")]
+        pack: Option<PathBuf>,
+        /// С --pack: что стоит там, где в пакете нет данных: procedural (местность из зерна) или
+        /// flat (ровная сухая земля на высоте 0)
+        #[arg(long, default_value = "procedural", requires = "pack")]
+        outside: String,
+    },
+    /// Пакеты местности: собрать проверочный, показать и проверить
+    Pack {
+        #[command(subcommand)]
+        action: PackCommand,
     },
     /// Запустить или продолжить мир. Остановка: Ctrl+C
     Run {
@@ -114,6 +163,9 @@ enum Command {
         /// Не открывать браузер (с --view)
         #[arg(long)]
         no_open: bool,
+        /// Папка пакета местности, если он лежит не там, где был при создании мира
+        #[arg(long, value_name = "ПАПКА")]
+        pack: Option<PathBuf>,
     },
     /// Запустить мир и открыть его в браузере (то же, что run --view)
     View {
@@ -131,11 +183,24 @@ enum Command {
         /// Когда сбрасывать журналы на диск: tick, hour или day
         #[arg(long)]
         fsync: Option<String>,
+        /// Папка пакета местности, если он лежит не там, где был при создании мира
+        #[arg(long, value_name = "ПАПКА")]
+        pack: Option<PathBuf>,
     },
     /// Проверить всю историю мира повтором с нуля
-    Verify { dir: PathBuf },
+    Verify {
+        dir: PathBuf,
+        /// Папка пакета местности, если он лежит не там, где был при создании мира
+        #[arg(long, value_name = "ПАПКА")]
+        pack: Option<PathBuf>,
+    },
     /// Показать состояние мира и агентов
-    Info { dir: PathBuf },
+    Info {
+        dir: PathBuf,
+        /// Папка пакета местности, если он лежит не там, где был при создании мира
+        #[arg(long, value_name = "ПАПКА")]
+        pack: Option<PathBuf>,
+    },
     /// Показать события
     Events {
         dir: PathBuf,
@@ -190,6 +255,54 @@ enum Command {
         #[arg(long, value_name = "ПАПКА", requires = "march")]
         keep: Option<PathBuf>,
     },
+    /// Лаборатория: опыты «варианты × зёрна → одна таблица»
+    Lab {
+        #[command(subcommand)]
+        command: LabCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LabCommand {
+    /// Прожить все варианты опыта на всех зёрнах и напечатать таблицу; она же сохраняется в
+    /// <имя>.result.md и <имя>.result.json рядом с файлом опыта (или в папке --out)
+    Run {
+        /// Файл опыта (JSON), например experiments/example-meal-gap.json
+        file: PathBuf,
+        /// Папка для <имя>.result.md и <имя>.result.json (по умолчанию — папка файла опыта)
+        #[arg(long, value_name = "ПАПКА")]
+        out: Option<PathBuf>,
+        /// Сколько прогонов считать одновременно (по умолчанию — по числу ядер)
+        #[arg(long, value_name = "N")]
+        jobs: Option<usize>,
+        /// Прожить первое зерно каждого варианта дважды и сравнить цепочки хешей состояния
+        #[arg(long)]
+        check_replay: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PackCommand {
+    /// Собрать проверочный пакет местности из процедурной местности зерна (не данные Земли): окно
+    /// старта и квадраты вокруг него
+    BuildTest {
+        /// Папка нового пакета
+        dir: PathBuf,
+        /// Зерно процедурной местности
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Сколько квадратов (по 4,8 км) взять вокруг окна старта 2 × 2
+        #[arg(long, default_value_t = 2)]
+        margin: i32,
+        /// Какие слои положить, через запятую (по умолчанию все); недостающие мир возьмёт из запасной местности
+        #[arg(long)]
+        layers: Option<String>,
+    },
+    /// Показать пакет местности и проверить все его плитки
+    Info {
+        /// Папка пакета
+        dir: PathBuf,
+    },
 }
 
 fn main() {
@@ -201,18 +314,32 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, preset, salt, profile, climate } => {
-            new(&dir, config(seed, agents, salt, climate.as_deref(), &preset)?, &profile)
+        Command::New { dir, seed, agents, preset, salt, profile, climate, set, pack, outside } => {
+            let mut c = config(seed, agents, salt, climate.as_deref(), &preset)?;
+            if let Some(at) = &pack {
+                c.terrain = pack_terrain(at, &outside)?;
+                c.validate().map_err(anyhow::Error::msg)?;
+            }
+            new(&dir, c, &profile, &set, pack.as_deref())
         }
-        Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open } => {
+        Command::Pack { action } => match action {
+            PackCommand::BuildTest { dir, seed, margin, layers } => {
+                pack_build_test(&dir, seed, margin, layers.as_deref())
+            }
+            PackCommand::Info { dir } => pack_info(&dir),
+        },
+        Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open, pack } => {
             let view = view.then_some(View { port, open: !no_open });
-            run(&dir, &speed, duration.as_deref(), fsync.as_deref(), quiet, view)
+            run(&dir, &speed, duration.as_deref(), fsync.as_deref(), quiet, view, pack)
         }
-        Command::View { dir, speed, port, no_open, fsync } => {
-            run(&dir, &speed, None, fsync.as_deref(), true, Some(View { port, open: !no_open }))
+        Command::View { dir, speed, port, no_open, fsync, pack } => {
+            run(&dir, &speed, None, fsync.as_deref(), true, Some(View { port, open: !no_open }), pack)
         }
-        Command::Verify { dir } => check(&dir),
-        Command::Info { dir } => info(&dir),
+        Command::Lab { command: LabCommand::Run { file, out, jobs, check_replay } } => {
+            lab_run(&file, out.as_deref(), jobs, check_replay)
+        }
+        Command::Verify { dir, pack } => check(&dir, pack.as_deref()),
+        Command::Info { dir, pack } => info(&dir, pack.as_deref()),
         Command::Events { dir, last, all } => events(&dir, last, all),
         Command::Bench {
             agents,
@@ -230,7 +357,7 @@ fn real_main() -> Result<()> {
             keep,
         } => {
             if calibrate_terrain {
-                calibrate::calibrate_terrain()
+                calibrate::calibrate_terrain(&mut Stdout)
             } else if let Some(km) = march_km {
                 march::march(km, config(seed, agents, 0, climate.as_deref(), &preset)?, keep.as_deref())
             } else if audit {
@@ -254,7 +381,17 @@ fn real_main() -> Result<()> {
                     };
                     removed.push(config.catalog.diseases.remove(usize::from(d)).name);
                 }
-                audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })
+                let done = audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })?;
+                Stdout.write_all(done.report.as_bytes())?;
+                // The speed varies run to run: it goes to stderr, so that the
+                // report on stdout can be compared byte for byte.
+                let speed: Vec<String> = done
+                    .speed
+                    .iter()
+                    .map(|(seed, tps)| format!("зерно {seed} — {} тактов/с", text::int(*tps as u64)))
+                    .collect();
+                eprintln!("Скорость счёта (в отчёт не входит): {}.", speed.join(", "));
+                Ok(())
             } else {
                 bench(config(seed, agents, 0, climate.as_deref(), &preset)?, days)
             }
@@ -263,39 +400,71 @@ fn real_main() -> Result<()> {
 }
 
 fn config(seed: u64, agents: Option<u32>, salt: u64, climate: Option<&str>, preset: &str) -> Result<WorldConfig> {
-    let Some(preset) = Preset::by_key(preset) else {
-        let known: Vec<&str> = Preset::ALL.iter().map(|p| p.key()).collect();
-        bail!("нет пресета «{preset}»; есть: {}", known.join(", "));
-    };
-    let mut c = genesis_pack::try_base().map(|catalog| WorldConfig::new(seed, catalog))?.with_preset(preset);
-    match (preset, agents) {
-        (Preset::Pair, Some(n)) if n != 2 => {
-            bail!("в пресете «{}» ровно два агента: уберите --agents или укажите 2", preset.name())
-        }
-        (_, Some(n)) => c.agent_count = n,
-        _ => {}
-    }
-    c.rng_salt = salt;
-    if let Some(id) = climate {
-        if c.catalog.climate(id).is_none() {
-            bail!("нет климата «{id}»; есть: {}", genesis_pack::climate_ids(&c.catalog).join(", "));
-        }
-        c.climate = id.to_string();
-    }
-    c.validate().map_err(anyhow::Error::msg)?;
-    Ok(c)
+    genesis_lab::world_config(seed, agents, salt, climate, preset)
 }
 
-/// Side of a patch of ground, metres.
-pub(crate) const PATCH_M: i64 = 75;
-
-/// A distance for a reader: «750 м», «1,2 км», «57 км».
-pub(crate) fn distance(metres: i64) -> String {
-    match metres.abs() {
-        m if m < 1000 => format!("{m} м"),
-        m if m < 10_000 => format!("{},{} км", m / 1000, m % 1000 / 100),
-        m => format!("{} км", (m + 500) / 1000),
+/// `genesis lab run`: lives an experiment, prints its table and writes
+/// `<name>.result.md` and `<name>.result.json`. Broken rules make it fail after the files
+/// are written.
+fn lab_run(file: &Path, out: Option<&Path>, jobs: Option<usize>, check_replay: bool) -> Result<()> {
+    use genesis_lab::experiment;
+    let text = std::fs::read_to_string(file).with_context(|| format!("не читается файл опыта {}", file.display()))?;
+    let stem = file.file_stem().map_or_else(|| "опыт".into(), |s| s.to_string_lossy().into_owned());
+    let exp = experiment::parse(&text, &stem).with_context(|| format!("файл опыта {}", file.display()))?;
+    let base = exp.base_config()?;
+    let jobs = match jobs {
+        Some(0) => bail!("--jobs: нужен хотя бы один поток"),
+        Some(n) => n,
+        None => std::thread::available_parallelism().map_or(1, |n| n.get()),
+    };
+    let dir = match out {
+        Some(d) => d.to_path_buf(),
+        None => file.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+    };
+    let runs = experiment::tasks(&exp, check_replay).len();
+    eprintln!(
+        "Опыт «{}»: вариантов {}, зёрен {}, прогонов {runs}, потоков {}.",
+        exp.name,
+        exp.variants.len(),
+        exp.seeds.len(),
+        jobs.min(runs)
+    );
+    let started = Instant::now();
+    let opts = experiment::RunOptions { jobs, check_replay };
+    let outcome = experiment::run(&exp, &base, &opts, &|r, k, n, tps| {
+        let what = if r.replay { " (повтор)" } else { "" };
+        let state = match (&r.error, r.violation_count) {
+            (Some(_), _) => "ОШИБКА".to_string(),
+            (None, 0) => "без нарушений".to_string(),
+            (None, v) => format!("НАРУШЕНИЙ {v}"),
+        };
+        eprintln!(
+            "  [{k}/{n}] «{}», зерно {}{what}: дней {}, {state}, {} тактов/с",
+            r.variant,
+            r.seed,
+            r.ticks / TICKS_PER_DAY,
+            text::int(tps as u64)
+        );
+    });
+    let md = experiment::markdown(&outcome);
+    Stdout.write_all(md.as_bytes())?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("не создаётся папка {}", dir.display()))?;
+    let (md_path, json_path) =
+        (dir.join(format!("{}.result.md", exp.name)), dir.join(format!("{}.result.json", exp.name)));
+    // Never over the experiment file itself.
+    let same = |p: &Path| std::fs::canonicalize(p).ok().is_some_and(|p| Some(p) == std::fs::canonicalize(file).ok());
+    if same(&md_path) || same(&json_path) {
+        bail!("файл результата совпал бы с файлом опыта {}: переименуйте опыт или укажите --out", file.display());
     }
+    std::fs::write(&md_path, &md).with_context(|| format!("не записывается {}", md_path.display()))?;
+    std::fs::write(&json_path, experiment::json(&outcome))
+        .with_context(|| format!("не записывается {}", json_path.display()))?;
+    eprintln!("Сохранено: {} и {} (за {} с).", md_path.display(), json_path.display(), started.elapsed().as_secs());
+    let red = experiment::red_lines(&outcome);
+    if !red.is_empty() {
+        bail!("нарушены правила мира в {} случаях — см. строки «НАРУШЕНИЕ» в таблице", red.len());
+    }
+    Ok(())
 }
 
 /// Bytes for a reader: «812 Б», «36,7 КБ», «44,1 МБ», «4,41 ГБ».
@@ -384,6 +553,21 @@ pub(crate) fn print_folder(root: &Path, ticks: Tick, indent: &str) -> (u64, u64)
     (logs, snaps)
 }
 
+/// Lines about the registry numbers a world changed (none: the default
+/// world).
+fn override_lines(overrides: &[NumberOverride]) -> Vec<String> {
+    if overrides.is_empty() {
+        return vec!["Числа правил: все по умолчанию.".into()];
+    }
+    let all = genesis_runtime::numbers::registry(genesis_brain::v0::NUMBERS);
+    let mut out = vec![format!("Числа правил, изменённые в этом мире ({}):", overrides.len())];
+    for o in overrides {
+        let unit = numbers::find(&all, &o.name).map_or(String::new(), |d| format!("; {}", d.unit));
+        out.push(format!("  {} = {} (по умолчанию {}{unit})", o.name, o.value, o.default));
+    }
+    out
+}
+
 fn brain_for(c: &WorldConfig) -> BrainV0 {
     BrainV0::new(c.seed, c.rng_salt)
 }
@@ -399,13 +583,116 @@ fn world_name(dir: &Path) -> String {
         .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
+/// The terrain of a world on the pack in `at`; `outside`: what stands
+/// where the pack has no data.
+fn pack_terrain(at: &Path, outside: &str) -> Result<genesis_core::TerrainSpec> {
+    let fallback = match outside {
+        "procedural" => genesis_core::Fallback::Procedural(genesis_core::ProcParams::default()),
+        "flat" => genesis_core::Fallback::Flat { elevation_dm: 0 },
+        other => bail!("непонятное «--outside {other}»: procedural или flat"),
+    };
+    let pack = GroundPack::open(at).with_context(|| format!("пакет местности {}", at.display()))?;
+    Ok(pack.spec(fallback))
+}
+
+/// Where the ground of a world comes from, in words.
+fn ground_words(c: &WorldConfig) -> String {
+    match &c.terrain {
+        genesis_core::TerrainSpec::Procedural(p) => format!(
+            "из зерна (процедурная: уровень воды {} дм, изрезанность {} ‰)",
+            p.water_level_dm, p.rugged_permille
+        ),
+        genesis_core::TerrainSpec::Pack(p) => {
+            let outside = match p.fallback {
+                genesis_core::Fallback::Procedural(_) => "из зерна".to_string(),
+                genesis_core::Fallback::Flat { elevation_dm } => {
+                    format!("ровная сухая земля на высоте {} м", elevation_dm / 10)
+                }
+            };
+            format!("пакет «{}» v{}, хеш пакета {}; вне пакета — {outside}", p.id, p.version, p.hash)
+        }
+    }
+}
+
+fn pack_build_test(dir: &Path, seed: u64, margin: i32, layers: Option<&str>) -> Result<()> {
+    if !(0..=16).contains(&margin) {
+        bail!("--margin должен быть от 0 до 16 квадратов");
+    }
+    let config = genesis_pack::try_base().map(|catalog| WorldConfig::new(seed, catalog))?;
+    let all = ground::all_layers();
+    let layers: Vec<&str> = match layers {
+        None => all.clone(),
+        Some(list) => {
+            let picked: Vec<&str> = list.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            if let Some(bad) = picked.iter().find(|l| !all.contains(l)) {
+                bail!("слоя «{bad}» нет; есть: {}", all.join(", "));
+            }
+            picked
+        }
+    };
+    let chunks = ground::test_chunks(&config, margin).map_err(anyhow::Error::msg)?;
+    let pack = ground::build_test(dir, &config, &chunks, &layers)?;
+    println!(
+        "Проверочный пакет местности собран в {}: {} квадратов (зерно {seed}), слои: {}.",
+        dir.display(),
+        pack.index.tiles.len(),
+        layers.join(", ")
+    );
+    println!("Хеш пакета: {}", pack.hash);
+    println!("Мир на нём: genesis new <папка мира> --seed {seed} --pack {}", dir.display());
+    Ok(())
+}
+
+fn pack_info(dir: &Path) -> Result<()> {
+    let pack = GroundPack::open(dir).with_context(|| format!("пакет местности {}", dir.display()))?;
+    let catalog = genesis_pack::try_base()?;
+    let index = &pack.index;
+    println!("Пакет местности {}: «{}»", dir.display(), pack.meta.name);
+    println!("  имя {}, версия {}, хеш {}", pack.meta.id, pack.meta.version, pack.hash);
+    for s in &pack.meta.sources {
+        println!("  источник: {s}");
+    }
+    let (known, other) = pack.layers();
+    println!("  слои: {}", if known.is_empty() { "нет".into() } else { known.join(", ") });
+    if !other.is_empty() {
+        println!("  слои, которые эта версия программы не читает: {}", other.join(", "));
+    }
+    let missing: Vec<&str> = ground::all_layers().into_iter().filter(|l| index.layer(l).is_none()).collect();
+    if !missing.is_empty() {
+        println!("  нет слоёв (их даст запасная местность мира): {}", missing.join(", "));
+    }
+    if let (Some(first), Some(last)) = (index.tiles.first(), index.tiles.last()) {
+        let (x0, x1) = index.tiles.iter().fold((i32::MAX, i32::MIN), |(a, b), t| (a.min(t.pos.cx), b.max(t.pos.cx)));
+        println!(
+            "  квадратов {} (по 64 × 64 участка, 4,8 × 4,8 км): ряды {}..{}, столбцы {x0}..{x1}",
+            index.tiles.len(),
+            first.pos.cy,
+            last.pos.cy
+        );
+    }
+    let raw = index.tiles.len() as u64 * ground::RAW_CHUNK_BYTES as u64;
+    println!(
+        "  плитки: {} (без сжатия было бы {}); виды растений: {}",
+        bytes(pack.tiles_len),
+        bytes(raw),
+        if index.species.is_empty() { "нет".into() } else { index.species.join(", ") }
+    );
+    let n = pack.check_tiles(&catalog).with_context(|| format!("пакет местности {}", dir.display()))?;
+    println!("Все {n} плиток прочитаны и совпали с оглавлением.");
+    Ok(())
+}
+
+fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String], pack: Option<&Path>) -> Result<()> {
+    let overrides =
+        set.iter().map(|s| parse_assignment(s)).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| anyhow!(e))?;
     let profile = Profile::by_name(profile)?;
     authorize(Actor::Owner, &Action::CreateWorld { preset: Some(c.preset.id().into()) }, &profile)?;
     let seed = c.seed;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     let start = text::when(&genesis_core::Calendar::new(c.start), 0);
-    let rt = Runtime::create(dir, &world_name(dir), c.clone(), profile, brain_for(&c), Options::default())?;
+    let opts = Options { pack: pack.map(Path::to_path_buf), ..Options::default() };
+    let rt = Runtime::create_with_numbers(dir, &world_name(dir), c.clone(), &overrides, profile, brain_for(&c), opts)?;
+    let changed = rt.manifest().overrides.clone();
     let alive = rt.world().alive();
     let profile_id = rt.profile().profile_id.clone();
     let from_origin = {
@@ -418,8 +705,12 @@ fn new(dir: &Path, c: WorldConfig, profile: &str) -> Result<()> {
         dir.display(),
         c.preset.name()
     );
+    println!("Местность: {}.", ground_words(&c));
     println!("Место старта выбрано в {from_origin} от начала координат: там есть вода, еда и суша у берега.");
     println!("Начало: {start}.");
+    for line in override_lines(&changed) {
+        println!("{line}");
+    }
     println!("Запуск: genesis run {}", dir.display());
     Ok(())
 }
@@ -499,9 +790,10 @@ fn run(
     fsync: Option<&str>,
     quiet: bool,
     view: Option<View>,
+    pack: Option<PathBuf>,
 ) -> Result<()> {
     let pace = parse_speed(speed)?;
-    let opts = Options { durability: parse_durability(fsync, pace)?, ..Options::default() };
+    let opts = Options { durability: parse_durability(fsync, pace)?, pack, ..Options::default() };
     if !dir.join("input.wal").exists() {
         bail!("в папке {} нет мира; создайте его: genesis new {}", dir.display(), dir.display());
     }
@@ -605,13 +897,13 @@ fn run(
     Ok(())
 }
 
-fn check(dir: &Path) -> Result<()> {
+fn check(dir: &Path, pack: Option<&Path>) -> Result<()> {
     // Verifying must work on a damaged passport too: that is what it
     // reports. It needs no feature, so the strictest profile stands in.
     let profile = read_passport(dir).map(|p| p.profile).unwrap_or_else(|_| Profile::public());
     authorize(Actor::Owner, &Action::VerifyWorld, &profile)?;
     let started = Instant::now();
-    let r = verify(dir)?;
+    let r = verify_with(dir, pack)?;
     let secs = started.elapsed().as_secs_f64();
     println!("Проверено повтором с нуля за {secs:.1} с:");
     println!("  тактов: {}, хешей состояния: {}", text::int(r.ticks), text::int(r.hashes_checked));
@@ -622,6 +914,12 @@ fn check(dir: &Path) -> Result<()> {
         r.snapshots_checked,
         text::int(r.stats_checked)
     );
+    if r.pack_tiles_checked > 0 {
+        println!(
+            "  плиток пакета местности: {} (все совпали с оглавлением пакета)",
+            text::int(r.pack_tiles_checked as u64)
+        );
+    }
     if r.torn_bytes > 0 {
         println!("  в конце журнала недописанная запись ({} байт): её отбросит следующий запуск", r.torn_bytes);
     }
@@ -641,8 +939,8 @@ fn check(dir: &Path) -> Result<()> {
     }
 }
 
-fn info(dir: &Path) -> Result<()> {
-    let i = inspect(dir)?;
+fn info(dir: &Path, pack: Option<&Path>) -> Result<()> {
+    let i = inspect_with(dir, pack)?;
     let c = &i.header.config;
     let w = &i.world;
     println!("Мир {}", dir.display());
@@ -666,7 +964,16 @@ fn info(dir: &Path) -> Result<()> {
         ),
         Err(e) => println!("  ВНИМАНИЕ: паспорт мира или профиль изменены после создания: {e}"),
     }
+    if let Ok(p) = &i.passport {
+        for line in override_lines(&p.manifest.overrides) {
+            println!("  {line}");
+        }
+    }
     println!("  хеш паспорта мира (manifest.json): {}", i.header.manifest_hash);
+    println!("  местность: {}", ground_words(c));
+    if let Ok(Some(at)) = genesis_runtime::ground::read_ground_json(&genesis_runtime::RunDir::new(dir)) {
+        println!("  папка пакета местности: {}", pack.map_or(at, Path::to_path_buf).display());
+    }
     let cal = w.calendar();
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     println!("  климат: {climate}; набор данных {}", genesis_pack::digest_hex(&c.catalog));

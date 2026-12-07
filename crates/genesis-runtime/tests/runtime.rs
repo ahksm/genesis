@@ -4,7 +4,9 @@
 use genesis_access::{Profile, hash_hex};
 use genesis_brain::Brain;
 use genesis_brain::v0::BrainV0;
-use genesis_core::{EntityId, EventKind, Need, StateHash, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig};
+use genesis_core::{
+    EntityId, EventKind, Need, Override, StateHash, TICKS_PER_DAY, TICKS_PER_HOUR, Tick, WorldCommand, WorldConfig,
+};
 use genesis_log::chain::hex;
 use genesis_pack::mvp;
 use genesis_runtime::records::{CHAIN_MAGIC, FORMAT_VERSION, HASHES_MAGIC, WAL_MAGIC, WalRecord};
@@ -510,7 +512,7 @@ fn a_world_with_old_rules_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 5 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 7 }), "{err}");
     assert!(
         err.to_string().starts_with("мир создан старой версией правил (v3); создайте новый мир командой genesis new"),
         "{err}"
@@ -533,7 +535,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     enum Record {
         Header(HeaderStart),
     }
-    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (6, 5));
+    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (6, 7));
     let dir = tempfile::tempdir().unwrap();
     let header = Record::Header(HeaderStart { format_version: 5, rules_version: 4, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
@@ -541,11 +543,11 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 5 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 7 }), "{err}");
     assert_eq!(
         err.to_string(),
         "мир создан старой версией правил (v4); создайте новый мир командой genesis new (эта версия программы \
-         считает по правилам v5)"
+         считает по правилам v7)"
     );
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { found: 4, .. })));
     assert!(matches!(inspect(dir.path()).err(), Some(RuntimeError::OldRules { found: 4, .. })));
@@ -716,6 +718,53 @@ fn edited_stats_are_detected() {
     }
 }
 
+/// A world made with overrides keeps them: the passport holds the
+/// record, the reopened world and its brain run with the same numbers,
+/// and the history verifies. Bad overrides write nothing.
+#[test]
+fn overrides_are_kept_by_the_passport() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = [
+        Override { name: "world.near_radius".into(), value: 0 },
+        Override { name: "body.energy_per_step".into(), value: 300 },
+        Override { name: "brain.meal_gap".into(), value: 30 },
+        // At its default: not recorded.
+        Override { name: "food.gather_permille".into(), value: 1000 },
+    ];
+    let mut rt =
+        Runtime::create_with_numbers(dir.path(), "set", mvp(SEED), &set, Profile::personal(), brain(), opts()).unwrap();
+    let names: Vec<&str> = rt.manifest().overrides.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["body.energy_per_step", "brain.meal_gap", "world.near_radius"]);
+    assert_eq!(rt.world().numbers().near_radius, 0);
+    assert_eq!(rt.world().config().physiology.energy_per_step, 300);
+    assert_eq!(rt.brain().numbers().meal_gap, 30);
+    run_to(&mut rt, 2 * TICKS_PER_HOUR + 7);
+    let hash = rt.world().state_hash();
+    rt.close().unwrap();
+    assert_ne!(hash, uninterrupted(2 * TICKS_PER_HOUR + 7));
+
+    let (rt, report) = Runtime::open(dir.path(), brain(), opts()).unwrap();
+    assert_eq!(rt.world().state_hash(), hash);
+    assert_eq!(report.brain_divergences, 0);
+    assert_eq!(rt.world().numbers().near_radius, 0);
+    assert_eq!(rt.brain().numbers().meal_gap, 30);
+    rt.close().unwrap();
+    assert!(verify(dir.path()).unwrap().ok());
+    assert_eq!(inspect(dir.path()).unwrap().world.state_hash(), hash);
+
+    for (bad, says) in [
+        (Override { name: "world.far".into(), value: 1 }, "неизвестное число «world.far»"),
+        (Override { name: "world.near_radius".into(), value: 9 }, "от 0 до 4"),
+    ] {
+        let empty = tempfile::tempdir().unwrap();
+        let root = empty.path().join("w");
+        let err =
+            Runtime::create_with_numbers(&root, "bad", mvp(SEED), &[bad], Profile::personal(), brain(), opts()).err();
+        assert!(err.unwrap().to_string().contains(says));
+        assert!(!root.exists());
+    }
+}
+
 /// The same seed must give the same world on every computer and system.
 /// The hash covers the world rules and brain v0. If a change to either
 /// alters it on purpose, bump the matching version
@@ -825,4 +874,16 @@ fn golden_hash_is_stable_across_machines() {
 // that followed inside brain v16 (small children wait in the dark, the
 // wounded rest after forty steps, carers learn food from a child's
 // illness) acts after the first day of this world and did not move it.
-const GOLDEN_DAY_ONE: &str = "c962173311e0dd86816d1252006b20319379bc567f364976544807c0cc72541e";
+//
+// Changed on purpose by sight (#46: rules v6, thermo v4, brain version
+// 17): a line of sight over the ground and through trees, others seen by
+// their size and motion, food made out only beside the agent; the body
+// notes whether it moved. The value before was
+// c962173311e0dd86816d1252006b20319379bc567f364976544807c0cc72541e.
+//
+// Changed on purpose by hearing (#47: rules v7, brain version 18): steps,
+// a child's cry, thunder and water heard with thresholds and masking; the
+// cry is a sound instead of a radius, and a mother walks toward a cry
+// from out of sight. The value before was
+// 63223ba95bb60e0cf85b4faea541f255778ba4b9864bd20b8b3a1350c8cf7cff.
+const GOLDEN_DAY_ONE: &str = "37d5b16b345f906cb9297573ec96d22fc3d42b74d348fef5b8a6e54cec2dba24";
