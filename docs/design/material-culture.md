@@ -1,8 +1,8 @@
 # Material culture: substances, body actions, building and invention
 
 Design document for issue #36 (items, clothing, fire, inventions and
-imitation), with the substance part of #55. Status: draft for the owner,
-7 December 2026. Repository texts are in English; the owner is answered in
+imitation), with the substance part of #55. Status: accepted by the owner on
+7 December 2026 (section 20). Repository texts are in English; the owner is answered in
 Russian.
 
 ## Contents
@@ -26,7 +26,7 @@ Russian.
 17. Determinism, storage and speed
 18. Implementation order (pull requests)
 19. Coordination with mind v1 (#65, #76)
-20. Open questions for the owner
+20. Questions to the owner and his decisions
 21. References
 
 ## 1. Summary
@@ -575,7 +575,9 @@ with mind v1 steps 1–4.
 - Act percepts in `Observation` use the same percept-without-id scheme as
   mind v1 step 5.
 
-## 20. Open questions for the owner
+## 20. Questions to the owner and his decisions
+
+The owner accepted all four proposals below on 7 December 2026.
 
 1. **Start without a mind that can use tools.** Steps 2–5 make matter and
    physics real, but in worlds run by brain v0 nobody will pick anything up

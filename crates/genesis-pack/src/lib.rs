@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ground;
+pub mod substances;
 
 use genesis_core::WorldConfig;
 use genesis_core::catalog::{
@@ -34,6 +35,7 @@ const BASE_PLANTS: &str = include_str!("../../../packs/base/plants.json");
 const BASE_CLIMATES: &str = include_str!("../../../packs/base/climates.json");
 const BASE_DISEASES: &str = include_str!("../../../packs/base/diseases.json");
 const BASE_LIFE: &str = include_str!("../../../packs/base/life.json");
+const BASE_SUBSTANCES: &str = include_str!("../../../packs/base/substances.json");
 
 /// Why a pack cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +77,11 @@ struct Tables {
     diseases: Option<String>,
     /// Life history and genes of the agents' species.
     life: String,
+    /// Substances with their measured properties
+    /// (`docs/design/material-culture.md`). Checked with the pack; not yet
+    /// part of the catalog, so worlds do not depend on it.
+    #[serde(default)]
+    substances: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -931,6 +938,10 @@ pub fn parse(pack_json: &str, read: impl Fn(&str) -> Option<String>) -> Result<C
     let life_json: LifeJson = parse_json(&life_file, &text)?;
     let life = life(life_json).map_err(|m| err(&life_file, m))?;
 
+    if let Some(file) = pack.tables.substances.filter(|f| !f.is_empty()) {
+        substances::parse(&file, &load(&file)?)?;
+    }
+
     let catalog = Catalog {
         packs: vec![PackRef { id: pack.id, version: pack.version }],
         plants: species,
@@ -954,8 +965,14 @@ pub fn try_base() -> Result<Catalog, PackError> {
         "climates.json" => Some(BASE_CLIMATES.to_string()),
         "diseases.json" => Some(BASE_DISEASES.to_string()),
         "life.json" => Some(BASE_LIFE.to_string()),
+        "substances.json" => Some(BASE_SUBSTANCES.to_string()),
         _ => None,
     })
+}
+
+/// The substances table of the built-in pack. Checked by the tests.
+pub fn base_substances() -> substances::SubstanceTable {
+    substances::parse("substances.json", BASE_SUBSTANCES).expect("built-in substances table is broken")
 }
 
 /// The built-in pack. It is checked by the tests, so it always parses.
@@ -1044,6 +1061,7 @@ mod tests {
             "climates.json" => Some(BASE_CLIMATES.to_string()),
             "diseases.json" => Some(r#"{"diseases": []}"#.to_string()),
             "life.json" => Some(BASE_LIFE.to_string()),
+            "substances.json" => Some(BASE_SUBSTANCES.to_string()),
             _ => None,
         })
     }
@@ -1055,6 +1073,7 @@ mod tests {
             "climates.json" => Some(BASE_CLIMATES.to_string()),
             "diseases.json" => Some(diseases.clone()),
             "life.json" => Some(BASE_LIFE.to_string()),
+            "substances.json" => Some(BASE_SUBSTANCES.to_string()),
             _ => None,
         })
     }
@@ -1106,6 +1125,7 @@ mod tests {
             "plants.json" => Some(BASE_PLANTS.to_string()),
             "climates.json" => Some(BASE_CLIMATES.to_string()),
             "life.json" => Some(BASE_LIFE.to_string()),
+            "substances.json" => Some(BASE_SUBSTANCES.to_string()),
             _ => None,
         })
         .unwrap_err();
@@ -1201,6 +1221,7 @@ mod tests {
             "climates.json" => Some(climates.clone()),
             "diseases.json" => Some(BASE_DISEASES.to_string()),
             "life.json" => Some(BASE_LIFE.to_string()),
+            "substances.json" => Some(BASE_SUBSTANCES.to_string()),
             _ => None,
         })
         .unwrap_err();
@@ -1217,6 +1238,7 @@ mod tests {
             "climates.json" => Some(BASE_CLIMATES.to_string()),
             "diseases.json" => Some(BASE_DISEASES.to_string()),
             "life.json" => Some(life.clone()),
+            "substances.json" => Some(BASE_SUBSTANCES.to_string()),
             _ => None,
         })
     }

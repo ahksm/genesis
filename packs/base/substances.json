@@ -1,0 +1,227 @@
+{
+  "about": "Substances of the start at the lower Omo (docs/design/material-culture.md, section 4). Every value is [min, max] in the unit of its property, with the key of its source in `references`. A value taken from a related material is marked with `analogue`. A property left out is not known yet: a rule that needs it does not run on that substance until a sourced value is entered.",
+  "references": {
+    "nickel2022": "Nickel, K. G., & Schmidt, P. (2022). Knapping force as a function of stone heat treatment. PLOS ONE 17(12): e0278643. https://doi.org/10.1371/journal.pone.0278643 (Table 1, unheated flint VC-12-05 and silcretes WK-13-08, WK-13-13: E, strength σ1 as mean ± s.d., K_IC by indentation)",
+    "balme2004": "Balme, M. R., Rocchi, V., Jones, C., Sammonds, P. R., Meredith, P. G., & Boon, S. (2004). Fracture toughness measurements on igneous rocks using a high-pressure, high-temperature rock fracture mechanics cell. Journal of Volcanology and Geothermal Research 132(2-3): 159-172. https://doi.org/10.1016/S0377-0273(03)00343-3",
+    "backers2004": "Backers, T. (2004). Fracture toughness determination and micromechanics of rock under mode I and mode II loading. Doctoral thesis, University of Potsdam (Table 2-1, compiled from Bearman et al. 1989, Guo 1990, Ouchterlony & Sun 1983 and others)",
+    "mindat_quartz": "Mindat.org, Quartz (min-3337): hardness 7, density 2.65-2.66 g/cm3 measured, conchoidal fracture. https://www.mindat.org/min-3337.html",
+    "mindat_hematite": "Mindat.org, Hematite (min-1856): hardness 5-6, density 5.26 g/cm3 measured; earthy fine-grained material rust-red. https://www.mindat.org/min-1856.html",
+    "libretexts_chalcedony": "Geosciences LibreTexts, Gemology, 16.6.1 Chalcedony (2022): hardness 6.5-7, specific gravity 2.60, conchoidal fracture; the name covers microcrystalline quartz varieties such as jasper. https://geo.libretexts.org/Bookshelves/Geology/Gemology/16%3A_Gemstones/16.06%3A_Quartz_-_Polycrystalline/16.6.01%3A_Chalcedony",
+    "cameo_obsidian": "CAMEO (Museum of Fine Arts, Boston), Obsidian: Mohs 5-7, density 2.4 g/ml, conchoidal fracture. https://cameo.mfa.org/wiki/Obsidian",
+    "doitpoms_bone": "DoITPoMS, University of Cambridge, Mechanical properties of bone: cortical bone, longitudinal Young's modulus 11-21 GPa, tensile strength 60-70 MPa. https://www.doitpoms.ac.uk/tlplib/bones/bone_mechanical.php",
+    "fao_acacia": "FAO, Table 2.1.2 The timber properties of Acacia species and their uses (document V5360E): A. sieberiana 655, A. karroo 800, A. xanthophloea 880 kg/m3. https://www.fao.org/4/V5360E/v5360e0f.htm"
+  },
+  "substances": [
+    {
+      "id": "flint",
+      "name": "Flint",
+      "family": "stone",
+      "fracture": "conchoidal",
+      "colour": "#5f574f",
+      "props": {
+        "density": { "value": [2600, 2600], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" },
+        "hardness_mohs_x10": { "value": [65, 70], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" },
+        "elastic_modulus": { "value": [73900, 75700], "src": "nickel2022" },
+        "fracture_toughness": { "value": [1710, 1850], "src": "nickel2022" },
+        "flexural_strength": { "value": [144800, 188200], "src": "nickel2022" }
+      }
+    },
+    {
+      "id": "chert",
+      "name": "Chert",
+      "family": "stone",
+      "fracture": "conchoidal",
+      "colour": "#8a7b68",
+      "props": {
+        "density": { "value": [2600, 2600], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" },
+        "hardness_mohs_x10": { "value": [65, 70], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" },
+        "elastic_modulus": { "value": [73900, 75700], "src": "nickel2022", "analogue": "flint" },
+        "fracture_toughness": { "value": [1710, 1850], "src": "nickel2022", "analogue": "flint" }
+      }
+    },
+    {
+      "id": "jasper",
+      "name": "Jasper",
+      "family": "stone",
+      "fracture": "conchoidal",
+      "colour": "#8e3b2c",
+      "props": {
+        "density": { "value": [2600, 2600], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" },
+        "hardness_mohs_x10": { "value": [65, 70], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" }
+      }
+    },
+    {
+      "id": "chalcedony",
+      "name": "Chalcedony",
+      "family": "stone",
+      "fracture": "conchoidal",
+      "colour": "#b9b3a6",
+      "props": {
+        "density": { "value": [2600, 2600], "src": "libretexts_chalcedony" },
+        "hardness_mohs_x10": { "value": [65, 70], "src": "libretexts_chalcedony" }
+      }
+    },
+    {
+      "id": "silcrete",
+      "name": "Silcrete",
+      "family": "stone",
+      "fracture": "conchoidal",
+      "colour": "#a8987a",
+      "props": {
+        "elastic_modulus": { "value": [64000, 77300], "src": "nickel2022" },
+        "fracture_toughness": { "value": [1710, 1850], "src": "nickel2022" },
+        "flexural_strength": { "value": [36800, 58000], "src": "nickel2022" }
+      }
+    },
+    {
+      "id": "quartz",
+      "name": "Vein quartz",
+      "family": "mineral",
+      "fracture": "conchoidal",
+      "colour": "#e6e2da",
+      "props": {
+        "density": { "value": [2650, 2660], "src": "mindat_quartz" },
+        "hardness_mohs_x10": { "value": [70, 70], "src": "mindat_quartz" }
+      }
+    },
+    {
+      "id": "obsidian",
+      "name": "Obsidian",
+      "family": "stone",
+      "fracture": "conchoidal",
+      "colour": "#1c1b1f",
+      "props": {
+        "density": { "value": [2400, 2400], "src": "cameo_obsidian" },
+        "hardness_mohs_x10": { "value": [50, 70], "src": "cameo_obsidian" }
+      }
+    },
+    {
+      "id": "basalt_fine",
+      "name": "Fine-grained basalt",
+      "family": "stone",
+      "fracture": "irregular",
+      "colour": "#3d3b3a",
+      "props": {
+        "density": { "value": [2700, 2950], "src": "balme2004" },
+        "fracture_toughness": { "value": [1500, 2370], "src": "balme2004" }
+      }
+    },
+    {
+      "id": "basalt_vesicular",
+      "name": "Vesicular basalt",
+      "family": "stone",
+      "fracture": "irregular",
+      "colour": "#4a4542",
+      "props": {
+        "density": { "value": [2400, 2400], "src": "balme2004" },
+        "fracture_toughness": { "value": [1290, 1440], "src": "balme2004" }
+      }
+    },
+    {
+      "id": "rhyolite",
+      "name": "Rhyolite",
+      "family": "stone",
+      "fracture": "irregular",
+      "colour": "#b49a8a",
+      "props": {}
+    },
+    {
+      "id": "limestone",
+      "name": "Limestone",
+      "family": "stone",
+      "fracture": "crumbling",
+      "colour": "#cfc6b0",
+      "props": {
+        "fracture_toughness": { "value": [820, 2210], "src": "backers2004" }
+      }
+    },
+    {
+      "id": "haematite",
+      "name": "Haematite (red ochre)",
+      "family": "mineral",
+      "fracture": "irregular",
+      "colour": "#9a3b25",
+      "props": {
+        "density": { "value": [5260, 5260], "src": "mindat_hematite" },
+        "hardness_mohs_x10": { "value": [50, 60], "src": "mindat_hematite" }
+      }
+    },
+    {
+      "id": "clay",
+      "name": "Clay (vertisol)",
+      "family": "earth",
+      "fracture": "ductile",
+      "colour": "#4b3f33",
+      "props": {}
+    },
+    {
+      "id": "acacia_wood",
+      "name": "Acacia wood, dry",
+      "family": "wood",
+      "fracture": "splitting",
+      "colour": "#7a5532",
+      "props": {
+        "density": { "value": [655, 880], "src": "fao_acacia", "analogue": "A. sieberiana, A. karroo, A. xanthophloea" }
+      }
+    },
+    {
+      "id": "palm_leaf",
+      "name": "Doum palm leaf",
+      "family": "plant",
+      "fracture": "fibrous",
+      "colour": "#9c9a5a",
+      "props": {}
+    },
+    {
+      "id": "grass",
+      "name": "Dry grass stems",
+      "family": "plant",
+      "fracture": "fibrous",
+      "colour": "#c2a96a",
+      "props": {}
+    },
+    {
+      "id": "bark_fibre",
+      "name": "Bark fibre",
+      "family": "plant",
+      "fracture": "fibrous",
+      "colour": "#8c6a48",
+      "props": {}
+    },
+    {
+      "id": "bone",
+      "name": "Cortical bone",
+      "family": "animal",
+      "fracture": "splitting",
+      "colour": "#e8dfc8",
+      "props": {
+        "elastic_modulus": { "value": [11000, 21000], "src": "doitpoms_bone" },
+        "tensile_strength": { "value": [60000, 70000], "src": "doitpoms_bone" }
+      }
+    },
+    {
+      "id": "hide",
+      "name": "Hide, fresh",
+      "family": "animal",
+      "fracture": "ductile",
+      "colour": "#8a6a52",
+      "props": {}
+    },
+    {
+      "id": "sinew",
+      "name": "Sinew",
+      "family": "animal",
+      "fracture": "fibrous",
+      "colour": "#d9cbb0",
+      "props": {}
+    },
+    {
+      "id": "water",
+      "name": "Water",
+      "family": "liquid",
+      "fracture": "none",
+      "colour": "#5a7d9a",
+      "props": {}
+    }
+  ]
+}
