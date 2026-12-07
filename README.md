@@ -239,6 +239,9 @@ embedded in the program.
 
 # life cycle: 30 years of the "Founding pair" (one line per year)
 .\target\release\genesis.exe bench --audit --years 30 --preset pair
+
+# lab experiment: variants × seeds → one table (plus .result.md and .result.json files beside it)
+.\target\release\genesis.exe lab run experiments\example-meal-gap.json --check-replay
 ```
 
 Duration for `--for`: `90m` (minutes), `6h` (hours), `3d` (days), `1y`
@@ -506,7 +509,7 @@ write down the last link of the chain somewhere (it is shown by `info` and
 | `genesis-log` | Checksummed logs, hash chain, atomic file writes |
 | `genesis-runtime` | Shell: running, logs, snapshots, recovery, verification |
 | `genesis-view` | Local API v1 server and the embedded page with the map |
-| `genesis-lab` | Lab: balance audit (`bench --audit`) and terrain number fitting (`bench --calibrate-terrain`); the audit report is text, identical byte for byte with the same settings |
+| `genesis-lab` | Lab: experiments "variants × seeds → one table" (`lab run`), balance audit (`bench --audit`) and terrain number fitting (`bench --calibrate-terrain`); reports are identical byte for byte with the same settings |
 | `genesis-cli` | The `genesis` command |
 | `client/` | The page: TypeScript and PixiJS (WebGL), built into `client/dist` |
 
