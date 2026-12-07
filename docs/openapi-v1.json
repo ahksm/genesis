@@ -1942,7 +1942,9 @@
               "nurse",
               "feed",
               "carry",
-              "put_down"
+              "put_down",
+              "pick",
+              "drop"
             ],
             "description": "What the agent did on the last tick; rest means lying without falling asleep."
           },
@@ -2230,7 +2232,9 @@
               "miscarried",
               "weaned",
               "became_adult",
-              "chunk_discovered"
+              "chunk_discovered",
+              "picked",
+              "dropped"
             ]
           },
           "importance": {
@@ -2408,6 +2412,8 @@
               "feed",
               "carry",
               "put_down",
+              "pick",
+              "drop",
               null
             ],
             "description": "What the agent did on the last tick; null for a dead agent."
@@ -6677,7 +6683,9 @@
               "nurse",
               "feed",
               "carry",
-              "put_down"
+              "put_down",
+              "pick",
+              "drop"
             ]
           },
           "action_text": {

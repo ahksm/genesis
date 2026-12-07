@@ -32,11 +32,12 @@ import { moodOf, moods } from './scene/mood';
 import { looks } from './scene/kinlook';
 import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
-import { AgentsPanel } from './panels/agents';
 import { ChroniclePanel } from './panels/chronicle';
 import { animalsAt, SpeciesPanel } from './panels/species';
 import { ConsolePanel, type PickControl } from './panels/console';
-import { EventsPanel } from './panels/events';
+import { EventLogView } from './research/eventlog';
+import { PopulationView } from './research/population';
+import { DataMap } from './research/datamap';
 import { StatsPanel } from './panels/stats';
 import { TopBar } from './panels/topbar';
 import { stateWord } from './kin';
@@ -46,8 +47,8 @@ import { cellAir } from './terrain';
 import { Timeline, type ReplayAgent } from './timeline';
 import { WorldData } from './worlddata';
 
-const NO_TOKEN_TEXT = 'Откройте ссылку из окна программы genesis: в ней есть ключ доступа.';
-const OFFLINE_TEXT = 'Нет связи с программой genesis: возможно, она остановлена. Запустите её снова.';
+const NO_TOKEN_TEXT = 'Open the link from the genesis program window: it carries the access key.';
+const OFFLINE_TEXT = 'No connection to the genesis program: it may have stopped. Start it again.';
 
 /** Программа перезапущена, а вкладка осталась от прошлого запуска. */
 let staleTab = false;
@@ -70,7 +71,7 @@ function setupAuth(): void {
       banner.textContent = OFFLINE_TEXT;
     } else {
       banner.hidden = store.auth === 'ok';
-      banner.textContent = store.auth === 'rejected' ? `Ключ доступа не подошёл. ${NO_TOKEN_TEXT}` : NO_TOKEN_TEXT;
+      banner.textContent = store.auth === 'rejected' ? `The access key was not accepted. ${NO_TOKEN_TEXT}` : NO_TOKEN_TEXT;
     }
     document.body.classList.toggle('no-auth', store.auth !== 'ok');
   };
@@ -82,8 +83,6 @@ function setupAuth(): void {
 function setupTabs(): void {
   const buttons = document.querySelectorAll<HTMLButtonElement>('[data-tab]');
   const show = (tab: TabName): void => {
-    // Графикам нужно место: на вкладке «Статистика» боковая панель шире.
-    document.body.classList.toggle('wide-side', tab === 'stats');
     for (const b of buttons) {
       const on = b.dataset['tab'] === tab;
       b.classList.toggle('active', on);
@@ -91,19 +90,32 @@ function setupTabs(): void {
       const body = document.getElementById(`tab-${b.dataset['tab'] ?? ''}`);
       if (body) body.hidden = !on;
     }
+    // The map measures its box only while it is shown.
+    if (tab === 'map') window.dispatchEvent(new Event('resize'));
   };
   for (const b of buttons) {
-    b.addEventListener('click', () => store.setTab((b.dataset['tab'] ?? 'agent') as TabName));
+    b.addEventListener('click', () => store.setTab((b.dataset['tab'] ?? 'map') as TabName));
   }
   store.on('tab', show);
   show(store.tab);
+  // The agent record: open beside every view, hidden on request.
+  const toggle = byId('btn-inspector');
+  const renderInspector = (open: boolean): void => {
+    document.body.classList.toggle('no-inspector', !open);
+    toggle.classList.toggle('on', open);
+    window.dispatchEvent(new Event('resize'));
+  };
+  toggle.addEventListener('click', () => store.inspect(!store.inspector));
+  byId('insp-close').addEventListener('click', () => store.inspect(false));
+  store.on('inspector', renderInspector);
+  renderInspector(store.inspector);
 }
 
 function showFatal(title: string, detail: string, withReload = true): void {
   const box = byId('fatal');
   clear(box);
   const card = el('div', { class: 'fatal-card' }, el('h2', { text: title }), el('p', { text: detail }));
-  if (withReload) card.append(button('Обновить страницу', () => location.reload(), 'btn btn-primary'));
+  if (withReload) card.append(button('Reload the page', () => location.reload(), 'btn btn-primary'));
   box.append(card);
   box.hidden = false;
 }
@@ -112,7 +124,7 @@ function showMapMessage(text: string, withReload: boolean): void {
   const box = byId('map-error');
   clear(box);
   box.append(el('p', { text }));
-  if (withReload) box.append(button('Перезагрузить', () => location.reload(), 'btn btn-primary'));
+  if (withReload) box.append(button('Reload', () => location.reload(), 'btn btn-primary'));
   box.hidden = false;
 }
 
@@ -127,8 +139,8 @@ async function loadWorld(): Promise<WorldInfo | null> {
     const detail =
       e instanceof ApiError && e.status !== 0
         ? e.message
-        : 'Проверьте, что программа genesis запущена (genesis view …), и откройте ссылку из её окна.';
-    showFatal('Нет связи с программой genesis', detail);
+        : 'Check that the genesis program is running (genesis view …) and open the link from its window.';
+    showFatal('No connection to the genesis program', detail);
     return null;
   }
 }
@@ -167,24 +179,24 @@ function stageWord(a: FrameAgent): string {
   const f = a.sex === 'female';
   switch (a.stage) {
     case 'infant':
-      return 'маленький ребёнок';
+      return 'infant';
     case 'child':
-      return f ? 'девочка' : 'мальчик';
+      return f ? 'girl' : 'boy';
     case 'adolescent':
-      return f ? 'девушка' : 'юноша';
+      return f ? 'adolescent girl' : 'adolescent boy';
     case 'elder':
-      return f ? 'пожилая женщина' : 'пожилой мужчина';
+      return f ? 'elderly woman' : 'elderly man';
     default:
-      return f ? 'женщина' : 'мужчина';
+      return f ? 'woman' : 'man';
   }
 }
 
 /** Дети на руках, беременность: « · на руках у A3». */
 function lifeWords(a: FrameAgent): string {
   const parts: string[] = [];
-  if (a.carried_by !== null && a.carried_by !== undefined) parts.push(`на руках у ${agentName(a.carried_by)}`);
-  if (a.carrying !== null && a.carrying !== undefined) parts.push(`несёт ${agentName(a.carrying)}`);
-  if (a.pregnant) parts.push('беременна');
+  if (a.carried_by !== null && a.carried_by !== undefined) parts.push(`carried by ${agentName(a.carried_by)}`);
+  if (a.carrying !== null && a.carrying !== undefined) parts.push(`carries ${agentName(a.carrying)}`);
+  if (a.pregnant) parts.push('pregnant');
   return parts.map((p) => ` · ${p}`).join('');
 }
 
@@ -193,7 +205,7 @@ function healthWords(marks: number, sex: string): string {
   const parts: string[] = [];
   const w = (key: Parameters<typeof stateWord>[1]): string => stateWord(sex, key);
   if (marks & MARK_SICK) parts.push(marks & MARK_INFECTIOUS ? `${w('sick')}, ${w('infectious')}` : w('sick'));
-  else if (marks & MARK_INCUBATING) parts.push(marks & MARK_INFECTIOUS ? `${w('infected')}, уже ${w('infectious')}` : w('infected'));
+  else if (marks & MARK_INCUBATING) parts.push(marks & MARK_INFECTIOUS ? `${w('infected')}, already ${w('infectious')}` : w('infected'));
   if (marks & MARK_INJURED) parts.push(w('hurt'));
   return parts.map((p) => ` · ${p}`).join('');
 }
@@ -236,31 +248,31 @@ async function main(): Promise<void> {
     const mammals = ll ? animalsAt(ll.lat, ll.lon) : null;
     if (mammals) parts.push(`mammal ranges: ${mammals.length} species`);
     const c = data.cell(x, y);
-    if (!data.seenAt(x, y)) parts.push('эта местность ещё не открыта');
-    else if (!c) parts.push('загружается…');
+    if (!data.seenAt(x, y)) parts.push('this ground is not explored yet');
+    else if (!c) parts.push('loading…');
     else {
-      parts.push(`высота ${formatInt(Math.round(c.elevation / 10))} м`);
-      if (c.rugged > 0) parts.push(c.rugged >= 255 ? 'неровность 25,5 м и больше' : `неровность ${formatDecimal(c.rugged / 10, 1)} м`);
+      parts.push(`elevation ${formatInt(Math.round(c.elevation / 10))} m`);
+      if (c.rugged > 0) parts.push(c.rugged >= 255 ? 'ruggedness 25.5 m or more' : `ruggedness ${formatDecimal(c.rugged / 10, 1)} m`);
       // Пока вода этого дня не пришла, водой считается котловина.
       const depth = c.depth ?? c.basin;
       const plant = world.plants.find((p) => p.index === c.species);
       if (depth > 0) {
-        if (c.flags & WATER_FROZEN) parts.push(`лёд, вода ${formatInt(depth)} дм`);
+        if (c.flags & WATER_FROZEN) parts.push(`ice, water ${formatInt(depth)} dm`);
         else {
-          let w = `вода ${formatInt(depth)} дм`;
-          if (depth <= world.water.wade_depth) w += ', брод';
-          if (c.flags & WATER_STAGNANT) w += ', стоячая';
+          let w = `water ${formatInt(depth)} dm`;
+          if (depth <= world.water.wade_depth) w += ', fordable';
+          if (c.flags & WATER_STAGNANT) w += ', stagnant';
           parts.push(w);
         }
       } else {
-        if (c.basin > 0) parts.push('пересохший пруд');
+        if (c.basin > 0) parts.push('dried-up pond');
         if (plant) {
           const eats = plant.kind !== 'none' && plant.hunger_relief > 0;
-          parts.push(!eats || c.food === null ? plant.name : c.food > 0 ? `${plant.name}: еды ${formatInt(c.food)} ед.` : `${plant.name}: еды нет`);
+          parts.push(!eats || c.food === null ? plant.name : c.food > 0 ? `${plant.name}: food ${formatInt(c.food)} units` : `${plant.name}: no food`);
         } else if ((c.food ?? 0) > 0) {
-          parts.push(`еда оператора: ${formatInt(c.food ?? 0)} ед.`);
+          parts.push(`operator's food: ${formatInt(c.food ?? 0)} units`);
         }
-        if (c.flags & WATER_SNOW) parts.push('снег');
+        if (c.flags & WATER_SNOW) parts.push('snow');
         const f = store.frame;
         if (f) {
           const tr = world.temperature;
@@ -273,7 +285,7 @@ async function main(): Promise<void> {
             shadeLight: tr.shade_light,
             shadeAir: tr.shade_air,
           });
-          parts.push(air < f.weather.air - Math.floor((Math.max(0, c.elevation) * tr.lapse_per_km) / 10000) ? `${formatTemp(air)} в тени` : formatTemp(air));
+          parts.push(air < f.weather.air - Math.floor((Math.max(0, c.elevation) * tr.lapse_per_km) / 10000) ? `${formatTemp(air)} in shade` : formatTemp(air));
         }
       }
     }
@@ -284,8 +296,7 @@ async function main(): Promise<void> {
   const map = new SceneView(byId('map-host'), byId('tooltip'), data, {
     select: (id) => {
       store.select(id);
-      // На вкладке «Агенты» выбор с карты подсвечивает строку: список не прячем.
-      if (store.tab !== 'agents') store.setTab('agent');
+      store.inspect();
     },
     pick: (x, y) => pickHandlers?.onPick(x, y),
     cancelPick: () => pickHandlers?.onCancel(),
@@ -297,25 +308,25 @@ async function main(): Promise<void> {
       if (store.replay.active) {
         const r = replayAgents.get(id);
         const sex = lastLook.get(id)?.male === false ? 'female' : 'male';
-        const was = [r?.carried ? 'на руках' : '', r?.asleep ? 'спит' : '', r?.sick ? stateWord(sex, 'sick') : '', r?.injured ? stateWord(sex, 'hurt') : ''].filter((x) => x);
-        return [`${agentName(id)} · повтор`, ...was].join(' · ');
+        const was = [r?.carried ? 'carried' : '', r?.asleep ? 'asleep' : '', r?.sick ? stateWord(sex, 'sick') : '', r?.injured ? stateWord(sex, 'hurt') : ''].filter((x) => x);
+        return [`${agentName(id)} · replay`, ...was].join(' · ');
       }
       const a = store.agent(id);
       if (!a) return agentName(id);
-      const sleep = a.asleep ? ' · спит' : '';
+      const sleep = a.asleep ? ' · asleep' : '';
       // [персонажи] Вторая строка — настроение и его причина (то же, что на лице).
       const mood = moods.of(id);
       const head = `${agentName(id)} · ${stageWord(a)}${lifeWords(a)}${mood ? `\n${mood.reason}` : ''}`;
-      return `${head}\nголод ${formatPercent(a.hunger)} · жажда ${formatPercent(a.thirst)} · силы ${formatPercent(a.energy)} · здоровье ${formatPercent(healthShare(a.health, a.health_max))}${mood ? '' : sleep}${healthWords(a.marks ?? 0, a.sex)}`;
+      return `${head}\nhunger ${formatPercent(a.hunger)} · thirst ${formatPercent(a.thirst)} · energy ${formatPercent(a.energy)} · health ${formatPercent(healthShare(a.health, a.health_max))}${mood ? '' : sleep}${healthWords(a.marks ?? 0, a.sex)}`;
     },
-    contextLost: () => showMapMessage('Видеокарта сбросила изображение карты. Обычно помогает перезагрузка страницы.', true),
+    contextLost: () => showMapMessage('The graphics card dropped the map image. Reloading the page usually helps.', true),
     contextRestored: () => hideMapMessage(),
   });
   try {
     await map.init();
   } catch (e) {
-    console.warn('WebGL не запустился', e);
-    showMapMessage('Не удалось включить WebGL: карта не может быть нарисована. Обновите браузер или включите аппаратное ускорение в его настройках.', true);
+    console.warn('WebGL did not start', e);
+    showMapMessage('Could not start WebGL: the map cannot be drawn. Update the browser or turn on hardware acceleration in its settings.', true);
   }
   map.setWorld(world, calendar.daysPerYear);
   byId('btn-fit').addEventListener('click', () => map.fit());
@@ -331,7 +342,7 @@ async function main(): Promise<void> {
     for (const v of SCALE_M) if (v * pxPerM <= 180) m = v;
     const w = m * pxPerM;
     scaleLine.style.width = `${w.toFixed(2)}px`;
-    setText(scaleText, m >= 1000 ? `${formatInt(m / 1000)} км` : `${formatInt(m)} м`);
+    setText(scaleText, m >= 1000 ? `${formatInt(m / 1000)} km` : `${formatInt(m)} m`);
     scaleBar.dataset['m'] = String(m);
     scaleBar.dataset['px'] = w.toFixed(2);
   };
@@ -340,6 +351,34 @@ async function main(): Promise<void> {
   // Мини-карта в углу: открытая местность, рамка видимого, «Следить» и приближение.
   const minimap = new Minimap(byId('minimap'), map, data);
   map.avoidCorner(() => minimap.overviewBox());
+
+  // ---- map style: a plain data map (default) or the illustrated scene ----
+  const dataMap = new DataMap(byId<HTMLCanvasElement>('data-map'), map, data, world);
+  const dataLegend = el('div', {
+    class: 'legend data-legend',
+    text: 'Data map — tint: elevation; shading: relief; blue: water by depth (pale: ice); green: vegetation by richness; dark: not yet explored. Agents: circle female, square male; white awake, amber with a pressing need, grey asleep; red outline ill or injured; small marks are children. Labels that would overlap are left out. Grid in km from the start point (+).',
+  });
+  byId('map-legend').after(dataLegend);
+  const styleBox = byId('map-style');
+  const STYLE_KEY = 'genesis.mapStyle';
+  const styles: Array<{ key: 'data' | 'scene'; label: string; title: string }> = [
+    { key: 'data', label: 'Data', title: 'A plain map of measured values: elevation, relief, water, vegetation, agents by number' },
+    { key: 'scene', label: 'Illustrated', title: 'The illustrated scene with figures, plants, weather and the map layers' },
+  ];
+  const setStyle = (key: 'data' | 'scene'): void => {
+    localStorage.setItem(STYLE_KEY, key);
+    for (const b of styleBox.children) (b as HTMLElement).classList.toggle('active', (b as HTMLElement).dataset['key'] === key);
+    dataMap.setOn(key === 'data');
+    document.body.classList.toggle('map-data', key === 'data');
+    dataLegend.hidden = key !== 'data';
+  };
+  for (const st of styles) {
+    const b = button(st.label, () => setStyle(st.key), 'seg-btn');
+    b.dataset['key'] = st.key;
+    b.title = st.title;
+    styleBox.append(b);
+  }
+  setStyle(localStorage.getItem(STYLE_KEY) === 'scene' ? 'scene' : 'data');
 
   const layers = new Layers(map, world, data, byId('layer-toggles'), byId('layer-legends'), byId('map-legend'));
   // Карта «по размеру окна» не прячется под переключателями слоёв, кнопкой и легендами.
@@ -374,24 +413,30 @@ async function main(): Promise<void> {
   });
   void data.load().catch((e: unknown) => {
     const why = e instanceof Error ? e.message : String(e);
-    showMapMessage(`Карта открытой местности пришла с ошибкой: ${why}.`, true);
+    showMapMessage(`The map of explored ground came with an error: ${why}.`, true);
   });
 
   // ---- выбор места для команд консоли ----
   const pickHint = byId('pick-hint');
+  let pickFrom: TabName | null = null;
   const onEsc = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') pickHandlers?.onCancel();
   };
   const pick: PickControl = {
     start({ radius, hint, landOnly }, onPick, onCancel) {
       pickHandlers = { onPick, onCancel };
+      // Picking a place needs the map: show it, and come back after.
+      pickFrom = store.tab;
+      if (store.tab !== 'map') store.setTab('map');
       map.setPickMode(radius, landOnly);
-      pickHint.textContent = `${hint} Esc — отмена.`;
+      pickHint.textContent = `${hint} Esc cancels.`;
       pickHint.hidden = false;
       document.addEventListener('keydown', onEsc);
     },
     stop() {
       pickHandlers = null;
+      if (pickFrom !== null && pickFrom !== 'map') store.setTab(pickFrom);
+      pickFrom = null;
       map.setPickMode(null);
       pickHint.hidden = true;
       document.removeEventListener('keydown', onEsc);
@@ -410,8 +455,8 @@ async function main(): Promise<void> {
       .then((d) => map.centerOn(d.x, d.y))
       .catch(() => undefined);
   };
-  new AgentsPanel(byId('tab-agents'));
-  new EventsPanel(byId('tab-events'), (id) => store.select(id, true));
+  new PopulationView(byId('tab-agents'), calendar);
+  new EventLogView(byId('tab-events'));
   new StatsPanel(byId('tab-stats'), world, calendar);
   new ChroniclePanel(byId('tab-chronicle'));
   new SpeciesPanel(byId('tab-species'));
@@ -522,7 +567,7 @@ async function main(): Promise<void> {
     retire();
     store.setConnected(false);
     // «Обновить» не предлагаем: ключ доступа остался бы старым.
-    showFatal('Программа перезапущена', 'Эта вкладка устарела: закройте её и откройте новую ссылку из окна программы.', false);
+    showFatal('The program was restarted', 'This tab is out of date: close it and open the new link from the program window.', false);
     return false;
   };
 
@@ -589,5 +634,5 @@ async function main(): Promise<void> {
 
 void main().catch((e: unknown) => {
   console.error(e);
-  showFatal('Страница не запустилась', e instanceof Error ? e.message : String(e));
+  showFatal('The page did not start', e instanceof Error ? e.message : String(e));
 });

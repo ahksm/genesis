@@ -24,13 +24,13 @@ interface CommandResult {
 }
 
 const STATUS_TEXT: Record<string, string> = {
-  pending: 'ждёт подтверждения',
-  queued: 'подтверждено, будет применено на следующем такте',
-  rejected: 'отменено',
+  pending: 'waiting for confirmation',
+  queued: 'confirmed, applied on the next tick',
+  rejected: 'cancelled',
 };
 /** Самый большой возраст нового агента, лет (как на сервере). */
 const MAX_SPAWN_AGE = 100;
-const QUEUED_PAUSED = 'подтверждено, будет применено, когда мир продолжит или сделает шаг';
+const QUEUED_PAUSED = 'confirmed, applied when the world resumes or steps';
 
 export interface PickOptions {
   /** Радиус квадрата вокруг клетки, 0 — одна клетка. */
@@ -110,16 +110,16 @@ export class ConsolePanel {
     const addRadius = numberInput(0, 16, 3);
     const addUnits = numberInput(1, 250, 20);
     const add: PickTool = {
-      btn: button('Выбрать место на карте', () => this.togglePick(add), 'btn btn-primary'),
-      idleText: 'Выбрать место на карте',
+      btn: button('Pick a place on the map', () => this.togglePick(add), 'btn btn-primary'),
+      idleText: 'Pick a place on the map',
       error: errorBox(),
       begin: () => {
         const radius = intIn(addRadius, 0, 16);
         const units = intIn(addUnits, 1, 250);
-        if (radius === null) return 'Радиус — целое число от 0 до 16.';
-        if (units === null) return 'Еды на участок — целое число от 1 до 250.';
+        if (radius === null) return 'Radius must be a whole number from 0 to 16.';
+        if (units === null) return 'Food per cell must be a whole number from 1 to 250.';
         return {
-          pick: { radius, hint: 'Нажмите на место, куда добавить еду.', landOnly: false },
+          pick: { radius, hint: 'Click where to add food.', landOnly: false },
           command: (x, y) => ({ type: 'add_food', x, y, radius, units }),
         };
       },
@@ -128,43 +128,43 @@ export class ConsolePanel {
     // Убрать еду.
     const clearRadius = numberInput(0, 16, 3);
     const clearFood: PickTool = {
-      btn: button('Выбрать место на карте', () => this.togglePick(clearFood), 'btn btn-primary'),
-      idleText: 'Выбрать место на карте',
+      btn: button('Pick a place on the map', () => this.togglePick(clearFood), 'btn btn-primary'),
+      idleText: 'Pick a place on the map',
       error: errorBox(),
       begin: () => {
         const radius = intIn(clearRadius, 0, 16);
-        if (radius === null) return 'Радиус — целое число от 0 до 16.';
+        if (radius === null) return 'Radius must be a whole number from 0 to 16.';
         return {
-          pick: { radius, hint: 'Нажмите на место, откуда убрать еду.', landOnly: false },
+          pick: { radius, hint: 'Click where to remove food.', landOnly: false },
           command: (x, y) => ({ type: 'clear_food', x, y, radius }),
         };
       },
     };
 
     // Добавить агента: пол и возраст — по желанию.
-    const spawnSex = el('select', { class: 'select', attrs: { 'aria-label': 'Пол' } });
+    const spawnSex = el('select', { class: 'select', attrs: { 'aria-label': 'Sex' } });
     for (const [value, text] of [
-      ['', 'случайный'],
-      ['female', 'женский'],
-      ['male', 'мужской'],
+      ['', 'random'],
+      ['female', 'female'],
+      ['male', 'male'],
     ] as Array<[string, string]>) {
       spawnSex.append(el('option', { text, attrs: { value } }));
     }
     const spawnAge = numberInput(0, MAX_SPAWN_AGE, 25);
     spawnAge.value = '';
-    spawnAge.placeholder = 'взрослый';
+    spawnAge.placeholder = 'adult';
     this.spawnSex = spawnSex;
     const spawn: PickTool = {
-      btn: button('Выбрать место на карте', () => this.togglePick(spawn), 'btn btn-primary'),
-      idleText: 'Выбрать место на карте',
+      btn: button('Pick a place on the map', () => this.togglePick(spawn), 'btn btn-primary'),
+      idleText: 'Pick a place on the map',
       error: errorBox(),
       begin: () => {
         const sex = spawnSex.value === 'female' || spawnSex.value === 'male' ? spawnSex.value : undefined;
         const raw = spawnAge.value.trim();
         const age = raw === '' ? undefined : intIn(spawnAge, 0, MAX_SPAWN_AGE);
-        if (age === null) return `Возраст — целое число лет от 0 до ${MAX_SPAWN_AGE}; пустое поле — взрослый случайного возраста.`;
+        if (age === null) return `Age must be whole years from 0 to ${MAX_SPAWN_AGE}; leave it empty for an adult of random age.`;
         return {
-          pick: { radius: 0, hint: 'Нажмите на сушу там, где появится новый агент.', landOnly: true },
+          pick: { radius: 0, hint: 'Click on land where the new agent will appear.', landOnly: true },
           command: (x, y) => {
             const c: Command = { type: 'spawn_agent', x, y };
             if (sex !== undefined) c.sex = sex;
@@ -184,18 +184,18 @@ export class ConsolePanel {
     this.inputs.push(this.regrowth);
     for (const input of this.inputs) input.addEventListener('input', () => this.clearToolErrors());
     this.proposeBtn = button(
-      'Предложить',
+      'Propose',
       () => void this.propose({ type: 'set_regrowth', percent: Number(this.regrowth.value) }, this.regrowthError),
       'btn btn-primary',
     );
-    this.noTokenNote = el('div', { class: 'warn-box', text: 'Без ключа доступа команды выключены.', hidden: true });
+    this.noTokenNote = el('div', { class: 'warn-box', text: 'Commands are off without the access key.', hidden: true });
 
     // Заразить и вылечить: номер агента подставляется, когда его выбирают на карте.
     const maxAgent = 1000000;
     this.infectAgent = numberInput(1, maxAgent, store.selected ?? 1);
     this.infectAgent.value = store.selected === null ? '' : String(store.selected);
-    this.infectAgent.placeholder = 'номер';
-    this.infectDisease = el('select', { class: 'select', attrs: { 'aria-label': 'Болезнь' } });
+    this.infectAgent.placeholder = 'number';
+    this.infectDisease = el('select', { class: 'select', attrs: { 'aria-label': 'Disease' } });
     for (const d of [...(store.world?.diseases ?? [])].sort((a, b) => a.index - b.index)) {
       this.infectDisease.append(el('option', { text: d.name, attrs: { value: d.id } }));
     }
@@ -203,25 +203,25 @@ export class ConsolePanel {
     this.infectOff = el('div', { class: 'warn-box', hidden: true });
     this.infectNow = el('div', { class: 'hint' });
     this.infectBtn = button(
-      'Предложить',
+      'Propose',
       () => {
         const agent = intIn(this.infectAgent, 1, maxAgent);
-        if (agent === null) return this.showError(this.infectError, 'Номер агента — целое число, как на карте: у A5 это 5.');
+        if (agent === null) return this.showError(this.infectError, 'Agent number is a whole number as on the map: 5 for A5.');
         void this.propose({ type: 'infect_agent', agent, disease: this.infectDisease.value }, this.infectError);
       },
       'btn btn-primary',
     );
     this.healAgent = numberInput(1, maxAgent, store.selected ?? 1);
     this.healAgent.value = store.selected === null ? '' : String(store.selected);
-    this.healAgent.placeholder = 'номер';
+    this.healAgent.placeholder = 'number';
     this.healError = errorBox();
     this.healOff = el('div', { class: 'warn-box', hidden: true });
     this.healNow = el('div', { class: 'hint' });
     this.healBtn = button(
-      'Предложить',
+      'Propose',
       () => {
         const agent = intIn(this.healAgent, 1, maxAgent);
-        if (agent === null) return this.showError(this.healError, 'Номер агента — целое число, как на карте: у A5 это 5.');
+        if (agent === null) return this.showError(this.healError, 'Agent number is a whole number as on the map: 5 for A5.');
         void this.propose({ type: 'heal_agent', agent }, this.healError);
       },
       'btn btn-primary',
@@ -236,7 +236,7 @@ export class ConsolePanel {
     });
     store.on('off', () => this.renderEnabled());
     this.list = el('div', { class: 'cards' });
-    this.listEmpty = el('div', { class: 'muted', text: 'Предложений пока нет.' });
+    this.listEmpty = el('div', { class: 'muted', text: 'No proposals yet.' });
     this.listError = el('div', { class: 'error-box', hidden: true });
 
     const field = (label: string, input: HTMLInputElement): HTMLElement =>
@@ -244,69 +244,69 @@ export class ConsolePanel {
     const selectField = (label: string, input: HTMLSelectElement): HTMLElement =>
       el('label', { class: 'field field-wide' }, el('span', { text: label }), input);
     root.append(
-      el('p', { class: 'lead', text: 'Команды попадают в журнал мира и применяются только после подтверждения.' }),
+      el('p', { class: 'lead', text: 'Commands are written to the world log and applied only after confirmation. Every intervention is part of the experiment record.' }),
       this.noTokenNote,
       el(
         'section',
         { class: 'tool' },
-        el('h3', { text: 'Добавить еду' }),
-        el('div', { class: 'form-row' }, field('Радиус (0–16 участков, до 1,2 км)', addRadius), field('Еды на участок (1–250)', addUnits)),
+        el('h3', { text: 'Add food' }),
+        el('div', { class: 'form-row' }, field('Radius (0–16 cells, up to 1.2 km)', addRadius), field('Food per cell (1–250)', addUnits)),
         el('div', { class: 'form-row' }, add.btn),
-        el('div', { class: 'hint', text: 'Еда появится на суше вокруг выбранного места, не дальше радиуса. Esc — отмена выбора.' }),
+        el('div', { class: 'hint', text: 'Food appears on land around the chosen place, within the radius. Esc cancels the pick.' }),
         add.error,
       ),
       el(
         'section',
         { class: 'tool' },
-        el('h3', { text: 'Убрать еду' }),
-        el('div', { class: 'form-row' }, field('Радиус (0–16 участков, до 1,2 км)', clearRadius)),
+        el('h3', { text: 'Remove food' }),
+        el('div', { class: 'form-row' }, field('Radius (0–16 cells, up to 1.2 km)', clearRadius)),
         el('div', { class: 'form-row' }, clearFood.btn),
-        el('div', { class: 'hint', text: 'Вся еда с суши вокруг выбранного места (не дальше радиуса) пропадёт; растения потом отрастут заново.' }),
+        el('div', { class: 'hint', text: 'All food on land around the chosen place (within the radius) disappears; plants regrow later.' }),
         clearFood.error,
       ),
       el(
         'section',
         { class: 'tool' },
-        el('h3', { text: 'Добавить агента' }),
-        el('div', { class: 'form-row' }, selectField('Пол', spawnSex), field(`Возраст, лет (0–${MAX_SPAWN_AGE})`, spawnAge)),
+        el('h3', { text: 'Add an agent' }),
+        el('div', { class: 'form-row' }, selectField('Sex', spawnSex), field(`Age, years (0–${MAX_SPAWN_AGE})`, spawnAge)),
         el('div', { class: 'form-row' }, spawn.btn),
         el('div', {
           class: 'hint',
-          text: `Агент появится на выбранном участке суши сытым и бодрым, без родителей в мире (поколение 0). Если пол не выбран, он случайный; если возраст не указан — взрослый случайного возраста, как у первых агентов. У добавленного агента нет матери: младенец без материнского молока, скорее всего, не выживет. Живых агентов может быть не больше 1000.`,
+          text: `The agent appears on the chosen land cell fed and rested, with no parents in the world (generation 0). Sex is random unless chosen; without an age it is an adult of random age, like the founders. An added agent has no mother: an infant without breast milk will most likely not survive. At most 1000 agents can be alive.`,
         }),
         spawn.error,
       ),
       el(
         'section',
         { class: 'tool' },
-        el('h3', { text: 'Заразить агента' }),
-        el('div', { class: 'form-row' }, field('Агент (номер)', this.infectAgent), selectField('Болезнь', this.infectDisease)),
+        el('h3', { text: 'Infect an agent' }),
+        el('div', { class: 'form-row' }, field('Agent (number)', this.infectAgent), selectField('Disease', this.infectDisease)),
         el('div', { class: 'form-row' }, this.infectBtn),
         this.infectNow,
-        el('div', { class: 'hint', text: 'Начнётся скрытый период, как при обычном заражении, дальше болезнь пойдёт сама; если она заразная, от агента смогут заразиться другие. Нельзя заразить тем, к чему у агента иммунитет или чем он уже заражён или болен; воспаление — только если есть рана.' }),
+        el('div', { class: 'hint', text: 'An incubation period starts as with a natural infection, then the disease runs its course; if it is contagious, others can catch it from the agent. An agent cannot be infected with what it is immune to or already has; inflammation only with a wound.' }),
         this.infectOff,
         this.infectError,
       ),
       el(
         'section',
         { class: 'tool' },
-        el('h3', { text: 'Вылечить агента' }),
-        el('div', { class: 'form-row' }, field('Агент (номер)', this.healAgent)),
+        el('h3', { text: 'Cure an agent' }),
+        el('div', { class: 'form-row' }, field('Agent (number)', this.healAgent)),
         el('div', { class: 'form-row' }, this.healBtn),
         this.healNow,
-        el('div', { class: 'hint', text: 'Все болезни и заражения агента кончатся выздоровлением (с иммунитетом, как после болезни), рана заживёт. Здоровье команда не прибавляет.' }),
+        el('div', { class: 'hint', text: 'All the agent’s diseases and infections end in recovery (with immunity, as after the disease), the wound heals. The command adds no health.' }),
         this.healOff,
         this.healError,
       ),
       el(
         'section',
         { class: 'tool' },
-        el('h3', { text: 'Рост растений' }),
+        el('h3', { text: 'Plant regrowth' }),
         el('div', { class: 'form-row range-row' }, this.regrowth, this.regrowthLabel),
         el('div', { class: 'form-row' }, this.proposeBtn),
         this.regrowthError,
       ),
-      el('h3', { class: 'section-title', text: 'Предложения' }),
+      el('h3', { class: 'section-title', text: 'Proposals' }),
       this.listError,
       this.listEmpty,
       this.list,
@@ -333,7 +333,7 @@ export class ConsolePanel {
 
   private renderRegrowth(): void {
     const p = Number(this.regrowth.value);
-    const note = p === 0 ? 'засуха' : p === 100 ? 'обычный рост' : p < 100 ? 'медленнее обычного' : 'быстрее обычного';
+    const note = p === 0 ? 'drought' : p === 100 ? 'normal growth' : p < 100 ? 'slower than normal' : 'faster than normal';
     setText(this.regrowthLabel, `${p} % · ${note}`);
   }
 
@@ -343,11 +343,11 @@ export class ConsolePanel {
       const id = intIn(input, 1, 1000000);
       const a = id === null ? undefined : store.agent(id);
       if (id === null) return setText(out, '');
-      if (!a) return setText(out, `${agentName(id)}: такого живого агента сейчас нет.`);
+      if (!a) return setText(out, `${agentName(id)}: no such living agent now.`);
       const m = a.marks ?? 0;
       const w = (key: Parameters<typeof stateWord>[1]): string => stateWord(a.sex, key);
-      const parts = [m & MARK_SICK ? w('sick') : '', !(m & MARK_SICK) && m & MARK_INCUBATING ? `${w('infected')}, признаков ещё нет` : '', m & MARK_INJURED ? w('hurt') : ''].filter((x) => x);
-      setText(out, `${agentName(id)} сейчас: ${parts.length ? parts.join(', ') : w('healthy')}.`);
+      const parts = [m & MARK_SICK ? w('sick') : '', !(m & MARK_SICK) && m & MARK_INCUBATING ? `${w('infected')}, no symptoms yet` : '', m & MARK_INJURED ? w('hurt') : ''].filter((x) => x);
+      setText(out, `${agentName(id)} now: ${parts.length ? parts.join(', ') : w('healthy')}.`);
     };
     say(this.infectAgent, this.infectNow);
     say(this.healAgent, this.healNow);
@@ -381,7 +381,7 @@ export class ConsolePanel {
     const plan = tool.begin();
     if (typeof plan === 'string') return this.showError(tool.error, plan);
     this.picking = tool;
-    setText(tool.btn, 'Отменить выбор (Esc)');
+    setText(tool.btn, 'Cancel the pick (Esc)');
     tool.btn.classList.add('active');
     this.pick.start(
       plan.pick,
@@ -431,7 +431,7 @@ export class ConsolePanel {
 
   /** Текст отказа; отказ профиля запоминается, чтобы выключить эту команду на странице. */
   private failText(command: Command, e: unknown): string {
-    const text = errorText(e, 'Не удалось создать предложение.');
+    const text = errorText(e, 'Could not create the proposal.');
     if (e instanceof ApiError && e.disabledByProfile) store.setOff(command.type, text);
     return text;
   }
@@ -467,7 +467,7 @@ export class ConsolePanel {
       for (const p of proposals) this.upsert(p, false);
     } catch (e) {
       this.listError.hidden = false;
-      setText(this.listError, errorText(e, 'Не удалось получить список предложений.'));
+      setText(this.listError, errorText(e, 'Could not load the proposals.'));
     }
   }
 
@@ -498,13 +498,13 @@ export class ConsolePanel {
     const status = el('div', { class: 'card-status' });
     const result = el('div', { class: 'card-result', hidden: true });
     const error = el('div', { class: 'error-box', hidden: true });
-    const confirmBtn = button('Подтвердить', () => void this.act(p.id, 'confirm'), 'btn btn-primary btn-small');
-    const rejectBtn = button('Отменить', () => void this.act(p.id, 'reject'), 'btn btn-small');
+    const confirmBtn = button('Confirm', () => void this.act(p.id, 'confirm'), 'btn btn-primary btn-small');
+    const rejectBtn = button('Cancel', () => void this.act(p.id, 'reject'), 'btn btn-small');
     const actions = el('div', { class: 'card-actions' }, confirmBtn, rejectBtn);
     const root = el(
       'div',
       { class: 'card' },
-      el('div', { class: 'card-head' }, el('span', { class: 'card-id', text: `Предложение №${p.id}` }), el('span', { class: 'card-summary', text: p.summary })),
+      el('div', { class: 'card-head' }, el('span', { class: 'card-id', text: `Proposal #${p.id}` }), el('span', { class: 'card-summary', text: p.summary })),
       status,
       result,
       error,
@@ -519,8 +519,8 @@ export class ConsolePanel {
     // «Будет применено…» и «ждём…» — только для подтверждённых здесь и сейчас.
     const waiting = p.status === 'queued' && p.command_id !== null && !res && this.confirmedHere.has(p.id);
     const queued = this.paused ? QUEUED_PAUSED : STATUS_TEXT['queued'];
-    const statusText = p.status !== 'queued' ? (STATUS_TEXT[p.status] ?? p.status) : waiting ? queued : 'подтверждено';
-    setText(c.status, `Статус: ${statusText}`);
+    const statusText = p.status !== 'queued' ? (STATUS_TEXT[p.status] ?? p.status) : waiting ? queued : 'confirmed';
+    setText(c.status, `Status: ${statusText}`);
     c.root.dataset['status'] = p.status;
     const pending = p.status === 'pending';
     c.actions.hidden = !pending;
@@ -530,10 +530,10 @@ export class ConsolePanel {
       c.result.hidden = false;
       if (res) {
         // Текст события уже говорит «команда №N отклонена: …».
-        setText(c.result, res.ok ? `выполнено (команда №${p.command_id})` : res.text);
+        setText(c.result, res.ok ? `done (command #${p.command_id})` : res.text);
         c.result.className = `card-result ${res.ok ? 'ok' : 'bad'}`;
       } else {
-        setText(c.result, `ждём, когда мир применит команду №${p.command_id}…`);
+        setText(c.result, `waiting for the world to apply command #${p.command_id}…`);
         c.result.className = 'card-result wait';
       }
     } else {
@@ -592,7 +592,7 @@ export class ConsolePanel {
       c.proposal = p;
     } catch (e) {
       c.error.hidden = false;
-      setText(c.error, errorText(e, 'Не получилось.'));
+      setText(c.error, errorText(e, 'Failed.'));
       if (e instanceof ApiError && e.status === 409) void this.loadList();
     } finally {
       c.busy = false;

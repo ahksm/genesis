@@ -92,9 +92,9 @@ pub fn router(shared: AppState) -> Router {
     for (path, _, handler) in routes() {
         app = app.route(path, handler);
     }
-    app.fallback(|| async { Fail::new(StatusCode::NOT_FOUND, "нет такого адреса") })
+    app.fallback(|| async { Fail::new(StatusCode::NOT_FOUND, "no such address") })
         .method_not_allowed_fallback(|| async {
-            Fail::new(StatusCode::METHOD_NOT_ALLOWED, "этот адрес не принимает такой запрос")
+            Fail::new(StatusCode::METHOD_NOT_ALLOWED, "this address does not take such a request")
         })
         .layer(middleware::from_fn_with_state(shared.clone(), guard))
         .with_state(shared)
@@ -126,7 +126,7 @@ impl Fail {
 
     /// A handler's worker stopped before it answered.
     fn broken() -> Self {
-        Fail::new(StatusCode::INTERNAL_SERVER_ERROR, "не удалось построить ответ")
+        Fail::new(StatusCode::INTERNAL_SERVER_ERROR, "could not build the answer")
     }
 
     fn denied(d: Denied) -> Self {
@@ -179,13 +179,12 @@ impl Caller {
 async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     if !s.allowed_hosts.iter().any(|a| a == host) {
-        return Fail::new(StatusCode::FORBIDDEN, "доступ только с этого компьютера по адресу 127.0.0.1")
-            .into_response();
+        return Fail::new(StatusCode::FORBIDDEN, "access only from this computer at 127.0.0.1").into_response();
     }
     let mut resp = next.run(req).await;
     // The body limit answers in plain English text; errors are JSON.
     if resp.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        resp = Fail::new(StatusCode::PAYLOAD_TOO_LARGE, "тело запроса больше 2 МБ").into_response();
+        resp = Fail::new(StatusCode::PAYLOAD_TOO_LARGE, "request body over 2 MB").into_response();
     }
     let h = resp.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -307,7 +306,7 @@ fn chunk_pair(text: &str) -> Option<(i64, i64)> {
 /// from the origin do not exist.
 fn chunk_at(cx: i64, cy: i64) -> Result<ChunkPos, Fail> {
     if !chunk_in_world(cx, cy) {
-        return Err(Fail::request("квадрат слишком далеко от старта"));
+        return Err(Fail::request("square too far from the start"));
     }
     Ok(ChunkPos { cy: cy as i32, cx: cx as i32 })
 }
@@ -337,12 +336,12 @@ async fn map_discovered(State(s): State<AppState>, who: Caller, Query(q): Query<
         None => None,
         // A version too long for a number is a version from the future.
         Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => Some(v.parse().unwrap_or(u64::MAX)),
-        Some(_) => return Err(Fail::request("неверный параметр since")),
+        Some(_) => return Err(Fail::request("invalid parameter since")),
     };
     let after = match q.get("after") {
         None => None,
         Some(v) => {
-            let (cx, cy) = chunk_pair(v).ok_or_else(|| Fail::request("неверный параметр after"))?;
+            let (cx, cy) = chunk_pair(v).ok_or_else(|| Fail::request("invalid parameter after"))?;
             let near = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
             Some(ChunkPos { cy: near(cy), cx: near(cx) })
         }
@@ -363,13 +362,13 @@ async fn map_chunk(
     let (cx, cy) = at
         .ok()
         .and_then(|Path((cx, cy))| Some((int(&cx)?, int(&cy)?)))
-        .ok_or_else(|| Fail::request("номер квадрата должен быть целым числом"))?;
+        .ok_or_else(|| Fail::request("the square number must be a whole number"))?;
     let pos = chunk_at(cx, cy)?;
     // The fog rule: a chunk nobody has seen is for a caller who asks
     // `reveal=1` and may see it.
     if !s.live().discovered(pos) {
         if !asked_reveal(&q) {
-            let message = "эту местность ещё никто не видел".to_string();
+            let message = "nobody has seen this ground yet".to_string();
             return Err(Fail { status: StatusCode::FORBIDDEN, message, kind: Some("undiscovered") });
         }
         who.may(&s, &Action::RevealTerrain)?;
@@ -396,7 +395,7 @@ async fn map_chunk(
 /// chunks at one tick.
 async fn map_live(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    let wrong = || Fail::request(format!("chunks — от 1 до {LIVE_MAX_CHUNKS} квадратов вида cx:cy через запятую"));
+    let wrong = || Fail::request(format!("chunks: 1 to {LIVE_MAX_CHUNKS} squares as cx:cy, separated by commas"));
     let raw = q.get("chunks").map_or("", String::as_str);
     let items: Vec<&str> = raw.split(',').collect();
     if raw.is_empty() || items.len() > LIVE_MAX_CHUNKS {
@@ -419,7 +418,7 @@ async fn map_live(State(s): State<AppState>, who: Caller, Query(q): Query<HashMa
 /// rectangle of chunks by blocks of 8 × 8 patches.
 async fn map_coarse(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
     who.may(&s, &Action::ViewWorld)?;
-    let wrong = || Fail::request(format!("нужны cx0, cy0 и w, h от 1 до {COARSE_MAX_SIDE}"));
+    let wrong = || Fail::request(format!("cx0, cy0 and w, h from 1 to {COARSE_MAX_SIDE} are needed"));
     let num = |key: &str| q.get(key).and_then(|v| int(v));
     let (Some(cx0), Some(cy0), Some(w), Some(h)) = (num("cx0"), num("cy0"), num("w"), num("h")) else {
         return Err(wrong());
@@ -490,12 +489,12 @@ async fn stream_handler(State(s): State<AppState>, who: Caller) -> Reply {
 fn param<T: std::str::FromStr>(q: &HashMap<String, String>, key: &str, default: T) -> Result<T, Fail> {
     match q.get(key) {
         None => Ok(default),
-        Some(v) => v.parse().map_err(|_| Fail::new(StatusCode::BAD_REQUEST, format!("неверный параметр {key}"))),
+        Some(v) => v.parse().map_err(|_| Fail::new(StatusCode::BAD_REQUEST, format!("invalid parameter {key}"))),
     }
 }
 
 fn path_id(id: Result<Path<u64>, PathRejection>) -> Result<u64, Fail> {
-    id.map(|Path(id)| id).map_err(|_| Fail::new(StatusCode::BAD_REQUEST, "номер должен быть целым числом"))
+    id.map(|Path(id)| id).map_err(|_| Fail::new(StatusCode::BAD_REQUEST, "the number must be a whole number"))
 }
 
 async fn events(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
@@ -517,7 +516,7 @@ async fn why(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathR
     let id = path_id(id)?;
     let live = s.live();
     let Some(event) = live.event(id).cloned() else {
-        return Err(Fail::new(StatusCode::NOT_FOUND, "этого события нет в памяти программы"));
+        return Err(Fail::new(StatusCode::NOT_FOUND, "this event is not in the program’s memory"));
     };
     let mut chain = Vec::new();
     let mut next = event.cause;
@@ -538,7 +537,7 @@ async fn agent(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, Pat
     let id = path_id(id)?;
     let live = s.live();
     let Some(mut detail) = live.agents.get(&id).cloned() else {
-        return Err(Fail::new(StatusCode::NOT_FOUND, "такого агента не было"));
+        return Err(Fail::new(StatusCode::NOT_FOUND, "no such agent has lived"));
     };
     detail.recent_events = live.by_agent.get(&id).map(|l| l.iter().cloned().collect()).unwrap_or_default();
     detail.family = live.history.families.family(id, live.frame.tick, &s.catalog.life.stages);
@@ -549,7 +548,7 @@ async fn story(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, Pat
     who.may(&s, &Action::ViewWorld)?;
     let id = path_id(id)?;
     let out = s.live().history.story_out(id);
-    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "такого агента не было"))
+    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "no such agent has lived"))
 }
 
 async fn dossier(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, PathRejection>) -> Reply {
@@ -617,7 +616,7 @@ async fn tree(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, Path
         let cal = live.history.calendar();
         live.history.families.tree(id, live.frame.tick, &cal, &s.catalog.life.stages)
     };
-    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "такого агента не было"))
+    out.map(|o| Json(o).into_response()).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "no such agent has lived"))
 }
 
 async fn lineages(State(s): State<AppState>, who: Caller) -> Reply {
@@ -677,7 +676,7 @@ fn stats_range(first: u64, last: u64, from: Option<u64>, to: Option<u64>) -> Res
         (Some(from), Some(to)) => (from, to.min(from.saturating_add(cap))),
     };
     if from > to {
-        return Err(Fail::new(StatusCode::BAD_REQUEST, "from_day не может быть больше to_day"));
+        return Err(Fail::new(StatusCode::BAD_REQUEST, "from_day cannot be greater than to_day"));
     }
     Ok((from, to))
 }
@@ -856,7 +855,7 @@ async fn layer_disease(State(s): State<AppState>, who: Caller, Query(q): Query<H
     who.may(&s, &Action::ViewWorld)?;
     let days: u64 = param(&q, "days", LAYER_DAYS)?;
     if !(1..=LAYER_MAX_DAYS).contains(&days) {
-        return Err(Fail::new(StatusCode::BAD_REQUEST, format!("days должно быть от 1 до {LAYER_MAX_DAYS}")));
+        return Err(Fail::new(StatusCode::BAD_REQUEST, format!("days must be from 1 to {LAYER_MAX_DAYS}")));
     }
     let live = s.live();
     let tick = live.frame.tick;
@@ -959,7 +958,7 @@ async fn chronicle(State(s): State<AppState>, who: Caller, Query(q): Query<HashM
     let before: u64 = param(&q, "before", u64::MAX)?;
     let limit: usize = param(&q, "limit", CHRONICLE_DEFAULT)?;
     if !(1..=CHRONICLE_LIMIT).contains(&limit) {
-        return Err(Fail::new(StatusCode::BAD_REQUEST, format!("limit должно быть от 1 до {CHRONICLE_LIMIT}")));
+        return Err(Fail::new(StatusCode::BAD_REQUEST, format!("limit must be from 1 to {CHRONICLE_LIMIT}")));
     }
     let (picked, older, total) = {
         let live = s.live();
@@ -981,8 +980,8 @@ async fn chronicle(State(s): State<AppState>, who: Caller, Query(q): Query<HashM
             let mut title: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
             title.push_str(&name.chars().skip(1).collect::<String>());
             let title = match t.season {
-                genesis_core::Season::Winter if year > 1 => format!("{title}, {}-й — {year}-й год", year - 1),
-                _ => format!("{title}, {year}-й год"),
+                genesis_core::Season::Winter if year > 1 => format!("{title}, years {}–{year}", year - 1),
+                _ => format!("{title}, year {year}"),
             };
             seasons.push(ChronicleSeason { key, year, season: text::season_id(t.season), title, entries: Vec::new() });
         }
@@ -997,9 +996,10 @@ async fn chronicle(State(s): State<AppState>, who: Caller, Query(q): Query<HashM
 /// field, a fraction instead of an integer) is 422, like other wrong values.
 fn parse_json<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Result<T, Fail> {
     let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|_| Fail::new(StatusCode::BAD_REQUEST, "тело запроса — не JSON"))?;
-    serde_json::from_value(v)
-        .map_err(|_| Fail::bad("запрос не по договору: проверьте поля и их типы по docs/api-v1.md"))
+        serde_json::from_slice(body).map_err(|_| Fail::new(StatusCode::BAD_REQUEST, "the request body is not JSON"))?;
+    serde_json::from_value(v).map_err(|_| {
+        Fail::bad("the request does not match the contract: check the fields and their types in docs/api-v1.md")
+    })
 }
 
 async fn control(State(s): State<AppState>, who: Caller, body: Bytes) -> Reply {
@@ -1020,9 +1020,9 @@ async fn control(State(s): State<AppState>, who: Caller, body: Bytes) -> Reply {
                 Some(serde_json::Value::String(m)) if m == "max" => Pace::Max,
                 Some(n) => match n.as_f64() {
                     Some(x) if x.is_finite() && (0.1..=1_000_000.0).contains(&x) => Pace::Speed(x),
-                    _ => return Err(Fail::bad("скорость должна быть от 0,1 до 1 000 000 или \"max\"")),
+                    _ => return Err(Fail::bad("speed must be from 0.1 to 1 000 000 or \"max\"")),
                 },
-                None => return Err(Fail::bad("не указана скорость")),
+                None => return Err(Fail::bad("no speed given")),
             };
             s.set_control(|c| c.pace = pace)
         }
@@ -1031,12 +1031,12 @@ async fn control(State(s): State<AppState>, who: Caller, body: Bytes) -> Reply {
                 None => 1,
                 Some(n) => match n.as_u64() {
                     Some(t) if (1..=MAX_STEP_TICKS).contains(&t) => t,
-                    _ => return Err(Fail::bad("ticks должно быть целым числом от 1 до 1440")),
+                    _ => return Err(Fail::bad("ticks must be a whole number from 1 to 1440")),
                 },
             };
-            s.add_steps(ticks).ok_or_else(|| Fail::new(StatusCode::CONFLICT, "шаг возможен только на паузе"))?
+            s.add_steps(ticks).ok_or_else(|| Fail::new(StatusCode::CONFLICT, "stepping works only while paused"))?
         }
-        _ => return Err(Fail::bad("action должен быть pause, resume, speed или step")),
+        _ => return Err(Fail::bad("action must be pause, resume, speed or step")),
     };
     let (requested, max) = match c.pace {
         Pace::Max => (0.0, true),
@@ -1079,7 +1079,7 @@ fn place_facts(s: &Shared, now: &Now, c: &CommandIn) -> Result<Option<PlaceFacts
     let r = match radius {
         None => 0,
         Some(r) if (0..=16).contains(&r) => r as i32,
-        Some(_) => return Err("радиус должен быть от 0 до 16 участков (до 1,2\u{a0}км)".into()),
+        Some(_) => return Err("the radius must be from 0 to 16 cells (up to 1.2\u{a0}km)".into()),
     };
     let mut ground = s.ground.reader();
     Ok(Some(s.ground.with_env(now.day, |env| {
@@ -1104,7 +1104,7 @@ async fn place_of(s: &AppState, c: &CommandIn) -> Result<Option<PlaceFacts>, Fai
 /// Land in the square of a food command: the core puts food on land only.
 fn land_of(place: Option<PlaceFacts>) -> Result<u64, String> {
     match place.map_or(0, |p| p.land) {
-        0 => Err("в этом месте нет суши: еда бывает только на суше".into()),
+        0 => Err("no land at this place: food exists only on land".into()),
         land => Ok(land),
     }
 }
@@ -1124,28 +1124,24 @@ fn check_command(
             let (xi, yi) = cell(x, y)?;
             let land = land_of(place)?;
             if !(1..=250).contains(&units) {
-                return Err("количество еды должно быть от 1 до 250 единиц".into());
+                return Err("the amount of food must be from 1 to 250 units".into());
             }
             let cmd = WorldCommand::AddFood { x: xi, y: yi, radius: radius as u8, units: units as u16 };
             let at = text::place(xi, yi, s.start);
             if radius == 0 {
-                return Ok((cmd, format!("Добавить {units} ед. еды на участок: {at}")));
+                return Ok((cmd, format!("Add {units} units of food to the cell: {at}")));
             }
-            let cells = text::plural(land, "участок", "участка", "участков");
-            Ok((cmd, format!("Добавить по {units} ед. еды на {land} {cells} суши вокруг места: {at}")))
+            let cells = text::plural(land, "cell", "cells", "cells");
+            Ok((cmd, format!("Add {units} units of food to each of {land} land {cells} around the place: {at}")))
         }
         CommandIn::SetRegrowth { percent } => {
             if !(0..=1000).contains(&percent) {
-                return Err("рост растений должен быть от 0 до 1000 %".into());
+                return Err("plant regrowth must be from 0 to 1000 %".into());
             }
-            let what = if percent == 0 {
-                " (засуха: съеденные растения не отрастают)".to_string()
-            } else {
-                String::new()
-            };
+            let what = if percent == 0 { " (drought: eaten plants do not regrow)".to_string() } else { String::new() };
             let cmd = WorldCommand::SetRegrowth { percent: percent as u16 };
             let now = live.regrowth_percent;
-            Ok((cmd, format!("Рост растений: {percent}\u{a0}% от обычного, сейчас {now}\u{a0}%{what}")))
+            Ok((cmd, format!("Plant regrowth: {percent}\u{a0}% of normal, now {now}\u{a0}%{what}")))
         }
         CommandIn::ClearFood { x, y, radius } => {
             let (xi, yi) = cell(x, y)?;
@@ -1153,11 +1149,11 @@ fn check_command(
             let cmd = WorldCommand::ClearFood { x: xi, y: yi, radius: radius as u8 };
             let at = text::place(xi, yi, s.start);
             if radius == 0 {
-                return Ok((cmd, format!("Убрать еду с участка: {at}")));
+                return Ok((cmd, format!("Remove food from the cell: {at}")));
             }
             // «с 1 участка», «с 3 участков», «с 21 участка».
-            let cells = text::plural(land, "участка", "участков", "участков");
-            Ok((cmd, format!("Убрать еду с {land} {cells} суши вокруг места: {at}")))
+            let cells = text::plural(land, "cell", "cells", "cells");
+            Ok((cmd, format!("Remove food from {land} land {cells} around the place: {at}")))
         }
         CommandIn::SpawnAgent { x, y, sex, age_years } => {
             let (xi, yi) = cell(x, y)?;
@@ -1171,24 +1167,24 @@ fn check_command(
             let age = match age_years {
                 None => None,
                 Some(a) if (0..=i64::from(max)).contains(&a) => Some(a as u16),
-                Some(_) => return Err(format!("возраст — от 0 до {max} лет")),
+                Some(_) => return Err(format!("age must be from 0 to {max} years")),
             };
             let sex = sex.map(genesis_core::Sex::from);
             let who = match (sex, age) {
-                (Some(genesis_core::Sex::Female), Some(0)) => ": новорождённая девочка".into(),
-                (Some(genesis_core::Sex::Male), Some(0)) => ": новорождённый мальчик".into(),
-                (None, Some(0)) => ": новорождённый".into(),
+                (Some(genesis_core::Sex::Female), Some(0)) => ": newborn girl".into(),
+                (Some(genesis_core::Sex::Male), Some(0)) => ": newborn boy".into(),
+                (None, Some(0)) => ": newborn".into(),
                 (Some(sx), Some(a)) => {
                     let stages = genesis_core::LifeStages::default();
                     format!(": {}", text::person(sx, u64::from(a) * genesis_core::TICKS_PER_YEAR, &stages))
                 }
-                (Some(genesis_core::Sex::Female), None) => ": женщина".into(),
-                (Some(genesis_core::Sex::Male), None) => ": мужчина".into(),
-                (None, Some(a)) => format!(": возраст {} {}", a, text::plural(u64::from(a), "год", "года", "лет")),
+                (Some(genesis_core::Sex::Female), None) => ": woman".into(),
+                (Some(genesis_core::Sex::Male), None) => ": man".into(),
+                (None, Some(a)) => format!(": age {} {}", a, text::plural(u64::from(a), "year", "years", "years")),
                 (None, None) => String::new(),
             };
             let cmd = WorldCommand::SpawnAgent { x: xi, y: yi, sex, age_years: age };
-            Ok((cmd, format!("Новый агент: {}{who}", text::place(xi, yi, s.start))))
+            Ok((cmd, format!("New agent: {}{who}", text::place(xi, yi, s.start))))
         }
         CommandIn::TendAgent { agent, need } => {
             let alive = u64::try_from(agent).ok().and_then(|id| live.agents.get(&id)).is_some_and(|a| a.alive);
@@ -1197,11 +1193,11 @@ fn check_command(
             }
             let id = genesis_core::EntityId(agent as u64);
             let summary = match need {
-                NeedIn::Hunger => format!("Накормить агента {id}"),
-                NeedIn::Thirst => format!("Напоить агента {id}"),
-                NeedIn::Energy => format!("Дать отдохнуть агенту {id}"),
-                NeedIn::Cold => format!("Согреть агента {id}"),
-                NeedIn::Heat => format!("Охладить агента {id}"),
+                NeedIn::Hunger => format!("Feed agent {id}"),
+                NeedIn::Thirst => format!("Give water to agent {id}"),
+                NeedIn::Energy => format!("Restore the energy of agent {id}"),
+                NeedIn::Cold => format!("Warm agent {id}"),
+                NeedIn::Heat => format!("Cool agent {id}"),
             };
             Ok((WorldCommand::TendAgent { agent: id, need: need.into() }, summary))
         }
@@ -1210,7 +1206,7 @@ fn check_command(
             let index =
                 s.catalog.disease_index(disease).ok_or_else(|| text::reject_reason(RejectReason::NoSuchDisease))?;
             genesis_core::health::infect_check(&s.catalog, &health, index).map_err(text::reject_reason)?;
-            let summary = format!("Заразить агента {id}: {}", text::disease_name(&s.catalog, index));
+            let summary = format!("Infect agent {id}: {}", text::disease_name(&s.catalog, index));
             Ok((WorldCommand::InfectAgent { agent: id, disease: index }, summary))
         }
         CommandIn::HealAgent { agent } => {
@@ -1225,9 +1221,9 @@ fn check_command(
                 .map(|i| text::disease_name(&s.catalog, i.disease))
                 .collect();
             if health.injury.is_some() {
-                what.push("рана");
+                what.push("wound");
             }
-            Ok((WorldCommand::HealAgent { agent: id }, format!("Вылечить агента {id}: {}", what.join(", "))))
+            Ok((WorldCommand::HealAgent { agent: id }, format!("Cure agent {id}: {}", what.join(", "))))
         }
     }
 }
@@ -1266,11 +1262,11 @@ async fn confirm(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, P
     let id = path_id(id)?;
     let pending = |live: &Live| -> Result<ProposalOut, Fail> {
         let Some(p) = live.proposals.iter().find(|p| p.id == id).cloned() else {
-            return Err(Fail::new(StatusCode::NOT_FOUND, "такого предложения нет"));
+            return Err(Fail::new(StatusCode::NOT_FOUND, "no such proposal"));
         };
         who.may(&s, &Action::Confirm(p.command.kind()))?;
         if p.status != "pending" {
-            return Err(Fail::new(StatusCode::CONFLICT, "предложение уже подтверждено или отменено"));
+            return Err(Fail::new(StatusCode::CONFLICT, "the proposal is already confirmed or cancelled"));
         }
         Ok(p)
     };
@@ -1294,7 +1290,7 @@ async fn confirm(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, P
     let command_id = tokio::time::timeout(Duration::from_secs(5), rx).await.ok().and_then(Result::ok);
     let live = s.live();
     let Some(mut out) = live.proposals.iter().find(|p| p.id == id).cloned() else {
-        return Err(Fail::new(StatusCode::NOT_FOUND, "предложение уже удалено из списка"));
+        return Err(Fail::new(StatusCode::NOT_FOUND, "the proposal has already been removed from the list"));
     };
     if out.command_id.is_none() {
         out.command_id = command_id;
@@ -1307,10 +1303,10 @@ async fn reject(State(s): State<AppState>, who: Caller, id: Result<Path<u64>, Pa
     let id = path_id(id)?;
     let mut live = s.live();
     let Some(p) = live.proposals.iter_mut().find(|p| p.id == id) else {
-        return Err(Fail::new(StatusCode::NOT_FOUND, "такого предложения нет"));
+        return Err(Fail::new(StatusCode::NOT_FOUND, "no such proposal"));
     };
     if p.status != "pending" {
-        return Err(Fail::new(StatusCode::CONFLICT, "предложение уже подтверждено или отменено"));
+        return Err(Fail::new(StatusCode::CONFLICT, "the proposal is already confirmed or cancelled"));
     }
     p.status = "rejected";
     Ok(Json(p.clone()).into_response())
@@ -1404,7 +1400,7 @@ mod tests {
         assert_eq!(out.deaths["hypothermia"][0], 2);
         assert_eq!(out.deaths["starvation"][0], 0);
         assert_eq!(out.deaths.len(), DeathCause::ALL.len());
-        assert_eq!(out.date_text[0], "11 апреля, 1-й год");
+        assert_eq!(out.date_text[0], "11 April, year 1");
         assert_eq!(out.weather[0], "storm");
         assert_eq!((out.from_day, out.to_day), (Some(100), Some(100 + MAX_STATS_DAYS - 1)));
         // The census window, and food and water as shares of what it can hold.

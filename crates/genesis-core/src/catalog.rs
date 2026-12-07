@@ -34,6 +34,10 @@ pub struct Catalog {
     pub diseases: Vec<Disease>,
     /// Life history and genes of the agents' species (`life.json`).
     pub life: LifeHistory,
+    /// Substances with measured properties (`substances.json`).
+    pub substances: Vec<crate::matter::Substance>,
+    /// What loose matter untouched patches hold (`substances.json`, `stocks`).
+    pub stocks: Vec<crate::matter::Stock>,
 }
 
 /// A point of a yearly curve: on `day`, the value is `permille` (0..=1000).

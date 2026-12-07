@@ -38,7 +38,7 @@ export function append(parent: Node, ...children: Child[]): void {
 
 export function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   const node = document.getElementById(id);
-  if (!node) throw new Error(`Нет элемента #${id} в index.html`);
+  if (!node) throw new Error(`No element #${id} in index.html`);
   return node as T;
 }
 

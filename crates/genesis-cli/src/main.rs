@@ -321,6 +321,8 @@ enum PackCommand {
         /// Папка пакета
         dir: PathBuf,
     },
+    /// List the substances of the built-in pack: every property, its value and its source
+    Substances,
 }
 
 fn main() {
@@ -359,6 +361,10 @@ fn real_main() -> Result<()> {
                 pack_build_earth(&dir, &sources, fetch, half_chunks, list)
             }
             PackCommand::Info { dir } => pack_info(&dir),
+            PackCommand::Substances => {
+                print!("{}", genesis_pack::base_substances().listing());
+                Ok(())
+            }
         },
         Command::Run { dir, speed, duration, fsync, quiet, view, port, no_open, pack } => {
             let view = view.then_some(View { port, open: !no_open });

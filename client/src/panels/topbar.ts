@@ -16,11 +16,11 @@ function weatherWords(f: Frame): string {
   const w = f.weather;
   switch (w.kind) {
     case 'rain':
-      return w.raining ? 'идёт дождь' : 'дождь с перерывами';
+      return w.raining ? 'raining' : 'showers';
     case 'storm':
-      return w.raining || w.storm ? 'гроза' : 'затишье между грозами';
+      return w.raining || w.storm ? 'thunderstorm' : 'lull between storms';
     case 'snow':
-      return w.snowing ? 'идёт снег' : 'снег с перерывами';
+      return w.snowing ? 'snowing' : 'snow showers';
     default:
       return w.text;
   }
@@ -31,7 +31,7 @@ const SPEEDS: Array<{ label: string; value: number | 'max' }> = [
   { label: '60×', value: 60 },
   { label: '365×', value: 365 },
   { label: '3650×', value: 3650 },
-  { label: 'Макс', value: 'max' },
+  { label: 'Max', value: 'max' },
 ];
 
 export class TopBar {
@@ -69,7 +69,7 @@ export class TopBar {
       btn.type = 'button';
       btn.className = 'seg-btn';
       btn.textContent = s.label;
-      btn.title = s.value === 'max' ? 'Максимальная скорость, какую тянет компьютер' : `${s.label}: минут мира за минуту`;
+      btn.title = s.value === 'max' ? 'As fast as this computer can run the world' : `${s.label}: world minutes per real minute`;
       btn.addEventListener('click', () => void this.send({ action: 'speed', speed: s.value }));
       this.speedBox.append(btn);
       this.speedBtns.push({ btn, value: s.value });
@@ -103,14 +103,14 @@ export class TopBar {
     const p = world.profile;
     // В узком окне видно только название профиля; «профиль: …» целиком — в подсказке.
     clear(this.profileEl);
-    this.profileEl.append(el('span', { class: 'profile-key', text: 'профиль: ' }), p.id);
+    this.profileEl.append(el('span', { class: 'profile-key', text: 'profile: ' }), p.id);
     this.profileEl.classList.toggle('public', p.class === 'public');
     this.profileEl.title =
-      `Профиль публикации: ${p.id} (класс ${p.class}, версия ${p.version}) — что разрешено в этом мире. ` +
-      `Выбирается при создании мира. Хеш паспорта мира: ${world.manifest_hash}`;
+      `Publication profile: ${p.id} (class ${p.class}, version ${p.version}): what is allowed in this world. ` +
+      `Chosen when the world is created. World manifest hash: ${world.manifest_hash}`;
     this.profileEl.hidden = false;
     this.climate = world.climate?.name ?? '';
-    if (this.climate) this.wxBox.title = `Климат мира: ${this.climate}`;
+    if (this.climate) this.wxBox.title = `World climate: ${this.climate}`;
   }
 
   private renderEnabled(): void {
@@ -119,18 +119,18 @@ export class TopBar {
     for (const { btn } of this.speedBtns) btn.disabled = !on || this.busy;
     const paused = store.frame?.paused ?? false;
     for (const [btn, what] of [
-      [this.stepBtn, 'одну минуту мира (1 такт)'],
-      [this.hourBtn, 'час мира (60 тактов)'],
+      [this.stepBtn, 'one world minute (1 tick)'],
+      [this.hourBtn, 'one world hour (60 ticks)'],
     ] as const) {
       btn.disabled = !on || this.busy || !paused;
-      btn.title = paused ? `Прожить ${what} и остаться на паузе` : 'Шаг возможен только на паузе';
+      btn.title = paused ? `Run ${what} and stay paused` : 'Stepping works only while paused';
     }
   }
 
   private renderConnection(connected: boolean): void {
     this.dotEl.classList.toggle('on', connected);
-    const text = connected ? 'на связи' : 'переподключение…';
-    this.dotEl.title = connected ? 'Связь с программой есть' : 'Связи нет, переподключаемся';
+    const text = connected ? 'connected' : 'reconnecting…';
+    this.dotEl.title = connected ? 'Connected to the program' : 'No connection, reconnecting';
     setText(this.connText, text);
     this.connText.title = text;
   }
@@ -159,28 +159,28 @@ export class TopBar {
       }
       setText(this.wxTemp, formatTemp(w.air));
       const words = weatherWords(f);
-      setText(this.wxText, night ? `${words}, ночь` : words);
+      setText(this.wxText, night ? `${words}, night` : words);
       // Целиком (с климатом) — в подсказке всего столбца, и над обрезанными «…» словами тоже.
-      const climate = this.climate ? `. Климат мира: ${this.climate}` : '';
+      const climate = this.climate ? `. World climate: ${this.climate}` : '';
       setTitle(this.wxBox, `${this.wxTemp.textContent}, ${this.wxText.textContent}${climate}`);
       this.wxBox.hidden = false;
     }
-    setText(this.aliveEl, `живых: ${formatInt(f.alive)}`);
-    setText(this.deadEl, `умерших: ${formatInt(f.dead)}`);
+    setText(this.aliveEl, `alive: ${formatInt(f.alive)}`);
+    setText(this.deadEl, `dead: ${formatInt(f.dead)}`);
     setTitle(this.countsBox, `${this.aliveEl.textContent}, ${this.deadEl.textContent}`);
-    setText(this.pauseBtn, f.paused ? 'Продолжить' : 'Пауза');
+    setText(this.pauseBtn, f.paused ? 'Resume' : 'Pause');
     this.pauseBtn.classList.toggle('active', f.paused);
     for (const { btn, value } of this.speedBtns) {
       const current = value === 'max' ? f.speed.max : !f.speed.max && Math.abs(f.speed.requested - value) < 1e-6;
       btn.classList.toggle('active', current);
     }
     let info: string;
-    if (store.offline) info = 'нет связи с программой';
-    else if (f.paused) info = `на паузе · запрошено ${f.speed.max ? 'максимум' : formatSpeed(f.speed.requested)}`;
+    if (store.offline) info = 'no connection to the program';
+    else if (f.paused) info = `paused · requested ${f.speed.max ? 'max' : formatSpeed(f.speed.requested)}`;
     else {
-      const asked = f.speed.max ? 'максимальная' : `запрошено ${formatSpeed(f.speed.requested)}`;
+      const asked = f.speed.max ? 'max' : `requested ${formatSpeed(f.speed.requested)}`;
       // Сразу после запуска или смены скорости замера ещё нет: actual = 0.
-      info = f.speed.actual > 0 ? `${asked}, на деле ${formatSpeed(f.speed.actual)}` : asked;
+      info = f.speed.actual > 0 ? `${asked}, actual ${formatSpeed(f.speed.actual)}` : asked;
     }
     setText(this.infoEl, info);
   }
@@ -200,7 +200,7 @@ export class TopBar {
       }
       this.showError(null);
     } catch (e) {
-      const fallback = body.action === 'step' ? 'Не получилось сделать шаг.' : 'Не получилось изменить ход времени.';
+      const fallback = body.action === 'step' ? 'Could not step.' : 'Could not change the speed.';
       this.showError(errorText(e, fallback));
     } finally {
       this.busy = false;

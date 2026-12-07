@@ -231,20 +231,20 @@ function magicOf(dv: DataView): string {
 }
 
 function head(buf: ArrayBuffer, magic: string, version: number, header: number): DataView {
-  if (buf.byteLength < header) throw new MapFormatError(`ответ слишком короткий (${buf.byteLength} байт)`);
+  if (buf.byteLength < header) throw new MapFormatError(`answer too short (${buf.byteLength} bytes)`);
   const dv = new DataView(buf);
-  if (magicOf(dv) !== magic) throw new MapFormatError(`нет метки ${magic} в начале`);
+  if (magicOf(dv) !== magic) throw new MapFormatError(`no ${magic} tag at the start`);
   const v = dv.getUint16(4, true);
-  if (v !== version) throw new MapFormatError(`неизвестная версия ${v}, ожидалась ${version}`);
+  if (v !== version) throw new MapFormatError(`unknown version ${v}, expected ${version}`);
   const n = dv.getUint16(6, true);
-  if (n !== CHUNK_N) throw new MapFormatError(`сторона квадрата ${n}, ожидалась ${CHUNK_N}`);
+  if (n !== CHUNK_N) throw new MapFormatError(`square side ${n}, expected ${CHUNK_N}`);
   return dv;
 }
 
 /** Ответ /v1/map/chunk: 16 + 10 × 4 096 байт. */
 export function parseChunk(buf: ArrayBuffer): StaticChunk {
   const dv = head(buf, CHUNK_MAGIC, CHUNK_VERSION, CHUNK_HEADER);
-  if (buf.byteLength !== CHUNK_BYTES) throw new MapFormatError(`размер ${buf.byteLength} байт, ожидалось ${CHUNK_BYTES}`);
+  if (buf.byteLength !== CHUNK_BYTES) throw new MapFormatError(`size ${buf.byteLength} bytes, expected ${CHUNK_BYTES}`);
   const n = CHUNK_CELLS;
   const elevation = new Int32Array(n);
   for (let i = 0; i < n; i++) elevation[i] = dv.getInt32(CHUNK_HEADER + 4 * i, true);
@@ -269,7 +269,7 @@ export function parseLive(buf: ArrayBuffer): LiveAnswer {
   const waterVersion = dv.getUint32(16, true);
   const count = dv.getUint16(20, true);
   if (buf.byteLength !== LIVE_HEADER + count * LIVE_ENTRY) {
-    throw new MapFormatError(`размер ${buf.byteLength} байт, а для ${count} квадратов нужно ${LIVE_HEADER + count * LIVE_ENTRY}`);
+    throw new MapFormatError(`size ${buf.byteLength} bytes, but ${count} squares need ${LIVE_HEADER + count * LIVE_ENTRY}`);
   }
   const n = CHUNK_CELLS;
   const chunks: LiveChunk[] = [];
@@ -288,24 +288,24 @@ export function parseCoarse(buf: ArrayBuffer): CoarseAnswer {
   const cy0 = dv.getInt32(12, true);
   const w = dv.getUint16(16, true);
   const h = dv.getUint16(18, true);
-  if (w < 1 || h < 1 || w > COARSE_MAX_SIDE || h > COARSE_MAX_SIDE) throw new MapFormatError(`прямоугольник ${w}×${h} квадратов`);
+  if (w < 1 || h < 1 || w > COARSE_MAX_SIDE || h > COARSE_MAX_SIDE) throw new MapFormatError(`rectangle of ${w}×${h} squares`);
   const chunks: CoarseChunk[] = [];
   let at = COARSE_HEADER;
   for (let j = 0; j < h; j++) {
     for (let i = 0; i < w; i++) {
-      if (at >= buf.byteLength) throw new MapFormatError('ответ оборван');
+      if (at >= buf.byteLength) throw new MapFormatError('answer cut short');
       const presence = dv.getUint8(at);
       at += 1;
       let blocks: Uint8Array | null = null;
       if (presence !== COARSE_ABSENT) {
-        if (at + COARSE_CHUNK_BYTES > buf.byteLength) throw new MapFormatError('ответ оборван');
+        if (at + COARSE_CHUNK_BYTES > buf.byteLength) throw new MapFormatError('answer cut short');
         blocks = new Uint8Array(buf.slice(at, at + COARSE_CHUNK_BYTES));
         at += COARSE_CHUNK_BYTES;
       }
       chunks.push({ cx: cx0 + i, cy: cy0 + j, presence, blocks });
     }
   }
-  if (at !== buf.byteLength) throw new MapFormatError(`лишние ${buf.byteLength - at} байт в конце`);
+  if (at !== buf.byteLength) throw new MapFormatError(`${buf.byteLength - at} extra bytes at the end`);
   return { cx0, cy0, w, h, chunks };
 }
 
@@ -342,7 +342,7 @@ export function keyChunk(key: number): [number, number] {
 // ---- метры и километры ----
 
 function ru(v: number, digits: number): string {
-  return v.toFixed(digits).replace('.', ',');
+  return v.toFixed(digits);
 }
 
 /**
@@ -351,9 +351,9 @@ function ru(v: number, digits: number): string {
  */
 export function distanceText(cells: number, compact = false): string {
   const m = Math.abs(cells) * CELL_M;
-  if (m < 1000) return `${Math.round(m / 5) * 5} м`;
+  if (m < 1000) return `${Math.round(m / 5) * 5} m`;
   const km = m / 1000;
-  return km < (compact ? 10 : 100) ? `${ru(km, 1)} км` : `${Math.round(km)} км`;
+  return km < (compact ? 10 : 100) ? `${ru(km, 1)} km` : `${Math.round(km)} km`;
 }
 
 /** Расстояние между участками по прямой, словами. */
@@ -369,7 +369,7 @@ export function fromStartText(x: number, y: number, start: { x: number; y: numbe
   const dx = x - start.x;
   const dy = y - start.y;
   const parts: string[] = [];
-  if (dx !== 0) parts.push(`${distanceText(dx)} к ${dx > 0 ? 'востоку' : 'западу'}`);
-  if (dy !== 0) parts.push(`${distanceText(dy)} к ${dy > 0 ? 'югу' : 'северу'}`);
-  return parts.length === 0 ? 'у старта' : `${parts.join(', ')} от старта`;
+  if (dx !== 0) parts.push(`${distanceText(dx)} ${dx > 0 ? 'east' : 'west'}`);
+  if (dy !== 0) parts.push(`${distanceText(dy)} ${dy > 0 ? 'south' : 'north'}`);
+  return parts.length === 0 ? 'at the start' : `${parts.join(', ')} of the start`;
 }
