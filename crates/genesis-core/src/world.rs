@@ -28,7 +28,7 @@ use crate::time::{Calendar, SimTime, TICKS_PER_DAY, TICKS_PER_YEAR, Tick};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub use crate::env::WADE_DEPTH_DM;
 
@@ -322,7 +322,7 @@ pub struct World {
     config_digest: [u8; 32],
     /// Where the untouched ground comes from, and the bases made so far.
     /// Neither is stored or hashed.
-    source: Box<dyn ChunkSource>,
+    source: Arc<dyn ChunkSource>,
     cache: BaseCache,
     calendar: Calendar,
     climate: ClimateTable,
@@ -339,6 +339,11 @@ pub struct World {
     /// What the untouched ground shows today, kept between observations
     /// (a cache of a pure function of the config and the day: not state).
     seen_ground: Mutex<GroundMemo>,
+}
+
+/// A world on a ground pack cannot be made by the core alone.
+fn needs_pack() -> WorldError {
+    WorldError::BadConfig("мир стоит на пакете местности: его открывает оболочка вместе с пакетом".into())
 }
 
 /// Digest of the config and of the registry numbers beside it. A world
@@ -445,7 +450,7 @@ impl World {
             config_digest: config_digest(&config, &RuleNumbers::default()),
             numbers: RuleNumbers::default(),
             config,
-            source,
+            source: Arc::from(source),
             cache: BaseCache::default(),
             calendar,
             climate,
@@ -506,7 +511,14 @@ impl World {
     /// ([`crate::terrain::find_start`]).
     pub fn genesis(config: WorldConfig) -> Result<(World, Vec<Event>), WorldError> {
         config.validate().map_err(WorldError::BadConfig)?;
-        let source = source_of(&config.terrain, config.seed);
+        let source = source_of(&config.terrain, config.seed).ok_or_else(needs_pack)?;
+        World::genesis_on(config, source)
+    }
+
+    /// [`World::genesis`] on ground from `source` (a ground pack the shell
+    /// has opened): the start window is searched on that ground.
+    pub fn genesis_on(config: WorldConfig, source: Box<dyn ChunkSource>) -> Result<(World, Vec<Event>), WorldError> {
+        config.validate().map_err(WorldError::BadConfig)?;
         let window = find_start(&*source, &config).chunk;
         World::with_source(config, source, window)
     }
@@ -515,7 +527,7 @@ impl World {
     /// 2 × 2 chunks with the north-west chunk `window` (for a caller that
     /// has run the search itself and reports its verdict).
     pub fn genesis_at(config: WorldConfig, window: ChunkPos) -> Result<(World, Vec<Event>), WorldError> {
-        let source = source_of(&config.terrain, config.seed);
+        let source = source_of(&config.terrain, config.seed).ok_or_else(needs_pack)?;
         World::with_source(config, source, window)
     }
 
@@ -559,7 +571,7 @@ impl World {
     /// Rebuilds a world from a saved state.
     pub fn from_state(config: WorldConfig, state: WorldState) -> Result<World, WorldError> {
         config.validate().map_err(WorldError::BadConfig)?;
-        let source = source_of(&config.terrain, config.seed);
+        let source = source_of(&config.terrain, config.seed).ok_or_else(needs_pack)?;
         World::from_state_with_source(config, source, state)
     }
 
@@ -643,6 +655,12 @@ impl World {
     /// Where the untouched ground comes from.
     pub fn source(&self) -> &dyn ChunkSource {
         &*self.source
+    }
+
+    /// The same source, shared (for a view that makes the ground of the
+    /// same world on its own).
+    pub fn shared_source(&self) -> Arc<dyn ChunkSource> {
+        Arc::clone(&self.source)
     }
 
     /// The generated bases held now (not stored, not hashed).

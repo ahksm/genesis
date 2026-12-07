@@ -39,8 +39,9 @@ multi-level engine: world → cell → fine level → laboratory).
    (#26), storage (#27). Every change comes with a laboratory table.
 4. **[Milestone 3. Planet, stage 2](https://github.com/ahksm/genesis/milestone/4)**:
    real relief, water, climate and plants around the start on the Omo
-   (#28–#33). Can proceed in parallel with milestones 1–2: a different
-   part of the code.
+   (#28–#33). The ground pack format and loading it into the core:
+   [`pack-format.md`](pack-format.md) (#31). Can proceed in parallel with
+   milestones 1–2: a different part of the code.
 5. **[Later](https://github.com/ahksm/genesis/milestone/5)**: stages 3–8
    of "Planet" (#34–#39) and steps 6–16 of the engine (#40).
 
@@ -61,4 +62,6 @@ are in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 - `docs/api-v1.md`: the page API contract (the single source of truth).
 - `docs/research/`: the survey of Earth research, a table of data
   licences.
+- `docs/pack-format.md`: the ground pack: the format of tiles and layers,
+  how the data reaches the core without input/output.
 - `docs/plan-*.md`: plans of completed stages (a history of decisions).

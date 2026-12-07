@@ -447,4 +447,6 @@ A 75 m cell, a one-minute tick, cells built on demand, distant areas "asleep".
 | [07-hazards.md](07-hazards.md) | Fault lines and volcanoes near the start, the flood and fire season, the lightning map, the spread of rainfall between years. |
 | [08-people-start.md](08-people-start.md) | The starting point on the Omo bank, permanent water, water under the dry bed of the Kibish. |
 
+The ground pack format (tiles of 64 × 64 cell squares, named versioned layers, the pack hash in the world manifest) and the path of its data into the core are described in [`../pack-format.md`](../pack-format.md) (task #31): tasks #29, #30 and #32 add layers to it.
+
 The pack must be built on a machine with open access to the data storage: some of it did not open from the researchers' working environment ([02](02-climate-land-rocks.md)). The file [06-sky.md](06-sky.md) will be needed in full at stage 3.

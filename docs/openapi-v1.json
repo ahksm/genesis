@@ -6128,7 +6128,8 @@
               "kind": {
                 "type": "string",
                 "enum": [
-                  "procedural"
+                  "procedural",
+                  "pack"
                 ]
               },
               "version": {

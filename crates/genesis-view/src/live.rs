@@ -277,7 +277,7 @@ impl Shared {
         let header = rt.header();
         let cfg = world.config();
         let start = world.state().start;
-        let ground = Ground::new(cfg, rt.manifest_hash(), world.tick());
+        let ground = Ground::with_source(cfg, world.shared_source(), rt.manifest_hash(), world.tick());
         let info = WorldInfo {
             instance: crate::new_token()[..16].to_string(),
             name,

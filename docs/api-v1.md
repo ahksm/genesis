@@ -223,7 +223,8 @@ Constant information about the world.
 of a cell in metres, `chunk` the side of a square in cells, `block` the
 side of a block of the exploration map in cells, `start` the cell around
 which the first agents appeared (distances in texts are counted from it),
-`source` what the land is built from, `fall_drop_dm` the drop in
+`source` what the land is built from (`procedural`: from the world seed,
+`pack`: from a ground pack, see [`pack-format.md`](pack-format.md)), `fall_drop_dm` the drop in
 decimetres from which a step down may end in a fall (where a cell's
 "roughness" is at least this, the page draws a cliff). `max_food_cap` is
 how much food the richest cell holds at the height of its season in an

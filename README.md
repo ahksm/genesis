@@ -231,6 +231,12 @@ embedded in the program.
 # verify the whole history by replay from scratch, plus the manifest and profile
 .\target\release\genesis.exe verify worlds\first
 
+# ground pack (docs/pack-format.md): build a test pack from the procedural
+# terrain, show and check it, create a world on it
+.\target\release\genesis.exe pack build-test packs-local\test --seed 1
+.\target\release\genesis.exe pack info packs-local\test
+.\target\release\genesis.exe new worlds\on-pack --seed 1 --pack packs-local\test
+
 # measure the speed of this computer
 .\target\release\genesis.exe bench --days 7
 
@@ -493,6 +499,7 @@ are not opened by this version: create a new world with `genesis new`.
 | `snapshots/` | Snapshots of the world and brain memory, once per world day; the last 7 are kept |
 | `world.json` | World settings in readable form |
 | `genesis.lock` | Prevents two processes from opening one world at the same time |
+| `ground.json` | Only in a world on a ground pack: where the pack lies (a hint, not part of the world; the pack itself is pinned by its hash in the settings) |
 
 To prove later that the history has not been changed, it is enough to
 write down the last link of the chain somewhere (it is shown by `info` and
@@ -503,7 +510,7 @@ write down the last link of the chain somewhere (it is shown by `info` and
 | Package | Role |
 | --- | --- |
 | `genesis-core` | World core: tick, calendar, climate, water, plants, bodies, rules, events, state hash. No input/output |
-| `genesis-pack` | Built-in data pack `packs/base` (plant species, climates): reading and validation |
+| `genesis-pack` | Built-in data pack `packs/base` (plant species, climates): reading and validation; ground packs on disk (`docs/pack-format.md`) |
 | `genesis-access` | Publication profiles, canonical JSON and the single access check `authorize` |
 | `genesis-brain` | Brain interface and brain v0 |
 | `genesis-log` | Checksummed logs, hash chain, atomic file writes |
@@ -531,6 +538,8 @@ Checks: `cargo test --workspace`.
   acceptance checks, findings and known discrepancies.
 - `docs/api-v1.md` and `docs/openapi-v1.json`: the page API contract (the
   single source of truth).
+- `docs/pack-format.md`: the ground pack: tiles, layers, hash, loading into
+  the core.
 - `docs/research/`: the survey of Earth research for "Planet": relief and
   water, climate and soils, animals, plants and food, health, the sky,
   natural disasters, humans and the starting site; a table of dataset

@@ -103,7 +103,7 @@ impl Guide {
     /// it and floods the three fields. `None` when no way over land leads
     /// to the far point inside a strip this wide.
     fn build(config: &WorldConfig, home: (i32, i32), steps: i32, half_height: i32) -> Option<Guide> {
-        let source = source_of(&config.terrain, config.seed);
+        let source = source_of(&config.terrain, config.seed)?;
         let margin = 96;
         let (x0, y0) = (home.0 - margin, home.1 - half_height);
         let (w, h) = (steps + 2 * margin, 2 * half_height + 1);
