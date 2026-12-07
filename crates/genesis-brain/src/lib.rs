@@ -14,7 +14,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cause;
 pub mod v0;
+
+pub use cause::{Cause, Drive, Rule, Target, TargetFrom};
 
 use genesis_core::numbers::{NumberDef, Override};
 use genesis_core::{Decision, EntityId, Observation, Tick};
@@ -258,6 +261,13 @@ pub trait Brain {
     /// ascending agent order; the answer has one decision per agent, in
     /// the same order. Agents missing from `observations` are dead.
     fn decide_batch(&mut self, tick: Tick, observations: &[Observation]) -> Vec<Decision>;
+
+    /// Like [`Brain::decide_batch`], with the cause of each decision in
+    /// the same order. A brain that cannot tell returns no causes (an
+    /// empty list); then none are recorded.
+    fn decide_batch_explained(&mut self, tick: Tick, observations: &[Observation]) -> (Vec<Decision>, Vec<Cause>) {
+        (self.decide_batch(tick, observations), Vec::new())
+    }
 
     /// The brain's full memory, to store next to a world snapshot.
     fn checkpoint(&self) -> Vec<u8>;

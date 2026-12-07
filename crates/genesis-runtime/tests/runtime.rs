@@ -9,7 +9,7 @@ use genesis_core::{
 };
 use genesis_log::chain::hex;
 use genesis_pack::mvp;
-use genesis_runtime::records::{CHAIN_MAGIC, FORMAT_VERSION, HASHES_MAGIC, WAL_MAGIC, WalRecord};
+use genesis_runtime::records::{CHAIN_MAGIC, FORMAT_VERSION, HASHES_MAGIC, MIN_FORMAT_VERSION, WAL_MAGIC, WalRecord};
 use genesis_runtime::{
     Durability, Options, Pace, PassportError, Problem, Runtime, RuntimeError, inspect, read_events, read_passport,
     read_run_header, read_stats, verify,
@@ -163,7 +163,7 @@ fn edited_history_is_detected() {
         if i != 101 {
             return frame; // frame 0 is the header
         }
-        let WalRecord::Tick(mut inputs) = postcard::from_bytes(&frame).unwrap() else { panic!() };
+        let WalRecord::Explained(mut inputs, why) = postcard::from_bytes(&frame).unwrap() else { panic!() };
         assert_eq!(inputs.tick, 100);
         let d = &mut inputs.decisions[0];
         d.action = if d.action == genesis_core::Action::Sleep {
@@ -171,7 +171,7 @@ fn edited_history_is_detected() {
         } else {
             genesis_core::Action::Sleep
         };
-        postcard::to_allocvec(&WalRecord::Tick(inputs)).unwrap()
+        postcard::to_allocvec(&WalRecord::Explained(inputs, why)).unwrap()
     });
     let report = verify(dir.path()).unwrap();
     assert_eq!(report.problem, Some(Problem::StateHash { tick: 100 }));
@@ -484,7 +484,7 @@ fn an_old_format_world_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldFormat { found: 1, expected: FORMAT_VERSION }), "{err}");
+    assert!(matches!(err, RuntimeError::OldFormat { found: 1, expected: MIN_FORMAT_VERSION }), "{err}");
     assert!(err.to_string().contains("более старой версией"));
     assert!(err.to_string().contains("genesis new"));
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldFormat { .. })));
@@ -535,7 +535,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     enum Record {
         Header(HeaderStart),
     }
-    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (6, 7));
+    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (7, 7));
     let dir = tempfile::tempdir().unwrap();
     let header = Record::Header(HeaderStart { format_version: 5, rules_version: 4, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
@@ -563,7 +563,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     rt.close().unwrap();
     let snap = dir.path().join("snapshots").join(format!("snap-{:012}.bin", TICKS_PER_DAY));
     rewrite_frames(&snap, genesis_runtime::records::SNAPSHOT_MAGIC, |_, mut frame| {
-        assert_eq!(frame[0], 6, "a snapshot begins with its format version");
+        assert_eq!(frame[0], 7, "a snapshot begins with its format version");
         frame[0] = 5;
         frame
     });
@@ -887,3 +887,109 @@ fn golden_hash_is_stable_across_machines() {
 // from out of sight. The value before was
 // 63223ba95bb60e0cf85b4faea541f255778ba4b9864bd20b8b3a1350c8cf7cff.
 const GOLDEN_DAY_ONE: &str = "37d5b16b345f906cb9297573ec96d22fc3d42b74d348fef5b8a6e54cec2dba24";
+
+/// Runs `rt` to `tick`, keeping what it decided and why at every tick.
+fn run_keeping_causes(
+    rt: &mut Runtime<BrainV0>,
+    tick: Tick,
+    kept: &mut Vec<(Tick, EntityId, genesis_core::Action, genesis_brain::Cause)>,
+) {
+    rt.run(Pace::Max, Some(tick), &AtomicBool::new(false), |rt, _| {
+        let t = rt.world().tick() - 1;
+        assert_eq!(rt.last_causes().len(), rt.last_decisions().len());
+        for (d, c) in rt.last_decisions().iter().zip(rt.last_causes()) {
+            kept.push((t, d.agent, d.action, *c));
+        }
+    })
+    .unwrap();
+}
+
+fn recorded(rows: &[genesis_runtime::Recorded]) -> Vec<(Tick, EntityId, genesis_core::Action, genesis_brain::Cause)> {
+    rows.iter().map(|r| (r.tick, r.agent, r.action, r.cause.expect("a cause"))).collect()
+}
+
+#[test]
+fn the_decision_log_gives_back_every_cause_after_a_restart_and_a_replay() {
+    use genesis_runtime::read_decisions;
+    let dir = tempfile::tempdir().unwrap();
+    let mut kept = Vec::new();
+    let mut rt = create(dir.path());
+    run_keeping_causes(&mut rt, TICKS_PER_DAY + 95, &mut kept);
+    rt.close().unwrap();
+    // Opened again: the brain's memory comes from the snapshot, the first
+    // tick written gives every cause in full, mid-hour.
+    let (mut rt, report) = Runtime::open(dir.path(), brain(), opts()).unwrap();
+    assert_eq!(report.brain_divergences, 0);
+    run_keeping_causes(&mut rt, 2 * TICKS_PER_DAY + 30, &mut kept);
+    let marks = rt.day_marks().to_vec();
+    assert_eq!(marks.iter().map(|m| m.0).collect::<Vec<_>>(), vec![0, TICKS_PER_DAY, 2 * TICKS_PER_DAY]);
+    rt.close().unwrap();
+    let end = 2 * TICKS_PER_DAY + 29;
+
+    // Everything, from the start of the log.
+    let all = read_decisions(dir.path(), 0, end, None, &[]).unwrap();
+    assert_eq!(recorded(&all), kept);
+    // A window starting mid-hour and crossing the restart, read from a
+    // day mark, and the same for one agent.
+    let (from, to) = (TICKS_PER_DAY + 77, TICKS_PER_DAY + 130);
+    let want: Vec<_> = kept.iter().filter(|k| (from..=to).contains(&k.0)).copied().collect();
+    assert_eq!(recorded(&read_decisions(dir.path(), from, to, None, &marks).unwrap()), want);
+    let one = EntityId(3);
+    let want_one: Vec<_> = want.iter().filter(|k| k.1 == one).copied().collect();
+    assert_eq!(want_one.len() as u64, to - from + 1);
+    assert_eq!(recorded(&read_decisions(dir.path(), from, to, Some(one), &marks).unwrap()), want_one);
+    // Most ticks repeat the cause of the tick before: the log keeps those
+    // short, and the causes take less room than the decisions themselves
+    // (measured: 76 kB for 111 kB over three days of this world).
+    let mut reader = genesis_log::FrameReader::open(&dir.path().join("input.wal"), WAL_MAGIC).unwrap();
+    reader.next_frame().unwrap();
+    let (mut inputs_bytes, mut why_bytes) = (0, 0);
+    while let Some(frame) = reader.next_frame().unwrap() {
+        let WalRecord::Explained(inputs, why) = postcard::from_bytes(&frame).unwrap() else { panic!() };
+        inputs_bytes += postcard::to_allocvec(&inputs).unwrap().len();
+        why_bytes += postcard::to_allocvec(&why).unwrap().len();
+    }
+    assert!(why_bytes < inputs_bytes, "causes {why_bytes} bytes, inputs {inputs_bytes} bytes");
+
+    // A full replay of the history checks every record and gives the
+    // same causes back.
+    assert!(verify(dir.path()).unwrap().ok());
+    let (rt, _) = Runtime::open(dir.path(), brain(), opts()).unwrap();
+    rt.close().unwrap();
+    assert_eq!(recorded(&read_decisions(dir.path(), 0, end, None, &[]).unwrap()), kept);
+}
+
+#[test]
+fn a_world_of_format_6_opens_and_goes_on_without_causes() {
+    use genesis_runtime::read_decisions;
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt =
+        Runtime::create_in_format(dir.path(), "old", mvp(SEED), &[], Profile::personal(), brain(), opts(), 6).unwrap();
+    run_to(&mut rt, 200);
+    rt.close().unwrap();
+    let (mut rt, _) = Runtime::open(dir.path(), brain(), opts()).unwrap();
+    assert_eq!(rt.header().format_version, 6);
+    run_to(&mut rt, TICKS_PER_DAY + 60);
+    // The brain still tells the live view why.
+    assert!(!rt.last_causes().is_empty());
+    rt.close().unwrap();
+    // Only plain tick records: the version that made it can still read it.
+    let mut reader = genesis_log::FrameReader::open(&dir.path().join("input.wal"), WAL_MAGIC).unwrap();
+    reader.next_frame().unwrap();
+    while let Some(frame) = reader.next_frame().unwrap() {
+        assert!(matches!(postcard::from_bytes(&frame).unwrap(), WalRecord::Tick(_)));
+    }
+    let snap = dir.path().join("snapshots").join(format!("snap-{:012}.bin", TICKS_PER_DAY));
+    rewrite_frames(&snap, genesis_runtime::records::SNAPSHOT_MAGIC, |_, frame| {
+        assert_eq!(frame[0], 6, "the snapshot keeps the world's format");
+        frame
+    });
+    assert!(verify(dir.path()).unwrap().ok());
+    let rows = read_decisions(dir.path(), 100, 110, Some(EntityId(1)), &[]).unwrap();
+    assert_eq!(rows.len(), 11);
+    assert!(rows.iter().all(|r| r.cause.is_none()));
+    // Same world, same hash as one written in today's format.
+    let (rt, _) = Runtime::open(dir.path(), brain(), opts()).unwrap();
+    assert_eq!(rt.world().state_hash(), uninterrupted(TICKS_PER_DAY + 60));
+    rt.close().unwrap();
+}
