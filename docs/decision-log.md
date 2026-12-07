@@ -16,7 +16,7 @@ For every decision of every agent on every tick, one cause:
 
 | field | meaning |
 |---|---|
-| `rule` | the branch of the brain that returned the action (one of the 88 rules below) |
+| `rule` | the branch of the brain that returned the action (one of the 88 rules of brain v0, or one of the 15 options of mind v1, below) |
 | `drive` | the need that drove it, with its level at that moment (optional) |
 | `target` | the cell it walks to and where that place came from (optional) |
 | `who` | another agent the rule went by: a child, a carer, a partner, someone it walks to or away from (optional) |
@@ -194,6 +194,60 @@ as `rule_text`.
 | `spare_wound` | its wound aches from walking: it rests instead of the step |
 | `give_up_target` | the target came no closer for long: it gives it up and wanders |
 
+## Mind v1 (step 1)
+
+A world made with `genesis new --brain v1` is decided by mind v1
+(`genesis.brain.v1.homeostatic`, [`design/mind-v1.md`](design/mind-v1.md),
+section 9, step 1). It records the same cause record; what the fields mean
+changes:
+
+- **`rule`** names the *option* it chose, valued by its drives (the rules
+  below, ids beginning `v1_`). A rule of brain v0 in a mind v1 world marks
+  innate or legacy behaviour that step 1 still hands to v0's code: care of
+  the young and a small child's ways, the night's camp and huddle (inside
+  `v1_night`), company (inside `v1_social`), and `spare_wound` (a wound
+  walked on enough today stops steps no drive presses for). Mind v1 never
+  courts and never mates.
+- **`drive`** is `homeostatic`: the need the option serves most
+  (`thirst`, `hunger`, `fatigue`, `heat`, `cold`, `pain`, `malaise`), its
+  deviation from its set point in ‰ of the need's scale (above 1000 when
+  the sense has been at its top for a while and the mind reckons the
+  deficit has gone on growing, up to 2000), the option's value and its
+  margin over the runner-up, both in drive points (a thousandth of the
+  drive of one need at full deviation and full weight). The API shows
+  `drive.kind` = the need and `drive.level` = the deviation in %; the
+  value and margin are in the plain-English text.
+- **`instead`** is the runner-up option when the choice was made (for
+  `give_up_target` and `spare_wound`, the option set aside).
+- Drive, value, margin and runner-up are those of the moment the option
+  was *chosen*; an option under way is kept until another is worth more by
+  the hysteresis margin (`brain.v1.hysteresis`), and its record does not
+  change meanwhile. A new record therefore means a new choice.
+
+| rule | meaning |
+|---|---|
+| `v1_drink_here` | drinks the water within reach: worth more to its drives than anything else |
+| `v1_eat_here` | eats the food under it: worth more to its drives than anything else |
+| `v1_go_to_water` | walks to water it knows: the drink is worth the walk |
+| `v1_go_to_food` | walks to food it knows: the meal is worth the walk |
+| `v1_search_water` | looks for water where it has not been lately: worth the chance |
+| `v1_search_food` | looks for food where it has not been lately: worth the chance |
+| `v1_sleep` | lies down to sleep: the rest is worth the time |
+| `v1_keep_sleeping` | sleeps on: more sleep is still worth the time |
+| `v1_wake` | wakes up: something else is now worth more than sleep |
+| `v1_seek_cool` | too hot: goes to, or stays at, the coolest place it knows |
+| `v1_warm_up` | too cold: gets out of water, close to others, or moving |
+| `v1_rest` | rests where it is: nothing is worth the effort |
+| `v1_social` | no need is worth acting on: it keeps with the others (brain v0's ways) |
+| `v1_night` | no need is worth acting on at night: it settles for the night (brain v0's ways) |
+| `v1_startled` | a loud sound, or a cry from its young one, woke it (innate startle) |
+
+Values are integers in drive points; how an option is valued (predicted
+drive reduction, hyperbolic delay discount, effort, the cost of time, the
+cost of waiting) is in `crates/genesis-brain/src/v1/mod.rs`, the drive
+itself in `v1/drive.rs`, every number in the registry (`brain.v1.*`,
+`genesis info` lists those a world changed).
+
 ## Storage (file format 7)
 
 The input log gains one record kind, appended to the enum
@@ -272,8 +326,8 @@ at the rule's code in `crates/genesis-brain/src/v0.rs`.
   reflexes checked in order. The record names the reflex that fired and
   the need it went by; it is honest about *that*, and it is all there is
   to tell: there is no deliberation, no goal held over time and no weighing
-  of alternatives beyond the order of the rules. A later mind (mind v1)
-  will have to record its own kind of reasons.
+  of alternatives beyond the order of the rules. Mind v1 records its own
+  kind of reasons (see *Mind v1* above).
 - **Rules checked earlier and passed over are not listed.** Only the rule
   that returned the action, and the plan an overriding rule replaced, are
   recorded. That a rule ranked higher did not fire (for example "not
