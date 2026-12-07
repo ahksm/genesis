@@ -109,9 +109,10 @@ impl RuleSystem for Lifecycle {
         "genesis.lifecycle"
     }
     fn version(&self) -> u32 {
+        // 3: a newborn starts with the hormones of a child (#66).
         // 2: life history from the catalog, growth, pregnancy, births,
         // lactation, weaning; longevity gene.
-        2
+        3
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let t = w.state.tick;

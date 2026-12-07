@@ -268,10 +268,11 @@ impl RuleSystem for Commands {
         "genesis.commands"
     }
     fn version(&self) -> u32 {
+        // 4: an added agent arrives with the hormones of its age (#66).
         // 3: spawn_agent with sex and age (age 0 is a newborn), agents with
         // sexes and genes; one past the solid-food age arrives weaned.
         // 2: infect_agent and heal_agent.
-        3
+        4
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         for cmd in &w.inputs.commands {
@@ -529,6 +530,9 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 6: mating needs a body past puberty, conception follows the
+        // ovarian cycle (`crate::endocrine`), suckling counts toward the
+        // mother's prolactin (#66).
         // 5: ground without an edge (no step beyond the coordinate limit);
         // heights in whole dm of any size; the drop of a step for the fall
         // rule; a record that outlives operator food starts its clock anew.
@@ -536,7 +540,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        5
+        6
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();

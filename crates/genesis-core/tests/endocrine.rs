@@ -99,16 +99,12 @@ fn a_cycle_has_its_phases_and_a_fertile_window() {
 fn soon_after_menarche_few_cycles_are_ovulatory() {
     let share = |days| {
         let mut en = woman(days);
-        let (mut r, mut age) = (rng(2), 15 * YEAR);
+        let (mut r, age) = (rng(2), 20 * YEAR);
         let (mut cycles, mut ovulatory) = (0u32, 0u32);
         // Many cycles at the same gynaecological age: put it back each day.
-        live(&mut en, &mut r, Sex::Female, &mut age, 100_000, 30 * 365, (false, None), |_, _| {});
-        let _ = &mut en;
-        let mut en = woman(days);
         for k in 0..20_000u64 {
             en.since_menarche = days;
-            age += DAY;
-            endocrine::day(&mut en, &mut r, (Sex::Female, age), (100_000, 1000), (false, None), k, &n());
+            endocrine::day(&mut en, &mut r, (Sex::Female, age), (100_000, 1000), (false, None), k * DAY, &n());
             if let Some(c) = en.cycle
                 && c.day == 0
             {
@@ -120,7 +116,8 @@ fn soon_after_menarche_few_cycles_are_ovulatory() {
     };
     let (first, third, sixth) = (share(0), share(2 * 365), share(6 * 365));
     assert!((150..=250).contains(&first), "{first}");
-    assert!((560..=700).contains(&third), "{third}");
+    // 200 + 800 × 730 / 1825 = 520: about half the cycles two years on.
+    assert!((460..=580).contains(&third), "{third}");
     assert!(sixth > 950, "{sixth}");
 }
 
