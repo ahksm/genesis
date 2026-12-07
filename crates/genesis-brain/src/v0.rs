@@ -929,7 +929,7 @@ fn chebyshev(ax: i32, ay: i32, bx: i32, by: i32) -> i32 {
     (ax - bx).abs().max((ay - by).abs())
 }
 
-fn region_of(x: i32, y: i32) -> (i32, i32) {
+pub(crate) fn region_of(x: i32, y: i32) -> (i32, i32) {
     (x.div_euclid(REGION), y.div_euclid(REGION))
 }
 

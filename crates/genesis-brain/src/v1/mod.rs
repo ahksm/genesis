@@ -177,7 +177,25 @@ struct MindV1 {
     /// What it reckons has accrued of thirst, hunger and energy spent
     /// since their senses reached the top (see [`beyond_the_top`]).
     excess: [i64; 3],
+    /// The places it would look for water and for food, as worked out
+    /// lately (see [`MindV1::search_target`]).
+    sought: [Option<Sought>; 2],
 }
+
+/// A place to look for water or food, worked out at `tick` in the region
+/// `from` (v0's regions of memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Sought {
+    tick: Tick,
+    from: (i32, i32),
+    target: Option<(i32, i32)>,
+}
+
+/// Ticks a place to look in is kept, while the agent stays in one region,
+/// before it is worked out again (what it knows of the regions changes by
+/// the day; working it out every tick for every agent cost a third of the
+/// speed).
+const SOUGHT_FOR: Tick = 60;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrainV1 {
@@ -256,6 +274,7 @@ impl MindV1 {
             drive: 0,
             reward: 0,
             excess: [0; 3],
+            sought: [None; 2],
         }
     }
 
@@ -499,7 +518,13 @@ impl MindV1 {
         // of finding it, times what it would be worth, pays for the walk.
         let hope = |v: i64| if v == i64::MIN { v } else { v.max(0) * n.search_hope / 1000 };
         let (water_known, food_known) = (known[0].get(), known[1].get());
-        if water_known == i64::MIN {
+        // What finding it could be worth at most: the meal a horizon from
+        // now, neither discounted nor walked to. Where the hope of that
+        // does not pay, the place to look in is not worked out at all.
+        let (drift, drink) = (self.model.drift(), self.model.drink);
+        let later = drifted(l, &drift, n.discount_half);
+        let at_best = |need: Need, bite: i64, most: i64| hope(consume(&later, need, bite, most, &drift, n).0) > 0;
+        if water_known == i64::MIN && at_best(Need::Thirst, drink, FULL) {
             let at = self.search_target(obs, true);
             let (steps, ticks) = at.map_or((0, 0), |t| way(&self.v0, obs, t));
             let gain = self.walk_and_consume(l, 0, ticks, Need::Thirst, self.model.drink, FULL, n);
@@ -509,10 +534,10 @@ impl MindV1 {
                 push(Opt::SearchWater, at, v, Need::Thirst);
             }
         }
-        if food_known <= 0 {
+        let bite = i64::from(self.v0.n.taste_prior);
+        if food_known <= 0 && at_best(Need::Hunger, bite, meal) {
             let at = self.search_target(obs, false);
             let (steps, ticks) = at.map_or((0, 0), |t| way(&self.v0, obs, t));
-            let bite = i64::from(self.v0.n.taste_prior);
             let gain = self.walk_and_consume(l, 0, ticks, Need::Hunger, bite, meal, n);
             let v = hope(gain.saturating_add(n.time_cost * ticks));
             let v = if v == i64::MIN { v } else { v - Self::effort(steps, l, n) - n.time_cost * ticks };
@@ -563,13 +588,24 @@ impl MindV1 {
     }
 
     /// A place to look for water (`water`) or food: v0's choice of an
-    /// unseen region within a day's walk of the camp.
+    /// unseen region within a day's walk of the camp, worked out again
+    /// after [`SOUGHT_FOR`] ticks or in another region.
     fn search_target(&mut self, obs: &Observation, water: bool) -> Option<(i32, i32)> {
         let m = &mut self.v0;
         if let Some(r) = m.roam.filter(|r| (r.0 - obs.x).abs().max((r.1 - obs.y).abs()) > 2) {
             return Some(r);
         }
-        if water { m.unseen_region(obs, true) } else { m.explore_target(obs) }
+        let k = usize::from(!water);
+        let region = crate::v0::region_of(obs.x, obs.y);
+        if let Some(c) = self.sought[k]
+            && obs.tick < c.tick + SOUGHT_FOR
+            && c.from == region
+        {
+            return c.target;
+        }
+        let target = if water { m.unseen_region(obs, true) } else { m.explore_target(obs) };
+        self.sought[k] = Some(Sought { tick: obs.tick, from: region, target });
+        target
     }
 
     /// The coolest place in sight, else a cool place it remembers near.
