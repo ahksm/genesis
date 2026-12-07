@@ -4,7 +4,9 @@
 use genesis_access::{Profile, hash_hex};
 use genesis_brain::Brain;
 use genesis_brain::v0::BrainV0;
-use genesis_core::{EntityId, EventKind, Need, StateHash, TICKS_PER_DAY, Tick, WorldCommand, WorldConfig};
+use genesis_core::{
+    EntityId, EventKind, Need, Override, StateHash, TICKS_PER_DAY, TICKS_PER_HOUR, Tick, WorldCommand, WorldConfig,
+};
 use genesis_log::chain::hex;
 use genesis_pack::mvp;
 use genesis_runtime::records::{CHAIN_MAGIC, FORMAT_VERSION, HASHES_MAGIC, WAL_MAGIC, WalRecord};
@@ -713,6 +715,53 @@ fn edited_stats_are_detected() {
     match Runtime::open(dir.path(), brain(), opts()) {
         Err(RuntimeError::Divergence { log: "stats.log", key: 90 }) => {}
         other => panic!("expected divergence, got {:?}", other.map(|_| ())),
+    }
+}
+
+/// A world made with overrides keeps them: the passport holds the
+/// record, the reopened world and its brain run with the same numbers,
+/// and the history verifies. Bad overrides write nothing.
+#[test]
+fn overrides_are_kept_by_the_passport() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = [
+        Override { name: "world.near_radius".into(), value: 0 },
+        Override { name: "body.energy_per_step".into(), value: 300 },
+        Override { name: "brain.meal_gap".into(), value: 30 },
+        // At its default: not recorded.
+        Override { name: "food.gather_permille".into(), value: 1000 },
+    ];
+    let mut rt =
+        Runtime::create_with_numbers(dir.path(), "set", mvp(SEED), &set, Profile::personal(), brain(), opts()).unwrap();
+    let names: Vec<&str> = rt.manifest().overrides.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["body.energy_per_step", "brain.meal_gap", "world.near_radius"]);
+    assert_eq!(rt.world().numbers().near_radius, 0);
+    assert_eq!(rt.world().config().physiology.energy_per_step, 300);
+    assert_eq!(rt.brain().numbers().meal_gap, 30);
+    run_to(&mut rt, 2 * TICKS_PER_HOUR + 7);
+    let hash = rt.world().state_hash();
+    rt.close().unwrap();
+    assert_ne!(hash, uninterrupted(2 * TICKS_PER_HOUR + 7));
+
+    let (rt, report) = Runtime::open(dir.path(), brain(), opts()).unwrap();
+    assert_eq!(rt.world().state_hash(), hash);
+    assert_eq!(report.brain_divergences, 0);
+    assert_eq!(rt.world().numbers().near_radius, 0);
+    assert_eq!(rt.brain().numbers().meal_gap, 30);
+    rt.close().unwrap();
+    assert!(verify(dir.path()).unwrap().ok());
+    assert_eq!(inspect(dir.path()).unwrap().world.state_hash(), hash);
+
+    for (bad, says) in [
+        (Override { name: "world.far".into(), value: 1 }, "неизвестное число «world.far»"),
+        (Override { name: "world.near_radius".into(), value: 9 }, "от 0 до 4"),
+    ] {
+        let empty = tempfile::tempdir().unwrap();
+        let root = empty.path().join("w");
+        let err =
+            Runtime::create_with_numbers(&root, "bad", mvp(SEED), &[bad], Profile::personal(), brain(), opts()).err();
+        assert!(err.unwrap().to_string().contains(says));
+        assert!(!root.exists());
     }
 }
 

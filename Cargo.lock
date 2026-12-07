@@ -414,6 +414,7 @@ dependencies = [
  "genesis-access",
  "genesis-brain",
  "genesis-core",
+ "genesis-lab",
  "genesis-log",
  "genesis-pack",
  "genesis-runtime",
@@ -430,6 +431,17 @@ dependencies = [
  "postcard",
  "rand_chacha",
  "serde",
+]
+
+[[package]]
+name = "genesis-lab"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "genesis-brain",
+ "genesis-core",
+ "genesis-pack",
+ "genesis-view",
 ]
 
 [[package]]

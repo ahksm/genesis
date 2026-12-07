@@ -664,7 +664,7 @@ fn month(w: &WorldMut<'_>) -> usize {
     usize::from(month_day((w.now.day % 365) as u16).0)
 }
 
-/// Contagion between agents within one cell of each other. Who is
+/// Contagion between agents «near» each other (`world.near_radius`). Who is
 /// infectious is taken before anybody is infected in this tick.
 fn contact(w: &mut WorldMut<'_>, ids: &[EntityId], ev: &mut Events<'_>) {
     let t = w.state.tick;
@@ -711,7 +711,7 @@ fn contact(w: &mut WorldMut<'_>, ids: &[EntityId], ev: &mut Events<'_>) {
             let mut near: Vec<(u64, EventId)> = Vec::new();
             let mut escape: u64 = 1_000_000;
             for s in sources.iter().filter(|s| s.disease == d && s.id != id) {
-                if (s.pos.x - pos.x).abs().max((s.pos.y - pos.y).abs()) > 1 {
+                if (s.pos.x - pos.x).abs().max((s.pos.y - pos.y).abs()) > w.numbers.near_radius {
                     continue;
                 }
                 let p = (base * u64::from(CONTACT_FACTOR[asleep][usize::from(s.asleep)]) / 1000).min(1_000_000);

@@ -22,6 +22,7 @@ use crate::ids::{EntityId, EventId};
 use crate::input::{Action, CommandEnvelope, TickInputs, WorldCommand};
 use crate::life::{GeneEffect, Sex};
 use crate::lifecycle::{Lifecycle, draw_adult_age};
+use crate::numbers::RuleNumbers;
 use crate::params::{CORE_NORMAL, NEED_MAX, WorldConfig};
 use crate::reproduction::{self, Reproduction, founder_draw};
 use crate::rng::{Subsystem, below, chance, stream};
@@ -172,6 +173,8 @@ pub struct WorldMut<'a> {
     pub state: &'a mut WorldState,
     pub inputs: &'a TickInputs,
     pub scratch: &'a mut Scratch,
+    /// Registry numbers of the rules that are not in the config.
+    pub numbers: &'a RuleNumbers,
 }
 
 pub trait RuleSystem {
@@ -622,8 +625,13 @@ fn act(
             if w.env.water_depth(w.now, &there) > 0 {
                 cost = cost.saturating_add(phys.energy_per_wading_step);
             }
+            let hunger = w.numbers.hunger_per_step;
             if let Some(body) = w.state.body.get_mut(id) {
                 body.energy = body.energy.saturating_sub(cost);
+                // Walking costs food (registry, `body.hunger_per_step`; 0 by default).
+                if hunger > 0 {
+                    body.hunger = body.hunger.saturating_add(hunger).min(NEED_MAX);
+                }
             }
             // Illness and injuries make steps fail (the effort is spent).
             let stumble = w.state.health.get(id).map_or(0, |h| h.stumble(&w.env.config.catalog, phys, t));
@@ -748,10 +756,12 @@ fn eat(w: &mut WorldMut<'_>, id: EntityId, eater: EntityId, pos: Pos, ev: &mut E
             return None;
         }
         let food = species.food;
-        if food.gather < 1000 {
+        // The species' chance, ‰, times the registry factor (1000 by default).
+        let gather = u32::from(food.gather) * w.numbers.gather_permille / 1000;
+        if gather < 1000 {
             let c = w.env.config;
             let mut rng = stream(c.seed, c.rng_salt, Subsystem::Physiology, id.0, t);
-            if !chance(&mut rng, u32::from(food.gather)) {
+            if !chance(&mut rng, gather) {
                 return None;
             }
         }
@@ -817,8 +827,9 @@ impl RuleSystem for Thermo {
             let here = w.ground.patch(pos);
             let air = w.env.air_at(&now, &here);
             let mut neighbours = -1; // not oneself
-            for dy in -1..=1 {
-                for dx in -1..=1 {
+            let near = w.numbers.near_radius;
+            for dy in -near..=near {
+                for dx in -near..=near {
                     neighbours += per_cell.get(&(pos.x + dx, pos.y + dy)).copied().unwrap_or(0);
                 }
             }
