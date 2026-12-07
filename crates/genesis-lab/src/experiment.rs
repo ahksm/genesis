@@ -11,6 +11,7 @@
 use crate::audit::RunNumbers;
 use crate::audit::indicators::{self, Indicator, Measured};
 use anyhow::{Result, anyhow, bail};
+use genesis_brain::{AnyBrain, Brain, Kind};
 use genesis_core::numbers::{self, Override, parse_assignment};
 use genesis_core::{TICKS_PER_DAY, TICKS_PER_YEAR, Tick, WorldConfig};
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,8 @@ fn group() -> String {
 #[serde(deny_unknown_fields)]
 struct VariantSpec {
     name: String,
+    /// `v0` (the default) or `v1`.
+    brain: Option<String>,
     #[serde(default)]
     set: Vec<String>,
 }
@@ -139,7 +142,8 @@ pub fn parse(text: &str, default_name: &str) -> Result<Experiment> {
             .map(|s| parse_assignment(s))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| anyhow!("вариант «{}»: {e}", v.name))?;
-        let numbers = RunNumbers::split(&parsed).map_err(|e| anyhow!("вариант «{}»: {e}", v.name))?;
+        let kind = Kind::parse(v.brain.as_deref().unwrap_or("v0")).map_err(|e| anyhow!("вариант «{}»: {e}", v.name))?;
+        let numbers = RunNumbers::split_for(kind, &parsed).map_err(|e| anyhow!("вариант «{}»: {e}", v.name))?;
         variants.push(Variant { name: v.name, set: numbers.all(), numbers });
     }
     let all = indicators::all();
@@ -536,9 +540,9 @@ pub fn markdown(out: &Outcome) -> String {
         exp.seeds.len(),
         if exp.feed { "да" } else { "нет" }
     );
-    let all = crate::audit::all_numbers();
     let _ = writeln!(md, "- Варианты (первый — основа для сравнения):");
     for v in &exp.variants {
+        let all = crate::audit::all_numbers_of(v.numbers.kind);
         let set = if v.set.is_empty() {
             "все числа по умолчанию".to_string()
         } else {
@@ -552,7 +556,13 @@ pub fn markdown(out: &Outcome) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let _ = writeln!(md, "  - `{}` — {set}", v.name);
+        let brain = if v.numbers.kind == Kind::V0 {
+            String::new()
+        } else {
+            let info = AnyBrain::new(v.numbers.kind, 0, 0).describe();
+            format!("мозг {} v{}; ", info.name, info.version)
+        };
+        let _ = writeln!(md, "  - `{}` — {brain}{set}", v.name);
     }
     let _ = writeln!(
         md,
@@ -625,6 +635,9 @@ struct Json<'a> {
 #[derive(Serialize)]
 struct JsonVariant {
     name: String,
+    /// The brain's name, when not brain v0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brain: Option<String>,
     set: Vec<String>,
 }
 
@@ -652,6 +665,7 @@ pub fn json(out: &Outcome) -> String {
             .iter()
             .map(|v| JsonVariant {
                 name: v.name.clone(),
+                brain: (v.numbers.kind != Kind::V0).then(|| AnyBrain::new(v.numbers.kind, 0, 0).describe().name),
                 set: v.set.iter().map(|o| format!("{}={}", o.name, o.value)).collect(),
             })
             .collect(),
@@ -715,6 +729,27 @@ mod tests {
         // Without a list: every indicator.
         let every = parse(r#"{"years": 1, "seeds": [1], "variants": [{"name": "a"}]}"#, "x").unwrap();
         assert_eq!(every.indicators.len(), all.len());
+    }
+
+    #[test]
+    fn a_variant_picks_its_brain_and_its_numbers_are_that_brains() {
+        let file = r#"{
+            "days": 1,
+            "seeds": [1],
+            "variants": [
+                {"name": "v0"},
+                {"name": "v1", "brain": "v1", "set": ["brain.v1.drive_exponent=1", "brain.meal_gap=30"]}
+            ]
+        }"#;
+        let e = parse(file, "x").unwrap();
+        assert_eq!(e.variants[0].numbers.kind, Kind::V0);
+        assert_eq!(e.variants[1].numbers.kind, Kind::V1);
+        assert_eq!(e.variants[1].set.len(), 2);
+        // A number of mind v1 means nothing to brain v0.
+        let wrong = r#"{"days": 1, "seeds": [1], "variants": [{"name": "a", "set": ["brain.v1.drive_exponent=1"]}]}"#;
+        assert!(err(wrong).contains("brain.v1.drive_exponent"), "{}", err(wrong));
+        let unknown = r#"{"days": 1, "seeds": [1], "variants": [{"name": "a", "brain": "v9"}]}"#;
+        assert!(err(unknown).contains("v9"), "{}", err(unknown));
     }
 
     #[test]

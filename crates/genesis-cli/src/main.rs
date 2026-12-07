@@ -16,7 +16,7 @@ mod march;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
-use genesis_brain::v0::BrainV0;
+use genesis_brain::{AnyBrain, Brain, Kind};
 use genesis_core::numbers::{self, parse_assignment};
 use genesis_core::{Activity, EventKind, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
 pub(crate) use genesis_lab::{PATCH_M, distance};
@@ -133,6 +133,10 @@ enum Command {
         /// flat (ровная сухая земля на высоте 0)
         #[arg(long, default_value = "procedural", requires = "pack")]
         outside: String,
+        /// Brain: v0 (brain v0, the default) or v1 (mind v1: drives and options,
+        /// docs/design/mind-v1.md); recorded in the world passport
+        #[arg(long, default_value = "v0")]
+        brain: String,
     },
     /// Пакеты местности: собрать проверочный, показать и проверить
     Pack {
@@ -215,6 +219,9 @@ enum Command {
     Bench {
         #[arg(long)]
         agents: Option<u32>,
+        /// Brain: v0 (the default) or v1 (mind v1)
+        #[arg(long, default_value = "v0")]
+        brain: String,
         /// Начало мира: group или pair
         #[arg(long, default_value = "group")]
         preset: String,
@@ -314,13 +321,14 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, preset, salt, profile, climate, set, pack, outside } => {
+        Command::New { dir, seed, agents, preset, salt, profile, climate, set, pack, outside, brain } => {
             let mut c = config(seed, agents, salt, climate.as_deref(), &preset)?;
             if let Some(at) = &pack {
                 c.terrain = pack_terrain(at, &outside)?;
                 c.validate().map_err(anyhow::Error::msg)?;
             }
-            new(&dir, c, &profile, &set, pack.as_deref())
+            let kind = Kind::parse(&brain).map_err(anyhow::Error::msg)?;
+            new(&dir, c, kind, &profile, &set, pack.as_deref())
         }
         Command::Pack { action } => match action {
             PackCommand::BuildTest { dir, seed, margin, layers } => {
@@ -343,6 +351,7 @@ fn real_main() -> Result<()> {
         Command::Events { dir, last, all } => events(&dir, last, all),
         Command::Bench {
             agents,
+            brain,
             preset,
             days,
             seed,
@@ -393,7 +402,8 @@ fn real_main() -> Result<()> {
                 eprintln!("Скорость счёта (в отчёт не входит): {}.", speed.join(", "));
                 Ok(())
             } else {
-                bench(config(seed, agents, 0, climate.as_deref(), &preset)?, days)
+                let kind = Kind::parse(&brain).map_err(anyhow::Error::msg)?;
+                bench(config(seed, agents, 0, climate.as_deref(), &preset)?, kind, days)
             }
         }
     }
@@ -555,11 +565,11 @@ pub(crate) fn print_folder(root: &Path, ticks: Tick, indent: &str) -> (u64, u64)
 
 /// Lines about the registry numbers a world changed (none: the default
 /// world).
-fn override_lines(overrides: &[NumberOverride]) -> Vec<String> {
+fn override_lines(overrides: &[NumberOverride], kind: Kind) -> Vec<String> {
     if overrides.is_empty() {
         return vec!["Числа правил: все по умолчанию.".into()];
     }
-    let all = genesis_runtime::numbers::registry(genesis_brain::v0::NUMBERS);
+    let all = genesis_runtime::numbers::registry(kind.numbers());
     let mut out = vec![format!("Числа правил, изменённые в этом мире ({}):", overrides.len())];
     for o in overrides {
         let unit = numbers::find(&all, &o.name).map_or(String::new(), |d| format!("; {}", d.unit));
@@ -568,8 +578,15 @@ fn override_lines(overrides: &[NumberOverride]) -> Vec<String> {
     out
 }
 
-fn brain_for(c: &WorldConfig) -> BrainV0 {
-    BrainV0::new(c.seed, c.rng_salt)
+fn brain_for(kind: Kind, c: &WorldConfig) -> AnyBrain {
+    AnyBrain::new(kind, c.seed, c.rng_salt)
+}
+
+/// The brain a world was made with (its run header names it).
+fn brain_of(header: &genesis_runtime::RunHeader) -> Result<AnyBrain> {
+    let name = &header.brain.name;
+    AnyBrain::for_name(name, header.config.seed, header.config.rng_salt)
+        .map_err(|_| anyhow!("the world was made with brain «{name}», which this version does not have"))
 }
 
 /// Name of a world in its passport: the folder name.
@@ -682,7 +699,7 @@ fn pack_info(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String], pack: Option<&Path>) -> Result<()> {
+fn new(dir: &Path, c: WorldConfig, kind: Kind, profile: &str, set: &[String], pack: Option<&Path>) -> Result<()> {
     let overrides =
         set.iter().map(|s| parse_assignment(s)).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| anyhow!(e))?;
     let profile = Profile::by_name(profile)?;
@@ -691,7 +708,9 @@ fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String], pack: Option<&
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     let start = text::when(&genesis_core::Calendar::new(c.start), 0);
     let opts = Options { pack: pack.map(Path::to_path_buf), ..Options::default() };
-    let rt = Runtime::create_with_numbers(dir, &world_name(dir), c.clone(), &overrides, profile, brain_for(&c), opts)?;
+    let rt =
+        Runtime::create_with_numbers(dir, &world_name(dir), c.clone(), &overrides, profile, brain_for(kind, &c), opts)?;
+    let brain = rt.header().brain.clone();
     let changed = rt.manifest().overrides.clone();
     let alive = rt.world().alive();
     let profile_id = rt.profile().profile_id.clone();
@@ -708,7 +727,8 @@ fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String], pack: Option<&
     println!("Местность: {}.", ground_words(&c));
     println!("Место старта выбрано в {from_origin} от начала координат: там есть вода, еда и суша у берега.");
     println!("Начало: {start}.");
-    for line in override_lines(&changed) {
+    println!("Мозг: {} v{}.", brain.name, brain.version);
+    for line in override_lines(&changed, kind) {
         println!("{line}");
     }
     println!("Запуск: genesis run {}", dir.display());
@@ -797,9 +817,9 @@ fn run(
     if !dir.join("input.wal").exists() {
         bail!("в папке {} нет мира; создайте его: genesis new {}", dir.display(), dir.display());
     }
-    let c = read_run_header(dir)?.config;
+    let header = read_run_header(dir)?;
     authorize(Actor::Owner, &Action::RunWorld, &read_passport(dir)?.profile)?;
-    let (mut rt, report) = Runtime::open(dir, brain_for(&c), opts)?;
+    let (mut rt, report) = Runtime::open(dir, brain_of(&header)?, opts)?;
     let cal = rt.world().calendar();
     let start = rt.world().tick();
     println!("Мир {}: {}, живых {}.", dir.display(), text::when(&cal, start), rt.world().alive());
@@ -832,7 +852,7 @@ fn run(
     let stop = stop_flag()?;
     let report_every = if pace == Pace::Max || view.is_some() { TICKS_PER_DAY } else { TICKS_PER_HOUR };
     let mut window = (Instant::now(), start);
-    let mut on_tick = |rt: &Runtime<BrainV0>, events: &[genesis_core::Event]| {
+    let mut on_tick = |rt: &Runtime<AnyBrain>, events: &[genesis_core::Event]| {
         // Operator commands are rare: they are printed even when quiet.
         let command = |e: &genesis_core::Event| {
             matches!(e.kind, EventKind::CommandApplied { .. } | EventKind::CommandRejected { .. })
@@ -965,7 +985,8 @@ fn info(dir: &Path, pack: Option<&Path>) -> Result<()> {
         Err(e) => println!("  ВНИМАНИЕ: паспорт мира или профиль изменены после создания: {e}"),
     }
     if let Ok(p) = &i.passport {
-        for line in override_lines(&p.manifest.overrides) {
+        let kind = Kind::of_name(&i.header.brain.name).unwrap_or_default();
+        for line in override_lines(&p.manifest.overrides, kind) {
             println!("  {line}");
         }
     }
@@ -1080,18 +1101,22 @@ fn weather_line(w: &genesis_core::World) -> String {
     line
 }
 
-fn bench(c: WorldConfig, days: u64) -> Result<()> {
+fn bench(c: WorldConfig, kind: Kind, days: u64) -> Result<()> {
     let dir = std::env::temp_dir().join(format!("genesis-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let agents = c.agent_count;
     let ticks = days * TICKS_PER_DAY;
-    println!("Замер: агентов {agents}, местность без края, {days} сим. дн. ({})", text::ticks(ticks));
+    println!(
+        "Замер: агентов {agents}, местность без края, {days} сим. дн. ({}), мозг {}",
+        text::ticks(ticks),
+        brain_for(kind, &c).describe().name
+    );
 
     let opts = Options { durability: Durability::Day, ..Options::default() };
     let profile = Profile::personal();
     authorize(Actor::Owner, &Action::CreateWorld { preset: Some(c.preset.id().into()) }, &profile)?;
     authorize(Actor::Owner, &Action::RunWorld, &profile)?;
-    let mut rt = Runtime::create(&dir, "bench", c.clone(), profile, brain_for(&c), opts.clone())?;
+    let mut rt = Runtime::create(&dir, "bench", c.clone(), profile, brain_for(kind, &c), opts.clone())?;
     let stop = AtomicBool::new(false);
     let stats = rt.run(Pace::Max, Some(ticks), &stop, |_, _| {})?;
     let alive = rt.world().alive();
@@ -1128,7 +1153,7 @@ fn bench(c: WorldConfig, days: u64) -> Result<()> {
     );
     // Opening the folder again: the newest snapshot and the log after it.
     let started = Instant::now();
-    let (rt, report) = Runtime::open(&dir, brain_for(&c), opts)?;
+    let (rt, report) = Runtime::open(&dir, brain_for(kind, &c), opts)?;
     let opened = started.elapsed().as_secs_f64();
     rt.close()?;
     println!(
