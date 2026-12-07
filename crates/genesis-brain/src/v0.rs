@@ -3889,6 +3889,29 @@ mod tests {
     }
 
     #[test]
+    fn no_courting_until_the_body_allows_it() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 4, 0);
+        let mut mind = Mind::default();
+        let base = view_obs();
+        let stranger = || vec![agent(9, 1, 0, Sex::Male, LifeStage::Adult)];
+        // A body before menarche, or in the luteal days, or nursing with
+        // high prolactin: the urge is there, but she courts no one.
+        for libido in [0, kin::LIBIDO_MIN - 1] {
+            let cold = Observation { hormones: HormoneObs { libido, ..base.hormones }, ..base.clone() };
+            mind.urge = 1000;
+            mind.courting = None;
+            for k in 0..100 {
+                let a = mind.decide(&at(&cold, base.tick + k, stranger()), &mut rng);
+                assert_ne!(a, Action::Mate(EntityId(9)), "libido {libido}");
+            }
+        }
+        // Her hormones allow it: she courts him.
+        mind.urge = 1000;
+        let t = base.tick + 200;
+        assert_eq!(mind.decide(&at(&base, t, stranger()), &mut rng), Action::Mate(EntityId(9)));
+    }
+
+    #[test]
     fn a_father_takes_the_infant_of_his_partner_for_his_own() {
         let mut rng = stream(1, 0, Subsystem::Brain, 2, 0);
         let mut mind = Mind::default();
