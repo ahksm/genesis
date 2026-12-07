@@ -14,6 +14,7 @@
 use crate::catalog::Growth;
 use crate::chunk::{ACTIVE_RADIUS, BLOCK, CHUNK, ChunkPos, MAX_COORD, chunk_of};
 use crate::climate::Now;
+use crate::endocrine::Hormones;
 use crate::env::{Env, Ground, SHADE_AIR, SHADE_LIGHT};
 use crate::event::{DeathCause, Event, EventKind, Need, RejectReason};
 use crate::flora::{Eaten, PlantRecord, hour_end_at_or_before, hour_end_before};
@@ -186,8 +187,8 @@ pub trait RuleSystem {
 }
 
 /// The systems of these rules, in the order they run.
-pub static SYSTEMS: [&(dyn RuleSystem + Sync); 9] =
-    [&Commands, &Climate, &Actions, &Thermo, &Metabolism, &HealthRules, &Lifecycle, &Flora, &Chunks];
+pub static SYSTEMS: [&(dyn RuleSystem + Sync); 10] =
+    [&Commands, &Climate, &Actions, &Thermo, &Metabolism, &HealthRules, &Lifecycle, &Hormones, &Flora, &Chunks];
 
 /// Ids and versions of the systems, in order.
 pub fn system_list() -> Vec<(&'static str, u32)> {
@@ -250,7 +251,8 @@ pub(crate) fn add_agent(
     w.state.life.insert(id, life);
     w.state.activity.insert(id, Activity::Awake);
     w.state.health.insert(id, Health::default());
-    w.state.reproduction.insert(id, Reproduction::arrived(&c.catalog.life, age_at_spawn));
+    let hormones = crate::endocrine::arrived(c, id, sex, age_at_spawn, t);
+    w.state.reproduction.insert(id, Reproduction::arrived(&c.catalog.life, age_at_spawn, hormones));
     ev.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
     id
 }

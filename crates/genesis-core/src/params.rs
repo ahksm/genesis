@@ -303,6 +303,8 @@ pub struct Physiology {
     pub wound_rest_steps: u16,
     /// Ages of the founders and of agents the operator adds, years (inclusive).
     pub founder_age: (u16, u16),
+    /// Numbers of the hormones (`crate::endocrine`, registry `body.*`).
+    pub endocrine: crate::endocrine::EndocrineNumbers,
     /// For each year past 45: maximum health lost, and frailty gained (‰).
     pub senescence_health: u32,
     pub senescence_frailty: u16,
@@ -361,6 +363,7 @@ impl Default for Physiology {
             injury_bleed: 40,
             wound_rest_steps: 120,
             founder_age: (16, 35),
+            endocrine: crate::endocrine::EndocrineNumbers::default(),
             senescence_health: 8_000,
             senescence_frailty: 25,
         }
@@ -428,6 +431,6 @@ impl Physiology {
         if self.fall_energy > NEED_MAX || self.injury_bleed > NEED_MAX || self.senescence_health > NEED_MAX / 100 {
             return Err("параметры тела не могут превышать шкалу 1 000 000");
         }
-        Ok(())
+        self.endocrine.check()
     }
 }

@@ -52,6 +52,9 @@ pub enum Subsystem {
     /// Hearing: thunder claps (keyed by chunk) and the ear's bearing
     /// error (keyed by listener); the tick selects the stream.
     Hearing = 15,
+    /// Hormones: the length of each ovarian cycle and whether it is
+    /// ovulatory (keyed by agent); the tick selects the stream.
+    Endocrine = 16,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }

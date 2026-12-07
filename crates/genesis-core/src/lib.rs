@@ -21,6 +21,7 @@ pub mod catalog;
 pub mod chunk;
 pub mod climate;
 pub mod ecs;
+pub mod endocrine;
 pub mod env;
 pub mod event;
 pub mod flora;
@@ -54,6 +55,7 @@ pub use chunk::{
 };
 pub use climate::{ClimateTable, DayClimate, Now, WeatherKind};
 pub use ecs::Store;
+pub use endocrine::{Cycle, Endocrine, EndocrineNumbers};
 pub use env::{Env, Ground};
 pub use event::{DeathCause, Event, EventKind, Need, RejectReason, Transmission};
 pub use flora::{ChunkDelta, Eaten, FloraTable, PlantRecord, Settle};
@@ -64,7 +66,7 @@ pub use input::{Action, CommandEnvelope, Decision, Dir, TickInputs, WorldCommand
 pub use life::{Gene, GeneEffect, Genome, LifeHistory, LifeStages, Sex};
 pub use lifecycle::LifeStage;
 pub use numbers::{NumberDef, Override, RuleNumbers, WORLD_NUMBERS};
-pub use obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, Observation, SoundKind, Temperament};
+pub use obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, SoundKind, Temperament};
 pub use params::{CORE_NORMAL, Fallback, NEED_MAX, PackSpec, Physiology, Preset, ProcParams, TerrainSpec, WorldConfig};
 pub use reproduction::{Lactation, Pregnancy, Reproduction};
 pub use stats::{DEATH_BANDS, DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
@@ -97,4 +99,10 @@ pub use world::{
 /// 7: hearing (#47): footsteps, a child's cry, thunder and water heard
 /// with the ear's threshold (age, illness, sleep), masking by noise and a
 /// bearing error; the cry is heard as a sound instead of within a radius.
-pub const RULES_VERSION: u32 = 7;
+/// 8: hormones (#66): energy balance, puberty, an ovarian cycle with a
+/// fertile window (Wilcox et al. 1995), adolescent subfertility,
+/// lactational amenorrhoea from suckling and energy, menopause and
+/// testosterone (`genesis.endocrine`); mating needs a body past puberty
+/// instead of an age, and conception follows the cycle instead of the
+/// age tables of the pack.
+pub const RULES_VERSION: u32 = 8;

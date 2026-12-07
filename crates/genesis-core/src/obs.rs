@@ -49,6 +49,8 @@ pub struct Observation {
     pub pregnant: bool,
     /// Has milk (from a birth until no child has nursed for some days).
     pub lactating: bool,
+    /// The body's hormones as it feels them (interoception, #66).
+    pub hormones: HormoneObs,
     /// The child it carries, and who carries it.
     pub carrying: Option<EntityId>,
     pub carried_by: Option<EntityId>,
@@ -84,6 +86,26 @@ pub struct Observation {
     /// tells its maker only when the maker is also seen. Asleep, only
     /// what is loud enough to wake (see `docs/living-world.md`, «Слух»).
     pub heard: Vec<HeardObs>,
+}
+
+/// Hormone levels, interoceptive signals for the brain: each ‰ of the
+/// level a healthy adult reaches (`docs/body-reproduction.md`). They tell
+/// how the body is, never a rule: the brain decides what to make of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HormoneObs {
+    /// Progress of puberty, ‰ (1000: complete).
+    pub puberty: u16,
+    pub estradiol: u16,
+    pub progesterone: u16,
+    pub testosterone: u16,
+    /// Prolactin from suckling.
+    pub prolactin: u16,
+    /// Sexual interest the hormones allow, ‰: 0 before puberty; in a woman
+    /// it rises with estradiol and falls with progesterone, in a man it
+    /// follows testosterone.
+    pub libido: u16,
+    /// Energy balance of the last weeks, ‰ (1000 well fed).
+    pub balance: u16,
 }
 
 /// A sound as the ear gets it.

@@ -18,7 +18,9 @@ use crate::input::{Dir, TickInputs};
 use crate::life::{GeneEffect, Genome, Sex};
 use crate::lifecycle::{LifeStage, draw_adult_age};
 use crate::numbers::RuleNumbers;
-use crate::obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, Observation, SoundKind, Temperament};
+use crate::obs::{
+    AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, SoundKind, Temperament,
+};
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
 use crate::reproduction::{Reproduction, founder_draw, max_health};
 use crate::rng::{Subsystem, below, stream};
@@ -881,7 +883,10 @@ impl World {
             self.state.life.insert(id, life);
             self.state.activity.insert(id, Activity::Awake);
             self.state.health.insert(id, Health::default());
-            self.state.reproduction.insert(id, Reproduction::arrived(&self.config.catalog.life, age_at_spawn));
+            let hormones = crate::endocrine::arrived(&self.config, id, sex, age_at_spawn, 0);
+            self.state
+                .reproduction
+                .insert(id, Reproduction::arrived(&self.config.catalog.life, age_at_spawn, hormones));
             events.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
         }
         // What the founders see at once is on the map of the discovered
@@ -1513,6 +1518,18 @@ impl World {
             size: lh.size(life.age(tick)).min(1000) as u16,
             pregnant: repro.pregnancy.as_ref().is_some_and(|p| p.day(tick) >= u64::from(lh.pregnancy_felt_days)),
             lactating: repro.is_lactating(),
+            hormones: {
+                let en = &repro.endocrine;
+                HormoneObs {
+                    puberty: en.puberty_permille(),
+                    estradiol: en.estradiol,
+                    progesterone: en.progesterone,
+                    testosterone: en.testosterone,
+                    prolactin: en.prolactin,
+                    libido: en.libido,
+                    balance: en.balance,
+                }
+            },
             carrying: repro.carrying,
             carried_by: repro.carried_by,
             nursed_by: repro.nursed.filter(|(at, _)| last(*at)).map(|(_, by)| by),
