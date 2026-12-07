@@ -1,13 +1,13 @@
 ---
-name: Ошибка
-about: Что-то работает не так
+name: Bug
+about: Something does not work as it should
 labels: 'type:bug'
 ---
 
-## Что случилось
+## What happened
 
-## Как повторить
+## How to reproduce
 
-Команда, зерно мира, версия (`genesis info`), ОС.
+Command, world seed, version (`genesis info`), OS.
 
-## Что ожидалось
+## What was expected

@@ -1,19 +1,19 @@
 ---
-name: Задача
-about: Работа, которую можно взять и сделать
+name: Task
+about: Work that can be picked up and done
 labels: ''
 ---
 
-## Зачем
+## Why
 
-## Что сделать
+## What to do
 
-## Готово, когда
+## Done when
 
 - [ ]
 
-## С чего начать
+## Where to start
 
-Файлы, документы, команды.
+Files, documents, commands.
 
-## Зависит от
+## Depends on
