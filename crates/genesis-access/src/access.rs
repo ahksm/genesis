@@ -224,7 +224,7 @@ mod tests {
         all.push(Action::VerifyWorld);
         all.push(Action::RevealTerrain);
         all.push(Action::CreateWorld { preset: None });
-        for p in ["P1", "P2", "P3"] {
+        for p in ["P1", "P2", "P3", "P4"] {
             all.push(Action::CreateWorld { preset: Some(p.into()) });
         }
         for k in CommandKind::ALL {
