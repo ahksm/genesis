@@ -48,7 +48,7 @@ pub enum ViewError {
 impl std::fmt::Display for ViewError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ViewError::NoPort(p) => write!(f, "порты {p}–{} заняты; укажите другой через --port", p + 10),
+            ViewError::NoPort(p) => write!(f, "ports {p}–{} are busy; give another with --port", p + 10),
             ViewError::Runtime(e) => write!(f, "{e}"),
             ViewError::Io(e) => write!(f, "{e}"),
         }

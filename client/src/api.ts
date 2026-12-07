@@ -241,6 +241,9 @@ export interface FrameAgent {
   pregnancy_visible?: boolean;
   /** Возраст в полных днях. */
   age_days?: number;
+  /** The rule of its brain that chose this tick's action (docs/decision-log.md), and that rule in English. */
+  why?: string | null;
+  why_text?: string | null;
 }
 
 /** Биты FrameAgent.marks. */
@@ -1099,7 +1102,7 @@ export function errorText(e: unknown, fallback: string): string {
   if (!(e instanceof ApiError)) return fallback;
   if (e.disabledByProfile) {
     const text = e.message.charAt(0).toUpperCase() + e.message.slice(1);
-    return `${text}. Профиль выбирают при создании мира, и потом он не меняется.`;
+    return `${text}. The profile is chosen when the world is created and never changes.`;
   }
   return e.message;
 }
@@ -1142,24 +1145,24 @@ export function onUnauthorized(fn: () => void): void {
 
 // ---- запросы ----
 
-const NETWORK_ERROR = 'Нет связи с программой genesis.';
+const NETWORK_ERROR = 'No connection to the genesis program.';
 
 function defaultErrorText(status: number): string {
   switch (status) {
     case 400:
-      return 'Сервер не понял запрос.';
+      return 'The server did not understand the request.';
     case 401:
-      return 'Нет доступа: ключ не подошёл.';
+      return 'No access: the key was not accepted.';
     case 403:
-      return 'Сервер отказал в доступе.';
+      return 'The server refused access.';
     case 404:
-      return 'Не найдено.';
+      return 'Not found.';
     case 409:
-      return 'Уже сделано раньше.';
+      return 'Already done before.';
     case 422:
-      return 'Неверные значения.';
+      return 'Invalid values.';
     default:
-      return `Ошибка сервера (${status}).`;
+      return `Server error (${status}).`;
   }
 }
 
@@ -1188,7 +1191,7 @@ export function retire(): void {
 }
 
 async function send(path: string, init: RequestInit): Promise<Response> {
-  if (retired) throw new ApiError(0, 'Эта вкладка устарела.');
+  if (retired) throw new ApiError(0, 'This tab is out of date.');
   let res: Response;
   try {
     res = await fetch(path, { cache: 'no-store', ...init });
@@ -1222,7 +1225,7 @@ export async function getBinary(path: string, signal?: AbortSignal, revalidate =
 export async function postJson<T>(path: string, body?: unknown): Promise<T> {
   if (!hasToken()) {
     for (const fn of unauthorizedListeners) fn();
-    throw new ApiError(401, 'Нет ключа доступа.');
+    throw new ApiError(401, 'No access key.');
   }
   const res = await send(path, {
     method: 'POST',

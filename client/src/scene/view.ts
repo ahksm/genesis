@@ -1525,7 +1525,7 @@ export class SceneView {
     g.visible = true;
     this.dirty = true;
     const where = fromStartText(c.x, c.y, this.data.start);
-    const text = !open ? 'эта местность ещё не открыта' : wet ? `${where} — вода, нужна суша` : where;
+    const text = !open ? 'this ground is not explored yet' : wet ? `${where} is water, land is needed` : where;
     this.showTooltipText(text, this.mouse.x, this.mouse.y);
   }
 

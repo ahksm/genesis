@@ -6,8 +6,8 @@
 
 import { api, ApiError, type Lineage, type Lineages, type Tree, type TreeNode, type TreePerson } from '../api';
 import { button, clear, el, setText } from '../dom';
-import { agentName, count, formatInt, plural } from '../format';
-import { bySex, descendantsText, sexMark } from '../kin';
+import { agentName, count, formatInt } from '../format';
+import { descendantsText, sexMark } from '../kin';
 import { store } from '../state';
 
 /** Рамка человека, пикселей. */
@@ -50,31 +50,31 @@ export class FamilyTree {
   constructor(root: HTMLElement) {
     this.root = root;
     root.setAttribute('role', 'dialog');
-    root.setAttribute('aria-label', 'Семейное древо');
-    this.title = el('h2', { class: 'tree-title', text: 'Семейное древо' });
-    const modes = el('span', { class: 'seg', attrs: { role: 'group', 'aria-label': 'Что показать' } });
+    root.setAttribute('aria-label', 'Family tree');
+    this.title = el('h2', { class: 'tree-title', text: 'Family tree' });
+    const modes = el('span', { class: 'seg', attrs: { role: 'group', 'aria-label': 'What to show' } });
     for (const [m, label] of [
-      ['tree', 'Древо агента'],
-      ['lineages', 'Роды первых агентов'],
+      ['tree', 'Agent’s tree'],
+      ['lineages', 'Founder lineages'],
     ] as Array<[Mode, string]>) {
       const b = button(label, () => this.setMode(m), 'seg-btn');
       this.modeBtns.set(m, b);
       modes.append(b);
     }
-    const close = button('Закрыть', () => this.close(), 'btn btn-small');
-    close.title = 'Закрыть древо (Esc)';
+    const close = button('Close', () => this.close(), 'btn btn-small');
+    close.title = 'Close the tree (Esc)';
     this.note = el('div', { class: 'tree-note' });
     this.scroll = el('div', { class: 'tree-scroll', attrs: { tabindex: '0' } });
     const legend = el(
       'div',
       { class: 'tree-legend' },
-      el('span', { class: 'legend-item' }, sexMark('female', 12), 'женщина'),
-      el('span', { class: 'legend-item' }, sexMark('male', 12), 'мужчина'),
-      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-dead' }), 'умершие — серым'),
+      el('span', { class: 'legend-item' }, sexMark('female', 12), 'female'),
+      el('span', { class: 'legend-item' }, sexMark('male', 12), 'male'),
+      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-dead' }), 'dead in grey'),
     );
     this.treeKeys.push(
-      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-root' }), 'чьё это древо'),
-      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-line' }), 'линии — от родителей к детям; дети агента — от второго родителя'),
+      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-root' }), 'whose tree this is'),
+      el('span', { class: 'legend-item' }, el('span', { class: 'tree-key-line' }), 'lines run from parents to children; the agent’s children from the other parent'),
     );
     legend.append(...this.treeKeys);
     root.append(el('div', { class: 'tree-head' }, this.title, modes, close), this.note, this.scroll, legend);
@@ -155,7 +155,7 @@ export class FamilyTree {
       if (ctrl.signal.aborted) return;
       clear(this.scroll);
       this.key = '';
-      const text = e instanceof ApiError && e.status === 404 ? `Агента ${agentName(id ?? 0)} нет в этом мире.` : e instanceof ApiError ? e.message : 'Не удалось загрузить древо.';
+      const text = e instanceof ApiError && e.status === 404 ? `Agent ${agentName(id ?? 0)} is not in this world.` : e instanceof ApiError ? e.message : 'Could not load the tree.';
       this.scroll.append(el('div', { class: 'error-box', text }));
     } finally {
       if (this.abort === ctrl) this.abort = null;
@@ -171,14 +171,14 @@ export class FamilyTree {
 
   private renderTree(): void {
     const id = this.agent;
-    setText(this.title, id === null ? 'Семейное древо' : `Семейное древо ${agentName(id)}`);
+    setText(this.title, id === null ? 'Family tree' : `Family tree of ${agentName(id)}`);
     const t = this.tree;
     if (!t || t.agent !== id) {
       if (this.key !== 'loading') {
         this.key = 'loading';
         clear(this.scroll);
         setText(this.note, '');
-        this.scroll.append(el('div', { class: 'muted tree-wait', text: 'Загружаю древо…' }));
+        this.scroll.append(el('div', { class: 'muted tree-wait', text: 'Loading the tree…' }));
       }
       return;
     }
@@ -189,12 +189,12 @@ export class FamilyTree {
     const anc = t.people.filter((p) => p.depth < 0).length;
     const desc = t.people.filter((p) => p.depth > 0).length;
     const parts = [
-      `${capital(count(n, ['человек', 'человека', 'человек']))} в древе`,
-      anc > 0 ? `предков ${formatInt(anc)}` : 'предков в мире нет',
-      desc > 0 ? `потомков ${formatInt(desc)}` : 'потомков нет',
+      `${capital(count(n, ['person', 'people', 'people']))} in the tree`,
+      anc > 0 ? `${formatInt(anc)} ancestors` : 'no ancestors in the world',
+      desc > 0 ? `${formatInt(desc)} descendants` : 'no descendants',
     ];
-    let text = `${parts.join(', ')}. Нажмите на человека, чтобы открыть его карточку и его древо.`;
-    if (t.truncated) text += ` Показаны не все потомки: в древе не больше ${formatInt(t.max_people)} человек.`;
+    let text = `${parts.join(', ')}. Click a person to open their record and tree.`;
+    if (t.truncated) text += ` Not all descendants are shown: the tree holds at most ${formatInt(t.max_people)} people.`;
     setText(this.note, text);
     const keep = this.drawnFor === t.agent ? { left: this.scroll.scrollLeft, top: this.scroll.scrollTop } : null;
     clear(this.scroll);
@@ -217,21 +217,21 @@ export class FamilyTree {
 
   private pick(id: number): void {
     store.select(id, true);
-    store.setTab('agent');
+    store.inspect();
     this.open(id);
   }
 
   // ---- роды первых агентов ----
 
   private renderLineages(): void {
-    setText(this.title, 'Роды первых агентов');
+    setText(this.title, 'Founder lineages');
     const l = this.lineages;
     if (!l) {
       if (this.key !== 'loading') {
         this.key = 'loading';
         clear(this.scroll);
         setText(this.note, '');
-        this.scroll.append(el('div', { class: 'muted tree-wait', text: 'Загружаю роды…' }));
+        this.scroll.append(el('div', { class: 'muted tree-wait', text: 'Loading lineages…' }));
       }
       return;
     }
@@ -240,7 +240,7 @@ export class FamilyTree {
     this.key = key;
     setText(
       this.note,
-      `Агенты без родителей в мире — первые и добавленные оператором — и их потомки. Всего в мире ${plural(l.total, ['жил', 'жили', 'жили'])} ${count(l.total, ['агент', 'агента', 'агентов'])}. Нажмите на агента, чтобы открыть его древо.`,
+      `Agents without parents in the world (founders and agents added by the operator) and their descendants. ${count(l.total, ['agent has', 'agents have', 'agents have'])} lived in the world in all. Click an agent to open its tree.`,
     );
     clear(this.scroll);
     const box = el('div', { class: 'lineages' });
@@ -254,9 +254,9 @@ export class FamilyTree {
         this.pick(f.agent);
       }, `lineage-who${dead ? ' dead' : ''}`);
       open.append(sexMark(f.sex, 12, dead), el('span', { text: agentName(f.agent) }));
-      open.title = `Открыть древо ${agentName(f.agent)}`;
+      open.title = `Open the tree of ${agentName(f.agent)}`;
       const rest = lineageText(f);
-      const bar = el('span', { class: 'lineage-bar', title: `потомков ${formatInt(f.descendants)}, живы ${formatInt(f.living_descendants)}` });
+      const bar = el('span', { class: 'lineage-bar', title: `${formatInt(f.descendants)} descendants, ${formatInt(f.living_descendants)} alive` });
       const all = el('span', { class: 'lineage-all' });
       all.style.width = `${(f.descendants / most) * 100}%`;
       const alive = el('span', { class: 'lineage-alive' });
@@ -268,7 +268,7 @@ export class FamilyTree {
           'li',
           { class: 'lineage' },
           open,
-          el('span', { class: 'lineage-text' }, el('span', { text: rest }), el('span', { class: 'muted', text: f.founder ? '' : ` · ${bySex(f.sex, ['добавлен', 'добавлена'])} оператором` })),
+          el('span', { class: 'lineage-text' }, el('span', { text: rest }), el('span', { class: 'muted', text: f.founder ? '' : ` · added by the operator` })),
           bar,
         ),
       );
@@ -277,19 +277,19 @@ export class FamilyTree {
       el(
         'div',
         { class: 'lineage-legend' },
-        el('span', { class: 'legend-item' }, el('span', { class: 'lineage-key-alive' }), 'потомки, которые живы'),
-        el('span', { class: 'legend-item' }, el('span', { class: 'lineage-key-all' }), 'умершие потомки'),
+        el('span', { class: 'legend-item' }, el('span', { class: 'lineage-key-alive' }), 'living descendants'),
+        el('span', { class: 'legend-item' }, el('span', { class: 'lineage-key-all' }), 'dead descendants'),
       ),
       list,
     );
-    if (!l.complete) box.append(el('div', { class: 'hint', text: `В мире жило больше ${formatInt(l.max_people)} агентов: сводка по поколениям не показана.` }));
+    if (!l.complete) box.append(el('div', { class: 'hint', text: `More than ${formatInt(l.max_people)} agents have lived: the summary by generation is not shown.` }));
     this.scroll.append(box);
   }
 }
 
 /** «5 потомков, из них живы 4, до 2-го поколения»; «потомков нет». */
 function lineageText(f: Lineage): string {
-  const depth = f.descendants > 0 && f.generations > 0 ? `, до ${formatInt(f.generations)}-го поколения` : '';
+  const depth = f.descendants > 0 && f.generations > 0 ? `, down to generation ${formatInt(f.generations)}` : '';
   return `${descendantsText(f.descendants, f.living_descendants)}${depth}`;
 }
 
@@ -304,10 +304,10 @@ function generations(people: TreePerson[]): HTMLElement {
   }
   const rows = [...by.entries()].sort((a, b) => a[0] - b[0]);
   const table = el('table', { class: 'data-table gen-table' });
-  table.append(el('thead', null, el('tr', null, el('th', { text: 'Поколение' }), el('th', { text: 'Жили' }), el('th', { text: 'Живы сейчас' }))));
+  table.append(el('thead', null, el('tr', null, el('th', { text: 'Generation' }), el('th', { text: 'Lived' }), el('th', { text: 'Alive now' }))));
   const body = el('tbody');
   for (const [g, c] of rows) {
-    body.append(el('tr', null, el('td', { text: g === 0 ? '0 (без родителей в мире)' : formatInt(g) }), el('td', { text: formatInt(c.all) }), el('td', { text: formatInt(c.alive) })));
+    body.append(el('tr', null, el('td', { text: g === 0 ? '0 (no parents in the world)' : formatInt(g) }), el('td', { text: formatInt(c.all) }), el('td', { text: formatInt(c.alive) })));
   }
   table.append(body);
   return el('div', { class: 'gen-box' }, table);
@@ -481,14 +481,14 @@ function drawTree(placed: Placed[], rootId: number, pick: (id: number) => void):
     const dead = !p.alive;
     // У ребёнка агента — и второй родитель: «дочь, мать — A15».
     const other = root && p.depth === 1 ? (p.mother === root.id ? p.father : p.father === root.id ? p.mother : null) : null;
-    const rel = p.relation && other !== null ? `${p.relation}, ${p.mother === other ? 'мать' : 'отец'} — ${agentName(other)}` : p.relation ?? '';
-    const status = dead ? bySex(p.sex, ['умер', 'умерла']) : '';
+    const rel = p.relation && other !== null ? `${p.relation}, ${p.mother === other ? 'mother' : 'father'} ${agentName(other)}` : p.relation ?? '';
+    const status = dead ? 'died' : '';
     const b = el(
       'button',
       {
         class: `tree-box${dead ? ' dead' : ''}${p.id === rootId ? ' root' : ''}`,
         attrs: { type: 'button' },
-        title: [agentName(p.id), rel || 'чьё это древо', p.life_text, p.years_text, status, p.children > 0 ? `детей ${formatInt(p.children)}` : ''].filter((x) => x).join(' · '),
+        title: [agentName(p.id), rel || 'whose tree this is', p.life_text, p.years_text, status, p.children > 0 ? `${formatInt(p.children)} children` : ''].filter((x) => x).join(' · '),
       },
       el('span', { class: 'tree-line1' }, sexMark(p.sex, 12, dead), el('span', { class: 'tree-name', text: agentName(p.id) }), el('span', { class: 'tree-rel', text: rel })),
       el('span', { class: 'tree-line2', text: dead ? `${p.years_text}, ${status}` : p.years_text }),

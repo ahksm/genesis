@@ -98,23 +98,23 @@ impl std::fmt::Display for ProfileError {
         match self {
             ProfileError::BadId => write!(
                 f,
-                "имя профиля должно состоять из латинских букв, цифр, точек, дефисов и подчёркиваний \
-                 (от 1 до 64 знаков)"
+                "the profile name must consist of Latin letters, digits, dots, hyphens and underscores \
+                 (1 to 64 characters)"
             ),
-            ProfileError::BadVersion => write!(f, "версия профиля должна быть не меньше 1"),
+            ProfileError::BadVersion => write!(f, "the profile version must be at least 1"),
             ProfileError::BadCoreVersion(v) => {
-                write!(f, "min_core_version должна быть вида 0.1.0, а указано «{v}»")
+                write!(f, "min_core_version must look like 0.1.0, but it is «{v}»")
             }
             ProfileError::NeedsNewerCore { required, current } => {
-                write!(f, "профиль требует Genesis версии {required} или новее, а у вас версия {current}")
+                write!(f, "the profile needs Genesis {required} or newer, and this is version {current}")
             }
-            ProfileError::UnknownFeature(n) => write!(f, "неизвестная возможность «{n}»"),
-            ProfileError::UnknownPreset(n) => write!(f, "неизвестный пресет «{n}»"),
-            ProfileError::UnknownForbid(n) => write!(f, "неизвестное действие в списке запретов: «{n}»"),
-            ProfileError::BadKeyId => write!(f, "key_id не может быть пустой строкой: для профиля без подписи — null"),
-            ProfileError::BadDate(d) => write!(f, "not_after должна быть датой вида 2027-12-31, а указано «{d}»"),
+            ProfileError::UnknownFeature(n) => write!(f, "unknown feature «{n}»"),
+            ProfileError::UnknownPreset(n) => write!(f, "unknown preset «{n}»"),
+            ProfileError::UnknownForbid(n) => write!(f, "unknown action in the forbid list: «{n}»"),
+            ProfileError::BadKeyId => write!(f, "key_id cannot be an empty string: use null for an unsigned profile"),
+            ProfileError::BadDate(d) => write!(f, "not_after must be a date like 2027-12-31, but it is «{d}»"),
             ProfileError::UnknownBuiltin(n) => {
-                write!(f, "нет встроенного профиля «{n}»: есть personal и public")
+                write!(f, "no built-in profile «{n}»: there are personal and public")
             }
         }
     }
