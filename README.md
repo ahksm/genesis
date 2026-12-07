@@ -232,6 +232,9 @@
 
 # жизненный цикл: 30 лет «Пары основателей» (по строке на год)
 .\target\release\genesis.exe bench --audit --years 30 --preset pair
+
+# опыт лаборатории: варианты × зёрна → одна таблица (и файлы .result.md, .result.json рядом)
+.\target\release\genesis.exe lab run experiments\example-meal-gap.json --check-replay
 ```
 
 Длительность для `--for`: `90m` (минуты), `6h` (часы), `3d` (дни), `1y` (годы)
@@ -483,7 +486,7 @@ Node.js). Как программа и страница говорят друг 
 | `genesis-log` | Журналы с контрольными суммами, цепочка хешей, атомарная запись файлов |
 | `genesis-runtime` | Оболочка: запуск, журналы, снимки, восстановление, проверка |
 | `genesis-view` | Локальный сервер API v1 и встроенная страница с картой |
-| `genesis-lab` | Лаборатория: аудит баланса (`bench --audit`) и подбор чисел местности (`bench --calibrate-terrain`); отчёт аудита — текст, одинаковый байт в байт при тех же настройках |
+| `genesis-lab` | Лаборатория: опыты «варианты × зёрна → одна таблица» (`lab run`), аудит баланса (`bench --audit`) и подбор чисел местности (`bench --calibrate-terrain`); отчёты — одинаковые байт в байт при тех же настройках |
 | `genesis-cli` | Команда `genesis` |
 | `client/` | Страница: TypeScript и PixiJS (WebGL), собранная в `client/dist` |
 

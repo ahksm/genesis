@@ -17,8 +17,10 @@ macro_rules! say {
 }
 
 mod averted;
+mod checks;
 mod cohesion;
 mod health;
+pub(crate) mod indicators;
 mod life;
 mod night;
 mod wounds;
@@ -26,8 +28,9 @@ mod wounds;
 use anyhow::Result;
 use cohesion::CohesionTrack;
 use genesis_brain::Brain;
-use genesis_brain::v0::BrainV0;
+use genesis_brain::v0::{BrainNumbers, BrainV0};
 use genesis_core::flora::FloraTable;
+use genesis_core::numbers::{self, NumberDef, Override, WORLD_NUMBERS, apply_world};
 use genesis_core::{
     Action, Activity, CHUNK_CELLS, ChunkPos, ClimateTable, CommandEnvelope, DeathCause, Growth, NO_SPECIES, Need,
     Patch, Pos, Preset, TICKS_PER_DAY, TICKS_PER_YEAR, Tick, TickInputs, World, WorldCommand, WorldConfig,
@@ -48,6 +51,38 @@ pub struct AuditOptions {
     pub feed: bool,
     /// Names of the diseases taken out of the catalog (`--without`).
     pub without: Vec<String>,
+}
+
+/// Every registry number a lab run can override: the core's, then those
+/// of brain v0.
+pub fn all_numbers() -> Vec<NumberDef> {
+    WORLD_NUMBERS.iter().chain(genesis_brain::v0::NUMBERS).copied().collect()
+}
+
+/// Registry numbers a run lives with (`docs/living-world.md`, «Реестр
+/// чисел»): overrides of the core's numbers and of the brain's, checked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunNumbers {
+    pub world: Vec<Override>,
+    pub brain: Vec<Override>,
+}
+
+impl RunNumbers {
+    /// Checks `overrides` against the registry of the core and of brain v0
+    /// (known names, values in range, no name twice) and splits them; those
+    /// equal to the default are dropped.
+    pub fn split(overrides: &[Override]) -> Result<Self, String> {
+        let all = numbers::normalize(&all_numbers(), overrides)?;
+        let (world, brain) = all.into_iter().partition(|o| numbers::find(WORLD_NUMBERS, &o.name).is_some());
+        Ok(Self { world, brain })
+    }
+
+    /// The overrides together, sorted by name.
+    pub fn all(&self) -> Vec<Override> {
+        let mut all = [self.world.clone(), self.brain.clone()].concat();
+        all.sort();
+        all
+    }
 }
 
 /// Hunger or thirst at which `--feed` tends an agent.
@@ -271,17 +306,21 @@ struct Run {
     /// the steps of grown agents in the dark.
     meals: averted::MealTrack,
     night: night::NightTrack,
+    /// The invariants checked as the run went.
+    checks: checks::Checks,
 }
 
 /// Lives one seed for `ticks` ticks: `years` whole years, or fewer ticks in
 /// the tests.
-fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool) -> Result<Run> {
+fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool, numbers: &RunNumbers) -> Result<Run> {
     let mut config = base.clone();
     config.seed = seed;
-    let (mut world, _) = World::genesis(config)?;
+    let rules = apply_world(&numbers.world, &mut config).map_err(anyhow::Error::msg)?;
+    let (world, _) = World::genesis(config)?;
+    let mut world = world.with_numbers(rules);
     // At tick 0 the census window is the start window.
     let start_rich = richness_by_species(&world, world.state().census);
-    let mut brain = BrainV0::new(seed, 0);
+    let mut brain = BrainV0::with_numbers(seed, 0, BrainNumbers::apply(&numbers.brain).map_err(anyhow::Error::msg)?);
     let cal = world.calendar();
     let catalog = world.config().catalog.clone();
     let n_species = catalog.plants.len();
@@ -308,6 +347,7 @@ fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool) -
         wounds: wounds::WoundTrack::default(),
         meals: averted::MealTrack::default(),
         night: night::NightTrack::default(),
+        checks: checks::Checks::default(),
     };
     let mut last_body: BTreeMap<u64, genesis_core::Body> = BTreeMap::new();
     // The world's own tables reach only to tomorrow: a copy covering the
@@ -367,6 +407,7 @@ fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool) -
         }
         let light = world.now().light;
         let events = world.step(&TickInputs { tick, decisions: decisions.clone(), commands })?;
+        run.checks.tick(&world, tick);
         run.health.tick(&world, tick, &before, &events);
         run.life.tick(&world, tick, &events);
         run.wounds
@@ -514,6 +555,7 @@ fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool) -
 
         if cal.is_day_end(tick) {
             let ds = world.day_stats();
+            run.checks.day(&world, &ds, &prev_eaten);
             // Food and water of the census window (2 × 2 chunks around the
             // group) as shares: of the peak of a normal year and of the
             // basin patches. Shares do not jump when the window moves.
@@ -523,7 +565,7 @@ fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool) -
             let total = if peak > 0.0 { units * 100.0 / peak } else { 0.0 };
             let basin = u64::from(ds.basin_cells.max(1));
             let (water, frozen) = (u64::from(ds.water_cells) * 1000 / basin, u64::from(ds.frozen_cells) * 1000 / basin);
-            let eaten: Vec<u64> = ds.eaten.iter().zip(&prev_eaten).map(|(a, b)| a - b).collect();
+            let eaten: Vec<u64> = ds.eaten.iter().zip(&prev_eaten).map(|(a, b)| a.saturating_sub(*b)).collect();
             prev_eaten = ds.eaten.clone();
             let mut dried = 0u64;
             for id in world.state().body.ids() {
@@ -592,6 +634,7 @@ fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool) -
         }
     }
     run.ticks_per_sec = ticks as f64 / started.elapsed().as_secs_f64();
+    run.checks.finish(&world);
     run.life.finish();
     run.cohesion.finish();
     run.night.finish();
@@ -1614,7 +1657,9 @@ fn audit_ticks(opts: &AuditOptions, ticks: Tick) -> Result<Audit> {
         let handles: Vec<_> = opts
             .seeds
             .iter()
-            .map(|&seed| scope.spawn(move || run_one(seed, opts.years, ticks, &opts.config, opts.feed)))
+            .map(|&seed| {
+                scope.spawn(move || run_one(seed, opts.years, ticks, &opts.config, opts.feed, &RunNumbers::default()))
+            })
             .collect();
         handles.into_iter().map(|h| h.join().unwrap_or_else(|_| anyhow::bail!("поток аудита упал"))).collect()
     });
