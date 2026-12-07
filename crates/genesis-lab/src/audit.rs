@@ -1292,7 +1292,7 @@ fn targets3_text(t: &Targets, preset: Preset, full: bool, out: &mut String) {
     let survived = t.ended.is_none();
     let mut lines = Vec::new();
     match preset {
-        Preset::Group => {
+        Preset::Group | Preset::Band => {
             lines.push(format!("рождений ≥ 10 — {births}: {}", judged(births >= 10, full)));
             lines.push(format!(
                 "третье поколение родилось — старшее поколение {}: {}",
