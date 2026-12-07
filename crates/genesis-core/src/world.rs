@@ -17,10 +17,11 @@ use crate::input::{Dir, TickInputs};
 use crate::life::{GeneEffect, Genome, Sex};
 use crate::lifecycle::{LifeStage, draw_adult_age};
 use crate::numbers::RuleNumbers;
-use crate::obs::{AgentObs, CellObs, FedObs, Observation, Temperament};
+use crate::obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, Observation, Temperament};
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
 use crate::reproduction::{Reproduction, founder_draw, max_health};
 use crate::rng::{Subsystem, below, stream};
+use crate::sight::{self, Look};
 use crate::signal::SignalField;
 use crate::stats::{DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
 use crate::systems::{Events, SYSTEMS, Scratch, Tuning, WorldMut, discover, refresh_active};
@@ -70,6 +71,8 @@ pub struct Body {
     pub wet: u16,
     /// The open "need is critical" event per need, indexed by [`Need::index`].
     pub critical: [Option<EventId>; Need::COUNT],
+    /// It took a step in the last tick: others see the motion (`sight.rs`).
+    pub moved: bool,
 }
 
 impl Body {
@@ -84,6 +87,7 @@ impl Body {
             felt,
             wet: 0,
             critical: [None; Need::COUNT],
+            moved: false,
         }
     }
 
@@ -1062,6 +1066,13 @@ impl World {
         &self.signals
     }
 
+    /// The signals of the running tick, to emit into from outside the
+    /// rule systems (tests and tools): what is emitted here is seen and
+    /// heard until the next step begins.
+    pub fn signals_mut(&mut self) -> &mut SignalField {
+        &mut self.signals
+    }
+
     /// Sight radius for the current light.
     pub fn sight_radius(&self) -> u8 {
         let full = self.config.sight_radius;
@@ -1094,8 +1105,8 @@ impl World {
     }
 
     /// How every agent looks to others this tick, in id order (worked out
-    /// once for all observers).
-    fn seen_agents(&self) -> Vec<(Pos, AgentObs)> {
+    /// once for all observers), and how far it can be seen.
+    fn seen_agents(&self) -> Vec<(Pos, AgentObs, Look)> {
         let lh = &self.config.catalog.life;
         let tick = self.state.tick;
         let visible_from = u64::from(lh.pregnancy_visible_days);
@@ -1120,7 +1131,18 @@ impl World {
                         .is_some_and(|p| p.day(tick) >= visible_from),
                     nursed: or.and_then(|r| r.nursed).is_some_and(|(at, _)| at + 1 == tick),
                 };
-                (*p, seen)
+                // A carried child shows with its carrier: a standing adult,
+                // moving when the carrier moved.
+                let carrier = or.and_then(|r| r.carried_by);
+                let moved = |id: EntityId| self.state.body.get(id).is_some_and(|b| b.moved);
+                let look = match carrier {
+                    Some(c) => Look::of(1000, false, moved(c)),
+                    None => {
+                        let size = ol.map_or(1000, |l| lh.size(l.age(tick)));
+                        Look::of(size, seen.asleep, moved(other))
+                    }
+                };
+                (*p, seen, look)
             })
             .collect()
     }
@@ -1142,6 +1164,7 @@ impl World {
             shade: env.shade(patch) > 0,
             species: patch.species,
             food: env.food_with(record, self.state.regrowth_percent, now, patch),
+            food_seen: true,
         }
     }
 
@@ -1277,7 +1300,7 @@ impl World {
     fn observe_with(
         &self,
         id: EntityId,
-        seen: &[(Pos, AgentObs)],
+        seen: &[(Pos, AgentObs, Look)],
         memo: Option<&mut GroundMemo>,
     ) -> Option<Observation> {
         let pos = *self.state.pos.get(id)?;
@@ -1295,7 +1318,8 @@ impl World {
         let cry = i32::from(lh.cry_radius);
         let mut cells = Vec::new();
         let mut others = Vec::new();
-        // The full square: the ground has no edge.
+        // The full square: the ground has no edge. Sight then keeps what
+        // the eyes reach of it.
         if !asleep && !memo.is_some_and(|memo| self.square_from_memo(memo, pos, r, &mut cells)) {
             let (x0, x1) = (pos.x - r, pos.x + r);
             cells.reserve(((2 * r + 1) * (2 * r + 1)) as usize);
@@ -1307,23 +1331,44 @@ impl World {
             }
         }
         // An awake agent stands in the middle of what it sees.
-        let elevation = match cells.get((r * (2 * r + 1) + r) as usize) {
+        let w = 2 * r + 1;
+        let elevation = match cells.get((r * w + r) as usize) {
             Some(own) => own.elevation,
             None => self.patch(pos.x, pos.y).elevation,
         };
+        let size = lh.size(life.age(tick));
+        let eye = elevation + sight::eye_dm(size, repro.carried_by.is_some());
+        let full = cells.len() == (w * w) as usize;
+        // Lines of sight run over the full square (the patches between an
+        // agent and anything inside the square are inside it too).
+        let mut ground = |x: i32, y: i32| {
+            let c = &cells[((y + r) * w + x + r) as usize];
+            (c.elevation, c.shade)
+        };
         // O(n²) is fine for tens of agents; a spatial grid comes with crowds.
-        // Awake, the agent sees those in sight and hears young children
-        // crying within the cry radius; asleep, it only hears the crying.
-        for (p, o) in seen {
+        // Awake, the agent sees those in the line of sight that are large
+        // enough at their distance, and hears young children crying within
+        // the cry radius; asleep, it only hears the crying.
+        for (p, o, look) in seen {
             let (dx, dy) = (p.x - pos.x, p.y - pos.y);
             let d = dx.abs().max(dy.abs());
             if o.id == id || (d > r || asleep) && d > cry {
                 continue;
             }
-            if (d > r || asleep) && !o.distress {
+            let in_sight = !asleep
+                && d <= r
+                && (sight::beside(dx, dy)
+                    || full
+                        && sight::within(dx, dy, look.range_cm)
+                        && sight::line_clear(&mut ground, (0, 0), eye, (dx, dy), look.top_dm));
+            if !in_sight && !(o.distress && d <= cry) {
                 continue;
             }
             others.push(AgentObs { dx: dx as i8, dy: dy as i8, ..*o });
+        }
+        let far = if asleep { Vec::new() } else { self.far_sight(pos, eye, r) };
+        if full {
+            cells = sight::seen_cells(cells, r, eye - elevation);
         }
         let last = |at: Tick| at + 1 == tick;
         Some(Observation {
@@ -1362,7 +1407,51 @@ impl World {
             },
             cells,
             others,
+            far,
         })
+    }
+
+    /// Smoke columns (by day) and fires (in the dark, or by day within the
+    /// sight radius `r`) within [`sight::FAR_SIGHT`] patches of `pos` whose
+    /// top the eyes at `eye` (dm above sea level) reach.
+    fn far_sight(&self, pos: Pos, eye: i32, r: i32) -> Vec<FarObs> {
+        let signals = &self.signals;
+        if signals.plume().is_empty() && signals.lights().is_empty() {
+            return Vec::new();
+        }
+        let env = self.env();
+        let mut ground = |x: i32, y: i32| {
+            let p = self.patch(x, y);
+            (p.elevation, env.shade(&p) > 0)
+        };
+        let near = |p: Pos| (p.x - pos.x).abs().max((p.y - pos.y).abs()) <= sight::FAR_SIGHT;
+        let mut out = Vec::new();
+        let dark = self.now.light < sight::DAYLIGHT;
+        if !dark {
+            let wind = signals.wind().speed_cm_s;
+            for (p, units) in signals.plume().patches(crate::signal::OdourKind::SMOKE) {
+                if units < sight::SMOKE_SEEN || !near(p) {
+                    continue;
+                }
+                let top = sight::smoke_top_dm(units, wind);
+                if sight::line_clear(&mut ground, (pos.x, pos.y), eye, (p.x, p.y), top) {
+                    out.push(FarObs { dx: (p.x - pos.x) as i8, dy: (p.y - pos.y) as i8, kind: FarKind::Smoke });
+                }
+            }
+        }
+        for l in signals.lights() {
+            let p = l.pos;
+            let d = (p.x - pos.x).abs().max((p.y - pos.y).abs());
+            if !near(p) || !(dark || d <= r) {
+                continue;
+            }
+            if sight::line_clear(&mut ground, (pos.x, pos.y), eye, (p.x, p.y), sight::FLAME_DM) {
+                out.push(FarObs { dx: (p.x - pos.x) as i8, dy: (p.y - pos.y) as i8, kind: FarKind::Fire });
+            }
+        }
+        out.sort_by_key(|f| (f.dy, f.dx, f.kind as u8));
+        out.dedup();
+        out
     }
 
     /// Observations of all living agents, in ascending id order.
@@ -1562,4 +1651,5 @@ const BLANK_CELL: CellObs = CellObs {
     shade: false,
     species: crate::catalog::NO_SPECIES,
     food: 0,
+    food_seen: false,
 };

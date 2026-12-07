@@ -640,10 +640,12 @@ impl Mind {
         }
     }
 
-    /// Others lost from sight: one whose last place is in sight now is
-    /// not there (`gone`). One seen the tick before that vanished though
-    /// every cell around its last place is in sight has died: a young one
-    /// whose mother (as it knows her) died has no mother now.
+    /// Others lost from sight: one whose last place is beside it now (in
+    /// full sight: farther, a small one lying still is not made out, sight
+    /// #46), or two patches off for a grown one, is not there (`gone`). One seen the tick before beside it that
+    /// vanished though every patch around its last place is in sight has
+    /// died: a young one whose mother (as it knows her) died has no mother
+    /// now.
     fn notice_gone(&mut self, obs: &Observation) {
         if obs.cells.is_empty() {
             return;
@@ -657,7 +659,10 @@ impl Mind {
                 continue;
             }
             let (dx, dy) = (b.x - obs.x, b.y - obs.y);
-            if b.gone || view.at(dx, dy).is_none() {
+            // A grown one is made out two patches off, standing or lying
+            // (Johnson recognition of an adult: 320 m; lying, 170 m).
+            let grown = b.stage.is_some_and(|s| !young(s));
+            if b.gone || dx.abs().max(dy.abs()) > if grown { 2 } else { 1 } || view.at(dx, dy).is_none() {
                 continue;
             }
             b.gone = true;

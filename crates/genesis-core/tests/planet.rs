@@ -374,7 +374,9 @@ fn settling_on_waking_equals_testing_every_hour() {
 /// without the sweep.
 #[test]
 fn ground_that_sleeps_gives_the_food_of_ground_that_never_does() {
-    const DAYS: u64 = 14;
+    // 21 days: since sight (#46) a forager makes out food only near and
+    // eats less, and 14 days no longer gave the sweep enough to drop.
+    const DAYS: u64 = 21;
     const RANGE: i32 = 120;
     let config = foragers(42);
     let world = |tuning: Tuning| {

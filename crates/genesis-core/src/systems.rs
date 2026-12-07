@@ -807,9 +807,10 @@ impl RuleSystem for Thermo {
         "genesis.thermo"
     }
     fn version(&self) -> u32 {
+        // 4: the body notes whether it moved (sight sees motion).
         // 3: the cold tolerance gene shifts the comfort band.
         // 2: the fever set point.
-        3
+        4
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
         let phys = &w.env.config.physiology;
@@ -860,6 +861,7 @@ impl RuleSystem for Thermo {
             if act.moved {
                 felt += i32::from(phys.felt_moving);
             }
+            body.moved = act.moved;
             if act.chilled {
                 felt -= i32::from(phys.felt_snow_chill);
             }

@@ -85,6 +85,17 @@ impl Plume {
         add_into(&mut self.tiles, kind, p.x, p.y, units);
     }
 
+    /// Patches holding some of `kind`, with their units, in map order
+    /// (tile by tile).
+    pub fn patches(&self, kind: OdourKind) -> impl Iterator<Item = (Pos, u32)> + '_ {
+        self.tiles.range((kind, i32::MIN, i32::MIN)..=(kind, i32::MAX, i32::MAX)).flat_map(|((_, ty, tx), t)| {
+            t.iter().enumerate().filter(|(_, v)| **v > 0).map(move |(i, v)| {
+                let (ly, lx) = (i as i32 / TILE, i as i32 % TILE);
+                (Pos { x: tx * TILE + lx, y: ty * TILE + ly }, *v)
+            })
+        })
+    }
+
     /// Total units of a kind (for tests and statistics).
     pub fn total(&self, kind: OdourKind) -> u64 {
         self.tiles
