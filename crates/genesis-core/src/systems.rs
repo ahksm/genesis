@@ -19,7 +19,8 @@ use crate::event::{DeathCause, Event, EventKind, Need, RejectReason};
 use crate::flora::{Eaten, PlantRecord, hour_end_at_or_before, hour_end_before};
 use crate::health::{Harm, Health, HealthRules, infect_check, operator_heal, operator_infect};
 use crate::ids::{EntityId, EventId};
-use crate::input::{Action, CommandEnvelope, PickTarget, TickInputs, WorldCommand};
+use crate::input::{Action, CommandEnvelope, PickTarget, StrikeTarget, TickInputs, WorldCommand};
+use crate::knap::{self, Blow};
 use crate::life::{GeneEffect, Sex};
 use crate::lifecycle::{Lifecycle, draw_adult_age};
 use crate::matter::{self, Hand, Where};
@@ -531,6 +532,7 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 7: `Strike` with a held piece; flakes fall to the ground.
         // 6: `Pick` and `Drop` of pieces of matter; carrying a child needs
         // a free left hand.
         // 5: ground without an edge (no step beyond the coordinate limit);
@@ -540,7 +542,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        6
+        7
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -720,8 +722,67 @@ fn act(
         Action::Drop(hand) => {
             drop_piece(w.state, id, hand, ev);
         }
+        Action::Strike { hand, target, blow } => {
+            strike(w, id, pos, hand, target, blow, ev);
+        }
     }
     done
+}
+
+/// `Strike`: the piece in `hand` hits a piece held in the other hand or
+/// lying on one's patch. Where the blow lands is drawn around the aim
+/// (`knap::landed`); what happens follows from the matter (`knap::strike`).
+/// A flake falls to the ground of the patch.
+fn strike(
+    w: &mut WorldMut<'_>,
+    id: EntityId,
+    pos: Pos,
+    hand: Hand,
+    target: StrikeTarget,
+    blow: Blow,
+    ev: &mut Events<'_>,
+) {
+    let t = w.state.tick;
+    let Some(hands) = w.state.hands.get(id).copied() else { return };
+    let Some(hammer) = hands.get(hand) else { return };
+    let core_id = match target {
+        StrikeTarget::OtherHand => {
+            let other = if hand == Hand::Left { Hand::Right } else { Hand::Left };
+            let Some(c) = hands.get(other) else { return };
+            c
+        }
+        StrikeTarget::Ground(piece) => {
+            let on_ground = w.state.pieces.get(piece).is_some_and(|p| p.at == Where::Ground { x: pos.x, y: pos.y });
+            if !on_ground {
+                return;
+            }
+            piece
+        }
+    };
+    let (Some(h), Some(c)) = (w.state.pieces.get(hammer), w.state.pieces.get(core_id)) else { return };
+    let cfg = w.env.config;
+    let size = w.state.life.get(id).map_or(1000, |l| cfg.catalog.life.size(l.age(t)));
+    let n = w.numbers.knap;
+    let speed =
+        (u64::from(n.swing_mm_s) * u64::from(blow.force_permille.min(1000)) / 1000 * u64::from(size) / 1000) as u32;
+    let mut r = stream(cfg.seed, cfg.rng_salt, Subsystem::Knap, id.0, t);
+    let (epa, pd_um) = knap::landed(&blow, &n, &mut r);
+    let outcome = knap::strike(h, c, &cfg.catalog.substances, epa, pd_um, speed, &n, &mut r);
+    let flake = if let knap::Outcome::Flake { flake, core, .. } = outcome {
+        let fid = EntityId(w.state.next_entity);
+        w.state.next_entity += 1;
+        let mut flake = flake;
+        flake.at = Where::Ground { x: pos.x, y: pos.y };
+        w.state.pieces.insert(fid, flake);
+        w.state.pieces.insert(core_id, core);
+        let m = w.state.matter.entry((pos.x, pos.y)).or_default();
+        m.pieces.push(fid);
+        m.pieces.sort_unstable();
+        Some(fid)
+    } else {
+        None
+    };
+    ev.emit(Some(id), EventKind::Struck { hammer, target: core_id, flake }, None);
 }
 
 /// The free hand a piece goes into: the right first; the left is taken by

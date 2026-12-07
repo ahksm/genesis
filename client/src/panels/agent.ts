@@ -86,6 +86,7 @@ const ACTIONS: Record<string, string> = {
   put_down: 'puts a child down',
   pick: 'picks up a stone or a stick',
   drop: 'drops what it holds',
+  strike: 'strikes one stone with another',
 };
 
 /** Шкала ощущаемой температуры на карточке, десятые °C. */

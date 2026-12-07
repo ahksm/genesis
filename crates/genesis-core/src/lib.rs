@@ -29,6 +29,7 @@ pub mod health;
 pub mod hearing;
 pub mod ids;
 pub mod input;
+pub mod knap;
 pub mod life;
 pub mod lifecycle;
 pub mod matter;
@@ -61,7 +62,7 @@ pub use flora::{ChunkDelta, Eaten, FloraTable, PlantRecord, Settle};
 pub use ground_pack::{PackIndex, PackSource, TileBytes};
 pub use health::{DayCounts, Feeling, Health, Illness, Injury, Stage};
 pub use ids::{EntityId, EventId};
-pub use input::{Action, CommandEnvelope, Decision, Dir, PickTarget, TickInputs, WorldCommand};
+pub use input::{Action, CommandEnvelope, Decision, Dir, PickTarget, StrikeTarget, TickInputs, WorldCommand};
 pub use life::{Gene, GeneEffect, Genome, LifeHistory, LifeStages, Sex};
 pub use lifecycle::LifeStage;
 pub use matter::{Hand, Hands, PatchMatter, Piece, Where};
@@ -102,4 +103,7 @@ pub use world::{
 /// 8: matter (#36): substances, stocks of pebbles and dead wood on
 /// patches, pieces, two hands (a child in arms takes the left), `Pick` and
 /// `Drop`; held pieces fall where their holder dies.
-pub const RULES_VERSION: u32 = 8;
+/// 9: striking stone (#36): `Strike` with a held piece on a piece in the
+/// other hand or on the ground; flakes by platform angle and depth
+/// (`knap`), blow energy against fracture energy.
+pub const RULES_VERSION: u32 = 9;

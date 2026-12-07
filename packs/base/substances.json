@@ -11,7 +11,11 @@
     "cameo_obsidian": "CAMEO (Museum of Fine Arts, Boston), Obsidian: Mohs 5-7, density 2.4 g/ml, conchoidal fracture. https://cameo.mfa.org/wiki/Obsidian",
     "doitpoms_bone": "DoITPoMS, University of Cambridge, Mechanical properties of bone: cortical bone, longitudinal Young's modulus 11-21 GPa, tensile strength 60-70 MPa. https://www.doitpoms.ac.uk/tlplib/bones/bone_mechanical.php",
     "fao_acacia": "FAO, Table 2.1.2 The timber properties of Acacia species and their uses (document V5360E): A. sieberiana 655, A. karroo 800, A. xanthophloea 880 kg/m3. https://www.fao.org/4/V5360E/v5360e0f.htm",
-    "shea2008": "Shea, J. J. (2008). The Middle Stone Age archaeology of the Lower Omo Valley Kibish Formation. Journal of Human Evolution 55(3): 448-485 (as summarised in docs/research/02-climate-land-rocks.md, table Ж: raw material from pebbles of the local Member I gravels, mostly basalt and rhyolite, cryptocrystalline silica present but in small pieces; over 85 % of cores under 50 cm3, mean 25 cm3)"
+    "shea2008": "Shea, J. J. (2008). The Middle Stone Age archaeology of the Lower Omo Valley Kibish Formation. Journal of Human Evolution 55(3): 448-485 (as summarised in docs/research/02-climate-land-rocks.md, table Ж: raw material from pebbles of the local Member I gravels, mostly basalt and rhyolite, cryptocrystalline silica present but in small pieces; over 85 % of cores under 50 cm3, mean 25 cm3)",
+    "heap2009": "Heap, M. J., Vinciguerra, S., & Meredith, P. G. (2009). The evolution of elastic moduli with increasing crack damage during cyclic stressing of a basalt from Mt. Etna volcano. Tectonophysics 471: 153-160 (Introduction: earlier Mt. Etna models assumed a Young's modulus of 50-100 GPa; Etna basalt density 2700 kg/m3)",
+    "husien2010": "Husien, M. S. (2010). Fracture behavior and mechanical characterization of obsidian: naturally occurring glass. MSc thesis, Oklahoma State University (Tables 3.1, 3.3, 3.4, 3.8: black, pink and red tiger obsidian; bulk density, Young's modulus by pulse-echo and nano-indentation, K_IC by SEVNB). https://www.deschutesmeridian.com/IAOS/pdf/husien_2004.pdf",
+    "iwasa1981": "Iwasa, M., & Ueno, T. (1981). Fracture toughness of quartz and sapphire single crystals at room temperature. Zairyo 30(337): 1001-1004; as listed by NIST, Fracture Toughness / Fracture Energy Data for Ceramics, SiO2 (K_IC 0.85-1.15 MPa m^1/2 by plane). https://srdata.nist.gov/CeramicDataPortal/Tough/Ftgsio",
+    "makeitfrom_quartz": "MakeItFrom.com, Crystalline Alpha Quartz (optical material): elastic (Young's) modulus 91 GPa (one value; single crystals vary with direction). https://www.makeitfrom.com/material-properties/Crystalline-Alpha-Quartz-Optical-Material"
   },
   "substances": [
     {
@@ -49,7 +53,9 @@
       "colour": "#8e3b2c",
       "props": {
         "density": { "value": [2600, 2600], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" },
-        "hardness_mohs_x10": { "value": [65, 70], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" }
+        "hardness_mohs_x10": { "value": [65, 70], "src": "libretexts_chalcedony", "analogue": "chalcedony (microcrystalline quartz)" },
+        "elastic_modulus": { "value": [73900, 75700], "src": "nickel2022", "analogue": "flint" },
+        "fracture_toughness": { "value": [1710, 1850], "src": "nickel2022", "analogue": "flint" }
       }
     },
     {
@@ -60,7 +66,9 @@
       "colour": "#b9b3a6",
       "props": {
         "density": { "value": [2600, 2600], "src": "libretexts_chalcedony" },
-        "hardness_mohs_x10": { "value": [65, 70], "src": "libretexts_chalcedony" }
+        "hardness_mohs_x10": { "value": [65, 70], "src": "libretexts_chalcedony" },
+        "elastic_modulus": { "value": [73900, 75700], "src": "nickel2022", "analogue": "flint" },
+        "fracture_toughness": { "value": [1710, 1850], "src": "nickel2022", "analogue": "flint" }
       }
     },
     {
@@ -70,6 +78,7 @@
       "fracture": "conchoidal",
       "colour": "#a8987a",
       "props": {
+        "density": { "value": [2600, 2600], "src": "libretexts_chalcedony", "analogue": "chalcedony (silcrete is silica-cemented; its porosity is not measured here)" },
         "elastic_modulus": { "value": [64000, 77300], "src": "nickel2022" },
         "fracture_toughness": { "value": [1710, 1850], "src": "nickel2022" },
         "flexural_strength": { "value": [36800, 58000], "src": "nickel2022" }
@@ -83,7 +92,9 @@
       "colour": "#e6e2da",
       "props": {
         "density": { "value": [2650, 2660], "src": "mindat_quartz" },
-        "hardness_mohs_x10": { "value": [70, 70], "src": "mindat_quartz" }
+        "hardness_mohs_x10": { "value": [70, 70], "src": "mindat_quartz" },
+        "elastic_modulus": { "value": [91000, 91000], "src": "makeitfrom_quartz" },
+        "fracture_toughness": { "value": [850, 1150], "src": "iwasa1981" }
       }
     },
     {
@@ -93,8 +104,10 @@
       "fracture": "conchoidal",
       "colour": "#1c1b1f",
       "props": {
-        "density": { "value": [2400, 2400], "src": "cameo_obsidian" },
-        "hardness_mohs_x10": { "value": [50, 70], "src": "cameo_obsidian" }
+        "density": { "value": [2220, 2450], "src": "husien2010" },
+        "hardness_mohs_x10": { "value": [50, 70], "src": "cameo_obsidian" },
+        "elastic_modulus": { "value": [56900, 69120], "src": "husien2010" },
+        "fracture_toughness": { "value": [1280, 1310], "src": "husien2010" }
       }
     },
     {
@@ -105,6 +118,7 @@
       "colour": "#3d3b3a",
       "props": {
         "density": { "value": [2700, 2950], "src": "balme2004" },
+        "elastic_modulus": { "value": [50000, 100000], "src": "heap2009", "analogue": "values assumed in Mt. Etna volcano models" },
         "fracture_toughness": { "value": [1500, 2370], "src": "balme2004" }
       }
     },
@@ -116,6 +130,7 @@
       "colour": "#4a4542",
       "props": {
         "density": { "value": [2400, 2400], "src": "balme2004" },
+        "elastic_modulus": { "value": [50000, 100000], "src": "heap2009", "analogue": "values assumed in Mt. Etna volcano models" },
         "fracture_toughness": { "value": [1290, 1440], "src": "balme2004" }
       }
     },
@@ -126,7 +141,9 @@
       "fracture": "irregular",
       "colour": "#b49a8a",
       "props": {
-        "density": { "value": [2490, 2600], "src": "britannica_rock" }
+        "density": { "value": [2490, 2600], "src": "britannica_rock" },
+        "elastic_modulus": { "value": [50000, 100000], "src": "heap2009", "analogue": "basalt (values assumed in Mt. Etna volcano models)" },
+        "fracture_toughness": { "value": [1500, 2370], "src": "balme2004", "analogue": "basalt" }
       }
     },
     {

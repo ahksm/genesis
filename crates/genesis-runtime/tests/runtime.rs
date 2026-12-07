@@ -512,7 +512,7 @@ fn a_world_with_old_rules_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 8 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 9 }), "{err}");
     assert!(
         err.to_string().starts_with("мир создан старой версией правил (v3); создайте новый мир командой genesis new"),
         "{err}"
@@ -535,7 +535,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     enum Record {
         Header(HeaderStart),
     }
-    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (8, 8));
+    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (8, 9));
     let dir = tempfile::tempdir().unwrap();
     let header = Record::Header(HeaderStart { format_version: 5, rules_version: 4, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
@@ -543,11 +543,11 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 8 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 9 }), "{err}");
     assert_eq!(
         err.to_string(),
         "мир создан старой версией правил (v4); создайте новый мир командой genesis new (эта версия программы \
-         считает по правилам v8)"
+         считает по правилам v9)"
     );
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { found: 4, .. })));
     assert!(matches!(inspect(dir.path()).err(), Some(RuntimeError::OldRules { found: 4, .. })));
@@ -892,7 +892,14 @@ fn golden_hash_is_stable_across_machines() {
 // and patch matter (all empty under brain v0, which picks nothing up). The
 // value before was
 // 37d5b16b345f906cb9297573ec96d22fc3d42b74d348fef5b8a6e54cec2dba24.
-const GOLDEN_DAY_ONE: &str = "5fe6dc481b8c8813df47e3b86871d5cd13efc1823bcc22cdb684c0b611413f89";
+//
+// Changed on purpose by striking stone (#36: rules v9, actions v7): the
+// substances table gained Young's modulus and toughness for obsidian,
+// quartz, jasper, chalcedony, basalts and rhyolite and a density for
+// silcrete, and the catalog is part of the hash. Brain v0 never strikes.
+// The value before was
+// 5fe6dc481b8c8813df47e3b86871d5cd13efc1823bcc22cdb684c0b611413f89.
+const GOLDEN_DAY_ONE: &str = "e8e07320503dc19ba036e272c206925b0f17e0948f1327920157f36b797bb738";
 
 /// Runs `rt` to `tick`, keeping what it decided and why at every tick.
 fn run_keeping_causes(
@@ -985,5 +992,5 @@ fn a_world_of_format_7_is_refused_with_a_clear_message() {
     bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 7, expected: 8 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 7, expected: 9 }), "{err}");
 }

@@ -55,6 +55,9 @@ pub enum Subsystem {
     /// Pieces taken from the stocks of a patch: one key per patch and
     /// stock, the count taken selects the stream.
     Matter = 16,
+    /// Blows of stone on stone: the aiming error and the new edges, keyed
+    /// by the striker; the tick selects the stream.
+    Knap = 17,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }
