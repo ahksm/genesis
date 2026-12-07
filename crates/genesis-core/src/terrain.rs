@@ -841,9 +841,18 @@ impl<'a> StartSearch<'a> {
     }
 }
 
-/// The start window of a world: runs once, at genesis.
+/// The start window of a world: runs once, at genesis. On ground tied to
+/// the Earth the place is chosen by research, not by the bands of the
+/// invented map: the window centred on the origin, whatever it holds.
 pub fn find_start(source: &dyn ChunkSource, config: &WorldConfig) -> StartWindow {
-    StartSearch::new(source, config).find()
+    let mut search = StartSearch::new(source, config);
+    if source.geo().is_some() {
+        let (ring, chunk) = start_windows()[0];
+        let measures = search.measure(chunk);
+        let verdict = search.judge(&measures);
+        return StartWindow { chunk, ring, verdict, measures };
+    }
+    search.find()
 }
 
 #[cfg(test)]

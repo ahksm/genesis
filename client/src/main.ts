@@ -25,6 +25,7 @@ import { button, byId, clear, el, setText } from './dom';
 import { agentName, formatDecimal, formatInt, formatPercent, formatTemp, healthShare } from './format';
 import { Layers } from './layers';
 import { fromStartText } from './mapapi';
+import { latLonOf, placeText, setGeo } from './geo';
 import { Minimap } from './scene/minimap';
 // [персонажи] настроения агентов: одно на карту, список, карточку и подсказку
 import { moodOf, moods } from './scene/mood';
@@ -32,6 +33,7 @@ import { looks } from './scene/kinlook';
 import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
 import { ChroniclePanel } from './panels/chronicle';
+import { animalsAt, SpeciesPanel } from './panels/species';
 import { ConsolePanel, type PickControl } from './panels/console';
 import { EventLogView } from './research/eventlog';
 import { PopulationView } from './research/population';
@@ -225,6 +227,7 @@ async function main(): Promise<void> {
   const calendar = new WorldCalendar(world.calendar);
   topbar.setWorld(world, calendar);
   const data = new WorldData(world);
+  setGeo(world.map.geo);
 
   // ---- карта ----
   let pickHandlers: { onPick: (x: number, y: number) => void; onCancel: () => void } | null = null;
@@ -239,7 +242,11 @@ async function main(): Promise<void> {
       return;
     }
     const { x, y } = hovered;
-    const parts = [fromStartText(x, y, world.map.start)];
+    const where = placeText(x, y);
+    const parts = where ? [where] : [fromStartText(x, y, world.map.start)];
+    const ll = latLonOf(x, y);
+    const mammals = ll ? animalsAt(ll.lat, ll.lon) : null;
+    if (mammals) parts.push(`mammal ranges: ${mammals.length} species`);
     const c = data.cell(x, y);
     if (!data.seenAt(x, y)) parts.push('this ground is not explored yet');
     else if (!c) parts.push('loading…');
@@ -452,6 +459,7 @@ async function main(): Promise<void> {
   new EventLogView(byId('tab-events'));
   new StatsPanel(byId('tab-stats'), world, calendar);
   new ChroniclePanel(byId('tab-chronicle'));
+  new SpeciesPanel(byId('tab-species'));
   const consolePanel = new ConsolePanel(byId('tab-console'), pick);
   const tree = new FamilyTree(byId('tree-panel'));
   new AgentPanel(

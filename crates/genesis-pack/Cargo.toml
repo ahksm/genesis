@@ -11,6 +11,8 @@ publish.workspace = true
 genesis-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tiff.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -101,6 +101,19 @@ export interface MapInfo {
   max_food_cap: number;
   /** Этому посетителю можно смотреть ещё не открытую местность (reveal=1). */
   reveal: boolean;
+  /** Where on the Earth the patches lie; null off the Earth (see geo.ts). */
+  geo: GeoInfo | null;
+}
+
+/** WorldInfo.map.geo. */
+export interface GeoInfo {
+  projection: string;
+  radius_m: number;
+  origin_lat: number;
+  origin_lon: number;
+  patch_m: number;
+  region: string;
+  places: { name: string; kind: string; lat: number; lon: number }[];
 }
 
 /** Frame.map: страница перезапрашивает карту открытий, когда version растёт. */
