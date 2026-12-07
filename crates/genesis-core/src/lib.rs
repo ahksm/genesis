@@ -35,6 +35,7 @@ pub mod obs;
 pub mod params;
 pub mod reproduction;
 pub mod rng;
+pub mod signal;
 pub mod stats;
 pub mod systems;
 pub mod terrain;
