@@ -160,6 +160,12 @@ pub trait ChunkSource: Send + Sync {
     fn sketch(&self, pos: ChunkPos, catalog: &Catalog) -> CoarseTile {
         CoarseTile::reduce(&self.generate(pos, catalog))
     }
+
+    /// Where on the Earth the patches lie, for a source made from Earth
+    /// data. For people only: the rules never read it.
+    fn geo(&self) -> Option<&crate::ground_pack::GeoRef> {
+        None
+    }
 }
 
 /// Bases kept beside the active ones: 192 × 36.9 KB = 7 MB.

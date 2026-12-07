@@ -272,6 +272,12 @@ pub struct AgentFrame {
     pub pregnancy_visible: bool,
     /// Age in whole days.
     pub age_days: u64,
+    /// Why it does what it does now: the rule of its brain that chose this
+    /// tick's action (`docs/decision-log.md`), and that rule in English.
+    /// `None` before the first decision of a launch or for a brain that
+    /// records no causes.
+    pub why: Option<&'static str>,
+    pub why_text: Option<&'static str>,
 }
 
 /// Ill with symptoms of at least one disease.

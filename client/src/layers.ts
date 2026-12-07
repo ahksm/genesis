@@ -7,7 +7,7 @@
 
 import { api, MARK_INCUBATING, MARK_INFECTIOUS, MARK_SICK, type DiseaseLayer, type Frame, type Plant, type WorldInfo } from './api';
 import { button, clear, el } from './dom';
-import { count, formatInt, formatTemp, plural } from './format';
+import { count, formatInt, formatTemp } from './format';
 import { isFigureFrame, lookOf, type LookSource } from './scene/character'; // [персонажи]
 import { agentColour, hairColour } from './scene/look';
 import { figureCanvas, heldCanvas } from './scene/portrait'; // [персонажи]
@@ -25,10 +25,10 @@ interface LayerState {
 }
 
 const TITLES: Record<OverlayKind, string> = {
-  food: 'Еда',
-  plants: 'Растения',
-  temp: 'Температура',
-  trail: 'Где ходили',
+  food: 'Food',
+  plants: 'Plants',
+  temp: 'Temperature',
+  trail: 'Footfall',
 };
 const ORDER: OverlayKind[] = ['food', 'plants', 'temp', 'trail'];
 /** Выбор «только еда оператора» в легенде «Еды». */
@@ -40,9 +40,9 @@ const TEMP_MIN_GAP_MS = 400;
 /** Слой «Болезни»: как часто спрашивать, кто кого заразил, и за сколько дней. */
 const DISEASE_EVERY_MS = 2000;
 const DISEASE_DAYS: ReadonlyArray<{ days: number; label: string }> = [
-  { days: 1, label: 'сутки' },
-  { days: 7, label: '7 дней' },
-  { days: 30, label: '30 дней' },
+  { days: 1, label: '1 day' },
+  { days: 7, label: '7 days' },
+  { days: 30, label: '30 days' },
 ];
 
 export class Layers {
@@ -103,7 +103,7 @@ export class Layers {
       }
     }
     clear(togglesEl);
-    const row = el('div', { class: 'layers-row' }, el('span', { class: 'tools-title', text: 'Слои:' }));
+    const row = el('div', { class: 'layers-row' }, el('span', { class: 'tools-title', text: 'Layers:' }));
     for (const kind of ORDER) {
       const box = el('input', { attrs: { type: 'checkbox' } });
       box.addEventListener('change', () => this.setEnabled(kind, box.checked));
@@ -111,14 +111,14 @@ export class Layers {
     }
     const sick = el('input', { attrs: { type: 'checkbox' } });
     sick.addEventListener('change', () => this.setDisease(sick.checked));
-    row.append(el('label', { class: 'check' }, sick, 'Болезни'));
+    row.append(el('label', { class: 'check' }, sick, 'Diseases'));
     const families = el('input', { attrs: { type: 'checkbox' } });
     families.addEventListener('change', () => {
       this.familiesOn = families.checked;
       this.map.setFamilies(families.checked);
       this.renderLayerLegends();
     });
-    row.append(el('label', { class: 'check' }, families, 'Семьи'));
+    row.append(el('label', { class: 'check' }, families, 'Families'));
     // Туман может снять только владелец личного мира: посетителю без ключа переключателя нет.
     if (data.canReveal) {
       const reveal = el('input', { attrs: { type: 'checkbox', id: 'reveal-toggle' } });
@@ -128,10 +128,10 @@ export class Layers {
           'label',
           {
             class: 'check check-reveal',
-            title: 'Показать и ту местность, которую группа ещё не видела. Это видно только вам: агенты по-прежнему знают лишь то, что открыли сами.',
+            title: 'Also show ground the agents have not seen yet. Only you see it: the agents still know only what they have explored.',
           },
           reveal,
-          'Показать всю местность',
+          'Show all terrain',
         ),
       );
     }
@@ -329,21 +329,21 @@ export class Layers {
       if (m & MARK_INFECTIOUS) infectious++;
       if (m & MARK_INFECTIOUS && !(m & MARK_SICK)) hidden++;
     }
-    const quiet = hidden > 0 ? `, из них без признаков болезни ${formatInt(hidden)}` : '';
+    const quiet = hidden > 0 ? `, ${formatInt(hidden)} of them without symptoms` : '';
     const now =
       sick === 0 && infectious === 0
-        ? 'Сейчас никто не болен.'
-        : `Сейчас ${plural(sick, ['болеет', 'болеют', 'болеют'])} ${formatInt(sick)}, ${plural(infectious, ['заразен', 'заразны', 'заразны'])} ${formatInt(infectious)}${quiet}.`;
+        ? 'Nobody is ill now.'
+        : `Ill now: ${formatInt(sick)}, infectious: ${formatInt(infectious)}${quiet}.`;
     const d = this.diseaseData;
-    if (!d) return `${now} Загружаю заражения…`;
-    const span = this.diseaseDays === 1 ? 'за сутки' : `за ${count(this.diseaseDays, ['день', 'дня', 'дней'])}`;
+    if (!d) return `${now} Loading infections…`;
+    const span = this.diseaseDays === 1 ? 'in the last day' : `in the last ${count(this.diseaseDays, ['day', 'days', 'days'])}`;
     const total = d.infections.length;
     const contact = d.infections.filter((l) => l.from !== null).length;
-    const caught = `${capital(span)} — ${count(total, ['заражение', 'заражения', 'заражений'])}`;
-    if (total === 0) return `${now} ${capital(span)} заражений не было.`;
-    if (contact === 0) return `${now} ${caught}, ни одного от другого агента — линий нет.`;
-    if (contact === total) return `${now} ${caught}, все от других агентов (линии).`;
-    return `${now} ${caught}, из них от других агентов (линии) — ${formatInt(contact)}.`;
+    const caught = `${capital(span)}: ${count(total, ['infection', 'infections', 'infections'])}`;
+    if (total === 0) return `${now} No infections ${span}.`;
+    if (contact === 0) return `${now} ${caught}, none from another agent, so no lines.`;
+    if (contact === total) return `${now} ${caught}, all from other agents (lines).`;
+    return `${now} ${caught}, ${formatInt(contact)} of them from other agents (lines).`;
   }
 
   private setPick(layer: PickLayer, index: number | null): void {
@@ -362,7 +362,7 @@ export class Layers {
     const own = plants.filter((p) => !isGrey(p));
     const grey = plants.filter(isGrey);
     const items = (grey.length > 1 ? own : plants).map((p) => this.pickItem(layer, p.index, hexToRgb(speciesHex(p.id)), p.name));
-    if (grey.length > 1) items.push(this.pickItem(layer, OTHER_PICK, hexToRgb(OTHER_HEX), `другие: ${grey.map((p) => p.name).join(', ')}`));
+    if (grey.length > 1) items.push(this.pickItem(layer, OTHER_PICK, hexToRgb(OTHER_HEX), `others: ${grey.map((p) => p.name).join(', ')}`));
     return items;
   }
 
@@ -376,7 +376,7 @@ export class Layers {
       'button',
       {
         class: `legend-item legend-pick${dim ? ' dim' : ''}`,
-        title: on ? 'Показать все' : `Показать только: ${name}`,
+        title: on ? 'Show all' : `Show only: ${name}`,
         attrs: { type: 'button', 'aria-pressed': String(on) },
       },
       s,
@@ -435,7 +435,7 @@ export class Layers {
     const body = el('div', { class: 'legend-rows', attrs: { id: 'map-legend-body' } });
     const toggle = el('button', {
       class: 'btn btn-small legend-toggle',
-      text: 'Легенда',
+      text: 'Legend',
       attrs: { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'map-legend-body' },
     });
     const open = (on: boolean): void => {
@@ -449,7 +449,7 @@ export class Layers {
     document.addEventListener('pointerdown', (e) => {
       if (box.classList.contains('open') && e.target instanceof Node && !box.contains(e.target)) open(false);
     });
-    box.append(toggle, el('span', { class: 'legend-brief', text: 'что означают краски земли и воды, рисунки растений и значки над агентами' }), body);
+    box.append(toggle, el('span', { class: 'legend-brief', text: 'what the colours of land and water, the plant drawings and the marks over agents mean' }), body);
     return body;
   }
 
@@ -462,32 +462,32 @@ export class Layers {
     const land = el(
       'div',
       { class: 'legend-row' },
-      el('span', { class: 'legend-name', text: season ? `Земля, ${season}` : 'Земля' }),
+      el('span', { class: 'legend-name', text: season ? `Land, ${season}` : 'Land' }),
       el(
         'span',
         { class: 'legend-items' },
-        swatch(c['meadow'] ?? [0, 0, 0], 'луг'),
-        swatch(c['forest'] ?? [0, 0, 0], 'лес'),
-        swatch(c['soil'] ?? [0, 0, 0], 'голая земля'),
-        swatch(c['sand'] ?? [0, 0, 0], 'песок у воды'),
-        swatch(c['rock'] ?? [0, 0, 0], 'камень на высоте и на крутом склоне'),
-        ...(this.world.climate?.freezes || f?.water?.snow_cover ? [swatch(c['snow'] ?? [0, 0, 0], 'снег')] : []),
-        this.icon(this.map.reliefIcon(2), 'обрыв: с такой высоты падают и разбиваются'),
-        this.icon(this.map.reliefIcon(2, true), 'ступень склона'),
+        swatch(c['meadow'] ?? [0, 0, 0], 'grassland'),
+        swatch(c['forest'] ?? [0, 0, 0], 'forest'),
+        swatch(c['soil'] ?? [0, 0, 0], 'bare ground'),
+        swatch(c['sand'] ?? [0, 0, 0], 'sand by water'),
+        swatch(c['rock'] ?? [0, 0, 0], 'rock at altitude and on steep slopes'),
+        ...(this.world.climate?.freezes || f?.water?.snow_cover ? [swatch(c['snow'] ?? [0, 0, 0], 'snow')] : []),
+        this.icon(this.map.reliefIcon(2), 'cliff: a fall from this height injures or kills'),
+        this.icon(this.map.reliefIcon(2, true), 'slope step'),
       ),
     );
     const water = el(
       'div',
       { class: 'legend-row' },
-      el('span', { class: 'legend-name', text: 'Вода' }),
+      el('span', { class: 'legend-name', text: 'Water' }),
       el(
         'span',
         { class: 'legend-items' },
-        el('span', { class: 'legend-item' }, gradient(`linear-gradient(90deg, ${rgbCss(c['shallow'] ?? [0, 0, 0])}, ${rgbCss(c['deep'] ?? [0, 0, 0])})`), 'мелко → глубоко'),
-        swatch(c['murk'] ?? [0, 0, 0], 'стоячая: от неё болеют'),
-        this.icon(this.map.iconCanvas('p_reed_a', 1), 'камыш у стоячей воды'),
-        ...(this.world.climate?.freezes ? [swatch(c['ice'] ?? [0, 0, 0], 'лёд')] : []),
-        swatch(c['mud'] ?? [0, 0, 0], 'пересохло'),
+        el('span', { class: 'legend-item' }, gradient(`linear-gradient(90deg, ${rgbCss(c['shallow'] ?? [0, 0, 0])}, ${rgbCss(c['deep'] ?? [0, 0, 0])})`), 'shallow → deep'),
+        swatch(c['murk'] ?? [0, 0, 0], 'stagnant: causes illness'),
+        this.icon(this.map.iconCanvas('p_reed_a', 1), 'reeds by stagnant water'),
+        ...(this.world.climate?.freezes ? [swatch(c['ice'] ?? [0, 0, 0], 'ice')] : []),
+        swatch(c['mud'] ?? [0, 0, 0], 'dried up'),
       ),
     );
     const small = el('span', { class: 'legend-item' });
@@ -498,21 +498,21 @@ export class Layers {
         small.append(canvas);
       }
     }
-    small.append('злаки, корни, зелень');
+    small.append('grains, roots, greens');
     const plants = el(
       'div',
       { class: 'legend-row' },
-      el('span', { class: 'legend-name', text: 'Растения' }),
+      el('span', { class: 'legend-name', text: 'Plants' }),
       el(
         'span',
         { class: 'legend-items' },
-        this.icon(this.map.iconCanvas('p_tree_a', 1), 'деревья'),
-        this.icon(this.map.iconCanvas('p_bush_a_crop', 2), 'куст с ягодами'),
-        this.icon(this.map.iconCanvas('p_bush_a_toxic_crop', 2), 'тёмные ягоды — ядовитые'),
-        this.icon(this.map.iconCanvas('p_mushroom', 2), 'грибы'),
-        this.icon(this.map.iconCanvas('p_toadstool', 2), 'ядовитые грибы'),
+        this.icon(this.map.iconCanvas('p_tree_a', 1), 'trees'),
+        this.icon(this.map.iconCanvas('p_bush_a_crop', 2), 'berry bush'),
+        this.icon(this.map.iconCanvas('p_bush_a_toxic_crop', 2), 'dark berries are poisonous'),
+        this.icon(this.map.iconCanvas('p_mushroom', 2), 'mushrooms'),
+        this.icon(this.map.iconCanvas('p_toadstool', 2), 'poisonous mushrooms'),
         small,
-        this.icon(this.map.iconCanvas('p_pile', 2), 'еда оператора'),
+        this.icon(this.map.iconCanvas('p_pile', 2), 'operator’s food'),
       ),
     );
     box.append(land, water, plants, this.agentLegend());
@@ -541,36 +541,36 @@ export class Layers {
     return el(
       'div',
       { class: 'legend-row legend-agents' },
-      el('span', { class: 'legend-name', text: 'Агенты' }),
+      el('span', { class: 'legend-name', text: 'Agents' }),
       el(
         'span',
         { class: 'legend-items' },
         this.agentItem(look, token),
-        this.icon(this.agentIcon(token ? 'tok_lie' : 'fig_lie'), 'лежит — спит'),
+        this.icon(this.agentIcon(token ? 'tok_lie' : 'fig_lie'), 'lying: asleep'),
         token
-          ? this.icon(this.map.iconCanvas('m_pip', 2), 'точка сбоку — ест, пьёт или отдыхает')
-          : this.icon(this.agentIcon('fig_sit'), 'сидит — отдыхает'),
-        this.icon(this.map.iconCanvas('u_thirst', 2), 'хочет пить'),
-        this.icon(this.map.iconCanvas('u_hunger', 2), 'голоден'),
-        this.icon(this.map.iconCanvas('u_energy', 2), 'устал или спит'),
-        this.icon(this.map.iconCanvas('u_cold', 2), 'мёрзнет'),
-        this.icon(this.map.iconCanvas('u_heat', 2), 'перегрелся'),
-        this.icon(this.map.iconCanvas('m_mark_sick', 2), 'болен'),
-        this.icon(this.agentIcon(look, true), 'ранен: с повязкой'),
+          ? this.icon(this.map.iconCanvas('m_pip', 2), 'dot at the side: eats, drinks or rests')
+          : this.icon(this.agentIcon('fig_sit'), 'sitting: rests'),
+        this.icon(this.map.iconCanvas('u_thirst', 2), 'thirsty'),
+        this.icon(this.map.iconCanvas('u_hunger', 2), 'hungry'),
+        this.icon(this.map.iconCanvas('u_energy', 2), 'tired or asleep'),
+        this.icon(this.map.iconCanvas('u_cold', 2), 'cold'),
+        this.icon(this.map.iconCanvas('u_heat', 2), 'overheated'),
+        this.icon(this.map.iconCanvas('m_mark_sick', 2), 'ill'),
+        this.icon(this.agentIcon(look, true), 'injured: bandaged'),
         ...this.lifeItems(token),
-        ring('ring-chosen', 'выбран'),
-        ring('ring-danger', 'здоровье < 30 %'),
-        ring('ring-ghost', 'за кроной — виден контуром'),
+        ring('ring-chosen', 'selected'),
+        ring('ring-danger', 'health < 30 %'),
+        ring('ring-ghost', 'behind a tree crown: outline'),
       ),
     );
   }
 
   /** Первый значок полосы «Агенты»; таблица выражений лица — в подсказке, чтобы полоса не росла. */
   private agentItem(look: string, token: boolean): HTMLElement {
-    if (token) return this.icon(this.agentIcon(look), 'агент; у каждого свой цвет');
-    if (this.map.agentLook !== 'figure_face') return this.icon(this.agentIcon(look), 'агент: у каждого свой облик');
-    const e = this.icon(this.agentIcon(look), 'агент: у каждого свой облик, на лице — его состояние');
-    e.title = 'Таблица выражений лица — в карточке агента';
+    if (token) return this.icon(this.agentIcon(look), 'agent; each has its own colour');
+    if (this.map.agentLook !== 'figure_face') return this.icon(this.agentIcon(look), 'agent: each has its own drawn look');
+    const e = this.icon(this.agentIcon(look), 'agent: each has its own drawn look; the face shows its body state');
+    e.title = 'The table of drawn expressions is in the agent record';
     return e;
   }
 
@@ -583,15 +583,15 @@ export class Layers {
     };
     const preg = item(
       this.map.iconCanvas('m_pregnant', 2),
-      'беременность заметна',
-      'Круг с точкой у пояса: беременность уже заметна (со 120-го дня). Сами агенты замечают её так же.',
+      'pregnancy visible',
+      'Circle with a dot at the waist: the pregnancy shows (from day 120). The agents notice it the same way.',
     );
     if (token) {
       return [
-        item(this.agentIcon('tok_stand'), 'женщина', 'Круглая головка — женщина'),
-        item(this.agentIcon('tok_m_stand'), 'мужчина', 'Квадратная головка — мужчина'),
-        item(this.agentIcon('tok_c_stand'), 'ребёнок', 'Жетон ребёнка меньше'),
-        item(this.agentIcon('tok_b_stand'), 'малыш', 'Самый маленький жетон; ребёнок на руках — у края жетона взрослого'),
+        item(this.agentIcon('tok_stand'), 'female', 'Round head: female'),
+        item(this.agentIcon('tok_m_stand'), 'male', 'Square head: male'),
+        item(this.agentIcon('tok_c_stand'), 'child', 'A child’s token is smaller'),
+        item(this.agentIcon('tok_b_stand'), 'toddler', 'The smallest token; a carried child sits at the edge of the adult’s token'),
         preg,
       ];
     }
@@ -599,18 +599,18 @@ export class Layers {
     // Младенец и малыш на руках — одним значком из двух картинок.
     const held = item(
       heldCanvas(lookOf({ id: 3, sex: 'female' }), lookOf({ id: 12, body: 'baby' }), 2, faces),
-      'на руках',
-      'На руках: младенец лежит поперёк груди, малыш сидит на бедре того, кто его несёт',
+      'carried',
+      'Carried: an infant lies across the chest, a toddler sits on the carrier’s hip',
     );
     const toddler = heldCanvas(lookOf({ id: 5, sex: 'female' }), lookOf({ id: 14, sex: 'male', body: 'toddler' }), 2, faces);
     toddler.className = 'legend-pix';
     held.insertBefore(toddler, held.lastChild);
     return [
-      item(this.agentIcon('fig_s_stand', false, { id: 3, sex: 'female' }), 'женщина', 'Женщина: одежда до колен'),
-      item(this.agentIcon('fig_s_stand', false, { id: 4, sex: 'male' }), 'мужчина', 'Мужчина: рубаха выше колен'),
-      item(this.agentIcon('fig_s_stand', false, { id: 9, sex: 'female', body: 'child' }), 'ребёнок', 'Дети меньше взрослых и растут с годами'),
+      item(this.agentIcon('fig_s_stand', false, { id: 3, sex: 'female' }), 'female', 'Female: knee-length clothing'),
+      item(this.agentIcon('fig_s_stand', false, { id: 4, sex: 'male' }), 'male', 'Male: tunic above the knee'),
+      item(this.agentIcon('fig_s_stand', false, { id: 9, sex: 'female', body: 'child' }), 'child', 'Children are smaller than adults and grow with the years'),
       held,
-      item(this.agentIcon('fig_lie', false, { id: 12, body: 'baby' }), 'младенец', 'Положенный младенец лежит рядом со взрослым'),
+      item(this.agentIcon('fig_lie', false, { id: 12, body: 'baby' }), 'infant', 'An infant put down lies next to the adult'),
       preg,
     ];
   }
@@ -632,41 +632,41 @@ export class Layers {
     const top = box.scrollTop;
     clear(box);
     if (this.map.far && (ORDER.some((k) => this.state[k].enabled) || this.diseaseOn || this.familiesOn)) {
-      const hint = layerLegend('Издали', 'Приблизьте, чтобы увидеть слой', []);
+      const hint = layerLegend('From afar', 'Zoom in to see the layer', []);
       hint.id = 'layers-far-hint';
       box.append(hint);
     }
     if (this.state.food.enabled) {
       const items = this.speciesItems('food', foodSpecies(this.world.plants ?? []).reverse());
-      items.unshift(this.pickItem('food', OPERATOR_PICK, this.operator, 'еда оператора'));
-      const note = `единиц на участке: бледнее — меньше, ярче — ${formatInt(this.world.map.max_food_cap)} и больше. ${PICK_HINT}`;
-      box.append(layerLegend('Еда', note, items));
+      items.unshift(this.pickItem('food', OPERATOR_PICK, this.operator, 'operator’s food'));
+      const note = `units per cell: paler is less, brightest is ${formatInt(this.world.map.max_food_cap)} or more. ${PICK_HINT}`;
+      box.append(layerLegend('Food', note, items));
     }
     if (this.state.plants.enabled) {
       const items = this.speciesItems('plants', [...(this.world.plants ?? [])].sort((a, b) => a.index - b.index));
-      box.append(layerLegend('Растения', `чем ярче, тем богаче участок. ${PICK_HINT}`, items));
+      box.append(layerLegend('Plants', `brighter means a richer cell. ${PICK_HINT}`, items));
     }
     if (this.state.temp.enabled) {
       const tr = this.world.temperature;
       const low = formatTemp(tr?.comfort_low ?? 150);
       const high = formatTemp(tr?.comfort_high ?? 280);
       const f = this.frame;
-      const now = f ? `Сейчас ${formatTemp(f.weather.air)} у воды. ` : '';
-      const scale = el('span', { class: 'layer-scale' }, el('span', { text: 'холодно' }), gradient(TEMP_LEGEND_CSS), el('span', { text: 'жарко' }));
+      const now = f ? `Now ${formatTemp(f.weather.air)} at water level. ` : '';
+      const scale = el('span', { class: 'layer-scale' }, el('span', { text: 'cold' }), gradient(TEMP_LEGEND_CSS), el('span', { text: 'hot' }));
       box.append(
-        layerLegend('Температура', `${now}Середина шкалы — удобно, от ${low} до ${high}. Выше по склону и в тени деревьев на солнце прохладнее.`, [scale]),
+        layerLegend('Temperature', `${now}The middle of the scale is comfortable, ${low} to ${high}. Higher up the slope and in the shade of trees in the sun it is cooler.`, [scale]),
       );
     }
     if (this.state.trail.enabled) {
-      const scale = el('span', { class: 'layer-scale' }, el('span', { text: 'редко' }), gradient(TRAIL_LEGEND_CSS), el('span', { text: 'часто' }));
-      box.append(layerLegend('Где ходили', 'сколько раз на участок ступали за последние сутки мира', [scale]));
+      const scale = el('span', { class: 'layer-scale' }, el('span', { text: 'rarely' }), gradient(TRAIL_LEGEND_CSS), el('span', { text: 'often' }));
+      box.append(layerLegend('Footfall', 'how many times the cell was stepped on in the last world day', [scale]));
     }
     if (this.diseaseOn && store.replay.active) {
-      box.append(layerLegend('Болезни', 'В повторе слой не показан: он о том, что сейчас.', []));
+      box.append(layerLegend('Diseases', 'Not shown in a replay: the layer is about now.', []));
     } else if (this.diseaseOn) {
       const items: HTMLElement[] = [
-        el('span', { class: 'legend-item' }, el('span', { class: 'legend-zone' }), 'заразен: может заразить соседей'),
-        el('span', { class: 'legend-item' }, el('span', { class: 'legend-dashed' }), 'заражён, признаков ещё нет'),
+        el('span', { class: 'legend-item' }, el('span', { class: 'legend-zone' }), 'infectious: can infect neighbours'),
+        el('span', { class: 'legend-item' }, el('span', { class: 'legend-dashed' }), 'infected, no symptoms yet'),
       ];
       const shown = new Set(this.diseaseData?.infections.filter((l) => l.from !== null).map((l) => l.disease) ?? []);
       for (const dz of [...(this.world.diseases ?? [])].sort((a, b) => a.index - b.index)) {
@@ -675,29 +675,29 @@ export class Layers {
         line.style.setProperty('--key', diseaseHex(dz.id));
         items.push(el('span', { class: 'legend-item' }, line, dz.name));
       }
-      const days = el('span', { class: 'seg seg-tiny', attrs: { role: 'group', 'aria-label': 'Заражения за' } });
+      const days = el('span', { class: 'seg seg-tiny', attrs: { role: 'group', 'aria-label': 'Infections in' } });
       for (const o of DISEASE_DAYS) {
         const b = button(o.label, () => this.setDiseaseDays(o.days), `seg-btn${o.days === this.diseaseDays ? ' active' : ''}`);
         b.setAttribute('aria-pressed', String(o.days === this.diseaseDays));
         days.append(b);
       }
-      items.push(el('span', { class: 'legend-item legend-days' }, 'линии за', days));
-      box.append(layerLegend('Болезни', this.diseaseNote(), items));
-      if (this.diseaseError) box.append(el('div', { class: 'legend-error', text: `Болезни: не удалось загрузить (${this.diseaseError})` }));
+      items.push(el('span', { class: 'legend-item legend-days' }, 'lines over', days));
+      box.append(layerLegend('Diseases', this.diseaseNote(), items));
+      if (this.diseaseError) box.append(el('div', { class: 'legend-error', text: `Diseases: could not load (${this.diseaseError})` }));
     }
     if (this.familiesOn) {
       const children = (this.frame?.agents ?? []).filter((a) => a.mother !== null && a.mother !== undefined);
       const withMother = children.filter((a) => this.frame?.agents.some((m) => m.id === a.mother)).length;
       const note =
         children.length === 0
-          ? 'Детей младше 12 лет сейчас нет.'
-          : `${capital(count(children.length, ['ребёнок', 'ребёнка', 'детей']))} младше 12 лет, у ${formatInt(withMother)} мать жива.`;
-      box.append(layerLegend('Семьи', note, [el('span', { class: 'legend-item' }, el('span', { class: 'legend-family' }), 'от ребёнка младше 12 лет к матери')]));
+          ? 'No children under 12 now.'
+          : `${capital(count(children.length, ['child', 'children', 'children']))} under 12, ${formatInt(withMother)} with a living mother.`;
+      box.append(layerLegend('Families', note, [el('span', { class: 'legend-item' }, el('span', { class: 'legend-family' }), 'from a child under 12 to its mother')]));
     }
     for (const kind of ORDER) {
       const st = this.state[kind];
       if (st.error && st.enabled) {
-        box.append(el('div', { class: 'legend-error', text: `${st.title}: не удалось загрузить (${st.error})` }));
+        box.append(el('div', { class: 'legend-error', text: `${st.title}: could not load (${st.error})` }));
       }
     }
     box.hidden = box.childElementCount === 0;
@@ -732,7 +732,7 @@ function swatch(c: RGB, label: string): HTMLElement {
   return el('span', { class: 'legend-item' }, s, label);
 }
 
-const PICK_HINT = 'Нажмите на вид, чтобы оставить на карте только его.';
+const PICK_HINT = 'Click a species to keep only it on the map.';
 
 /** Легенда слоя: название слева, справа значки и пояснение под ними. */
 function layerLegend(name: string, note: string, items: HTMLElement[]): HTMLElement {

@@ -2,8 +2,8 @@
 
 /** cold — тело остыло, heat — перегрелось. */
 export type Need = 'hunger' | 'thirst' | 'energy' | 'cold' | 'heat';
-/** rest — лежит, не засыпая; mate — выбирает пару, nurse — кормит грудью, feed — даёт ребёнку еду, carry и put_down — берёт ребёнка на руки и опускает. */
-export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest' | 'mate' | 'nurse' | 'feed' | 'carry' | 'put_down';
+/** rest — лежит, не засыпая; mate — выбирает пару, nurse — кормит грудью, feed — даёт ребёнку еду, carry и put_down — берёт ребёнка на руки и опускает; pick и drop — берёт в руку кусок камня или дерева и бросает. */
+export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest' | 'mate' | 'nurse' | 'feed' | 'carry' | 'put_down' | 'pick' | 'drop';
 export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
 export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'fog' | 'heat';
 /** fruiting — урожай за сезон, vegetative — отрастает, none — еды не даёт. */
@@ -241,6 +241,9 @@ export interface FrameAgent {
   pregnancy_visible?: boolean;
   /** Возраст в полных днях. */
   age_days?: number;
+  /** The rule of its brain that chose this tick's action (docs/decision-log.md), and that rule in English. */
+  why?: string | null;
+  why_text?: string | null;
 }
 
 /** Биты FrameAgent.marks. */
@@ -300,7 +303,9 @@ export type EventKind =
   | 'weaned'
   | 'became_adult'
   /** Открыт новый квадрат местности (поля cx, cy; важность 0): в общем списке событий не показывается. */
-  | 'chunk_discovered';
+  | 'chunk_discovered'
+  | 'picked'
+  | 'dropped';
 
 export interface WorldEvent {
   id: number;
@@ -988,6 +993,50 @@ export interface ChronicleEntry {
   disease: number | null;
 }
 
+/** /v1/species: plants and animals of the world, for people. */
+export interface SpeciesInfo {
+  content: string;
+  plants: {
+    index: number;
+    id: string;
+    name: string;
+    kind: 'none' | 'fruiting' | 'vegetative';
+    cap: number;
+    ripe_days: [number, number] | null;
+    gather_permille: number;
+    hunger_relief: number;
+    thirst_relief: number;
+    shade: number;
+    note: string | null;
+  }[];
+  animals: {
+    source: string;
+    density_note: string;
+    cells: { row: number; col: number; lat: number; lon: number; west: number; east: number; south: number; north: number }[];
+    species: AnimalSpecies[];
+  } | null;
+}
+
+export interface AnimalSpecies {
+  binomial: string;
+  name: string | null;
+  order: string;
+  family: string;
+  mass_g: number | null;
+  diet: string;
+  diet_plant: number | null;
+  diet_vertebrate: number | null;
+  diet_invertebrate: number | null;
+  terrestrial: boolean;
+  freshwater: boolean;
+  aerial: boolean;
+  iucn: string;
+  cells_present_natural: number[];
+  cells_current: number[];
+  density_km2: number | null;
+  density_rule: string;
+}
+
 /** /v1/chronicle: летопись, новые первыми, по временам года. */
 export interface Chronicle {
   seasons: Array<{
@@ -1097,7 +1146,7 @@ export function errorText(e: unknown, fallback: string): string {
   if (!(e instanceof ApiError)) return fallback;
   if (e.disabledByProfile) {
     const text = e.message.charAt(0).toUpperCase() + e.message.slice(1);
-    return `${text}. Профиль выбирают при создании мира, и потом он не меняется.`;
+    return `${text}. The profile is chosen when the world is created and never changes.`;
   }
   return e.message;
 }
@@ -1140,24 +1189,24 @@ export function onUnauthorized(fn: () => void): void {
 
 // ---- запросы ----
 
-const NETWORK_ERROR = 'Нет связи с программой genesis.';
+const NETWORK_ERROR = 'No connection to the genesis program.';
 
 function defaultErrorText(status: number): string {
   switch (status) {
     case 400:
-      return 'Сервер не понял запрос.';
+      return 'The server did not understand the request.';
     case 401:
-      return 'Нет доступа: ключ не подошёл.';
+      return 'No access: the key was not accepted.';
     case 403:
-      return 'Сервер отказал в доступе.';
+      return 'The server refused access.';
     case 404:
-      return 'Не найдено.';
+      return 'Not found.';
     case 409:
-      return 'Уже сделано раньше.';
+      return 'Already done before.';
     case 422:
-      return 'Неверные значения.';
+      return 'Invalid values.';
     default:
-      return `Ошибка сервера (${status}).`;
+      return `Server error (${status}).`;
   }
 }
 
@@ -1186,7 +1235,7 @@ export function retire(): void {
 }
 
 async function send(path: string, init: RequestInit): Promise<Response> {
-  if (retired) throw new ApiError(0, 'Эта вкладка устарела.');
+  if (retired) throw new ApiError(0, 'This tab is out of date.');
   let res: Response;
   try {
     res = await fetch(path, { cache: 'no-store', ...init });
@@ -1220,7 +1269,7 @@ export async function getBinary(path: string, signal?: AbortSignal, revalidate =
 export async function postJson<T>(path: string, body?: unknown): Promise<T> {
   if (!hasToken()) {
     for (const fn of unauthorizedListeners) fn();
-    throw new ApiError(401, 'Нет ключа доступа.');
+    throw new ApiError(401, 'No access key.');
   }
   const res = await send(path, {
     method: 'POST',
@@ -1292,6 +1341,7 @@ export const api = {
     const qs = p.toString();
     return getJson<Chronicle>(qs ? `/v1/chronicle?${qs}` : '/v1/chronicle', signal);
   },
+  species: (signal?: AbortSignal) => getJson<SpeciesInfo>('/v1/species', signal),
   control: (body: ControlBody) => postJson<ControlResponse>('/v1/control', body),
   propose: (command: Command) => postJson<Proposal>('/v1/proposals', { command }),
   proposals: () => getJson<{ proposals: Proposal[] }>('/v1/proposals'),

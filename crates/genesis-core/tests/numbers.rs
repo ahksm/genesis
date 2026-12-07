@@ -10,7 +10,10 @@ fn defaults_are_the_rules_of_today() {
         find(WORLD_NUMBERS, "body.energy_per_step").unwrap().default,
         i64::from(Physiology::default().energy_per_step)
     );
-    assert_eq!(RuleNumbers::default(), RuleNumbers { hunger_per_step: 0, gather_permille: 1000, near_radius: 1 });
+    assert_eq!(
+        RuleNumbers::default(),
+        RuleNumbers { hunger_per_step: 0, gather_permille: 1000, near_radius: 1, hand_max_g: 3000 }
+    );
 }
 
 #[test]

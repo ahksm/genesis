@@ -59,15 +59,15 @@ export class Minimap {
     }
     this.followBtn = el('button', {
       class: 'btn btn-small mm-follow',
-      text: 'Следить',
+      text: 'Follow',
       attrs: { type: 'button', 'aria-pressed': 'false' },
     });
-    this.outBtn = el('button', { class: 'btn btn-small mm-zoom', text: '−', attrs: { type: 'button', title: 'Отдалить', 'aria-label': 'Отдалить' } });
-    this.inBtn = el('button', { class: 'btn btn-small mm-zoom', text: '+', attrs: { type: 'button', title: 'Приблизить', 'aria-label': 'Приблизить' } });
+    this.outBtn = el('button', { class: 'btn btn-small mm-zoom', text: '−', attrs: { type: 'button', title: 'Zoom out', 'aria-label': 'Zoom out' } });
+    this.inBtn = el('button', { class: 'btn btn-small mm-zoom', text: '+', attrs: { type: 'button', title: 'Zoom in', 'aria-label': 'Zoom in' } });
     this.toggleBtn = el('button', { class: 'btn btn-small mm-toggle', attrs: { type: 'button', 'aria-controls': 'mm-canvas' } });
     this.canvas = el('canvas', {
       class: 'mm-canvas',
-      attrs: { id: 'mm-canvas', role: 'img', 'aria-label': 'Мини-карта: открытая местность, рамка — то, что видно на карте, ромб — старт' },
+      attrs: { id: 'mm-canvas', role: 'img', 'aria-label': 'Minimap: explored ground; the frame is what the map shows, the diamond is the start' },
     });
     root.append(el('div', { class: 'mm-bar' }, this.followBtn, this.outBtn, this.inBtn, this.toggleBtn), this.canvas);
 
@@ -140,16 +140,16 @@ export class Minimap {
     this.followBtn.setAttribute('aria-pressed', String(follow));
     this.followBtn.classList.toggle('on', follow);
     this.followBtn.title =
-      this.selected === null ? 'Сначала выберите агента на карте или в списке' : follow ? 'Камера держится на выбранном агенте. Нажмите, чтобы отпустить' : 'Держать камеру на выбранном агенте';
+      this.selected === null ? 'Select an agent on the map or in the register first' : follow ? 'The camera follows the selected agent. Click to release' : 'Keep the camera on the selected agent';
     this.inBtn.disabled = !this.map.canZoomIn;
     this.outBtn.disabled = !this.map.canZoomOut;
     const all = this.map.seesAll;
-    this.toggleBtn.textContent = this.collapsed ? 'Мини-карта ▴' : 'Мини-карта ▾';
+    this.toggleBtn.textContent = this.collapsed ? 'Minimap ▴' : 'Minimap ▾';
     this.toggleBtn.disabled = all;
     // Когда вся открытая местность на виду, мини-карта не нужна, и кнопки её
     // нет: полоска короче и не заходит на угол картинки (см. `overviewBox`).
     this.toggleBtn.hidden = all;
-    this.toggleBtn.title = all ? 'Вся открытая местность и так на виду' : this.collapsed ? 'Показать мини-карту' : 'Свернуть мини-карту';
+    this.toggleBtn.title = all ? 'All explored ground is already in view' : this.collapsed ? 'Show the minimap' : 'Collapse the minimap';
     this.toggleBtn.setAttribute('aria-expanded', String(!this.collapsed && !all));
     this.canvas.hidden = !this.shown;
     this.root.classList.toggle('collapsed', !this.shown);

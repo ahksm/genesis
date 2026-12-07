@@ -157,6 +157,11 @@ pub fn action_words(a: Action) -> String {
         Action::Feed(o) => format!("feeds {o}"),
         Action::Carry(o) => format!("picks up {o}"),
         Action::PutDown => "puts the child down".into(),
+        Action::Pick(genesis_core::PickTarget::Piece(p)) => format!("picks up piece {p}"),
+        Action::Pick(genesis_core::PickTarget::Stock(s)) => format!("picks something up from stock {s}"),
+        Action::Drop(h) => {
+            format!("lets fall what the {} hand holds", if h == genesis_core::Hand::Left { "left" } else { "right" })
+        }
     }
 }
 
@@ -174,6 +179,8 @@ pub fn action_id(a: Action) -> &'static str {
         Action::Feed(_) => "feed",
         Action::Carry(_) => "carry",
         Action::PutDown => "put_down",
+        Action::Pick(_) => "pick",
+        Action::Drop(_) => "drop",
     }
 }
 

@@ -84,6 +84,42 @@ pub struct Observation {
     /// tells its maker only when the maker is also seen. Asleep, only
     /// what is loud enough to wake (see `docs/living-world.md`, «Слух»).
     pub heard: Vec<HeardObs>,
+    /// What the agent holds: left hand, right hand. Felt, so known in sleep.
+    pub hands: [Option<PieceObs>; 2],
+    /// Pieces lying on its own patch (`docs/design/material-culture.md`).
+    /// Empty while asleep.
+    pub pieces_here: Vec<PieceObs>,
+    /// Stocks of loose matter on its own patch that still hold pieces
+    /// (indices in the catalog's stocks): "there are pebbles here". Which
+    /// piece a `Pick` from a stock brings is not known before. Empty while
+    /// asleep.
+    pub stocks_here: Vec<u16>,
+}
+
+/// A piece as seen and handled. The substance index stands for what the
+/// eye and hand tell (colour, gloss, weight), as a plant's species does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PieceObs {
+    pub id: EntityId,
+    pub substance: u16,
+    pub mass_g: u32,
+    pub dims_mm: [u16; 3],
+    /// Cutting edges, and the sharpest one's radius, µm (0 with no edge).
+    pub edges: u8,
+    pub sharpest_um: u16,
+}
+
+impl PieceObs {
+    pub fn of(id: EntityId, p: &crate::matter::Piece) -> Self {
+        PieceObs {
+            id,
+            substance: p.substance,
+            mass_g: p.mass_g,
+            dims_mm: p.dims_mm,
+            edges: p.edges.len().min(255) as u8,
+            sharpest_um: p.edges.iter().map(|e| e.radius_um).min().unwrap_or(0),
+        }
+    }
 }
 
 /// A sound as the ear gets it.

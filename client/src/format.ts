@@ -16,7 +16,7 @@ export function formatDecimal(value: number, digits = 1): string {
   if (!Number.isFinite(value)) return '—';
   let fixed = value.toFixed(digits);
   if (fixed.includes('.')) fixed = fixed.replace(/0+$/, '').replace(/\.$/, '');
-  return fixed.replace('.', ',').replace('-', '−');
+  return fixed.replace('-', '−');
 }
 
 /** Скорость: «365×», «0,5×», «12 000×». */
@@ -58,9 +58,10 @@ export function plural(n: number, forms: readonly [string, string, string]): str
   const a = Math.abs(Math.trunc(n));
   const d10 = a % 10;
   const d100 = a % 100;
-  if (d10 === 1 && d100 !== 11) return forms[0];
-  if (d10 >= 2 && d10 <= 4 && (d100 < 10 || d100 >= 20)) return forms[1];
-  return forms[2];
+  void d10;
+  void d100;
+  // English: one, or many (the middle form is kept for old callers).
+  return a === 1 ? forms[0] : forms[2];
 }
 
 /** «3 агента», «11 клеток»: число и согласованное слово. */
@@ -81,8 +82,8 @@ export function formatTemp(deci: number, digits = 0): string {
 /** Компактно для осей: 950, 9 500, 12 тыс., 1,2 млн. */
 export function formatCompact(value: number): string {
   const a = Math.abs(value);
-  if (a >= 1_000_000) return `${formatDecimal(value / 1_000_000, a >= 10_000_000 ? 0 : 1)}${NBSP}млн`;
-  if (a >= 10_000) return `${formatDecimal(value / 1000, a >= 100_000 ? 0 : 1)}${NBSP}тыс.`;
+  if (a >= 1_000_000) return `${formatDecimal(value / 1_000_000, a >= 10_000_000 ? 0 : 1)}${NBSP}M`;
+  if (a >= 10_000) return `${formatDecimal(value / 1000, a >= 100_000 ? 0 : 1)}${NBSP}k`;
   return formatInt(value);
 }
 

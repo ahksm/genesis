@@ -13,6 +13,7 @@ genesis-access.workspace = true
 genesis-brain.workspace = true
 genesis-log.workspace = true
 genesis-runtime.workspace = true
+genesis-pack.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum.workspace = true
@@ -21,7 +22,6 @@ futures-util.workspace = true
 getrandom.workspace = true
 
 [dev-dependencies]
-genesis-pack.workspace = true
 tower.workspace = true
 tempfile.workspace = true
 # Tests unpack the compressed page the server sends.

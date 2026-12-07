@@ -177,3 +177,48 @@ fn a_world_on_a_copy_of_its_ground_is_the_same_world() {
     let used: Vec<ChunkPos> = b.cache().positions().collect();
     assert!(used.iter().all(|p| chunks.contains(p)), "{used:?}");
 }
+
+/// On ground tied to the Earth the founders start in the window centred on
+/// the origin, on the land by water nearest to it, whatever the bands of the
+/// invented map say: research chose the place.
+#[test]
+fn on_the_earth_the_founders_start_by_the_origin() {
+    use genesis_core::ground_pack::{GeoRef, PROJECTION_AEQD_SPHERE};
+    let config = WorldConfig { agent_count: 4, ..mvp(SEED) };
+    // Flat dry land with one pond 20 patches east and 9 south of the origin,
+    // and a farther one north-west.
+    let mut builder = PackBuilder::new("earth-test", 1, vec![]);
+    let (le, lb) = (builder.layer(LAYER_ELEVATION, 1).unwrap(), builder.layer("basin_dm", 1).unwrap());
+    let mut blob = Vec::new();
+    for pos in square(ChunkPos { cy: -2, cx: -2 }, 4) {
+        let elev = vec![4_000i64; CHUNK_CELLS];
+        let mut basin = vec![0i64; CHUNK_CELLS];
+        for (x, y) in [(20, 9), (-40, -30)] {
+            if pos == genesis_core::chunk_of(genesis_core::Pos { x, y }).0 {
+                basin[((y - pos.cy * 64) * 64 + (x - pos.cx * 64)) as usize] = 50;
+            }
+        }
+        blob.extend(builder.add(pos, &[(le, &elev), (lb, &basin)]).unwrap());
+    }
+    builder.geo(GeoRef {
+        projection: PROJECTION_AEQD_SPHERE.into(),
+        origin_lat_e7: 54_025_333,
+        origin_lon_e7: 359_302_000,
+        patch_mm: 75_000,
+        region: "test".into(),
+        places: vec![],
+    });
+    let index = builder.finish().1;
+    let mut on_pack = config.clone();
+    on_pack.terrain = spec(&index, Fallback::Flat { elevation_dm: 4_000 });
+    if let TerrainSpec::Pack(p) = &mut on_pack.terrain {
+        p.id = "earth-test".into();
+    }
+    let source = PackSource::open(&on_pack.terrain, SEED, &index, Arc::new(blob)).unwrap();
+    assert!(source.geo().is_some());
+    let (world, _) = World::genesis_on(on_pack, Box::new(source)).unwrap();
+    let start = world.state().start;
+    // The land patch by the near pond that is nearest the origin.
+    assert!((start.x - 20).abs() <= 3 && (start.y - 9).abs() <= 3, "{start:?}");
+    assert!(start.x * start.x + start.y * start.y <= 17 * 17 + 6 * 6, "{start:?}");
+}

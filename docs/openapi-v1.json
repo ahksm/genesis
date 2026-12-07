@@ -1373,6 +1373,28 @@
           }
         ]
       }
+    },
+    "/v1/species": {
+      "get": {
+        "summary": "Living things of the world",
+        "description": "The plants of the world's catalog with what is known about them and where the numbers come from, and, for a world on the lower Omo content (docs/earth-lower-omo.md), the mammals whose ranges cover the region with traits and expected densities (PHYLACINE 1.2.1). For people only: agents are told none of it.",
+        "tags": [
+          "world"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Species"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1920,7 +1942,9 @@
               "nurse",
               "feed",
               "carry",
-              "put_down"
+              "put_down",
+              "pick",
+              "drop"
             ],
             "description": "What the agent did on the last tick; rest means lying without falling asleep."
           },
@@ -2208,7 +2232,9 @@
               "miscarried",
               "weaned",
               "became_adult",
-              "chunk_discovered"
+              "chunk_discovered",
+              "picked",
+              "dropped"
             ]
           },
           "importance": {
@@ -2386,6 +2412,8 @@
               "feed",
               "carry",
               "put_down",
+              "pick",
+              "drop",
               null
             ],
             "description": "What the agent did on the last tick; null for a dead agent."
@@ -6261,6 +6289,83 @@
           "reveal": {
             "type": "boolean",
             "description": "The one asking may view land not yet explored (reveal=1 in the map addresses): the owner with the key, in a world whose profile leaves ui.reveal_terrain on."
+          },
+          "geo": {
+            "description": "Where on the Earth the cells lie, for a world on an Earth ground pack (docs/earth-pack.md); null for land that is not the Earth's. Cell (x, y) is x · patch_m metres east and y · patch_m metres south of the origin on an azimuthal equidistant projection of a sphere of radius radius_m centred on the origin.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "projection": {
+                    "type": "string",
+                    "enum": [
+                      "aeqd-sphere-v1"
+                    ]
+                  },
+                  "radius_m": {
+                    "type": "number"
+                  },
+                  "origin_lat": {
+                    "type": "number",
+                    "minimum": -90,
+                    "maximum": 90,
+                    "description": "Latitude of the centre of cell (0, 0), degrees north."
+                  },
+                  "origin_lon": {
+                    "type": "number",
+                    "minimum": -180,
+                    "maximum": 180,
+                    "description": "Longitude of the centre of cell (0, 0), degrees east."
+                  },
+                  "patch_m": {
+                    "type": "number"
+                  },
+                  "region": {
+                    "type": "string",
+                    "description": "Name of the region the pack covers."
+                  },
+                  "places": {
+                    "type": "array",
+                    "description": "Named places, for \"12 km north-west of …\".",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "lat": {
+                          "type": "number"
+                        },
+                        "lon": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "kind",
+                        "lat",
+                        "lon"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "projection",
+                  "radius_m",
+                  "origin_lat",
+                  "origin_lon",
+                  "patch_m",
+                  "region",
+                  "places"
+                ]
+              }
+            ]
           }
         },
         "required": [
@@ -6271,7 +6376,8 @@
           "source",
           "fall_drop_dm",
           "max_food_cap",
-          "reveal"
+          "reveal",
+          "geo"
         ]
       },
       "FrameMap": {
@@ -6577,7 +6683,9 @@
               "nurse",
               "feed",
               "carry",
-              "put_down"
+              "put_down",
+              "pick",
+              "drop"
             ]
           },
           "action_text": {
@@ -6966,6 +7074,108 @@
           "learned",
           "summary",
           "untracked"
+        ]
+      },
+      "Species": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "Id of the content pack the world is made of."
+          },
+          "plants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "fruiting",
+                    "vegetative"
+                  ]
+                },
+                "cap": {
+                  "type": "integer",
+                  "description": "Units of food on a fully stocked cell (a season's crop, or the stock)."
+                },
+                "ripe_days": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  ],
+                  "description": "Fruiting: first and last 0-based day of the year when fully ripe."
+                },
+                "gather_permille": {
+                  "type": "integer"
+                },
+                "hunger_relief": {
+                  "type": "integer"
+                },
+                "thirst_relief": {
+                  "type": "integer"
+                },
+                "shade": {
+                  "type": "integer"
+                },
+                "note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Where its numbers come from, and which are estimates."
+                }
+              },
+              "required": [
+                "index",
+                "id",
+                "name",
+                "kind",
+                "cap",
+                "ripe_days",
+                "gather_permille",
+                "hunger_relief",
+                "thirst_relief",
+                "shade",
+                "note"
+              ]
+            }
+          },
+          "animals": {
+            "description": "null when the world's content has no fauna table. Otherwise packs/earth-lower-omo/fauna.json: source, density_note, cells (PHYLACINE range cells with bounds) and species (binomial, name, order, family, mass_g, diet, diet shares, habitat flags, iucn, cells_present_natural, cells_current, density_km2, density_rule).",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "content",
+          "plants",
+          "animals"
         ]
       }
     },

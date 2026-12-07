@@ -109,7 +109,7 @@ const MONTHLY_YEARS: u64 = 10;
 const DEATHS_LISTED: usize = 30;
 
 /// What an agent did in a tick, for the time split.
-const ACTIONS: [&str; 8] = ["сон", "отдых", "стоит", "идёт", "ест", "пьёт", "пара", "уход"];
+const ACTIONS: [&str; 9] = ["сон", "отдых", "стоит", "идёт", "ест", "пьёт", "пара", "уход", "вещи"];
 
 fn action_index(asleep: bool, a: Action) -> usize {
     if asleep {
@@ -124,6 +124,7 @@ fn action_index(asleep: bool, a: Action) -> usize {
         Action::Drink => 5,
         Action::Mate(_) => 6,
         Action::Nurse(_) | Action::Feed(_) | Action::Carry(_) | Action::PutDown => 7,
+        Action::Pick(_) | Action::Drop(_) => 8,
     }
 }
 
@@ -140,7 +141,7 @@ struct Acc {
     /// Hunger, thirst, energy, health; core temperature in deci-°C.
     needs: [i64; 4],
     core: i64,
-    actions: [u64; 8],
+    actions: [u64; 9],
     moved: u64,
     /// Steps that do not go straight back to the cell of the tick before.
     onward: u64,
