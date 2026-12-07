@@ -37,7 +37,8 @@ use crate::{
 use genesis_core::numbers::{self, NumberDef, Override};
 use genesis_core::rng::{Stream, Subsystem, below, chance, stream};
 use genesis_core::{
-    Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, Sex, TICKS_PER_DAY, Temperament, Tick,
+    Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, Sex, SoundKind, TICKS_PER_DAY,
+    Temperament, Tick,
 };
 use kin::Bond;
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,12 @@ use std::collections::BTreeMap;
 mod kin;
 
 const NAME: &str = "genesis.brain.v0.associative";
+/// 18: hearing (#47): a cry heard from out of sight draws one whose young
+/// one is out of sight toward its bearing (others now and then, by day),
+/// and wakes it; thunder startles a sleeper awake.
+/// 17: sight with a line of sight (#46): the cells in sight may have
+/// holes, and the food of a cell is known only near (`food_seen`); a
+/// remembered food place is refreshed or forgotten only when seen near.
 /// 16: the world has no edge, so the memory of map edges is gone and an
 /// attachment to a camp holds the group instead: the camp is where the
 /// agent first slept at night, and it stays there until three nights in a
@@ -122,7 +129,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 16;
+const VERSION: u32 = 18;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -842,26 +849,43 @@ impl BrainV0 {
     }
 }
 
-/// The cells in sight, indexed by offset.
+/// The cells in sight, indexed by offset. Cells come row by row inside
+/// the square of the sight radius, with holes where hills or trees hide
+/// the ground: a hole is unknown, like what lies beyond the square.
 struct View<'a> {
     cells: &'a [CellObs],
     x0: i32,
     y0: i32,
     w: i32,
     h: i32,
+    /// Index into `cells` of each place of the box, `u16::MAX` for a hole
+    /// (empty when the box is full).
+    index: Vec<u16>,
 }
 
 impl<'a> View<'a> {
     fn new(obs: &'a Observation) -> Self {
         let cells = obs.cells.as_slice();
         let (Some(first), Some(last)) = (cells.first(), cells.last()) else {
-            return Self { cells, x0: 0, y0: 0, w: 0, h: 0 };
+            return Self { cells, x0: 0, y0: 0, w: 0, h: 0, index: Vec::new() };
         };
-        let (x0, y0) = (i32::from(first.dx), i32::from(first.dy));
-        let (w, h) = (i32::from(last.dx) - x0 + 1, i32::from(last.dy) - y0 + 1);
-        // Cells come row by row over the whole square in sight: the ground has no edge.
-        debug_assert_eq!((w * h) as usize, cells.len());
-        Self { cells, x0, y0, w, h }
+        let (mut x0, mut x1) = (i32::MAX, i32::MIN);
+        for c in cells {
+            x0 = x0.min(i32::from(c.dx));
+            x1 = x1.max(i32::from(c.dx));
+        }
+        let y0 = i32::from(first.dy);
+        let (w, h) = (x1 - x0 + 1, i32::from(last.dy) - y0 + 1);
+        let index = if (w * h) as usize == cells.len() {
+            Vec::new()
+        } else {
+            let mut index = vec![u16::MAX; (w * h) as usize];
+            for (k, c) in cells.iter().enumerate() {
+                index[((i32::from(c.dy) - y0) * w + i32::from(c.dx) - x0) as usize] = k as u16;
+            }
+            index
+        };
+        Self { cells, x0, y0, w, h, index }
     }
 
     fn is_empty(&self) -> bool {
@@ -873,7 +897,12 @@ impl<'a> View<'a> {
         if i < 0 || j < 0 || i >= self.w || j >= self.h {
             return None;
         }
-        self.cells.get((j * self.w + i) as usize)
+        let k = (j * self.w + i) as usize;
+        if self.index.is_empty() {
+            self.cells.get(k)
+        } else {
+            self.index.get(k).filter(|k| **k != u16::MAX).and_then(|k| self.cells.get(usize::from(*k)))
+        }
     }
 
     fn dir(&self, d: Dir) -> Option<&'a CellObs> {
@@ -1185,11 +1214,12 @@ impl Mind {
                 self.cool.remove(&k);
             }
         }
-        // Refresh remembered food in sight; eaten-bare places are forgotten.
+        // Refresh remembered food near enough to make out; eaten-bare places
+        // are forgotten. Farther, how much is left is not seen.
         let keys: Vec<(i32, i32)> =
             self.food.range((x0, i32::MIN)..=(x1, i32::MAX)).map(|(k, _)| *k).filter(in_view).collect();
         for k in keys {
-            let Some(c) = view.at(k.0 - obs.x, k.1 - obs.y) else { continue };
+            let Some(c) = view.at(k.0 - obs.x, k.1 - obs.y).filter(|c| c.food_seen) else { continue };
             if c.food > 0 {
                 self.food.insert(k, FoodPlace { species: c.species, units: c.food, seen: t });
             } else {
@@ -1630,14 +1660,15 @@ impl Mind {
     /// Where it goes for the night, and how close counts as there: its
     /// camp (`near` cells); left alone at the camp, where it last lay down
     /// beside another (if that was elsewhere), else where it last saw
-    /// anyone in the last days.
+    /// anyone in the last days, until beside that place: a hill or trees
+    /// may hide whoever lies there from farther (sight, #46).
     fn night_place(&self, obs: &Observation, near: i32) -> Option<((i32, i32), i32)> {
         let camp = self.camp?;
         match camp.free {
             None => self.own_camp().map(|c| (c, near)),
-            Some(Release::Lean) => self.trail(obs).map(|p| (p, BESIDE)),
+            Some(Release::Lean) => self.trail(obs).map(|p| (p, 1)),
             Some(Release::Alone) => {
-                self.sought_place(obs, &camp).map(|(p, _)| p).or_else(|| self.trail(obs)).map(|p| (p, BESIDE))
+                self.sought_place(obs, &camp).map(|(p, _)| p).or_else(|| self.trail(obs)).map(|p| (p, 1))
             }
         }
     }
@@ -1904,6 +1935,17 @@ impl Mind {
 
     fn sleeping(&mut self, obs: &Observation) -> Action {
         let night = obs.light < NIGHT;
+        // Asleep, only what is loud enough to wake is heard: thunder
+        // startles it awake; a cry wakes one whose young one is not beside
+        // it.
+        let woken = obs.heard.iter().any(|h| match h.kind {
+            SoundKind::Boom => true,
+            SoundKind::CryLike => self.young_astray(obs),
+            _ => false,
+        });
+        if woken && obs.size >= kin::CHILD_SIZE {
+            return Action::Idle;
+        }
         // At night hunger wakes only when food is known nearby: searching
         // in the dark is no use, and waking for nothing breaks the sleep.
         let hungry = obs.hunger >= WAKE_HUNGER && (!night || self.food_near(obs).is_some());
@@ -2310,6 +2352,10 @@ impl Mind {
     fn night(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream, wade: bool, air: i32) -> Action {
         if obs.thirst >= WAKE_THIRST {
             return self.go_drink(obs, view, rng, wade);
+        }
+        // A cry in the dark from where its young one may be.
+        if let Some(a) = self.go_to_cry(obs, view, None) {
+            return a;
         }
         if obs.thirst >= NIGHT_THIRST
             && let Some(t) = self.nearest_water(obs)
@@ -3047,6 +3093,7 @@ mod tests {
                     shade: false,
                     species: NO_SPECIES,
                     food: 0,
+                    food_seen: true,
                 });
             }
         }
@@ -3082,6 +3129,8 @@ mod tests {
             temperament: Temperament::default(),
             cells,
             others: Vec::new(),
+            far: Vec::new(),
+            heard: Vec::new(),
         }
     }
 
@@ -4241,9 +4290,12 @@ mod tests {
         // Lost from sight two days ago, eleven cells away: she goes back.
         let away = |tick: Tick| Observation { x: base.x - 8, ..at(&base, tick, vec![]) };
         assert_eq!(step(&mut mind, &mut rng, &away(t + 2 * TICKS_PER_DAY)), Action::Move(Dir::E));
-        // The place is in sight and it is not there: she gives up.
-        assert_eq!(step(&mut mind, &mut rng, &at(&base, t + 2 * TICKS_PER_DAY + 1, vec![])), Action::Move(Dir::W));
-        assert_eq!(step(&mut mind, &mut rng, &away(t + 2 * TICKS_PER_DAY + 2)), Action::Move(Dir::W));
+        // Three cells off a small child lying still is not made out: she
+        // goes on until beside the place; it is not there: she gives up.
+        assert_eq!(step(&mut mind, &mut rng, &at(&base, t + 2 * TICKS_PER_DAY + 1, vec![])), Action::Move(Dir::E));
+        let beside = Observation { x: base.x + 2, ..at(&base, t + 2 * TICKS_PER_DAY + 2, vec![]) };
+        assert_eq!(step(&mut mind, &mut rng, &beside), Action::Move(Dir::W));
+        assert_eq!(step(&mut mind, &mut rng, &away(t + 2 * TICKS_PER_DAY + 3)), Action::Move(Dir::W));
     }
 
     /// Twins on a trip: the carried one is put down before the other is
@@ -4621,7 +4673,7 @@ mod tests {
         }
         assert_eq!(mind.camp.unwrap().free, Some(Release::Alone));
         let idle = Observation { tick: 20 * TICKS_PER_DAY + 600, x: 60, ..view_obs() };
-        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((20, 20), BESIDE)));
+        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((20, 20), 1)));
         // Beside another there: that is its camp again.
         sleep_at(&mut mind, 20, 21, 20, 0, friend());
         assert_eq!((mind.own_camp(), mind.moved_other), (Some((21, 20)), 2));
@@ -4656,7 +4708,7 @@ mod tests {
         let idle = Observation { tick: 5 * TICKS_PER_DAY + 600, ..view_obs() };
         assert_eq!(mind.decide(&idle, &mut rng), Action::Move(Dir::E));
         assert!(mind.in_range(20 + DAY_RANGE, 20) && !mind.in_range(21 + DAY_RANGE, 20));
-        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((50, 20), BESIDE)));
+        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((50, 20), 1)));
         // A night with nobody beside it does not settle it; the first
         // night beside another does.
         sleep_at(&mut mind, 5, 50, 20, 0, vec![]);
@@ -4673,7 +4725,7 @@ mod tests {
         }
         assert_eq!(mind.camp.unwrap().free, Some(Release::Alone));
         let idle = Observation { tick: 11 * TICKS_PER_DAY + 600, x: 52, ..view_obs() };
-        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((90, 20), BESIDE)));
+        assert_eq!(mind.night_place(&idle, CAMP_RADIUS), Some(((90, 20), 1)));
         for day in 11..=16 {
             assert_eq!(mind.own_camp(), None, "night {day}");
             sleep_at(&mut mind, day, 90, 20, 0, vec![]);

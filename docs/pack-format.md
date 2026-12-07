@@ -1,39 +1,44 @@
-# Пакет местности: формат и загрузка в ядро
+# Ground pack: format and loading into the core
 
-Задача #31 (веха «Планета, этап 2», эпик #28). Здесь описано, как устроен
-пакет местности и как его данные попадают в мир, не ломая повторяемость.
-Сами данные Земли (рельеф Copernicus, вода HydroSHEDS/HydroLAKES, климат
-CHELSA, почвы, покров, экорегионы) кладут в пакет задачи #29, #30 и #32;
-здесь — контейнер и путь загрузки. Источники и лицензии — в
+Task #31 (milestone "Planet, stage 2", epic #28). This describes how a
+ground pack is structured and how its data enters the world without
+breaking repeatability. The Earth data itself (Copernicus relief,
+HydroSHEDS/HydroLAKES water, CHELSA climate, soils, land cover, ecoregions)
+is put into the pack by tasks #29, #30 and #32; here we cover the container
+and the loading path. Sources and licences are in
 [`research/README.md`](research/README.md).
 
-## Коротко
+## In short
 
-- Пакет местности — папка с тремя файлами: `pack.json`, `index.bin`,
+- A ground pack is a folder with three files: `pack.json`, `index.bin`,
   `tiles.bin`.
-- Одна плитка — один квадрат 64 × 64 участка (4,8 × 4,8 км). В плитке —
-  именованные слои целых чисел с версией; каждый слой сжат отдельно.
-- Хеш пакета — BLAKE3 файла `index.bin`, а в оглавлении записан хеш
-  каждой плитки. Поэтому хеш пакета закрепляет всё его содержимое.
-- Хеш пакета записан в настройках мира (`terrain` → `Pack`), в паспорте мира
-  (`data_packs`, запись с `"kind": "ground"`) и через настройки — в каждом хеше
-  состояния. Мир с другим пакетом не откроется.
-- Ядро файлов не читает. Плитку читает оболочка, и только когда мир
-  попросил этот квадрат. Ядро сверяет байты плитки с хешем в оглавлении
-  и лишь потом их распаковывает.
-- Квадрат, которого нет в пакете, и слой, которого нет в плитке, берутся
-  из запасной местности мира: процедурной (из зерна) или ровной сухой
-  земли. Что выбрано, записано в настройках мира (`fallback`).
+- One tile is one square of 64 × 64 cells (4.8 × 4.8 km). A tile holds
+  named, versioned layers of integers; each layer is compressed separately.
+- The pack hash is the BLAKE3 of the file `index.bin`, and the index records
+  the hash of every tile. So the pack hash pins all of its content.
+- The pack hash is recorded in the world settings (`terrain` → `Pack`), in
+  the world manifest (`data_packs`, an entry with `"kind": "ground"`) and,
+  through the settings, in every state hash. A world will not open with a
+  different pack.
+- The core does not read files. The shell reads a tile, and only when the
+  world has asked for that square. The core checks the tile bytes against
+  the hash in the index and only then unpacks them.
+- A square missing from the pack, and a layer missing from a tile, are
+  taken from the world's fallback terrain: procedural (from the seed) or
+  flat dry land. Which one is chosen is recorded in the world settings
+  (`fallback`).
 
-## Файлы пакета
+## Pack files
 
-| Файл | Что внутри |
+| File | Contents |
 | --- | --- |
-| `pack.json` | Для людей: `format` (`genesis.ground.v1`), `id`, `version`, `name`, `sources` (откуда данные и под какой лицензией) |
-| `index.bin` | Оглавление (postcard): версия формата оглавления, `id`, `version`, список слоёв (имя и версия), список видов растений (их `id`), по каждой плитке — квадрат, смещение и длина в `tiles.bin`, хеш |
-| `tiles.bin` | Плитки подряд, в том порядке, в каком их записал сборщик |
+| `pack.json` | For people: `format` (`genesis.ground.v1`), `id`, `version`, `name`, `sources` (where the data comes from and under which licence) |
+| `index.bin` | The index (postcard): index format version, `id`, `version`, list of layers (name and version), list of plant species (their `id`), and for each tile: the square, offset and length in `tiles.bin`, hash |
+| `tiles.bin` | Tiles one after another, in the order the builder wrote them |
 
-Пример `pack.json` проверочного пакета:
+Example `pack.json` of the test pack (the program writes `name` and
+`sources` in Russian; in English: "Test pack: procedural terrain of seed 1"
+and "Genesis procedural terrain (seed 1, …): not Earth data"):
 
 ```json
 {
@@ -45,192 +50,198 @@ CHELSA, почвы, покров, экорегионы) кладут в паке
 }
 ```
 
-`id` и `version` в `pack.json` и в оглавлении должны совпадать.
-Плитки в оглавлении идут по возрастанию квадрата (сначала ряд `cy`,
-потом столбец `cx`), каждый квадрат — не больше одного раза.
+`id` and `version` in `pack.json` and in the index must match.
+Tiles in the index go in increasing order of square (first row `cy`, then
+column `cx`), each square at most once.
 
-Хеши (BLAKE3 с ключом-контекстом):
+Hashes (BLAKE3 with a context key):
 
-- хеш пакета — `derive_key("genesis.ground-pack.index.v1", index.bin)`;
-- хеш плитки — `derive_key("genesis.ground-pack.tile.v1", байты плитки)`.
+- pack hash: `derive_key("genesis.ground-pack.index.v1", index.bin)`;
+- tile hash: `derive_key("genesis.ground-pack.tile.v1", tile bytes)`.
 
-## Плитка
+## Tile
 
-Плитка — postcard-запись: список плоскостей, у каждой — номер слоя в
-оглавлении и сжатые байты. В плоскости 4096 значений, по участкам
-построчно (как `ChunkBase` в ядре). Значения — целые со знаком (`i64`);
-допустимый диапазон задаёт слой.
+A tile is a postcard record: a list of planes, each with the layer's number
+in the index and the compressed bytes. A plane has 4096 values, cell by
+cell, row by row (like `ChunkBase` in the core). Values are signed integers
+(`i64`); the allowed range is set by the layer.
 
-### Сжатие плоскости
+### Plane compression
 
-Первый байт говорит, как сжата плоскость. Сборщик берёт самый короткий из
-трёх способов:
+The first byte says how the plane is compressed. The builder picks the
+shortest of three methods:
 
-| Байт | Способ | Чему подходит |
+| Byte | Method | Suits |
 | --- | --- | --- |
-| 0 | разность с западным соседом (у западного края — с северным), zigzag, LEB128 | гладкий рельеф: 1–2 байта на участок |
-| 1 | наименьшее значение, затем «значение минус наименьшее», LEB128 | редкие слои и классы: вода, виды, почвы |
-| 2 | наименьшее значение, затем по байту на участок | шум малых чисел (изрезанность, богатство) |
+| 0 | difference from the western neighbour (at the western edge, from the northern one), zigzag, LEB128 | smooth relief: 1–2 bytes per cell |
+| 1 | the smallest value, then "value minus smallest", LEB128 | sparse layers and classes: water, species, soils |
+| 2 | the smallest value, then one byte per cell | noise of small numbers (ruggedness, richness) |
 
-В способах 0 и 1 токен 0 начинает серию: следующее число — длина серии
-минус один (серия нулевых разностей или наименьших значений). Постоянный
-слой занимает несколько байт.
+In methods 0 and 1, token 0 starts a run: the next number is the run
+length minus one (a run of zero differences or of smallest values). A
+constant layer takes a few bytes.
 
-Почему так, а не zstd/deflate: ничего не добавляется в зависимости ядра
-(распаковка идёт в ядре, после проверки хеша); код короткий, целочисленный,
-повторяемый на любой машине. Новый способ сжатия — это новое значение
-первого байта, а не новый формат. Если для настоящих данных этого
-окажется мало, можно добавить способ «deflate» (чистый Rust, `miniz_oxide`
-уже есть в `Cargo.lock` у страницы).
+Why this and not zstd/deflate: nothing is added to the core's dependencies
+(unpacking happens in the core, after the hash check); the code is short,
+integer-only and repeatable on any machine. A new compression method is a
+new value of the first byte, not a new format. If this turns out not to be
+enough for real data, a "deflate" method can be added (pure Rust;
+`miniz_oxide` is already in `Cargo.lock` for the page).
 
-Сколько занимает (проверочный пакет зерна 1, 36 квадратов, процедурная
-местность — для сжатия худший случай, в ней много шума):
+How much it takes (test pack of seed 1, 36 squares; procedural terrain is
+the worst case for compression, it has a lot of noise):
 
-| Слой | На квадрат | Без сжатия |
+| Layer | Per square | Uncompressed |
 | --- | --- | --- |
-| `elevation_dm` | 4,2 КБ | 16 КБ |
-| `basin_dm` | 0,4 КБ | 4 КБ |
-| `rugged` | 4,1 КБ | 4 КБ |
-| `plant_species` | 2,5 КБ | 8 КБ |
-| `plant_richness` | 4,1 КБ | 4 КБ |
-| всего | 15,3 КБ | 36 КБ |
+| `elevation_dm` | 4.2 KB | 16 KB |
+| `basin_dm` | 0.4 KB | 4 KB |
+| `rugged` | 4.1 KB | 4 KB |
+| `plant_species` | 2.5 KB | 8 KB |
+| `plant_richness` | 4.1 KB | 4 KB |
+| total | 15.3 KB | 36 KB |
 
-## Слои
+## Layers
 
-Слой назван и имеет версию. Слои, которые эта версия программы читает:
+A layer has a name and a version. Layers that this version of the program
+reads:
 
-| Слой | Версия | Значения | Что это (поле `ChunkBase`) |
+| Layer | Version | Values | What it is (`ChunkBase` field) |
 | --- | --- | --- | --- |
-| `elevation_dm` | 1 | −1 000 000…1 000 000 | высота участка, дм (`elevation`) |
-| `basin_dm` | 1 | 0…255 | глубина котловины, дм; 0 — суша (`basin`) |
-| `rugged` | 1 | 0…255 | неровность участка (`rugged`) |
-| `plant_species` | 1 | 0…65535 | вид растения: номер в списке видов пакета, 65535 — нет растения (`species`) |
-| `plant_richness` | 1 | 0…255 | сколько вида держит участок (`richness`) |
+| `elevation_dm` | 1 | −1 000 000…1 000 000 | cell height, dm (`elevation`) |
+| `basin_dm` | 1 | 0…255 | basin depth, dm; 0 is dry land (`basin`) |
+| `rugged` | 1 | 0…255 | cell roughness (`rugged`) |
+| `plant_species` | 1 | 0…65535 | plant species: number in the pack's species list, 65535 is no plant (`species`) |
+| `plant_richness` | 1 | 0…255 | how much of the species the cell holds (`richness`) |
 
-Правила, чтобы #29, #30 и #32 добавляли слои без поломки формата:
+Rules so that #29, #30 and #32 can add layers without breaking the format:
 
-- **Новый слой** (например `soil_class`, `land_cover`, `ecoregion`,
-  `river_order`, `climate_zone`) — просто новое имя в оглавлении. Эта версия
-  программы его не распаковывает и мир от него не зависит; `genesis pack
-  info` покажет его как «слой, который эта версия не читает». Когда правила
-  мира начнут его читать, это изменение правил (`RULES_VERSION`), и слой
-  вписывается в таблицу выше.
-- **Другой смысл того же слоя** — новая версия слоя. Слой с известным
-  именем и незнакомой версией программа не откроет: лучше отказ, чем мир,
-  который тихо считает по-другому.
-- **Слоя нет в плитке** (или во всём пакете) — его значения берутся из
-  запасной местности (`fallback`) этого квадрата. Так пакет «только
-  рельеф» (#29) уже даёт мир: вода и растения пока процедурные.
-- **Виды растений** записаны в оглавлении по `id`, а в мире
-  сопоставляются с каталогом по `id`. Вид, которого нет в каталоге мира,
-  нигде не растёт; порядок видов в каталоге может меняться.
-- Производные слои (неровность из DEM, расстояние до воды, вода в
-  котловинах) считает **сборщик пакета заранее**, а не ядро на лету: ядро
-  только читает.
+- **A new layer** (for example `soil_class`, `land_cover`, `ecoregion`,
+  `river_order`, `climate_zone`) is simply a new name in the index. This
+  version of the program does not unpack it and the world does not depend on
+  it; `genesis pack info` shows it as "a layer this version does not read".
+  When the world's rules start reading it, that is a rules change
+  (`RULES_VERSION`), and the layer is added to the table above.
+- **A different meaning of the same layer** is a new layer version. The
+  program will not open a layer with a known name and an unknown version: a
+  refusal is better than a world that quietly computes differently.
+- **A layer missing from a tile** (or from the whole pack): its values are
+  taken from the fallback terrain (`fallback`) of that square. So a
+  "relief only" pack (#29) already gives a world: water and plants stay
+  procedural for now.
+- **Plant species** are recorded in the index by `id`, and in the world they
+  are matched to the catalogue by `id`. A species missing from the world's
+  catalogue grows nowhere; the order of species in the catalogue may change.
+- Derived layers (roughness from the DEM, distance to water, water in
+  basins) are computed **by the pack builder in advance**, not by the core
+  on the fly: the core only reads.
 
-Чего пакет пока не знает: привязки к широте и долготе (где на Земле
-квадрат 0, 0) и слоёв грубее 75 м (климат 1 км можно хранить как обычный
-слой: одинаковые значения сжимаются в серии почти до нуля). Это решат
-#29 и #30.
+What the pack does not know yet: the binding to latitude and longitude
+(where on Earth square 0, 0 is) and layers coarser than 75 m (1 km climate
+can be stored as an ordinary layer: identical values compress into runs to
+almost nothing). #29 and #30 will settle this.
 
-## Как данные попадают в ядро
+## How the data reaches the core
 
-Ядро (`genesis-core`) не читает файлов, не смотрит на часы и не
-запускает потоков — это проверяет тест `purity.rs`. Земля мира строится
-через трейт `ChunkSource` (`chunk.rs`): «дай квадрат по его месту». Раньше
-источник был один — процедурный (`terrain.rs`). Теперь есть второй —
-`PackSource` (`ground_pack.rs`):
+The core (`genesis-core`) does not read files, look at the clock or start
+threads; the `purity.rs` test checks this. The world's land is built through
+the `ChunkSource` trait (`chunk.rs`): "give me the square at this place".
+Before there was one source, the procedural one (`terrain.rs`). Now there is
+a second one, `PackSource` (`ground_pack.rs`):
 
-1. Оболочка (`genesis-runtime`, `genesis-pack`) находит пакет, читает
-   `pack.json` и `index.bin` и передаёт ядру байты оглавления и «читателя
-   плиток» — объект с трейтом `TileBytes` (прочитать `len` байт с места
-   `offset`).
-2. Ядро считает хеш оглавления и сверяет его с хешем в настройках мира.
-   Не совпал — мир не открывается: «пакет местности не тот, на котором
-   создан мир».
-3. Когда миру нужен квадрат (агенты подошли, кэш квадратов `BaseCache`
-   строит его заранее), `PackSource` находит плитку в оглавлении, просит у
-   читателя её байты, сверяет их хеш с оглавлением и только потом
-   распаковывает. Квадрата нет в пакете — его даёт запасная местность,
-   файлы не читаются.
-4. Если байты не те (файл изменили или он испорчен), мир останавливается
-   с ошибкой: идти дальше «как получится» значило бы стать другим миром.
-   `genesis verify` и `genesis pack info` заранее проверяют все плитки.
+1. The shell (`genesis-runtime`, `genesis-pack`) finds the pack, reads
+   `pack.json` and `index.bin`, and hands the core the index bytes and a
+   "tile reader": an object with the `TileBytes` trait (read `len` bytes at
+   position `offset`).
+2. The core computes the index hash and checks it against the hash in the
+   world settings. If it does not match, the world does not open: "the
+   ground pack is not the one the world was created on".
+3. When the world needs a square (agents came near, the square cache
+   `BaseCache` builds it in advance), `PackSource` finds the tile in the
+   index, asks the reader for its bytes, checks their hash against the index
+   and only then unpacks them. If the square is not in the pack, the
+   fallback terrain provides it and no files are read.
+4. If the bytes are wrong (the file was changed or is corrupted), the world
+   stops with an error: carrying on "as best it can" would mean becoming a
+   different world. `genesis verify` and `genesis pack info` check all the
+   tiles in advance.
 
-Почему не журнал и не загрузка всего пакета в память:
+Why not the log, and why not load the whole pack into memory:
 
-- **Не журнал.** Журнал ввода хранит то, что случилось в мире во время
-  жизни (решения мозга, команды). Пакет — часть того, из чего мир сделан,
-  как каталог `packs/base`: он задан при создании и закреплён хешем в
-  настройках. Писать плитки в журнал значило бы копировать гигабайты
-  пакета в каждый мир и в каждый повтор. Хеш даёт ту же гарантию: повтор
-  по журналу и тому же пакету даёт тот же мир, а другой пакет не
-  откроется.
-- **Не всё в память заранее.** Коробка Восточной Африки — около
-  6,5 × 10⁸ участков, ≈ 158 тысяч квадратов; заранее неизвестно, куда
-  уйдут агенты. Поэтому плитка читается, только когда нужна; в памяти
-  держится оглавление (≈ 50 байт на квадрат, около 8 МБ) и кэш
-  построенных квадратов, как и у процедурного мира.
-- Результат читателя не может изменить мир: ядро принимает только байты
-  с нужным хешем. Значит, земля мира — чистая функция хеша пакета, что бы
-  ни лежало между ядром и диском.
+- **Not the log.** The input log stores what happened in the world during
+  its life (brain decisions, commands). The pack is part of what the world
+  is made of, like the `packs/base` catalogue: it is set at creation and
+  pinned by its hash in the settings. Writing tiles to the log would mean
+  copying gigabytes of the pack into every world and every replay. The hash
+  gives the same guarantee: replaying the log with the same pack gives the
+  same world, and a different pack will not open.
+- **Not everything into memory in advance.** The East Africa box is about
+  6.5 × 10⁸ cells, ≈ 158 thousand squares; it is not known in advance where
+  the agents will go. So a tile is read only when needed; memory holds the
+  index (≈ 50 bytes per square, about 8 MB) and the cache of built squares,
+  as in the procedural world.
+- What the reader returns cannot change the world: the core accepts only
+  bytes with the right hash. So the world's land is a pure function of the
+  pack hash, whatever lies between the core and the disk.
 
-Папку пакета мир помнит в файле `ground.json` рядом с журналом. Это
-подсказка, а не часть мира (её нет в хеше): пакет можно перенести и
-указать новое место через `--pack`, мир запомнит его.
+The world remembers the pack folder in the file `ground.json` next to the
+log. It is a hint, not part of the world (it is not in the hash): the pack
+can be moved and the new location given with `--pack`, and the world will
+remember it.
 
-## Команды
+## Commands
 
 ```powershell
-# собрать проверочный пакет: окно старта зерна 1 и по 2 квадрата вокруг
-# (36 квадратов; это процедурная местность, не данные Земли)
+# build the test pack: the start window of seed 1 plus 2 squares around it
+# (36 squares; this is procedural terrain, not Earth data)
 genesis pack build-test packs-local\test --seed 1
 
-# только рельеф: остальные слои мир возьмёт из запасной местности
+# relief only: the world takes the other layers from the fallback terrain
 genesis pack build-test packs-local\relief --seed 1 --layers elevation_dm
 
-# показать пакет и проверить все плитки
+# show the pack and check all tiles
 genesis pack info packs-local\test
 
-# мир на пакете; вне пакета — местность из зерна (по умолчанию) или ровная земля
+# a world on the pack; outside the pack, terrain from the seed (default) or flat land
 genesis new worlds\pack --seed 1 --pack packs-local\test
 genesis new worlds\pack-flat --seed 1 --pack packs-local\test --outside flat
 
-# запуск, проверка, сведения: пакет ищется там, где был при создании;
-# если его перенесли — --pack <новая папка>
+# run, verify, info: the pack is looked for where it was at creation;
+# if it was moved, --pack <new folder>
 genesis run worlds\pack --for 3d --speed max
 genesis verify worlds\pack
 genesis info worlds\pack
 ```
 
-`genesis info` показывает источник местности и хеш пакета, `genesis
-verify` — сколько плиток пакета проверено.
+`genesis info` shows the terrain source and the pack hash; `genesis verify`
+shows how many pack tiles were checked.
 
-## Что не меняется
+## What does not change
 
-- Процедурные миры те же: вариант `Pack` добавлен в конец
-  `TerrainSpec`, кодировка процедурного варианта прежняя. Эталонный хеш
-  первого дня (`golden_hash_is_stable_across_machines`) не изменился,
-  `RULES_VERSION` (5) и `FORMAT_VERSION` не подняты: правила мира те же,
-  старые файлы читаются. Старые миры открываются: у них в настройках
-  `Procedural`, `ground.json` им не нужен.
-- Мир на пакете — другой мир, даже если пакет — точная копия процедурной
-  местности: хеш настроек другой, поэтому другие и хеши состояния. Но
-  состояния совпадают такт в такт — это главная проверка (ниже).
+- Procedural worlds are the same: the `Pack` variant is added at the end of
+  `TerrainSpec`, and the encoding of the procedural variant is unchanged.
+  The reference hash of the first day
+  (`golden_hash_is_stable_across_machines`) has not changed, and
+  `RULES_VERSION` (5) and `FORMAT_VERSION` were not raised: the world's
+  rules are the same and old files are read. Old worlds open: their settings
+  say `Procedural`, and they do not need `ground.json`.
+- A world on a pack is a different world, even if the pack is an exact copy
+  of the procedural terrain: the settings hash differs, so the state hashes
+  differ too. But the states match tick for tick; this is the main check
+  (below).
 
-## Проверки
+## Checks
 
-- `crates/genesis-core/tests/ground_pack.rs`: копия процедурных квадратов
-  в пакете даёт те же квадраты; недостающий слой и квадрат берутся из
-  запасной местности; виды сопоставляются по `id`; чужой пакет и
-  изменённая плитка отвергаются; мир на копии своей местности (вне пакета —
-  ровная земля, так что любой квадрат не из пакета был бы заметен)
-  проходит те же состояния, что процедурный.
-- `crates/genesis-runtime/tests/ground_pack.rs`: то же через оболочку с
-  мозгом v0 — 5 дней двух миров с одинаковыми событиями и состояниями,
-  `verify` с проверкой всех 36 плиток, отказ на чужом пакете, перенос
-  пакета (`--pack`) и продолжение ещё на день, порча плитки находится.
-- `crates/genesis-cli/tests/ground_pack.rs`: команды `pack build-test`,
+- `crates/genesis-core/tests/ground_pack.rs`: a copy of procedural squares
+  in a pack gives the same squares; a missing layer and square are taken
+  from the fallback terrain; species are matched by `id`; a foreign pack and
+  a modified tile are rejected; a world on a copy of its own terrain
+  (outside the pack, flat land, so that any square not from the pack would
+  be noticed) goes through the same states as the procedural one.
+- `crates/genesis-runtime/tests/ground_pack.rs`: the same through the shell
+  with brain v0: 5 days of two worlds with identical events and states,
+  `verify` checking all 36 tiles, refusal on a foreign pack, moving the pack
+  (`--pack`) and continuing for one more day, a corrupted tile is found.
+- `crates/genesis-cli/tests/ground_pack.rs`: the commands `pack build-test`,
   `pack info`, `new --pack --outside`, `run`, `verify`, `info`.
-- В ядре: сжатие плоскостей туда и обратно, отказ на испорченных
-  плоскостях и оглавлении.
+- In the core: compressing planes there and back, refusal on corrupted
+  planes and index.

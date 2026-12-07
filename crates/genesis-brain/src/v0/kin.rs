@@ -10,7 +10,10 @@ use super::{
 };
 use crate::{CareKind, CareNow, Drive, KinCue, KinMemory, PartnerPreference, Rule};
 use genesis_core::rng::{Stream, chance};
-use genesis_core::{Action, AgentObs, Dir, EntityId, LifeStage, Observation, Sex, TICKS_PER_DAY, TICKS_PER_YEAR, Tick};
+use genesis_core::signal::math::{cos_deg, sin_deg};
+use genesis_core::{
+    Action, AgentObs, Dir, EntityId, LifeStage, Observation, Sex, SoundKind, TICKS_PER_DAY, TICKS_PER_YEAR, Tick,
+};
 use serde::{Deserialize, Serialize};
 
 // Mating (innate drive; whom to prefer is learned).
@@ -141,6 +144,15 @@ const SHARE_PERMILLE: u32 = 125;
 const MEAL_UNITS: u16 = 4;
 /// A crying infant that is not kin: chance per tick to step toward it, ‰.
 const CRY_ANSWER_WEAK: u32 = 200;
+/// A cry heard from out of sight is walked toward as to a point this many
+/// patches off along its bearing (the step is redone every tick as the
+/// bearing is heard anew).
+const CRY_AIM: i32 = 4;
+/// A cry at least this loud (tenths of a dB) is near: a cry of 78 dB at
+/// 1 m (`hearing::CRY_LEVEL`) falls to about 10 dB some 450 m (6 patches,
+/// the radius within which a cry used to be perceived, `cry_radius`) off
+/// with 150 m of forest in between (in the open: about 25 dB there).
+const CRY_NEAR: i32 = 100;
 
 // Childhood (innate drive; whom to follow is learned).
 
@@ -640,10 +652,12 @@ impl Mind {
         }
     }
 
-    /// Others lost from sight: one whose last place is in sight now is
-    /// not there (`gone`). One seen the tick before that vanished though
-    /// every cell around its last place is in sight has died: a young one
-    /// whose mother (as it knows her) died has no mother now.
+    /// Others lost from sight: one whose last place is beside it now (in
+    /// full sight: farther, a small one lying still is not made out, sight
+    /// #46), or two patches off for a grown one, is not there (`gone`). One seen the tick before beside it that
+    /// vanished though every patch around its last place is in sight has
+    /// died: a young one whose mother (as it knows her) died has no mother
+    /// now.
     fn notice_gone(&mut self, obs: &Observation) {
         if obs.cells.is_empty() {
             return;
@@ -657,7 +671,10 @@ impl Mind {
                 continue;
             }
             let (dx, dy) = (b.x - obs.x, b.y - obs.y);
-            if b.gone || view.at(dx, dy).is_none() {
+            // A grown one is made out two patches off, standing or lying
+            // (Johnson recognition of an adult: 320 m; lying, 170 m).
+            let grown = b.stage.is_some_and(|s| !young(s));
+            if b.gone || dx.abs().max(dy.abs()) > if grown { 2 } else { 1 } || view.at(dx, dy).is_none() {
                 continue;
             }
             b.gone = true;
@@ -1242,7 +1259,8 @@ impl Mind {
             .others
             .iter()
             .filter(|o| o.distress && obs.carrying != Some(o.id))
-            .min_by_key(|o| (!self.is_kin(o.id, max_reared), reach(o.dx, o.dy), o.id))?;
+            .min_by_key(|o| (!self.is_kin(o.id, max_reared), reach(o.dx, o.dy), o.id));
+        let Some(crier) = crier else { return self.go_to_cry(obs, view, Some(rng)) };
         let d = reach(crier.dx, crier.dy);
         // A mother with milk answers any crying infant: an orphan (no other
         // woman seen nursing or holding it for days, or its mother seen to
@@ -1278,6 +1296,46 @@ impl Mind {
         if d > 2 && chance(rng, CRY_ANSWER_WEAK) {
             self.why_who(Rule::StepTowardCrier, crier.id);
             return Some(self.step_near(view, i32::from(crier.dx), i32::from(crier.dy), false));
+        }
+        None
+    }
+
+    /// A young one in its care (under [`CARRY_UNTIL`] as far as it knows,
+    /// seen within [`LOOK_FOR`]) that is not in its arms and out of sight
+    /// now (asleep, when it sees nothing: last seen farther than beside).
+    pub(super) fn young_astray(&self, obs: &Observation) -> bool {
+        self.bonds.iter().any(|(id, b)| {
+            let away = if obs.asleep {
+                chebyshev(b.x, b.y, obs.x, obs.y) > 1
+            } else {
+                !obs.others.iter().any(|o| o.id == *id)
+            };
+            b.in_my_care()
+                && b.age(obs.tick).is_some_and(|a| a < CARRY_UNTIL)
+                && obs.tick < b.seen + LOOK_FOR
+                && obs.carrying != Some(*id)
+                && away
+        })
+    }
+
+    /// Toward a cry heard from out of sight (the loudest one with a
+    /// bearing): one whose young one is out of sight goes, whoever made
+    /// it (the ear does not say whose it is), and so does a mother with
+    /// milk when the cry is near; anyone else, given `rng`, now and then
+    /// steps that way.
+    pub(super) fn go_to_cry(&mut self, obs: &Observation, view: &View<'_>, rng: Option<&mut Stream>) -> Option<Action> {
+        let cry = obs.heard.iter().find(|h| h.kind == SoundKind::CryLike && h.bearing.is_some())?;
+        let deg = i32::from(cry.bearing?);
+        // North is −y.
+        let (dx, dy) = (sin_deg(deg) * CRY_AIM / 10_000, -cos_deg(deg) * CRY_AIM / 10_000);
+        // A mother with milk answers any crying infant (as one in sight)
+        // when the cry is near by its loudness.
+        let near = obs.lactating && cry.level >= CRY_NEAR;
+        if near || self.young_astray(obs) {
+            return Some(self.step_near(view, dx, dy, false));
+        }
+        if rng.is_some_and(|rng| chance(rng, CRY_ANSWER_WEAK)) {
+            return Some(self.step_near(view, dx, dy, false));
         }
         None
     }

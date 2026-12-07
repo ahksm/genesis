@@ -12,15 +12,18 @@ use crate::env::{Env, Ground, frozen_at, snow_at, stagnant_at};
 use crate::event::{DeathCause, Event, EventKind, Need};
 use crate::flora::{ChunkDelta, FloraTable, PlantRecord, hour_end_at_or_before};
 use crate::health::{DayCounts, Health, Stage};
+use crate::hearing::{self, Ear};
 use crate::ids::{EntityId, EventId};
 use crate::input::{Dir, TickInputs};
 use crate::life::{GeneEffect, Genome, Sex};
 use crate::lifecycle::{LifeStage, draw_adult_age};
 use crate::numbers::RuleNumbers;
-use crate::obs::{AgentObs, CellObs, FedObs, Observation, Temperament};
+use crate::obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, Observation, SoundKind, Temperament};
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
 use crate::reproduction::{Reproduction, founder_draw, max_health};
 use crate::rng::{Subsystem, below, stream};
+use crate::sight::{self, Look};
+use crate::signal::{Band, Db10, SignalField, SoundSource, WorldCover};
 use crate::stats::{DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
 use crate::systems::{Events, SYSTEMS, Scratch, Tuning, WorldMut, discover, refresh_active};
 use crate::terrain::{Patch, START_CHUNKS, START_SHORE, START_SIDE, find_start, peak_units, source_of};
@@ -69,6 +72,8 @@ pub struct Body {
     pub wet: u16,
     /// The open "need is critical" event per need, indexed by [`Need::index`].
     pub critical: [Option<EventId>; Need::COUNT],
+    /// It took a step in the last tick: others see the motion (`sight.rs`).
+    pub moved: bool,
 }
 
 impl Body {
@@ -83,6 +88,7 @@ impl Body {
             felt,
             wet: 0,
             critical: [None; Need::COUNT],
+            moved: false,
         }
     }
 
@@ -339,6 +345,9 @@ pub struct World {
     /// What the untouched ground shows today, kept between observations
     /// (a cache of a pure function of the config and the day: not state).
     seen_ground: Mutex<GroundMemo>,
+    /// Sound, odour, smoke and light of the running tick (`signal.rs`).
+    /// Not stored or hashed: nothing emits into it yet, so it is empty.
+    signals: SignalField,
 }
 
 /// A world on a ground pack cannot be made by the core alone.
@@ -442,6 +451,7 @@ impl World {
         let mut flora = FloraTable::new(&config.catalog, &climate, calendar.day(0));
         flora.ensure(&climate, today + 1);
         let now = climate.now(&calendar, state.tick);
+        let (seed, salt) = (config.seed, config.rng_salt);
         let mut world = World {
             chunks_root: SetRoot::of(CHUNK_HASH, &state.chunks),
             seen_root: SetRoot::of(SEEN_HASH, &state.discovered),
@@ -459,7 +469,9 @@ impl World {
             state,
             scratch: Scratch::default(),
             seen_ground: Mutex::default(),
+            signals: SignalField::new(seed, salt),
         };
+        world.signals.set_air(&world.now);
         world.sync_hashes();
         world.wake();
         Ok(world)
@@ -1011,6 +1023,8 @@ impl World {
         let mut next_event = self.state.next_event;
         let mut ev = Events::new(&mut next_event, t);
         self.scratch.clear();
+        let active = &self.scratch.active;
+        self.signals.begin_tick(&self.now, |c| active.contains(&c));
         if self.calendar.minute_of_day(t) == 0 {
             self.state.day_counts.clear();
         }
@@ -1045,7 +1059,21 @@ impl World {
         self.climate.ensure(today + 1);
         self.flora.ensure(&self.climate, today + 1);
         self.now = self.climate.now(&self.calendar, self.state.tick);
+        self.signals.set_air(&self.now);
         Ok(out)
+    }
+
+    /// Signals of the last tick: sound, odour, smoke, light and wind.
+    /// Read the ground under them with [`crate::signal::WorldCover`].
+    pub fn signals(&self) -> &SignalField {
+        &self.signals
+    }
+
+    /// The signals of the running tick, to emit into from outside the
+    /// rule systems (tests and tools): what is emitted here is seen and
+    /// heard until the next step begins.
+    pub fn signals_mut(&mut self) -> &mut SignalField {
+        &mut self.signals
     }
 
     /// Sight radius for the current light.
@@ -1070,7 +1098,118 @@ impl World {
     /// What one agent perceives now.
     pub fn observe(&self, id: EntityId) -> Option<Observation> {
         let seen = self.seen_agents();
-        self.observe_with(id, &seen, None)
+        let sounds = self.sounds_now();
+        self.observe_with(id, &seen, &sounds, None)
+    }
+
+    /// The sounds of this moment, from the state of the world (so that a
+    /// reloaded world hears the same): the steps of everyone who moved in
+    /// the last tick, the cry of every young child in distress, thunder in
+    /// a thunderstorm, and whatever tools emitted into the signal field
+    /// (heard as «something»). In id order, then thunder by chunk.
+    fn sounds_now(&self) -> Vec<(SoundSource, SoundKind)> {
+        let lh = &self.config.catalog.life;
+        let tick = self.state.tick;
+        let env = self.env();
+        let mut out = Vec::new();
+        for (id, p) in self.state.pos.iter() {
+            let carried = self.state.reproduction.get(id).is_some_and(|r| r.carried_by.is_some());
+            if !carried && self.state.body.get(id).is_some_and(|b| b.moved) {
+                let patch = self.patch(p.x, p.y);
+                let soft = env.shade(&patch) > 0 || env.snow(&self.now, &patch);
+                let wading = env.water_depth(&self.now, &patch) > 0 && !env.frozen(&self.now, &patch);
+                let small = self.state.life.get(id).is_some_and(|l| lh.size(l.age(tick)) < 500);
+                let level = hearing::step_level(soft, wading, small, false);
+                out.push((SoundSource { emitter: id.0, pos: *p, level, band: Band::Hz2k }, SoundKind::Steps));
+            }
+            if self.in_distress(id) {
+                let cry = SoundSource { emitter: id.0, pos: *p, level: hearing::CRY_LEVEL, band: Band::Hz1k };
+                out.push((cry, SoundKind::CryLike));
+            }
+        }
+        if self.now.storm {
+            let mut chunks = std::collections::BTreeSet::new();
+            for (_, p) in self.state.pos.iter() {
+                let (c, _) = chunk_of(*p);
+                for (dy, dx) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)] {
+                    chunks.insert(ChunkPos { cy: c.cy + dy, cx: c.cx + dx });
+                }
+            }
+            let (seed, salt) = (self.config.seed, self.config.rng_salt);
+            for c in chunks {
+                if let Some(pos) = hearing::thunder(seed, salt, c, tick) {
+                    let clap = SoundSource { emitter: 0, pos, level: hearing::THUNDER_LEVEL, band: Band::Hz125 };
+                    out.push((clap, SoundKind::Boom));
+                }
+            }
+        }
+        out.extend(self.signals.sounds().iter().map(|s| (*s, SoundKind::Unknown)));
+        out
+    }
+
+    /// What one agent at `pos` with `ear` hears of `sounds`, loudest first,
+    /// and the makers of the cries it caught (for the core only: a sleeper
+    /// knows the crying child beside it).
+    fn hear(
+        &self,
+        id: EntityId,
+        pos: Pos,
+        ear: &Ear,
+        sounds: &[(SoundSource, SoundKind)],
+    ) -> (Vec<HeardObs>, Vec<u64>) {
+        let air = self.signals.air();
+        let mut cover = WorldCover::new(self);
+        let (air_noise, water) = crate::signal::sound::background_parts(pos, air, &mut cover);
+        let noise = match water {
+            Some((_, w)) => crate::signal::math::add_db(air_noise, w),
+            None => air_noise,
+        };
+        // (true bearing, margin over the need, kind heard, level)
+        let mut caught: Vec<(Option<u16>, Db10, SoundKind, Db10)> = Vec::new();
+        let mut criers = Vec::new();
+        if let Some((p, level)) = water {
+            let need = ear.need(Band::Hz500, SoundKind::Water, air_noise);
+            if level >= need {
+                let b = crate::signal::math::bearing(p.x - pos.x, p.y - pos.y);
+                let kind = hearing::kind_heard(SoundKind::Water, level, ear.awake_need(Band::Hz500, air_noise));
+                caught.push((b, level - need, kind, level));
+            }
+        }
+        for (src, kind) in sounds {
+            if src.emitter == id.0 && *kind != SoundKind::Boom {
+                continue;
+            }
+            let need = ear.need(src.band, *kind, noise);
+            // Spreading alone first: most sources are too far for it.
+            let d_cm = crate::signal::sound::distance_cm(src.pos, pos);
+            if src.level - crate::signal::math::db20(d_cm as u64, 100) < need {
+                continue;
+            }
+            let Some(level) = self.signals.level_from(src, pos, &mut cover) else { continue };
+            if level < need {
+                continue;
+            }
+            if *kind == SoundKind::CryLike {
+                criers.push(src.emitter);
+            }
+            let b = crate::signal::math::bearing(src.pos.x - pos.x, src.pos.y - pos.y);
+            // Woken or not, it is told apart as an awake ear would.
+            let heard_as = hearing::kind_heard(*kind, level, ear.awake_need(src.band, noise));
+            caught.push((b, level - need, heard_as, level));
+        }
+        caught.sort_by(|a, b| b.3.cmp(&a.3).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
+        caught.truncate(hearing::HEARD_MAX);
+        let (seed, salt) = (self.config.seed, self.config.rng_salt);
+        let heard = caught
+            .into_iter()
+            .enumerate()
+            .map(|(nth, (b, margin, kind, level))| HeardObs {
+                kind,
+                level,
+                bearing: b.map(|b| hearing::blur(seed, salt, id.0, self.state.tick, nth as u32, b, margin)),
+            })
+            .collect();
+        (heard, criers)
     }
 
     /// Sight radius of an agent now: its daylight sight, the light, and
@@ -1080,8 +1219,8 @@ impl World {
     }
 
     /// How every agent looks to others this tick, in id order (worked out
-    /// once for all observers).
-    fn seen_agents(&self) -> Vec<(Pos, AgentObs)> {
+    /// once for all observers), and how far it can be seen.
+    fn seen_agents(&self) -> Vec<(Pos, AgentObs, Look)> {
         let lh = &self.config.catalog.life;
         let tick = self.state.tick;
         let visible_from = u64::from(lh.pregnancy_visible_days);
@@ -1106,7 +1245,18 @@ impl World {
                         .is_some_and(|p| p.day(tick) >= visible_from),
                     nursed: or.and_then(|r| r.nursed).is_some_and(|(at, _)| at + 1 == tick),
                 };
-                (*p, seen)
+                // A carried child shows with its carrier: a standing adult,
+                // moving when the carrier moved.
+                let carrier = or.and_then(|r| r.carried_by);
+                let moved = |id: EntityId| self.state.body.get(id).is_some_and(|b| b.moved);
+                let look = match carrier {
+                    Some(c) => Look::of(1000, false, moved(c)),
+                    None => {
+                        let size = ol.map_or(1000, |l| lh.size(l.age(tick)));
+                        Look::of(size, seen.asleep, moved(other))
+                    }
+                };
+                (*p, seen, look)
             })
             .collect()
     }
@@ -1128,6 +1278,7 @@ impl World {
             shade: env.shade(patch) > 0,
             species: patch.species,
             food: env.food_with(record, self.state.regrowth_percent, now, patch),
+            food_seen: true,
         }
     }
 
@@ -1263,7 +1414,8 @@ impl World {
     fn observe_with(
         &self,
         id: EntityId,
-        seen: &[(Pos, AgentObs)],
+        seen: &[(Pos, AgentObs, Look)],
+        sounds: &[(SoundSource, SoundKind)],
         memo: Option<&mut GroundMemo>,
     ) -> Option<Observation> {
         let pos = *self.state.pos.get(id)?;
@@ -1278,10 +1430,13 @@ impl World {
         let health = self.state.health.get(id);
         let feeling = health.map(|h| h.feeling(catalog, tick)).unwrap_or_default();
         let r = self.sight_of(id, life);
-        let cry = i32::from(lh.cry_radius);
+        let years = (life.age(tick) / TICKS_PER_YEAR).min(u64::from(u32::MAX)) as u32;
+        let ear = Ear::of(years, life.sex, health.map_or(0, Health::worst_severity), asleep);
+        let (heard, criers) = self.hear(id, pos, &ear, sounds);
         let mut cells = Vec::new();
         let mut others = Vec::new();
-        // The full square: the ground has no edge.
+        // The full square: the ground has no edge. Sight then keeps what
+        // the eyes reach of it.
         if !asleep && !memo.is_some_and(|memo| self.square_from_memo(memo, pos, r, &mut cells)) {
             let (x0, x1) = (pos.x - r, pos.x + r);
             cells.reserve(((2 * r + 1) * (2 * r + 1)) as usize);
@@ -1293,23 +1448,45 @@ impl World {
             }
         }
         // An awake agent stands in the middle of what it sees.
-        let elevation = match cells.get((r * (2 * r + 1) + r) as usize) {
+        let w = 2 * r + 1;
+        let elevation = match cells.get((r * w + r) as usize) {
             Some(own) => own.elevation,
             None => self.patch(pos.x, pos.y).elevation,
         };
+        let size = lh.size(life.age(tick));
+        let eye = elevation + sight::eye_dm(size, repro.carried_by.is_some());
+        let full = cells.len() == (w * w) as usize;
+        // Lines of sight run over the full square (the patches between an
+        // agent and anything inside the square are inside it too).
+        let mut ground = |x: i32, y: i32| {
+            let c = &cells[((y + r) * w + x + r) as usize];
+            (c.elevation, c.shade)
+        };
         // O(n²) is fine for tens of agents; a spatial grid comes with crowds.
-        // Awake, the agent sees those in sight and hears young children
-        // crying within the cry radius; asleep, it only hears the crying.
-        for (p, o) in seen {
+        // Awake, the agent sees those in the line of sight that are large
+        // enough at their distance; a cry from out of sight is only a sound
+        // (`heard`). Asleep, it knows a crying child beside it whose cry
+        // woke it.
+        for (p, o, look) in seen {
             let (dx, dy) = (p.x - pos.x, p.y - pos.y);
             let d = dx.abs().max(dy.abs());
-            if o.id == id || (d > r || asleep) && d > cry {
+            if o.id == id || d > r {
                 continue;
             }
-            if (d > r || asleep) && !o.distress {
+            let in_sight = !asleep
+                && (sight::beside(dx, dy)
+                    || full
+                        && sight::within(dx, dy, look.range_cm)
+                        && sight::line_clear(&mut ground, (0, 0), eye, (dx, dy), look.top_dm));
+            let woke_by_cry = asleep && o.distress && sight::beside(dx, dy) && criers.contains(&o.id.0);
+            if !in_sight && !woke_by_cry {
                 continue;
             }
             others.push(AgentObs { dx: dx as i8, dy: dy as i8, ..*o });
+        }
+        let far = if asleep { Vec::new() } else { self.far_sight(pos, eye, r) };
+        if full {
+            cells = sight::seen_cells(cells, r, eye - elevation);
         }
         let last = |at: Tick| at + 1 == tick;
         Some(Observation {
@@ -1348,7 +1525,52 @@ impl World {
             },
             cells,
             others,
+            far,
+            heard,
         })
+    }
+
+    /// Smoke columns (by day) and fires (in the dark, or by day within the
+    /// sight radius `r`) within [`sight::FAR_SIGHT`] patches of `pos` whose
+    /// top the eyes at `eye` (dm above sea level) reach.
+    fn far_sight(&self, pos: Pos, eye: i32, r: i32) -> Vec<FarObs> {
+        let signals = &self.signals;
+        if signals.plume().is_empty() && signals.lights().is_empty() {
+            return Vec::new();
+        }
+        let env = self.env();
+        let mut ground = |x: i32, y: i32| {
+            let p = self.patch(x, y);
+            (p.elevation, env.shade(&p) > 0)
+        };
+        let near = |p: Pos| (p.x - pos.x).abs().max((p.y - pos.y).abs()) <= sight::FAR_SIGHT;
+        let mut out = Vec::new();
+        let dark = self.now.light < sight::DAYLIGHT;
+        if !dark {
+            let wind = signals.wind().speed_cm_s;
+            for (p, units) in signals.plume().patches(crate::signal::OdourKind::SMOKE) {
+                if units < sight::SMOKE_SEEN || !near(p) {
+                    continue;
+                }
+                let top = sight::smoke_top_dm(units, wind);
+                if sight::line_clear(&mut ground, (pos.x, pos.y), eye, (p.x, p.y), top) {
+                    out.push(FarObs { dx: (p.x - pos.x) as i8, dy: (p.y - pos.y) as i8, kind: FarKind::Smoke });
+                }
+            }
+        }
+        for l in signals.lights() {
+            let p = l.pos;
+            let d = (p.x - pos.x).abs().max((p.y - pos.y).abs());
+            if !near(p) || !(dark || d <= r) {
+                continue;
+            }
+            if sight::line_clear(&mut ground, (pos.x, pos.y), eye, (p.x, p.y), sight::FLAME_DM) {
+                out.push(FarObs { dx: (p.x - pos.x) as i8, dy: (p.y - pos.y) as i8, kind: FarKind::Fire });
+            }
+        }
+        out.sort_by_key(|f| (f.dy, f.dx, f.kind as u8));
+        out.dedup();
+        out
     }
 
     /// Observations of all living agents, in ascending id order.
@@ -1366,7 +1588,8 @@ impl World {
             memo.chunks.clear();
             memo.key = Some(key);
         }
-        self.state.body.ids().filter_map(|id| self.observe_with(id, &seen, Some(&mut memo))).collect()
+        let sounds = self.sounds_now();
+        self.state.body.ids().filter_map(|id| self.observe_with(id, &seen, &sounds, Some(&mut memo))).collect()
     }
 
     /// Statistics of the calendar day of the last tick run, with body and
@@ -1548,4 +1771,5 @@ const BLANK_CELL: CellObs = CellObs {
     shade: false,
     species: crate::catalog::NO_SPECIES,
     food: 0,
+    food_seen: false,
 };
