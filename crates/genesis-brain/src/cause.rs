@@ -167,7 +167,9 @@ pub enum Drive {
     /// Daylight, % of full daylight (nightfall).
     Dark(u8),
     /// Mind v1: the drive the chosen option serves most, its deviation
-    /// from its set point (‰ of the drive's scale), the option's value and
+    /// from its set point (‰ of the drive's scale; above 1000 when a need
+    /// has been at the top of its sense for a while and the mind reckons
+    /// the deficit has gone on growing, up to 2000), the option's value and
     /// its margin over the runner-up, both in drive points (thousandths of
     /// the drive of one need at full deviation and full weight), as they
     /// were when the option was chosen.

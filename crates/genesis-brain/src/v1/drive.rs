@@ -17,6 +17,13 @@ use genesis_core::Observation;
 /// Full scale of a deviation, in the units of the observation.
 pub const FULL: i64 = 1_000_000;
 
+/// The largest deviation the mind reckons with. The senses of thirst,
+/// hunger and energy stop at the top of their scale, but the body's
+/// deficit goes on growing there (and harms it): the mind adds what it
+/// expects has accrued since the sense reached the top (see
+/// [`beyond_the_top`]), up to twice the scale.
+pub const MOST: i64 = 2 * FULL;
+
 /// Deviations of the body variables from their set points, in the order
 /// of [`Need::ALL`], each `0..=FULL`.
 pub type Levels = [i64; 7];
@@ -48,12 +55,30 @@ pub fn interocept(obs: &Observation, n: &V1Numbers) -> Levels {
     l
 }
 
+/// Adds to the needs whose sense is at the top of its scale (thirst,
+/// hunger, energy spent) the deficit it expects has accrued since: `excess`
+/// holds it per need and grows by the learned `drift` each tick at the top
+/// (by none for fatigue while asleep); below the top it is cleared.
+pub fn beyond_the_top(l: &mut Levels, excess: &mut [i64; 3], drift: &Levels, asleep: bool) {
+    for (k, need) in [Need::Thirst, Need::Hunger, Need::Fatigue].into_iter().enumerate() {
+        let i = idx(need);
+        if l[i] < FULL {
+            excess[k] = 0;
+            continue;
+        }
+        if !(asleep && need == Need::Fatigue) {
+            excess[k] = (excess[k] + drift[i].max(0)).min(MOST - FULL);
+        }
+        l[i] = FULL + excess[k];
+    }
+}
+
 /// The drive of one variable with weight `w` (‰) at deviation `x`.
 pub fn term(w: i64, x: i64, exponent: u32) -> i64 {
-    let x = x.clamp(0, FULL);
+    let x = x.clamp(0, MOST);
     match exponent {
         1 => w * x / 1000,
-        // w · x² / 10⁹: at most 4000 · 10¹² / 10⁹, well inside i64.
+        // w · x² / 10⁹: at most 4000 · 4·10¹² / 10⁹, well inside i64.
         _ => w * (x * x / 1000) / 1_000_000,
     }
 }
@@ -118,7 +143,7 @@ pub fn consume(l: &Levels, need: Need, per_tick: i64, most: i64, drift: &Levels,
     after[i] = (x - per_tick * ticks).max(0);
     for (j, a) in after.iter_mut().enumerate() {
         if j != i {
-            *a = (*a + drift[j] * ticks).min(FULL);
+            *a = (*a + drift[j] * ticks).min(MOST);
         }
     }
     (drive(l, n) - drive(&after, n), ticks)
@@ -134,7 +159,7 @@ pub fn discount(v: i64, t: i64, n: &V1Numbers) -> i64 {
 pub fn drifted(l: &Levels, drift: &Levels, t: i64) -> Levels {
     let mut out = *l;
     for (x, d) in out.iter_mut().zip(drift) {
-        *x = (*x + d * t.max(0)).min(FULL);
+        *x = (*x + d * t.max(0)).min(MOST);
     }
     out
 }
@@ -162,8 +187,40 @@ mod tests {
         assert_eq!(term(1000, FULL / 2, 1), 500_000);
         assert_eq!(term(500, 400_000, 2), 80_000);
         assert_eq!(term(1000, 0, 2), 0);
-        // Out of range is clamped.
-        assert_eq!(term(1000, 2 * FULL, 2), 1_000_000);
+        // Beyond the top of the sense the drive goes on growing, up to
+        // twice the scale; out of range is clamped.
+        assert_eq!(term(1000, 2 * FULL, 2), 4_000_000);
+        assert_eq!(term(1000, 3 * FULL, 2), 4_000_000);
+        assert_eq!(term(1000, -5, 2), 0);
+    }
+
+    #[test]
+    fn a_need_at_the_top_of_its_sense_goes_on_growing_in_the_mind() {
+        let mut drift = [0; 7];
+        drift[idx(Need::Hunger)] = 250;
+        drift[idx(Need::Fatigue)] = 1000;
+        let mut excess = [0; 3];
+        let mut l = levels(500_000, FULL);
+        l[idx(Need::Fatigue)] = FULL;
+        for _ in 0..4 {
+            let mut now = l;
+            beyond_the_top(&mut now, &mut excess, &drift, true);
+            assert_eq!(now[idx(Need::Thirst)], 500_000);
+            // Asleep, the energy spent does not grow.
+            assert_eq!(now[idx(Need::Fatigue)], FULL);
+        }
+        assert_eq!(excess, [0, 1000, 0]);
+        let mut now = l;
+        beyond_the_top(&mut now, &mut excess, &drift, false);
+        assert_eq!((now[idx(Need::Hunger)], now[idx(Need::Fatigue)]), (FULL + 1250, FULL + 1000));
+        // Below the top it is forgotten; the excess never passes the most.
+        let mut low = levels(0, 900_000);
+        beyond_the_top(&mut low, &mut excess, &drift, false);
+        assert_eq!((low[idx(Need::Hunger)], excess[1]), (900_000, 0));
+        let mut big = [0, 10_000_000, 0];
+        let mut top = levels(0, FULL);
+        beyond_the_top(&mut top, &mut big, &drift, false);
+        assert_eq!(top[idx(Need::Hunger)], MOST);
     }
 
     #[test]
@@ -267,11 +324,11 @@ mod tests {
         obs.fever = true;
         assert_eq!(interocept(&obs, &n)[idx(Need::Heat)], 0);
         assert_eq!(interocept(&obs, &n)[idx(Need::Cold)], 200_000);
-        // Skin 33.0 °C: 5 °C over the band, 50 × 10 ‰; the core is normal.
+        // Skin 33.0 °C: 5 °C over the band, 50 × 3 ‰; the core is normal.
         obs.fever = false;
         obs.core_temp = 370;
         obs.felt_temp = 330;
-        assert_eq!(interocept(&obs, &n)[idx(Need::Heat)], 500_000);
+        assert_eq!(interocept(&obs, &n)[idx(Need::Heat)], 150_000);
         obs.felt_temp = 200;
         assert_eq!(interocept(&obs, &n), [0, 0, 0, 0, 0, 0, 0]);
     }

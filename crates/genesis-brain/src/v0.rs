@@ -2181,14 +2181,7 @@ impl Mind {
     /// stands in water, or dusk is near and the camp far (the walk to the
     /// others).
     fn sore(&self, obs: &Observation) -> bool {
-        if self.limp < LIMP_SORE || obs.pain < PAIN_SPARE || obs.light < NIGHT || obs.carried_by.is_some() {
-            return false;
-        }
-        // A small child goes by its carer: stopping it would part them. A
-        // carer is stopped like anyone else (a mother who walks her wound
-        // open dies of it, and her baby after her); her steps of care are
-        // not (see `decide`).
-        if obs.size < kin::CHILD_SIZE {
+        if !self.walked_sore(obs) {
             return false;
         }
         let pressed = obs.thirst >= THIRST_URGENT || obs.hunger >= NIGHT_HUNGER;
@@ -2198,6 +2191,31 @@ impl Mind {
         let away = self.own_camp().is_some_and(|c| chebyshev(c.0, c.1, obs.x, obs.y) > CAMP_RADIUS);
         let evening = away && self.due_home(obs).is_some();
         !(pressed || weather || wet || evening)
+    }
+
+    /// Whether the action is a step of its own (it counts the steps a wound
+    /// is walked on).
+    pub(crate) fn note_tried(&mut self, action: Action) {
+        self.tried = matches!(action, Action::Move(_));
+    }
+
+    /// Busy with care of the young now (its steps of care are not stopped
+    /// by a sore wound).
+    pub(crate) fn caring(&self) -> bool {
+        self.care.is_some()
+    }
+
+    /// The wound was walked on enough today to ache: by day, for one on its
+    /// own feet and not a small child. A small child goes by its carer:
+    /// stopping it would part them. A carer is stopped like anyone else (a
+    /// mother who walks her wound open dies of it, and her baby after her);
+    /// her steps of care are not (see `decide`).
+    pub(crate) fn walked_sore(&self, obs: &Observation) -> bool {
+        self.limp >= LIMP_SORE
+            && obs.pain >= PAIN_SPARE
+            && obs.light >= NIGHT
+            && obs.carried_by.is_none()
+            && obs.size >= kin::CHILD_SIZE
     }
 
     /// A bite given by another: a meal of that species (for taste

@@ -77,7 +77,8 @@ fn every_decision_of_mind_v1_has_a_cause_that_names_its_drive() {
             // (v0's rules) may go without.
             match c.drive {
                 Some(Drive::Homeostatic { deviation, value, margin, .. }) => {
-                    assert!(deviation <= 1000);
+                    // Beyond 1000 ‰: past the top of the sense (see `drive::MOST`).
+                    assert!(deviation <= 2000);
                     assert!(margin >= 0, "the chosen option is worth the most when chosen: {c:?}");
                     assert!(margin <= value.max(0) + 1_000_000, "{c:?}");
                     assert!(c.instead.is_some(), "{c:?}");
@@ -180,7 +181,8 @@ fn far_water_is_walked_to_only_when_thirst_is_large_near_water_sooner() {
     assert_eq!((a, c.rule), (Action::Move(Dir::E), Rule::V1GoToWater), "{c:?}");
     let Some(Drive::Homeostatic { need, deviation, value, margin }) = c.drive else { panic!("{c:?}") };
     assert_eq!((need, deviation), (Need::Thirst, 150));
-    assert!(value > 0 && margin > 0 && margin <= value, "{c:?}");
+    // The runner-up (company) costs the growth of the needs meanwhile.
+    assert!(value > 0 && margin > 0, "{c:?}");
     assert_eq!(c.instead, Some(Rule::V1Social));
     assert_eq!(c.target.map(|t| (t.x, t.y)), Some((26, 20)));
 }
@@ -273,8 +275,14 @@ fn pain_and_malaise_make_moving_about_not_worth_it() {
     let mut obs = view_obs();
     let (_, c) = decide(&mut MindV1::new(&V1Numbers::default()), &obs);
     assert!(c.rule.legacy_in_v1(), "well, it keeps with the others: {c:?}");
+    // Unwell, it does not walk about: walking costs more than company
+    // gives (illness_cost above company), or company is kept lying still.
     obs.malaise = 700;
     let (a, c) = decide(&mut MindV1::new(&V1Numbers::default()), &obs);
+    assert_eq!(a, Action::Rest, "{c:?}");
+    let strict = V1Numbers { illness_cost: 4000, ..V1Numbers::default() };
+    let mut rng = stream(1, 0, Subsystem::Brain, obs.agent.0, obs.tick);
+    let (a, c) = MindV1::new(&strict).decide(&obs, &mut rng, &BrainNumbers::default(), &strict);
     assert_eq!((a, c.rule), (Action::Rest, Rule::V1Rest), "{c:?}");
 }
 
