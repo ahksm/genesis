@@ -183,6 +183,29 @@ the cycle's draws come from a stream keyed by agent and tick. The state
 is part of `Reproduction` and of the state hash, and survives a reload
 (test `hormones_are_deterministic_and_survive_a_reload`).
 
+## What changed in the world
+
+`genesis lab run` of the default world, preset «Group», 6 seeds × 5
+years, before (rules v7) and after (rules v8); mean over the seeds (range).
+A record, not a gate: five years are too short for a child born in the
+world to reach puberty, so it shows the cycle and lactation, not menarche.
+
+| Indicator | Before | After |
+|---|---|---|
+| births | 8.7 (7–10) | 6.5 (5–8) |
+| conceptions | 10.0 (8–13) | 8.0 (5–10) |
+| mother's age at first birth, years | 26.8 (25.1–29.1) | 27.8 (25.0–31.8) |
+| birth interval (previous child lived to 2), years | 2.52 (2.31–2.95) | 3.17 (3.05–3.27), 5 seeds |
+| died before 1 year, % of births | 23.0 (0–50) | 2.8 (0–16.7) |
+| deaths, all | 8.5 (5–14) | 5.2 (3–8) |
+| deaths: hunger / thirst / cold | 0.8 / 1.7 / 0.8 | 1.3 / 0.3 / 0.3 |
+| deaths: illness / wound | 5.2 / 0 | 3.0 / 0.2 |
+| alive at the end | 10.2 (6–13) | 11.3 (8–15) |
+
+Births are spaced further apart (lactational amenorrhoea and the fertile
+window instead of a flat 4 % chance and 18 fixed months), closer to the
+three to four years of foragers (!Kung 44 months, Konner & Worthman 1980).
+
 ## Not done
 
 - The ovulatory ramp after menarche does not depend on the age at
