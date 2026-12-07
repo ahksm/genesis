@@ -1373,6 +1373,28 @@
           }
         ]
       }
+    },
+    "/v1/species": {
+      "get": {
+        "summary": "Living things of the world",
+        "description": "The plants of the world's catalog with what is known about them and where the numbers come from, and, for a world on the lower Omo content (docs/earth-lower-omo.md), the mammals whose ranges cover the region with traits and expected densities (PHYLACINE 1.2.1). For people only: agents are told none of it.",
+        "tags": [
+          "world"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Species"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7044,6 +7066,108 @@
           "learned",
           "summary",
           "untracked"
+        ]
+      },
+      "Species": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "description": "Id of the content pack the world is made of."
+          },
+          "plants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "fruiting",
+                    "vegetative"
+                  ]
+                },
+                "cap": {
+                  "type": "integer",
+                  "description": "Units of food on a fully stocked cell (a season's crop, or the stock)."
+                },
+                "ripe_days": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  ],
+                  "description": "Fruiting: first and last 0-based day of the year when fully ripe."
+                },
+                "gather_permille": {
+                  "type": "integer"
+                },
+                "hunger_relief": {
+                  "type": "integer"
+                },
+                "thirst_relief": {
+                  "type": "integer"
+                },
+                "shade": {
+                  "type": "integer"
+                },
+                "note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Where its numbers come from, and which are estimates."
+                }
+              },
+              "required": [
+                "index",
+                "id",
+                "name",
+                "kind",
+                "cap",
+                "ripe_days",
+                "gather_permille",
+                "hunger_relief",
+                "thirst_relief",
+                "shade",
+                "note"
+              ]
+            }
+          },
+          "animals": {
+            "description": "null when the world's content has no fauna table. Otherwise packs/earth-lower-omo/fauna.json: source, density_note, cells (PHYLACINE range cells with bounds) and species (binomial, name, order, family, mass_g, diet, diet shares, habitat flags, iucn, cells_present_natural, cells_current, density_km2, density_rule).",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "required": [
+          "content",
+          "plants",
+          "animals"
         ]
       }
     },

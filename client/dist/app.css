@@ -1206,3 +1206,11 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .ag-where::before { content: ''; flex: none; width: 0; height: 16px; }
 .ag-where::after { content: ''; flex: none; width: 2px; height: 1px; }
 .ag-chips { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+
+/* Species tab */
+.species-filter { width: 100%; margin: 6px 0 10px; padding: 6px 8px; }
+.species h3 { margin: 14px 0 6px; }
+.species-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.species-table th { text-align: left; font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--line, #3334); }
+.species-table td { padding: 3px 6px; vertical-align: top; border-bottom: 1px solid var(--line, #3332); }
+.species-table .species-note td { font-size: 11.5px; opacity: 0.75; border-bottom: 1px solid var(--line, #3334); }

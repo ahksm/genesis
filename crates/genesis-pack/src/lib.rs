@@ -965,6 +965,10 @@ const OMO_PACK: &str = include_str!("../../../packs/earth-lower-omo/pack.json");
 const OMO_PLANTS: &str = include_str!("../../../packs/earth-lower-omo/plants.json");
 const OMO_CLIMATES: &str = include_str!("../../../packs/earth-lower-omo/climates.json");
 const OMO_DISEASES: &str = include_str!("../../../packs/earth-lower-omo/diseases.json");
+/// The mammals of the lower Omo box: PHYLACINE 1.2.1 ranges and traits with
+/// expected densities (`packs/earth-lower-omo/fauna.json`, made by
+/// `tools/earth/fauna_lower_omo.py`).
+pub const OMO_FAUNA: &str = include_str!("../../../packs/earth-lower-omo/fauna.json");
 /// Where each plant of the lower Omo grows, for the Earth pack builder.
 pub const OMO_HABITATS: &str = include_str!("../../../packs/earth-lower-omo/habitats.json");
 

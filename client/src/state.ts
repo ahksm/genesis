@@ -25,7 +25,7 @@ export class Emitter<M extends object> {
 }
 
 export type AuthState = 'ok' | 'missing' | 'rejected';
-export type TabName = 'agents' | 'agent' | 'events' | 'stats' | 'chronicle' | 'console';
+export type TabName = 'agents' | 'agent' | 'events' | 'stats' | 'chronicle' | 'species' | 'console';
 
 interface StoreEvents {
   frame: Frame;

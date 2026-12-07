@@ -65,9 +65,37 @@ km², ≈ 2 200 kcal per hectare a year eaten).
 | `grass_seeds` | Wild grasses (Aristida, Chloris, Sorghum): seeds | leaves/roots/seeds, stock 4 | 198 kcal/h; thirst 291 | grass 1.0, shrubs 0.3, bare 0.2; water ≤ 16 patches | Grass seeds are eaten only in famine [1]. Grain ~340 kcal/100 g (substitute); stripping wild grass seed by hand is slow: estimate 200 kcal/h. |
 | `acacia_commiphora` | Acacia-Commiphora bush (no food) | no food | — | shrubs 1.0, trees 0.8, bare 0.2; water ≤ 16 patches | The bushland of ecoregions AT1313/AT0711: Acacia, Commiphora, Boswellia (WWF). Shade, no food. |
 
+## Mammals
+
+`fauna.json` lists the 213 living mammal species whose PHYLACINE 1.2.1 range
+(Faurby et al. 2018, 2020; CC0) covers part of the box, in the 16 range cells
+of 96.5 km that the box touches: 76 of 1 kg and more (with English names), the
+rest bats, rodents, shrews and other small mammals. Per research/03, question 1
+(c): the «present natural» ranges (no human pressure) of species living
+today; prehistoric extinctions (9 in the box, such as the giant buffalo
+*Pelorovis*) and *Homo sapiens* are left out. Each species has its mass, diet
+shares (EltonTraits via PHYLACINE), habitat flags, IUCN status and an expected
+density per km² where its range covers the place:
+
+- large wild ungulates together carry 1 616 kg/km² (Fritz & Duncan 1994 at
+  350 mm on medium soils), shared between species by Damuth's law (1981);
+- carnivores of 1 kg and more: 90 kg per 10 000 kg of prey (Carbone &
+  Gittleman 2002);
+- all others: Damuth's world average for the body mass, not checked locally.
+
+Habitat inside a range (forest, water, rocks) and seasons are not in the
+density yet, and counts at the Omo in 1995–97 were several times lower (the
+fauna was already depleted). The page shows the table on the «Species» tab and
+the number of mammal ranges at the cell under the mouse. **The animals do not
+yet live in the world**: this is the table they will be made from.
+
+Made by `tools/earth/phylacine_lower_omo.py` (reads the PHYLACINE release:
+`Data/Traits`, `Data/Ranges/{Present_natural,Current}`) and
+`tools/earth/fauna_lower_omo.py` (names and densities).
+
 ## Not yet
 
 - Highland plants (above 1 600 m at the north edge of the box): no list yet.
 - Composition beyond energy and water (protein, vitamins, minerals) is in
   research/04 but the rules have no nutrients yet.
-- Honey, animals and fish: the next steps.
+- Animals as living things in the world (herds near people, flight, danger), honey, fish, birds and reptiles: the next steps.

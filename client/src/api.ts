@@ -988,6 +988,50 @@ export interface ChronicleEntry {
   disease: number | null;
 }
 
+/** /v1/species: plants and animals of the world, for people. */
+export interface SpeciesInfo {
+  content: string;
+  plants: {
+    index: number;
+    id: string;
+    name: string;
+    kind: 'none' | 'fruiting' | 'vegetative';
+    cap: number;
+    ripe_days: [number, number] | null;
+    gather_permille: number;
+    hunger_relief: number;
+    thirst_relief: number;
+    shade: number;
+    note: string | null;
+  }[];
+  animals: {
+    source: string;
+    density_note: string;
+    cells: { row: number; col: number; lat: number; lon: number; west: number; east: number; south: number; north: number }[];
+    species: AnimalSpecies[];
+  } | null;
+}
+
+export interface AnimalSpecies {
+  binomial: string;
+  name: string | null;
+  order: string;
+  family: string;
+  mass_g: number | null;
+  diet: string;
+  diet_plant: number | null;
+  diet_vertebrate: number | null;
+  diet_invertebrate: number | null;
+  terrestrial: boolean;
+  freshwater: boolean;
+  aerial: boolean;
+  iucn: string;
+  cells_present_natural: number[];
+  cells_current: number[];
+  density_km2: number | null;
+  density_rule: string;
+}
+
 /** /v1/chronicle: летопись, новые первыми, по временам года. */
 export interface Chronicle {
   seasons: Array<{
@@ -1292,6 +1336,7 @@ export const api = {
     const qs = p.toString();
     return getJson<Chronicle>(qs ? `/v1/chronicle?${qs}` : '/v1/chronicle', signal);
   },
+  species: (signal?: AbortSignal) => getJson<SpeciesInfo>('/v1/species', signal),
   control: (body: ControlBody) => postJson<ControlResponse>('/v1/control', body),
   propose: (command: Command) => postJson<Proposal>('/v1/proposals', { command }),
   proposals: () => getJson<{ proposals: Proposal[] }>('/v1/proposals'),

@@ -1848,6 +1848,22 @@ twins, the mother), and `event`, its `born`; entries about population are
 based on the day's totals, like famine. Verbs agree with the agent's sex:
 «Заболела агент A9 (…)», «Агент A3 умерла …» (feminine forms).
 
+### `GET /v1/species`
+
+The living things of the world, for people (agents are told none of it):
+`content` is the id of the world's content pack; `plants` lists the plants
+of the catalog (`index`, `id`, `name`, `kind`, `cap` units on a fully
+stocked cell, `ripe_days` the first and last day of the year a fruit is
+fully ripe or `null`, `gather_permille`, `hunger_relief`, `thirst_relief`,
+`shade`, and `note`: where its numbers come from, `null` in the base pack);
+`animals` is `null`, or for a world on the lower Omo content the mammal
+table of [`earth-lower-omo.md`](earth-lower-omo.md): `source`,
+`density_note`, `cells` (PHYLACINE range cells with `west`, `east`,
+`south`, `north` in degrees) and `species` (`binomial`, `name`, `order`,
+`family`, `mass_g`, `diet`, diet shares, `terrestrial`, `freshwater`,
+`aerial`, `iucn`, `cells_present_natural`, `cells_current` as indexes into
+`cells`, `density_km2`, `density_rule`).
+
 ### `POST /v1/control`
 
 The body is one of:

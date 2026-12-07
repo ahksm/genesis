@@ -72,6 +72,7 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/track", Method::GET, get(track)),
         ("/v1/stats", Method::GET, get(stats)),
         ("/v1/chronicle", Method::GET, get(chronicle)),
+        ("/v1/species", Method::GET, get(species)),
         ("/v1/control", Method::POST, post(control)),
         ("/v1/proposals", Method::GET, get(list_proposals)),
         ("/v1/proposals", Method::POST, post(create_proposal)),
@@ -893,6 +894,63 @@ async fn layer_disease(State(s): State<AppState>, who: Caller, Query(q): Query<H
         .collect();
     drop(live);
     Ok(Json(DiseaseLayerOut { tick, days, from_tick, agents, infections }).into_response())
+}
+
+/// `/v1/species`: the living things of the world for people: the plants of
+/// the catalog with where their numbers come from and, for a world on the
+/// lower Omo content, the mammals whose ranges cover the region. Agents are
+/// told none of it (mode C).
+async fn species(State(s): State<AppState>, who: Caller) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let content = s.catalog.packs.first().map(|p| p.id.clone()).unwrap_or_default();
+    let earth = content == genesis_pack::EARTH_LOWER_OMO_ID;
+    let notes: HashMap<String, String> = if earth {
+        serde_json::from_str::<genesis_pack::earth::HabitatsJson>(genesis_pack::OMO_HABITATS)
+            .map(|h| h.species.into_iter().map(|x| (x.id, x.note)).collect())
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+    let plants: Vec<serde_json::Value> = s
+        .catalog
+        .plants
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            use genesis_core::catalog::Growth;
+            let (kind, cap, ripe) = match &p.growth {
+                Growth::None => ("none", 0, None),
+                Growth::Fruiting(f) => {
+                    let full: Vec<u16> = f.ripe.iter().filter(|c| c.permille == 1000).map(|c| c.day).collect();
+                    let ripe = match (full.first(), full.last()) {
+                        (Some(a), Some(b)) => Some([(f.season_start + a) % 365, (f.season_start + b) % 365]),
+                        _ => None,
+                    };
+                    ("fruiting", f.cap, ripe)
+                }
+                Growth::Vegetative(v) => ("vegetative", v.cap, None),
+            };
+            serde_json::json!({
+                "index": i,
+                "id": p.id,
+                "name": p.name,
+                "kind": kind,
+                "cap": cap,
+                "ripe_days": ripe,
+                "gather_permille": p.food.gather,
+                "hunger_relief": p.food.hunger_relief,
+                "thirst_relief": p.food.thirst_relief,
+                "shade": p.shade,
+                "note": notes.get(&p.id),
+            })
+        })
+        .collect();
+    let animals: serde_json::Value = if earth {
+        serde_json::from_str(genesis_pack::OMO_FAUNA).unwrap_or(serde_json::Value::Null)
+    } else {
+        serde_json::Value::Null
+    };
+    Ok(Json(serde_json::json!({ "content": content, "plants": plants, "animals": animals })).into_response())
 }
 
 /// `/v1/chronicle`: entries older than `before`, newest first, by season.

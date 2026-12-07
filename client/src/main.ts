@@ -25,7 +25,7 @@ import { button, byId, clear, el, setText } from './dom';
 import { agentName, formatDecimal, formatInt, formatPercent, formatTemp, healthShare } from './format';
 import { Layers } from './layers';
 import { fromStartText } from './mapapi';
-import { placeText, setGeo } from './geo';
+import { latLonOf, placeText, setGeo } from './geo';
 import { Minimap } from './scene/minimap';
 // [персонажи] настроения агентов: одно на карту, список, карточку и подсказку
 import { moodOf, moods } from './scene/mood';
@@ -34,6 +34,7 @@ import { SceneView, type MapAgent } from './scene/view';
 import { AgentPanel } from './panels/agent';
 import { AgentsPanel } from './panels/agents';
 import { ChroniclePanel } from './panels/chronicle';
+import { animalsAt, SpeciesPanel } from './panels/species';
 import { ConsolePanel, type PickControl } from './panels/console';
 import { EventsPanel } from './panels/events';
 import { StatsPanel } from './panels/stats';
@@ -231,6 +232,9 @@ async function main(): Promise<void> {
     const { x, y } = hovered;
     const where = placeText(x, y);
     const parts = where ? [where] : [fromStartText(x, y, world.map.start)];
+    const ll = latLonOf(x, y);
+    const mammals = ll ? animalsAt(ll.lat, ll.lon) : null;
+    if (mammals) parts.push(`mammal ranges: ${mammals.length} species`);
     const c = data.cell(x, y);
     if (!data.seenAt(x, y)) parts.push('эта местность ещё не открыта');
     else if (!c) parts.push('загружается…');
@@ -410,6 +414,7 @@ async function main(): Promise<void> {
   new EventsPanel(byId('tab-events'), (id) => store.select(id, true));
   new StatsPanel(byId('tab-stats'), world, calendar);
   new ChroniclePanel(byId('tab-chronicle'));
+  new SpeciesPanel(byId('tab-species'));
   const consolePanel = new ConsolePanel(byId('tab-console'), pick);
   const tree = new FamilyTree(byId('tree-panel'));
   new AgentPanel(
