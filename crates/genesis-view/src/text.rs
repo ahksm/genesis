@@ -512,6 +512,14 @@ pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>, start: Pos) ->
         EventKind::Miscarried => format!("{whose} lost the pregnancy"),
         EventKind::Weaned => format!("{who} was weaned"),
         EventKind::BecameAdult => format!("{who} turned 16: now {}", v("an adult", "an adult")),
+        EventKind::Picked { piece, stock } => {
+            let from = stock
+                .and_then(|s| catalog.stocks.get(usize::from(s)))
+                .map(|s| format!(" (from the stock «{}»)", s.id))
+                .unwrap_or_default();
+            format!("{who} picked up piece {piece}{from}")
+        }
+        EventKind::Dropped { piece } => format!("{who} dropped piece {piece}"),
         EventKind::CommandApplied { command_id, cells } => {
             if *cells > 0 {
                 format!("command #{command_id} applied, cells: {cells}")
@@ -576,6 +584,8 @@ pub fn event_kind(kind: &EventKind) -> &'static str {
         EventKind::Miscarried => "miscarried",
         EventKind::Weaned => "weaned",
         EventKind::BecameAdult => "became_adult",
+        EventKind::Picked { .. } => "picked",
+        EventKind::Dropped { .. } => "dropped",
     }
 }
 

@@ -2,8 +2,8 @@
 
 /** cold — тело остыло, heat — перегрелось. */
 export type Need = 'hunger' | 'thirst' | 'energy' | 'cold' | 'heat';
-/** rest — лежит, не засыпая; mate — выбирает пару, nurse — кормит грудью, feed — даёт ребёнку еду, carry и put_down — берёт ребёнка на руки и опускает. */
-export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest' | 'mate' | 'nurse' | 'feed' | 'carry' | 'put_down';
+/** rest — лежит, не засыпая; mate — выбирает пару, nurse — кормит грудью, feed — даёт ребёнку еду, carry и put_down — берёт ребёнка на руки и опускает; pick и drop — берёт в руку кусок камня или дерева и бросает. */
+export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest' | 'mate' | 'nurse' | 'feed' | 'carry' | 'put_down' | 'pick' | 'drop';
 export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
 export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'fog' | 'heat';
 /** fruiting — урожай за сезон, vegetative — отрастает, none — еды не даёт. */
@@ -303,7 +303,9 @@ export type EventKind =
   | 'weaned'
   | 'became_adult'
   /** Открыт новый квадрат местности (поля cx, cy; важность 0): в общем списке событий не показывается. */
-  | 'chunk_discovered';
+  | 'chunk_discovered'
+  | 'picked'
+  | 'dropped';
 
 export interface WorldEvent {
   id: number;

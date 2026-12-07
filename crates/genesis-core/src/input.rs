@@ -5,6 +5,7 @@
 use crate::event::Need;
 use crate::ids::EntityId;
 use crate::life::Sex;
+use crate::matter::Hand;
 use crate::time::Tick;
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +87,22 @@ pub enum Action {
     Carry(EntityId),
     /// Put down the child one carries.
     PutDown,
+    /// Take a piece into a free hand: one lying on one's own patch, or a
+    /// new one from a stock of the patch (`docs/design/material-culture.md`,
+    /// section 7). A child in arms takes the left hand.
+    Pick(PickTarget),
+    /// Let the piece in a hand fall onto the ground of one's patch.
+    Drop(Hand),
+}
+
+/// What [`Action::Pick`] takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PickTarget {
+    /// A piece lying on the agent's own patch.
+    Piece(EntityId),
+    /// The next piece of a stock of the patch (index in the catalog's
+    /// stocks); which one comes is drawn.
+    Stock(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

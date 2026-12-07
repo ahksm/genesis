@@ -6,7 +6,10 @@
 
 use crate::{PackError, err, parse_json};
 use genesis_core::catalog::Range;
-use genesis_core::matter::{self, Family, FractureMode, PROPERTY_NAMES, PROPERTY_UNITS, Props, Substance};
+use genesis_core::matter::{
+    self, Family, FractureMode, PROPERTY_NAMES, PROPERTY_UNITS, PebblePart, Props, Stock, StockShape, StockSite,
+    Substance,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -27,6 +30,10 @@ pub struct SubstanceTable {
     pub provenance: Vec<Vec<Provenance>>,
     /// Source key → full citation.
     pub references: BTreeMap<String, String>,
+    /// Loose matter of untouched patches.
+    pub stocks: Vec<Stock>,
+    /// Per stock: what its numbers rest on (sources, and what is assumed).
+    pub stock_basis: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +44,50 @@ struct TableJson {
     about: String,
     references: BTreeMap<String, String>,
     substances: Vec<SubstanceJson>,
+    #[serde(default)]
+    stocks: Vec<StockJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StockJson {
+    id: String,
+    site: SiteJson,
+    #[serde(default)]
+    min_drop_dm: Option<u8>,
+    per_patch: u32,
+    /// What the numbers rest on, in words; "ASSUMED" for placeholders.
+    basis: String,
+    /// Source keys the basis cites.
+    src: Vec<String>,
+    #[serde(default)]
+    pebbles: Option<Vec<PebbleJson>>,
+    #[serde(default)]
+    sticks: Option<SticksJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SiteJson {
+    Basin,
+    Rugged,
+    Trees,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PebbleJson {
+    substance: String,
+    share_permille: u16,
+    volume_cm3: [i32; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SticksJson {
+    substance: String,
+    length_mm: [i32; 2],
+    diameter_mm: [i32; 2],
 }
 
 #[derive(Deserialize)]
@@ -141,11 +192,64 @@ pub fn parse(file: &str, text: &str) -> Result<SubstanceTable, PackError> {
         provenance.push(from);
     }
     matter::validate(&substances).map_err(|m| err(file, m))?;
-    let used: Vec<&String> = provenance.iter().flatten().map(|p| &p.source).collect();
+
+    let mut stocks = Vec::new();
+    let mut stock_basis = Vec::new();
+    for st in &json.stocks {
+        let fail = |m: String| err(file, format!("stock {}: {m}", st.id));
+        let index = |id: &str| -> Result<u16, PackError> {
+            let i =
+                substances.iter().position(|s| s.id == id).ok_or_else(|| fail(format!("unknown substance «{id}»")))?;
+            if substances[i].props.density.is_none() {
+                return Err(fail(format!("substance «{id}» has no density, so its pieces have no mass")));
+            }
+            Ok(i as u16)
+        };
+        if st.basis.trim().is_empty() {
+            return Err(fail("basis must say what the numbers rest on".into()));
+        }
+        if let Some(k) = st.src.iter().find(|k| !json.references.contains_key(*k)) {
+            return Err(fail(format!("source «{k}» is not in references")));
+        }
+        let site = match (&st.site, st.min_drop_dm) {
+            (SiteJson::Basin, None) => StockSite::Basin,
+            (SiteJson::Trees, None) => StockSite::Trees,
+            (SiteJson::Rugged, Some(d)) => StockSite::Rugged { min_drop_dm: d },
+            (SiteJson::Rugged, None) => return Err(fail("a rugged site needs min_drop_dm".into())),
+            (_, Some(_)) => return Err(fail("min_drop_dm is only for a rugged site".into())),
+        };
+        let range = |r: [i32; 2]| Range { min: r[0], max: r[1] };
+        let shape = match (&st.pebbles, &st.sticks) {
+            (Some(parts), None) => StockShape::Pebbles(
+                parts
+                    .iter()
+                    .map(|p| {
+                        Ok(PebblePart {
+                            substance: index(&p.substance)?,
+                            share_permille: p.share_permille,
+                            volume_cm3: range(p.volume_cm3),
+                        })
+                    })
+                    .collect::<Result<_, PackError>>()?,
+            ),
+            (None, Some(s)) => StockShape::Sticks {
+                substance: index(&s.substance)?,
+                length_mm: range(s.length_mm),
+                diameter_mm: range(s.diameter_mm),
+            },
+            _ => return Err(fail("give exactly one of pebbles and sticks".into())),
+        };
+        stocks.push(Stock { id: st.id.clone(), site, per_patch: st.per_patch, shape });
+        stock_basis.push(st.basis.clone());
+    }
+    matter::validate_stocks(&stocks, &substances).map_err(|m| err(file, m))?;
+
+    let mut used: Vec<&String> = provenance.iter().flatten().map(|p| &p.source).collect();
+    used.extend(json.stocks.iter().flat_map(|s| &s.src));
     if let Some(unused) = json.references.keys().find(|k| !used.contains(k)) {
         return Err(err(file, format!("reference «{unused}» is not used by any value")));
     }
-    Ok(SubstanceTable { substances, provenance, references: json.references })
+    Ok(SubstanceTable { substances, provenance, references: json.references, stocks, stock_basis })
 }
 
 impl SubstanceTable {
@@ -165,6 +269,31 @@ impl SubstanceTable {
                     _ => out.push_str(&format!("  {name:<22} {:>13} {unit}\n", "—")),
                 }
             }
+        }
+        if !self.stocks.is_empty() {
+            out.push_str("\nStocks of untouched patches\n");
+        }
+        for (st, basis) in self.stocks.iter().zip(&self.stock_basis) {
+            out.push_str(&format!("{} ({:?}, {} pieces a patch)\n", st.id, st.site, st.per_patch));
+            match &st.shape {
+                StockShape::Pebbles(parts) => {
+                    for p in parts {
+                        let s = &self.substances[p.substance as usize];
+                        out.push_str(&format!(
+                            "  {:<22} {:>4}‰  {}–{} cm³\n",
+                            s.id, p.share_permille, p.volume_cm3.min, p.volume_cm3.max
+                        ));
+                    }
+                }
+                StockShape::Sticks { substance, length_mm, diameter_mm } => {
+                    let s = &self.substances[*substance as usize];
+                    out.push_str(&format!(
+                        "  {:<22} length {}–{} mm, diameter {}–{} mm\n",
+                        s.id, length_mm.min, length_mm.max, diameter_mm.min, diameter_mm.max
+                    ));
+                }
+            }
+            out.push_str(&format!("  basis: {basis}\n"));
         }
         out.push_str("\nReferences\n");
         for (k, v) in &self.references {

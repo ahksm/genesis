@@ -673,7 +673,9 @@ event.
 - `action` is what the agent did on the last tick: `idle`, `move`, `eat`,
   `drink`, `sleep`, `rest` (lying without falling asleep); life cycle:
   `mate` (chooses a partner), `nurse` (breastfeeds), `feed` (gives a child
-  food), `carry` (picks up a child), `put_down` (puts it down). Until the
+  food), `carry` (picks up a child), `put_down` (puts it down); matter:
+  `pick` (takes a piece of stone or wood into a hand), `drop` (lets it
+  fall). Until the
   first tick after the program starts: `sleep` for those asleep and `idle`
   for the rest.
 - `health_max` is the largest health the body can have now: 1,000,000 in
@@ -759,6 +761,9 @@ observer), `pregnancy_noticed` (the pregnancy became noticeable, around day
 90), `born` (`agent` is the child: "agent A3 gave birth to a daughter,
 agent A14; the father is agent A7"), `miscarried` (the pregnancy ended),
 `weaned` (the child is no longer breastfed), `became_adult` (turned 16);
+matter: `picked` (took a piece into a hand, from the ground or new from a
+stock of the patch), `dropped` (let a piece fall; also when the holder died);
+both have `importance` 0;
 land: `chunk_discovered` (an agent was the first to see something in a new
 square: "agent A3 was the first to see new places: 6.5 km east, 900 m
 north of the start"; the place is the middle of the square; such an event

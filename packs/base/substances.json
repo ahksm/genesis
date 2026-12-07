@@ -1,6 +1,7 @@
 {
   "about": "Substances of the start at the lower Omo (docs/design/material-culture.md, section 4). Every value is [min, max] in the unit of its property, with the key of its source in `references`. A value taken from a related material is marked with `analogue`. A property left out is not known yet: a rule that needs it does not run on that substance until a sourced value is entered.",
   "references": {
+    "britannica_rock": "Encyclopaedia Britannica, Rock (geology): Physical properties, density tables (data of Washington 1917 and Piersol et al. 1940, and of Daly, Birch, Press and Schock et al., compiled in Carmichael, Handbook of Physical Properties of Rocks): rhyolite mean 2.51, median 2.49, mode 2.60 g/cm3; limestone 1.55-2.75 g/cm3. https://www.britannica.com/science/rock-geology/Physical-properties",
     "nickel2022": "Nickel, K. G., & Schmidt, P. (2022). Knapping force as a function of stone heat treatment. PLOS ONE 17(12): e0278643. https://doi.org/10.1371/journal.pone.0278643 (Table 1, unheated flint VC-12-05 and silcretes WK-13-08, WK-13-13: E, strength σ1 as mean ± s.d., K_IC by indentation)",
     "balme2004": "Balme, M. R., Rocchi, V., Jones, C., Sammonds, P. R., Meredith, P. G., & Boon, S. (2004). Fracture toughness measurements on igneous rocks using a high-pressure, high-temperature rock fracture mechanics cell. Journal of Volcanology and Geothermal Research 132(2-3): 159-172. https://doi.org/10.1016/S0377-0273(03)00343-3",
     "backers2004": "Backers, T. (2004). Fracture toughness determination and micromechanics of rock under mode I and mode II loading. Doctoral thesis, University of Potsdam (Table 2-1, compiled from Bearman et al. 1989, Guo 1990, Ouchterlony & Sun 1983 and others)",
@@ -9,7 +10,8 @@
     "libretexts_chalcedony": "Geosciences LibreTexts, Gemology, 16.6.1 Chalcedony (2022): hardness 6.5-7, specific gravity 2.60, conchoidal fracture; the name covers microcrystalline quartz varieties such as jasper. https://geo.libretexts.org/Bookshelves/Geology/Gemology/16%3A_Gemstones/16.06%3A_Quartz_-_Polycrystalline/16.6.01%3A_Chalcedony",
     "cameo_obsidian": "CAMEO (Museum of Fine Arts, Boston), Obsidian: Mohs 5-7, density 2.4 g/ml, conchoidal fracture. https://cameo.mfa.org/wiki/Obsidian",
     "doitpoms_bone": "DoITPoMS, University of Cambridge, Mechanical properties of bone: cortical bone, longitudinal Young's modulus 11-21 GPa, tensile strength 60-70 MPa. https://www.doitpoms.ac.uk/tlplib/bones/bone_mechanical.php",
-    "fao_acacia": "FAO, Table 2.1.2 The timber properties of Acacia species and their uses (document V5360E): A. sieberiana 655, A. karroo 800, A. xanthophloea 880 kg/m3. https://www.fao.org/4/V5360E/v5360e0f.htm"
+    "fao_acacia": "FAO, Table 2.1.2 The timber properties of Acacia species and their uses (document V5360E): A. sieberiana 655, A. karroo 800, A. xanthophloea 880 kg/m3. https://www.fao.org/4/V5360E/v5360e0f.htm",
+    "shea2008": "Shea, J. J. (2008). The Middle Stone Age archaeology of the Lower Omo Valley Kibish Formation. Journal of Human Evolution 55(3): 448-485 (as summarised in docs/research/02-climate-land-rocks.md, table Ж: raw material from pebbles of the local Member I gravels, mostly basalt and rhyolite, cryptocrystalline silica present but in small pieces; over 85 % of cores under 50 cm3, mean 25 cm3)"
   },
   "substances": [
     {
@@ -123,7 +125,9 @@
       "family": "stone",
       "fracture": "irregular",
       "colour": "#b49a8a",
-      "props": {}
+      "props": {
+        "density": { "value": [2490, 2600], "src": "britannica_rock" }
+      }
     },
     {
       "id": "limestone",
@@ -132,6 +136,7 @@
       "fracture": "crumbling",
       "colour": "#cfc6b0",
       "props": {
+        "density": { "value": [1550, 2750], "src": "britannica_rock" },
         "fracture_toughness": { "value": [820, 2210], "src": "backers2004" }
       }
     },
@@ -222,6 +227,84 @@
       "fracture": "none",
       "colour": "#5a7d9a",
       "props": {}
+    }
+  ],
+  "stocks": [
+    {
+      "id": "river_pebbles",
+      "site": "basin",
+      "per_patch": 5000,
+      "basis": "Kinds of stone after Shea 2008 (gravels of the Kibish Formation: mostly basalt and rhyolite, chert and other cryptocrystalline silica everywhere but small). The shares, the pieces per patch and the sizes of basalt and rhyolite pebbles are ASSUMED until a sourced gravel count is found; the size of cryptocrystalline pebbles follows the core sizes of Shea 2008.",
+      "src": ["shea2008"],
+      "pebbles": [
+        {
+          "substance": "basalt_fine",
+          "share_permille": 350,
+          "volume_cm3": [20, 2000]
+        },
+        {
+          "substance": "basalt_vesicular",
+          "share_permille": 100,
+          "volume_cm3": [20, 2000]
+        },
+        {
+          "substance": "rhyolite",
+          "share_permille": 350,
+          "volume_cm3": [20, 2000]
+        },
+        {
+          "substance": "chert",
+          "share_permille": 100,
+          "volume_cm3": [5, 50]
+        },
+        {
+          "substance": "jasper",
+          "share_permille": 40,
+          "volume_cm3": [5, 50]
+        },
+        {
+          "substance": "chalcedony",
+          "share_permille": 40,
+          "volume_cm3": [5, 50]
+        },
+        {
+          "substance": "quartz",
+          "share_permille": 20,
+          "volume_cm3": [5, 200]
+        }
+      ]
+    },
+    {
+      "id": "outcrop_rubble",
+      "site": "rugged",
+      "min_drop_dm": 20,
+      "per_patch": 2000,
+      "basis": "ASSUMED: blocks fallen from volcanic outcrops where the ground drops 2 m or more, until a rock map (issue #30) says which rock is there.",
+      "src": [],
+      "pebbles": [
+        {
+          "substance": "basalt_fine",
+          "share_permille": 600,
+          "volume_cm3": [50, 5000]
+        },
+        {
+          "substance": "basalt_vesicular",
+          "share_permille": 400,
+          "volume_cm3": [50, 5000]
+        }
+      ]
+    },
+    {
+      "id": "dead_wood",
+      "site": "trees",
+      "per_patch": 300,
+      "basis": "ASSUMED: fallen dry branches under trees; lengths, diameters and pieces per patch are placeholders until a sourced dead-wood survey for Acacia-Commiphora bushland is found.",
+      "src": [],
+      "sticks": {
+        "substance": "acacia_wood",
+        "length_mm": [300, 2500],
+        "diameter_mm": [10, 80]
+      }
     }
   ]
 }

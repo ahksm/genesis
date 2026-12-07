@@ -148,6 +148,332 @@ pub fn validate(substances: &[Substance]) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------
+// Pieces of matter (design, section 5) and the stocks of a patch (6).
+
+use crate::ids::EntityId;
+use crate::rng::{self, Subsystem};
+
+/// A hand. A child in arms takes the left one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Hand {
+    Left,
+    Right,
+}
+
+impl Hand {
+    pub const BOTH: [Hand; 2] = [Hand::Left, Hand::Right];
+}
+
+/// A cutting edge of a piece. Natural pebbles and sticks have none; the
+/// strike rule (a later step) makes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edge {
+    pub length_mm: u16,
+    pub angle_deg: u8,
+    /// Radius of the edge, µm: smaller is sharper.
+    pub radius_um: u16,
+}
+
+/// Where a piece is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Where {
+    /// On the ground of a patch.
+    Ground { x: i32, y: i32 },
+    /// In a hand of a living agent.
+    Held { agent: EntityId, hand: Hand },
+}
+
+/// A piece of one substance with a measured shape. Nothing names its use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Piece {
+    /// Index in the catalog's substances.
+    pub substance: u16,
+    pub mass_g: u32,
+    /// Bounding lengths, mm, longest first.
+    pub dims_mm: [u16; 3],
+    pub edges: Vec<Edge>,
+    /// Share of the surface still the weathered natural skin, ‰.
+    pub cortex_permille: u16,
+    pub wear_permille: u16,
+    /// The stock it was taken from (index in the catalog's stocks), if any.
+    pub from_stock: Option<u16>,
+    pub at: Where,
+}
+
+/// What an agent holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hands {
+    pub left: Option<EntityId>,
+    pub right: Option<EntityId>,
+}
+
+impl Hands {
+    pub fn get(&self, hand: Hand) -> Option<EntityId> {
+        match hand {
+            Hand::Left => self.left,
+            Hand::Right => self.right,
+        }
+    }
+
+    pub fn set(&mut self, hand: Hand, piece: Option<EntityId>) {
+        match hand {
+            Hand::Left => self.left = piece,
+            Hand::Right => self.right = piece,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.left.is_none() && self.right.is_none()
+    }
+}
+
+/// What matter of a patch differs from the untouched ground: how many
+/// pieces were taken from each stock, and the pieces lying there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchMatter {
+    /// (stock index, pieces taken), ascending by stock.
+    pub taken: Vec<(u16, u32)>,
+    /// Pieces on the ground here, ascending.
+    pub pieces: Vec<EntityId>,
+}
+
+impl PatchMatter {
+    pub fn taken(&self, stock: u16) -> u32 {
+        self.taken.iter().find(|(s, _)| *s == stock).map_or(0, |(_, n)| *n)
+    }
+
+    pub fn take(&mut self, stock: u16) {
+        match self.taken.iter_mut().find(|(s, _)| *s == stock) {
+            Some((_, n)) => *n += 1,
+            None => {
+                self.taken.push((stock, 1));
+                self.taken.sort_unstable();
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.taken.is_empty() && self.pieces.is_empty()
+    }
+}
+
+/// Which patches hold a stock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StockSite {
+    /// The bed of a river or lake (a basin patch): gravel bars and banks.
+    Basin,
+    /// Broken ground with drops of at least `min_drop_dm` (outcrops, cliffs).
+    Rugged { min_drop_dm: u8 },
+    /// Patches whose plant gives shade (trees).
+    Trees,
+}
+
+/// One kind of stone in a stock of pebbles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PebblePart {
+    pub substance: u16,
+    /// Share of the stock's pieces, ‰; the parts of a stock add up to 1000.
+    pub share_permille: u16,
+    /// Volume of one pebble, cm³.
+    pub volume_cm3: Range,
+}
+
+/// What the pieces of a stock are like.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StockShape {
+    /// Rounded stones, an ellipsoid with axes 1 : 3/4 : 1/2.
+    Pebbles(Vec<PebblePart>),
+    /// Straight lengths of wood.
+    Sticks { substance: u16, length_mm: Range, diameter_mm: Range },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stock {
+    pub id: String,
+    pub site: StockSite,
+    /// Pieces an untouched patch holds.
+    pub per_patch: u32,
+    pub shape: StockShape,
+}
+
+/// Integer cube root (the largest `r` with `r³ ≤ n`).
+pub fn icbrt(n: u64) -> u64 {
+    let (mut lo, mut hi) = (0u64, 2_642_245u64); // 2 642 245³ < 2⁶⁴
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if mid.saturating_mul(mid).saturating_mul(mid) <= n {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+fn draw(r: &mut rng::Stream, range: Range) -> u32 {
+    rng::between(r, range.min.max(0) as u32, range.max.max(0) as u32)
+}
+
+/// Mean density of a substance, kg/m³, or 1000 if not known.
+fn density(r: &mut rng::Stream, s: &Substance) -> u64 {
+    u64::from(s.props.density.map_or(1000, |d| draw(r, d)))
+}
+
+/// The `n`-th piece taken from `stock` at patch `(x, y)`: a pure function
+/// of the world's seed and salt, the patch, the stock and `n`.
+pub fn stock_piece(
+    seed: u64,
+    salt: u64,
+    substances: &[Substance],
+    stock_index: u16,
+    stock: &Stock,
+    (x, y): (i32, i32),
+    n: u32,
+) -> Piece {
+    // One key per patch and stock; `n` selects the stream.
+    let key = ((x as u32 as u64) << 32 | (y as u32 as u64)) ^ (u64::from(stock_index) << 56);
+    let mut r = rng::stream(seed, salt, Subsystem::Matter, key, u64::from(n));
+    let (substance, mass_g, dims_mm) = match &stock.shape {
+        StockShape::Pebbles(parts) => {
+            let mut roll = rng::below(&mut r, 1000) as u16;
+            let part = parts
+                .iter()
+                .find(|p| {
+                    if roll < p.share_permille {
+                        true
+                    } else {
+                        roll -= p.share_permille;
+                        false
+                    }
+                })
+                .unwrap_or(&parts[parts.len() - 1]);
+            let volume_mm3 = u64::from(draw(&mut r, part.volume_cm3)) * 1000;
+            let s = &substances[part.substance as usize];
+            let mass_g = (volume_mm3 * density(&mut r, s) / 1_000_000) as u32;
+            // V = π/6 · a · (3a/4) · (a/2) = π a³ / 16.
+            let a = icbrt(volume_mm3 * 16 * 1000 / 3142).max(1);
+            (part.substance, mass_g.max(1), [a as u16, (a * 3 / 4).max(1) as u16, (a / 2).max(1) as u16])
+        }
+        StockShape::Sticks { substance, length_mm, diameter_mm } => {
+            let len = u64::from(draw(&mut r, *length_mm)).max(1);
+            let d = u64::from(draw(&mut r, *diameter_mm)).max(1);
+            let s = &substances[*substance as usize];
+            // V = π/4 · d² · L.
+            let volume_mm3 = 3142 * d * d * len / 4000;
+            let mass_g = (volume_mm3 * density(&mut r, s) / 1_000_000) as u32;
+            (*substance, mass_g.max(1), [len as u16, d as u16, d as u16])
+        }
+    };
+    Piece {
+        substance,
+        mass_g,
+        dims_mm,
+        edges: Vec::new(),
+        cortex_permille: 1000,
+        wear_permille: 0,
+        from_stock: Some(stock_index),
+        at: Where::Ground { x, y },
+    }
+}
+
+/// Checks of the stocks against the substances.
+pub fn validate_stocks(stocks: &[Stock], substances: &[Substance]) -> Result<(), String> {
+    for (i, st) in stocks.iter().enumerate() {
+        if stocks[..i].iter().any(|o| o.id == st.id) {
+            return Err(format!("stock {}: id is repeated", st.id));
+        }
+        let known = |s: u16| (s as usize) < substances.len();
+        let ordered = |r: &Range| r.min >= 1 && r.min <= r.max;
+        match &st.shape {
+            StockShape::Pebbles(parts) => {
+                if parts.is_empty() {
+                    return Err(format!("stock {}: no parts", st.id));
+                }
+                let total: u32 = parts.iter().map(|p| u32::from(p.share_permille)).sum();
+                if total != 1000 {
+                    return Err(format!("stock {}: shares add up to {total}‰, not 1000", st.id));
+                }
+                for p in parts {
+                    if !known(p.substance) || !ordered(&p.volume_cm3) {
+                        return Err(format!("stock {}: bad part", st.id));
+                    }
+                }
+            }
+            StockShape::Sticks { substance, length_mm, diameter_mm } => {
+                if !known(*substance) || !ordered(length_mm) || !ordered(diameter_mm) || length_mm.max > 65_535 {
+                    return Err(format!("stock {}: bad sticks", st.id));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Which stocks of `stocks` an untouched patch holds.
+pub fn stocks_of(patch: &crate::terrain::Patch, catalog: &crate::catalog::Catalog) -> Vec<u16> {
+    let shade = catalog.plant(patch.species).is_some_and(|p| p.shade > 0);
+    let mut out = Vec::new();
+    for (i, st) in catalog.stocks.iter().enumerate() {
+        let here = match st.site {
+            StockSite::Basin => patch.basin > 0,
+            StockSite::Rugged { min_drop_dm } => patch.rugged >= min_drop_dm,
+            StockSite::Trees => shade,
+        };
+        if here && st.per_patch > 0 {
+            out.push(i as u16);
+        }
+    }
+    out
+}
+
+/// Pieces left in `stock` at a patch whose matter is `m`.
+pub fn left_in(stock: &Stock, index: u16, m: Option<&PatchMatter>) -> u32 {
+    stock.per_patch.saturating_sub(m.map_or(0, |m| m.taken(index)))
+}
+
+/// Consistency of the matter in a saved state.
+pub fn check_state(state: &crate::world::WorldState, substances: usize, stocks: usize) -> Result<(), &'static str> {
+    for (id, p) in state.pieces.iter() {
+        if usize::from(p.substance) >= substances || p.from_stock.is_some_and(|s| usize::from(s) >= stocks) {
+            return Err("piece of an unknown substance or stock");
+        }
+        if id.0 >= state.next_entity {
+            return Err("piece id beyond the next entity");
+        }
+        let placed = match p.at {
+            Where::Ground { x, y } => state.matter.get(&(x, y)).is_some_and(|m| m.pieces.contains(&id)),
+            Where::Held { agent, hand } => state.hands.get(agent).is_some_and(|h| h.get(hand) == Some(id)),
+        };
+        if !placed {
+            return Err("piece is not where it says it is");
+        }
+    }
+    for (agent, h) in state.hands.iter() {
+        if h.is_empty() || !state.body.contains(agent) {
+            return Err("hands of a missing agent, or empty hands stored");
+        }
+        for hand in Hand::BOTH {
+            if let Some(p) = h.get(hand)
+                && state.pieces.get(p).map(|p| p.at) != Some(Where::Held { agent, hand })
+            {
+                return Err("held piece is not held");
+            }
+        }
+    }
+    for ((x, y), m) in &state.matter {
+        if m.is_empty() || m.taken.iter().any(|(s, _)| usize::from(*s) >= stocks) {
+            return Err("empty or unknown patch matter stored");
+        }
+        if m.pieces.windows(2).any(|w| w[0] >= w[1])
+            || m.pieces.iter().any(|p| state.pieces.get(*p).map(|p| p.at) != Some(Where::Ground { x: *x, y: *y }))
+        {
+            return Err("pieces on a patch do not match");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

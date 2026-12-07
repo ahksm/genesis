@@ -27,10 +27,15 @@ use serde::{Deserialize, Serialize};
 /// [`TickWhy`] and `docs/decision-log.md`). Nothing else changed: a world
 /// of format 6 still opens and goes on writing plain [`WalRecord::Tick`]
 /// records, so the version that made it can still open it.
-pub const FORMAT_VERSION: u32 = 7;
+/// 8: matter (`docs/design/material-culture.md`): the catalog holds the
+/// substances and the stocks of loose matter; the state holds the pieces,
+/// what agents hold and the matter of touched patches; `Pick` and `Drop`
+/// actions; `Picked` and `Dropped` events. Worlds of format 6 and 7 do not
+/// open: their catalog and state have none of these.
+pub const FORMAT_VERSION: u32 = 8;
 
 /// The oldest format this version opens.
-pub const MIN_FORMAT_VERSION: u32 = 6;
+pub const MIN_FORMAT_VERSION: u32 = 8;
 
 /// The first format whose input log may hold [`WalRecord::Explained`].
 pub const EXPLAINED_FORMAT: u32 = 7;

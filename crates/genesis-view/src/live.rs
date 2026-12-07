@@ -679,6 +679,8 @@ fn action_name(a: genesis_core::Action) -> &'static str {
         genesis_core::Action::Feed(_) => "feed",
         genesis_core::Action::Carry(_) => "carry",
         genesis_core::Action::PutDown => "put_down",
+        genesis_core::Action::Pick(_) => "pick",
+        genesis_core::Action::Drop(_) => "drop",
     }
 }
 
