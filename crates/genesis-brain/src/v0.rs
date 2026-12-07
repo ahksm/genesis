@@ -2103,33 +2103,7 @@ impl Mind {
 
     fn think(&mut self, obs: &Observation, rng: &mut Stream) -> Action {
         let view = View::new(obs);
-        self.learn(obs);
-        self.learn_fed(obs);
-        // Nausea setting in or getting worse: what was eaten and drunk
-        // before is to blame.
-        if obs.nausea > self.nausea {
-            self.blame(obs.tick);
-        }
-        self.nausea = obs.nausea;
-        self.blame_from_child(obs);
-        self.now = obs.tick;
-        self.update_avoid(obs);
-        self.remember(obs, &view);
-        self.social(obs);
-        self.moved = self.last.is_some_and(|p| p != (obs.x, obs.y));
-        if obs.asleep && obs.light < NIGHT {
-            self.limp = 0;
-        } else if self.moved && self.tried && obs.pain >= PAIN_SPARE {
-            self.limp = self.limp.saturating_add(1);
-        }
-        self.sense_camp(obs);
-        let air = self.open_air(obs, &view);
-        self.last = Some((obs.x, obs.y));
-        self.last_hunger = obs.hunger;
-
-        if obs.core_temp >= CORE_CHILLED {
-            self.woke_cold = None;
-        }
+        let air = self.perceive(obs, &view);
         if let Some(a) = self.young(obs, &view) {
             return a;
         }
@@ -2163,6 +2137,42 @@ impl Mind {
             self.bite = None;
         }
         done
+    }
+
+    /// What every decision starts with, whatever the brain built on this
+    /// memory (v0, or mind v1 which reuses it): learning from the last
+    /// tick (bites, nausea, a child's illness), memory of places and
+    /// others, kin cues, the camp. Returns the felt temperature at rest,
+    /// alone ([`Mind::open_air`]).
+    pub(crate) fn perceive(&mut self, obs: &Observation, view: &View<'_>) -> i32 {
+        self.learn(obs);
+        self.learn_fed(obs);
+        // Nausea setting in or getting worse: what was eaten and drunk
+        // before is to blame.
+        if obs.nausea > self.nausea {
+            self.blame(obs.tick);
+        }
+        self.nausea = obs.nausea;
+        self.blame_from_child(obs);
+        self.now = obs.tick;
+        self.update_avoid(obs);
+        self.remember(obs, view);
+        self.social(obs);
+        self.moved = self.last.is_some_and(|p| p != (obs.x, obs.y));
+        if obs.asleep && obs.light < NIGHT {
+            self.limp = 0;
+        } else if self.moved && self.tried && obs.pain >= PAIN_SPARE {
+            self.limp = self.limp.saturating_add(1);
+        }
+        self.sense_camp(obs);
+        let air = self.open_air(obs, view);
+        self.last = Some((obs.x, obs.y));
+        self.last_hunger = obs.hunger;
+
+        if obs.core_temp >= CORE_CHILLED {
+            self.woke_cold = None;
+        }
+        air
     }
 
     /// The wound aches from the walking of the day ([`LIMP_SORE`]): no step
@@ -2370,12 +2380,27 @@ impl Mind {
             self.why_by(Rule::NightFood, Drive::Hunger(Drive::percent(obs.hunger)));
             return self.step_towards(obs, view, t, rng, wade, Why::Food);
         }
+        self.night_settle(obs, view, rng, wade, air, true)
+    }
+
+    /// Night, once no need sends it off: to the camp, then beside the
+    /// others (or home) to sleep. `heat`: a heating body goes to keep
+    /// cool first (mind v1 weighs heat itself).
+    pub(crate) fn night_settle(
+        &mut self,
+        obs: &Observation,
+        view: &View<'_>,
+        rng: &mut Stream,
+        wade: bool,
+        air: i32,
+        heat: bool,
+    ) -> Action {
         let chilled = obs.core_temp < CORE_CHILLED;
         // A night too warm to lie beside anyone: sleep apart, where it is.
         // Judged by the air, not by the felt temperature: lying beside
         // someone warms, and that must not send the agent off again.
         let room = (i32::from(FEEL_HOT) - air) / WARM_PER_NEIGHBOUR;
-        if heating(obs) {
+        if heat && heating(obs) {
             return self.keep_cool(obs, view, rng);
         }
         // Away from its camp (left alone there: from where it last saw the
@@ -2646,6 +2671,21 @@ impl Mind {
             self.why_by(Rule::Nap, Drive::Energy(Drive::percent(obs.energy)));
             return self.fall_asleep(obs);
         }
+        self.idle_social(obs, view, rng, cold, true)
+    }
+
+    /// The part of an idle day that is about the others: answer a cry,
+    /// keep from the ill, keep near the carer, court (`court`: mind v1
+    /// never courts before #66), keep near the others (huddle when
+    /// `cold`), else go where they were or home, else wander.
+    pub(crate) fn idle_social(
+        &mut self,
+        obs: &Observation,
+        view: &View<'_>,
+        rng: &mut Stream,
+        cold: bool,
+        court: bool,
+    ) -> Action {
         if let Some(a) = self.answer_crying(obs, view, rng) {
             return a;
         }
@@ -2655,7 +2695,10 @@ impl Mind {
         if let Some(a) = self.stay_near_carer(obs, view) {
             return a;
         }
-        if !cold && let Some(a) = self.court(obs, view) {
+        if court
+            && !cold
+            && let Some(a) = self.court(obs, view)
+        {
             return a;
         }
         // Company: those who look well first (the ill are not sought out).
@@ -2810,6 +2853,54 @@ impl Mind {
         self.heading = Some(d);
         Some(Action::Move(d))
     }
+
+    /// What it remembers, for the observer.
+    pub(crate) fn summary(&self, numbers: &BrainNumbers) -> MemorySummary {
+        let mind = self;
+        let mut foods: Vec<FoodValue> = mind
+            .tastes
+            .iter()
+            .filter(|t| t.bites > 0)
+            .map(|t| FoodValue { species: t.species, relief: t.value, bites: t.bites })
+            .collect();
+        foods.sort_by_key(|f| (core::cmp::Reverse(f.relief), f.species));
+        let t = mind.now;
+        let aversions = mind
+            .tastes
+            .iter()
+            .filter(|ts| ts.averse(t, numbers))
+            .map(|ts| FoodAversion {
+                species: ts.species,
+                since: ts.sick_at,
+                until: ts.sick_at.saturating_add(ts.hold(numbers)),
+                meals: ts.meals,
+                sick: ts.sick,
+            })
+            .collect();
+        let bad_water = mind
+            .bad_water
+            .iter()
+            .filter(|(_, at)| t.saturating_sub(*at) < BAD_WATER_FOR)
+            .map(|((x, y), at)| BadWater { x: *x, y: *y, since: *at, until: at + BAD_WATER_FOR })
+            .collect();
+        let avoiding =
+            mind.shied.filter(|(_, at)| t.saturating_sub(*at) < SHY_MEMORY).map(|(id, _)| id).into_iter().collect();
+        MemorySummary {
+            water_places: mind.water.len() as u32,
+            food_places: mind.food.len() as u32,
+            home: mind.home,
+            camp: mind.camp_memory(),
+            water_dried: mind.dried,
+            foods,
+            aversions,
+            bad_water,
+            avoiding,
+            partners: mind.partner_summary(),
+            kin: mind.kin_summary(),
+            care: mind.care,
+            attached_to: mind.carer(),
+        }
+    }
 }
 
 /// A fever raises the body's set point: its hot core is the fever's own
@@ -2874,50 +2965,7 @@ impl Brain for BrainV0 {
     }
 
     fn memory_summary(&self, agent: EntityId) -> Option<MemorySummary> {
-        let mind = self.minds.get(&agent)?;
-        let mut foods: Vec<FoodValue> = mind
-            .tastes
-            .iter()
-            .filter(|t| t.bites > 0)
-            .map(|t| FoodValue { species: t.species, relief: t.value, bites: t.bites })
-            .collect();
-        foods.sort_by_key(|f| (core::cmp::Reverse(f.relief), f.species));
-        let t = mind.now;
-        let aversions = mind
-            .tastes
-            .iter()
-            .filter(|ts| ts.averse(t, &self.numbers))
-            .map(|ts| FoodAversion {
-                species: ts.species,
-                since: ts.sick_at,
-                until: ts.sick_at.saturating_add(ts.hold(&self.numbers)),
-                meals: ts.meals,
-                sick: ts.sick,
-            })
-            .collect();
-        let bad_water = mind
-            .bad_water
-            .iter()
-            .filter(|(_, at)| t.saturating_sub(*at) < BAD_WATER_FOR)
-            .map(|((x, y), at)| BadWater { x: *x, y: *y, since: *at, until: at + BAD_WATER_FOR })
-            .collect();
-        let avoiding =
-            mind.shied.filter(|(_, at)| t.saturating_sub(*at) < SHY_MEMORY).map(|(id, _)| id).into_iter().collect();
-        Some(MemorySummary {
-            water_places: mind.water.len() as u32,
-            food_places: mind.food.len() as u32,
-            home: mind.home,
-            camp: mind.camp_memory(),
-            water_dried: mind.dried,
-            foods,
-            aversions,
-            bad_water,
-            avoiding,
-            partners: mind.partner_summary(),
-            kin: mind.kin_summary(),
-            care: mind.care,
-            attached_to: mind.carer(),
-        })
+        self.minds.get(&agent).map(|m| m.summary(&self.numbers))
     }
 
     fn restore(&mut self, checkpoint: &[u8]) -> Result<(), BrainError> {
