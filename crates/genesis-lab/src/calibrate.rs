@@ -13,6 +13,16 @@
 //! Nothing is changed: the numbers go into `packs/base/plants.json` and
 //! `ProcParams` by hand, with the reason in the commit.
 
+/// `println!` into the writer `out`, passing its error up.
+macro_rules! say {
+    ($out:expr) => {
+        writeln!($out)?
+    };
+    ($out:expr, $($arg:tt)*) => {
+        writeln!($out, $($arg)*)?
+    };
+}
+
 use anyhow::Result;
 use genesis_core::catalog::{Catalog, RICHNESS_AREA, RICHNESS_AS_PLACED};
 use genesis_core::terrain::{
@@ -20,6 +30,7 @@ use genesis_core::terrain::{
     peak_units, start_windows, step_drop,
 };
 use genesis_core::{CHUNK, CHUNK_CELLS, ChunkPos, ChunkSource, NO_SPECIES, ProcParams};
+use std::io::Write;
 use std::time::Instant;
 
 /// Seeds of the ground statistics.
@@ -145,7 +156,8 @@ fn fitted_scale(counts: &[u64; 256], cells: u64, total: u64) -> Option<u64> {
     Some(best)
 }
 
-pub fn calibrate_terrain() -> Result<()> {
+/// Measures the ground and writes the tables to `out` as they are ready.
+pub fn calibrate_terrain(out: &mut impl Write) -> Result<()> {
     let catalog = genesis_pack::base();
     let params = ProcParams::default();
     let fall_drop = genesis_pack::mvp(1).physiology.fall_drop;
@@ -160,11 +172,12 @@ pub fn calibrate_terrain() -> Result<()> {
     let species = catalog.plants.len();
     let seeds = SEEDS.map(|s| s.to_string()).join(", ");
 
-    println!("Подбор чисел местности (ничего не меняется, числа только печатаются)");
-    println!(
+    say!(out, "Подбор чисел местности (ничего не меняется, числа только печатаются)");
+    say!(
+        out,
         "Малая выборка: 512 × 512 участков вокруг начала координат; большая: 32 × 32 квадрата (2048 × 2048 участков)."
     );
-    println!("Зёрна: {seeds}.");
+    say!(out, "Зёрна: {seeds}.");
 
     // One pass over the large sample of every seed.
     let chunk_cells = CHUNK_CELLS as u64;
@@ -200,32 +213,33 @@ pub fn calibrate_terrain() -> Result<()> {
     // Water.
     let level = params.water_level_dm;
     let below = |k: usize, level: i32| heights[k][..=level.clamp(0, 1000) as usize].iter().sum::<u64>();
-    println!();
-    println!("ВОДА. Уровень воды {level} дм; цель — 8 % участков под водой в самое влажное время (допуск ± 0,5).");
-    println!("{:>24} {:>9} {:>9} {:>9} {:>9}", "", "зерно 1", "зерно 7", "зерно 42", "среднее");
-    let line = |name: &str, values: Vec<String>| {
-        println!("{name:>24} {}", values.iter().map(|v| format!("{v:>9}")).collect::<Vec<_>>().join(" "));
+    say!(out);
+    say!(out, "ВОДА. Уровень воды {level} дм; цель — 8 % участков под водой в самое влажное время (допуск ± 0,5).");
+    say!(out, "{:>24} {:>9} {:>9} {:>9} {:>9}", "", "зерно 1", "зерно 7", "зерно 42", "среднее");
+    let mut line = |name: &str, values: Vec<String>| {
+        writeln!(out, "{name:>24} {}", values.iter().map(|v| format!("{v:>9}")).collect::<Vec<_>>().join(" "))
     };
     let mut row: Vec<String> = (0..SEEDS.len()).map(|k| percent(small_water[k], small_cells)).collect();
     row.push(percent(small_water.iter().sum(), small_cells * SEEDS.len() as u64));
-    line("малая выборка, %", row);
+    line("малая выборка, %", row)?;
     for other in [level - 10, level - 5, level, level + 5, level + 10] {
         let mut row: Vec<String> = (0..SEEDS.len()).map(|k| percent(below(k, other), large_cells)).collect();
         row.push(percent((0..SEEDS.len()).map(|k| below(k, other)).sum(), large_cells * SEEDS.len() as u64));
-        line(&format!("большая, уровень {other}, %"), row);
+        line(&format!("большая, уровень {other}, %"), row)?;
     }
     let all = large_cells * SEEDS.len() as u64;
     let eighth = (0..=1000).find(|l| (0..SEEDS.len()).map(|k| below(k, *l)).sum::<u64>() * 100 >= all * 8).unwrap_or(0);
-    println!("Ровно 8 % на большой выборке даёт уровень {eighth} дм.");
+    say!(out, "Ровно 8 % на большой выборке даёт уровень {eighth} дм.");
 
     // The fall table.
-    println!();
-    println!(
+    say!(out);
+    say!(
+        out,
         "ОПАСНЫЕ ШАГИ. Доля шагов с суши на сушу (8 направлений, малая выборка), на которых перепад не меньше \
          {fall_drop} дм, %."
     );
-    println!("Сегодня на карте 128 × 128 таких шагов 2,4–2,5 %. Число по умолчанию отмечено стрелкой.");
-    println!("{:>18} {:>9} {:>9} {:>9} {:>9}", "rugged_permille", "зерно 1", "зерно 7", "зерно 42", "среднее");
+    say!(out, "Сегодня на карте 128 × 128 таких шагов 2,4–2,5 %. Число по умолчанию отмечено стрелкой.");
+    say!(out, "{:>18} {:>9} {:>9} {:>9} {:>9}", "rugged_permille", "зерно 1", "зерно 7", "зерно 42", "среднее");
     for permille in RUGGED {
         let mut cells = Vec::new();
         let (mut dangerous, mut steps) = (0u64, 0u64);
@@ -238,16 +252,25 @@ pub fn calibrate_terrain() -> Result<()> {
         }
         cells.push(percent(dangerous, steps));
         let mark = if permille == params.rugged_permille { "→" } else { " " };
-        println!("{mark}{permille:>17} {}", cells.iter().map(|v| format!("{v:>9}")).collect::<Vec<_>>().join(" "));
+        say!(out, "{mark}{permille:>17} {}", cells.iter().map(|v| format!("{v:>9}")).collect::<Vec<_>>().join(" "));
     }
 
     // Richness.
-    println!();
-    println!("БОГАТСТВО РАСТЕНИЙ. Сумма богатства вида на 16 384 участка (площадь прежней карты), большая выборка,");
-    println!("среднее по зёрнам. Цель — richness_total из набора, допуск ± 2 %; «сегодня» — прежние карты 128 × 128.");
-    println!(
+    say!(out);
+    say!(out, "БОГАТСТВО РАСТЕНИЙ. Сумма богатства вида на 16 384 участка (площадь прежней карты), большая выборка,");
+    say!(out, "среднее по зёрнам. Цель — richness_total из набора, допуск ± 2 %; «сегодня» — прежние карты 128 × 128.");
+    say!(
+        out,
         "{:<14} {:>7} {:>8} {:>11} {:>8} {:>8} {:>8} {:>10} {:>12}   малая выборка по зёрнам, % от цели",
-        "вид", "цель", "сегодня", "как посеяно", "в наборе", "с ним", "от цели", "от сегодня", "предлагается"
+        "вид",
+        "цель",
+        "сегодня",
+        "как посеяно",
+        "в наборе",
+        "с ним",
+        "от цели",
+        "от сегодня",
+        "предлагается"
     );
     let edible: Vec<bool> = (0..species)
         .map(|s| !catalog.diseases.iter().any(|d| d.food.iter().any(|f| usize::from(f.species) == s)))
@@ -274,7 +297,8 @@ pub fn calibrate_terrain() -> Result<()> {
             .map(|seed| deviation(scaled_sum(&seed[s], scale) * RICHNESS_AREA / small_cells, total))
             .collect();
         worst = worst.max(got.abs_diff(total) * 1000 / total);
-        println!(
+        say!(
+            out,
             "{:<14} {:>7} {:>8} {:>11} {:>8} {:>8} {:>8} {:>10} {:>12}   {}",
             p.id,
             total,
@@ -299,7 +323,8 @@ pub fn calibrate_terrain() -> Result<()> {
         }
         food_rows.push((p.id.clone(), today.map(|t| t.2), food, edible[s]));
     }
-    println!(
+    say!(
+        out,
         "Наибольшее отклонение от цели на большой выборке: {},{} % ({}).",
         worst / 10,
         worst % 10,
@@ -309,11 +334,12 @@ pub fn calibrate_terrain() -> Result<()> {
             "вне допуска: внесите предлагаемые числа в richness_scale"
         }
     );
-    println!();
-    println!("ЕДА НА ПИКЕ. Единиц еды на 16 384 участка в лучшую пору обычного года, большая выборка.");
-    println!("{:<22} {:>8} {:>8} {:>8}", "вид", "сегодня", "теперь", "откл.%");
+    say!(out);
+    say!(out, "ЕДА НА ПИКЕ. Единиц еды на 16 384 участка в лучшую пору обычного года, большая выборка.");
+    say!(out, "{:<22} {:>8} {:>8} {:>8}", "вид", "сегодня", "теперь", "откл.%");
     for (id, today, food, edible) in &food_rows {
-        println!(
+        say!(
+            out,
             "{:<22} {:>8} {:>8} {:>8}{}",
             id,
             today.map_or("—".to_string(), |t| t.to_string()),
@@ -322,18 +348,26 @@ pub fn calibrate_terrain() -> Result<()> {
             if *edible { "" } else { "   (ядовит, в сумму не входит)" }
         );
     }
-    println!("{:<22} {:>8} {:>8} {:>8}", "всего съедобного", food_today, food_now, deviation(food_now, food_today));
+    say!(out, "{:<22} {:>8} {:>8} {:>8}", "всего съедобного", food_today, food_now, deviation(food_now, food_today));
 
     // Start windows.
-    println!();
-    println!(
+    say!(out);
+    say!(
+        out,
         "СТАРТОВОЕ ОКНО (2 × 2 квадрата). Окна перебираются кольцами вокруг начала координат; годится первое, где"
     );
-    println!(
+    say!(
+        out,
         "воды {}–{} %, у воды не меньше {START_SHORE_LAND} участков суши, еды на пике {}–{}, каждого вида {}–{} % цели",
-        START_WATER.0, START_WATER.1, START_FOOD.0, START_FOOD.1, START_RICHNESS.0, START_RICHNESS.1
+        START_WATER.0,
+        START_WATER.1,
+        START_FOOD.0,
+        START_FOOD.1,
+        START_RICHNESS.0,
+        START_RICHNESS.1
     );
-    println!(
+    say!(
+        out,
         "и не меньше {START_DEEP} % воды не пересыхает в первый год. Сегодня на карте 128 × 128: воды 8 %, еды 61 628–62 891."
     );
     let mut outside = vec![0usize; species];
@@ -357,7 +391,8 @@ pub fn calibrate_terrain() -> Result<()> {
         } else {
             format!("НЕ НАЙДЕНО, взято ближайшее (кольцо {}, промах {} ‰)", start.ring, start.verdict.miss)
         };
-        println!(
+        say!(
+            out,
             "зерно {seed:>2}: {found}, квадраты ({}, {})…({}, {}); вода {} %, суши у воды {}, еды {}, виды {}–{} % цели, \
              не пересыхает {} % воды",
             start.chunk.cx,
@@ -391,7 +426,8 @@ pub fn calibrate_terrain() -> Result<()> {
         }
         let hollows = ground.basin.iter().filter(|&&depth| depth > DEEP_HOLLOW).count();
         let (danger, steps) = dangerous_steps(&ground, fall_drop);
-        println!(
+        say!(
+            out,
             "          земля окна (справка, в отбор не входит): участков воды глубже {DEEP_HOLLOW} дм — {hollows}, шагов с \
              суши на сушу с перепадом от {fall_drop} дм — {} %",
             percent(danger, steps)
@@ -419,12 +455,13 @@ pub fn calibrate_terrain() -> Result<()> {
             richness += usize::from(!v.richness);
             deep += usize::from(!v.deep);
         }
-        println!(
+        say!(
+            out,
             "          из 49 окон колец 0–3 годятся {ok}; не проходят: по воде {water}, по берегу {shore}, по еде \
              {food}, по видам {richness}, по глубине {deep}"
         );
     }
-    println!("В пределах кольца 3 окно найдено на {within} зёрнах из {} (нужно не меньше 5).", START_SEEDS.len());
+    say!(out, "В пределах кольца 3 окно найдено на {within} зёрнах из {} (нужно не меньше 5).", START_SEEDS.len());
     let by_species: Vec<String> = catalog
         .plants
         .iter()
@@ -432,7 +469,8 @@ pub fn calibrate_terrain() -> Result<()> {
         .filter(|(p, _)| p.placement.richness_total.is_some())
         .map(|(p, n)| format!("{} {n}", p.id))
         .collect();
-    println!(
+    say!(
+        out,
         "Сколько из {windows} окон колец 0–3 выходят за {}–{} % цели по виду: {}.",
         START_RICHNESS.0,
         START_RICHNESS.1,
@@ -440,7 +478,7 @@ pub fn calibrate_terrain() -> Result<()> {
     );
 
     // Speed.
-    println!();
+    say!(out);
     let source = ProceduralSource::new(1, params);
     let positions: Vec<ChunkPos> = (-8..8).flat_map(|cy| (-8..8).map(move |cx| ChunkPos { cy, cx })).collect();
     let mut best = u128::MAX;
@@ -463,9 +501,10 @@ pub fn calibrate_terrain() -> Result<()> {
         sketch = sketch.min(started.elapsed().as_nanos() / (16 * positions.len() as u128));
     }
     std::hint::black_box(kept);
-    println!("СКОРОСТЬ (лучший из пяти проходов по 256 квадратам, эта сборка):");
-    println!("  один квадрат: {} мкс (цель не больше 600, предел 1200)", best / 1000);
-    println!(
+    say!(out, "СКОРОСТЬ (лучший из пяти проходов по 256 квадратам, эта сборка):");
+    say!(out, "  один квадрат: {} мкс (цель не больше 600, предел 1200)", best / 1000);
+    say!(
+        out,
         "  набросок квадрата для дальнего вида: {},{} мкс (цель не больше 20)",
         sketch / 1000,
         sketch % 1000 / 100
