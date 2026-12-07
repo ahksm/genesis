@@ -1269,6 +1269,110 @@
           }
         ]
       }
+    },
+    "/v1/agents/{id}/dossier": {
+      "get": {
+        "summary": "Agent dossier",
+        "description": "Everything the world and its logs say about one agent: birth (world calendar), age, origin, parents, siblings, children, partners, life events, condition now, what it is doing and why, known places and what it learned. Texts in English. See docs/api-v1.md and docs/decision-log.md.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dossier"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      }
+    },
+    "/v1/agents/{id}/decisions": {
+      "get": {
+        "summary": "Decision trail: what an agent did and why",
+        "description": "The decisions of one agent for ticks from..=to (at most 1440 ticks; by default the last 60) as runs of ticks with the same action and the same recorded cause, oldest first. The cause is the rule of the brain that fired, as recorded in the input log next to the decision. See docs/decision-log.md.",
+        "tags": [
+          "мир"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decisions"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "First tick; by default `to` − 59; never more than 1439 ticks before `to`."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Last tick; by default the last tick decided."
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -6396,6 +6500,550 @@
           "nights",
           "lean_nights",
           "text"
+        ]
+      },
+      "RuleRef": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "text"
+        ]
+      },
+      "Cause": {
+        "type": "object",
+        "description": "Why one decision was taken: the rule of the brain that fired and its inputs.",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "description": "Stable id of the rule (docs/decision-log.md)."
+          },
+          "rule_text": {
+            "type": "string"
+          },
+          "drive": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "hunger",
+                  "thirst",
+                  "energy",
+                  "cold",
+                  "heat",
+                  "felt_temperature",
+                  "pain",
+                  "malaise",
+                  "urge",
+                  "light"
+                ]
+              },
+              "level": {
+                "type": "integer"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "level",
+              "text"
+            ]
+          },
+          "target": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer"
+              },
+              "y": {
+                "type": "integer"
+              },
+              "from": {
+                "type": "string",
+                "enum": [
+                  "sight",
+                  "memory",
+                  "unexplored",
+                  "camp",
+                  "home",
+                  "agent",
+                  "last_seen"
+                ]
+              },
+              "from_text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "from",
+              "from_text"
+            ]
+          },
+          "who": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "instead": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RuleRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "rule",
+          "rule_text",
+          "drive",
+          "target",
+          "who",
+          "instead"
+        ]
+      },
+      "DecisionRun": {
+        "type": "object",
+        "description": "Ticks in a row with the same action and the same cause.",
+        "properties": {
+          "from_tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "to_tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ticks": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "time_text": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "move",
+              "eat",
+              "drink",
+              "sleep",
+              "rest",
+              "mate",
+              "nurse",
+              "feed",
+              "carry",
+              "put_down"
+            ]
+          },
+          "action_text": {
+            "type": "string"
+          },
+          "cause": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Cause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_tick",
+          "to_tick",
+          "ticks",
+          "time_text",
+          "action",
+          "action_text",
+          "cause",
+          "text"
+        ]
+      },
+      "Decisions": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecisionRun"
+            }
+          }
+        },
+        "required": [
+          "agent",
+          "from",
+          "to",
+          "runs"
+        ]
+      },
+      "KinRef": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sex": {
+            "type": "string",
+            "enum": [
+              "female",
+              "male"
+            ]
+          },
+          "alive": {
+            "type": "boolean"
+          },
+          "age_years": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "relation": {
+            "type": "string",
+            "enum": [
+              "mother",
+              "father",
+              "child",
+              "sibling",
+              "twin",
+              "half_sibling_maternal",
+              "half_sibling_paternal",
+              "partner"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "sex",
+          "alive",
+          "age_years",
+          "relation",
+          "text"
+        ]
+      },
+      "Dossier": {
+        "type": "object",
+        "description": "The dossier of one agent (English texts).",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always null: agents have no names."
+          },
+          "label": {
+            "type": "string"
+          },
+          "sex": {
+            "type": "string",
+            "enum": [
+              "female",
+              "male"
+            ]
+          },
+          "alive": {
+            "type": "boolean"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "born",
+              "founder",
+              "added"
+            ]
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "born_tick": {
+            "type": "integer",
+            "description": "Tick of birth; negative for agents older than the world."
+          },
+          "appeared_tick": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "born_date": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "As `date` in /v1/state; null when the birth is before the world began."
+          },
+          "born_text": {
+            "type": "string"
+          },
+          "age_ticks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "age_days": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "age_years": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "age_text": {
+            "type": "string"
+          },
+          "birthplace": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "x": {
+                "type": "integer"
+              },
+              "y": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ]
+          },
+          "death": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "tick": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "date_text": {
+                "type": "string"
+              },
+              "cause": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tick",
+              "date_text",
+              "cause"
+            ]
+          },
+          "mother": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/KinRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "father": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/KinRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "siblings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KinRef"
+            }
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KinRef"
+            }
+          },
+          "partners": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "KinRef fields plus mated, children, first_tick, last_tick."
+            }
+          },
+          "life_events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "tick": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "date_text": {
+                  "type": "string"
+                },
+                "age_text": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tick",
+                "date_text",
+                "age_text",
+                "kind",
+                "agent",
+                "text"
+              ]
+            }
+          },
+          "life_events_omitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "now": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Body and condition now; null for the dead."
+          },
+          "doing": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecisionRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "places": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "learned": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "untracked": {
+            "description": "Fields the world does not track (yet) for this agent; they are null or empty above, never guessed.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "description": "name, birthplace, born_date, now, places, learned, skills or relations."
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "field",
+                "text"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "label",
+          "sex",
+          "alive",
+          "origin",
+          "generation",
+          "born_tick",
+          "appeared_tick",
+          "born_date",
+          "born_text",
+          "age_ticks",
+          "age_days",
+          "age_years",
+          "age_text",
+          "birthplace",
+          "death",
+          "mother",
+          "father",
+          "siblings",
+          "children",
+          "partners",
+          "life_events",
+          "life_events_omitted",
+          "now",
+          "doing",
+          "places",
+          "learned",
+          "summary",
+          "untracked"
         ]
       }
     },

@@ -515,6 +515,89 @@ export interface Story {
   max_entries: number;
 }
 
+/** The cause a brain recorded for a decision (docs/decision-log.md). */
+export interface DecisionCause {
+  rule: string;
+  rule_text: string;
+  drive: { kind: string; level: number; text: string } | null;
+  target: { x: number; y: number; from: string; from_text: string } | null;
+  who: number | null;
+  instead: { rule: string; text: string } | null;
+}
+
+/** Ticks in a row with the same action and the same cause. */
+export interface DecisionRun {
+  from_tick: number;
+  to_tick: number;
+  ticks: number;
+  time_text: string;
+  action: string;
+  action_text: string;
+  cause: DecisionCause | null;
+  /** The whole line in plain English. */
+  text: string;
+}
+
+/** /v1/agents/{id}/decisions: what the agent did and why, oldest first. */
+export interface Decisions {
+  agent: number;
+  from: number;
+  to: number;
+  runs: DecisionRun[];
+}
+
+export interface KinRef {
+  agent: number;
+  sex: Sex | string;
+  alive: boolean;
+  age_years: number;
+  relation: string;
+  text: string;
+}
+
+/** /v1/agents/{id}/dossier (English texts). */
+export interface Dossier {
+  id: number;
+  name: string | null;
+  label: string;
+  sex: Sex | string;
+  alive: boolean;
+  origin: 'born' | 'founder' | 'added' | string;
+  generation: number;
+  born_tick: number;
+  appeared_tick: number;
+  /** World calendar date of birth; null if born before the world began. */
+  born_date: { year: number; month: number; day: number } | null;
+  born_text: string;
+  age_ticks: number;
+  age_days: number;
+  age_years: number;
+  age_text: string;
+  birthplace: { x: number; y: number } | null;
+  death: { tick: number; date_text: string; cause: string } | null;
+  mother: KinRef | null;
+  father: KinRef | null;
+  siblings: KinRef[];
+  children: KinRef[];
+  partners: (KinRef & { mated: number; children: number; first_tick: number; last_tick: number })[];
+  life_events: { tick: number; date_text: string; age_text: string; kind: string; agent: number | null; text: string }[];
+  life_events_omitted: number;
+  now: { text: string; x: number; y: number } | null;
+  doing: DecisionRun | null;
+  places: { text: string; water_places: number; food_places: number } | null;
+  learned: {
+    foods: { species: number; name: string; relief: number; bites: number }[];
+    aversions: { species: number; name: string; text: string }[];
+    bad_water: { x: number; y: number }[];
+    kin: { agent: number; cues: string[] }[];
+    partners: number[];
+    attached_to: number | null;
+  } | null;
+  summary: string[];
+  /** Fields the world does not track (yet): null or empty above, never guessed. */
+  untracked: { field: string; text: string }[];
+}
+
 export interface TreePerson {
   id: number;
   sex: Sex | string;
@@ -1180,6 +1263,14 @@ export const api = {
   agent: (id: number, signal?: AbortSignal) => getJson<AgentDetail>(`/v1/agents/${id}`, signal),
   story: (id: number, signal?: AbortSignal) => getJson<Story>(`/v1/agents/${id}/story`, signal),
   tree: (id: number, signal?: AbortSignal) => getJson<Tree>(`/v1/agents/${id}/tree`, signal),
+  dossier: (id: number, signal?: AbortSignal) => getJson<Dossier>(`/v1/agents/${id}/dossier`, signal),
+  decisions: (id: number, q: { from?: number; to?: number } = {}, signal?: AbortSignal) => {
+    const p = new URLSearchParams();
+    if (q.from !== undefined) p.set('from', String(q.from));
+    if (q.to !== undefined) p.set('to', String(q.to));
+    const qs = p.toString();
+    return getJson<Decisions>(`/v1/agents/${id}/decisions${qs ? `?${qs}` : ''}`, signal);
+  },
   lineages: (signal?: AbortSignal) => getJson<Lineages>('/v1/lineages', signal),
   track: (from: number, to: number) => getJson<Track>(`/v1/track?from=${from}&to=${to}`),
   /** Календарные дни, включительно; без них — последние stats_max_days дней. */

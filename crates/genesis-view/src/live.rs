@@ -12,13 +12,13 @@ use crate::history::{History, Infections};
 use crate::map::{Ground, GroundLive, LiveAsk, LiveChunk, Reader};
 use crate::model::*;
 use crate::text;
-use genesis_brain::Brain;
+use genesis_brain::{Brain, Cause};
 use genesis_core::chunk::chunk_of;
 use genesis_core::env::{FREEZE_DEPTH_DM, STAGNANT_DEPTH_DM, STAGNANT_TEMP, WADE_DEPTH_DM};
 use genesis_core::{
-    Activity, Calendar, Catalog, ChunkPos, DayStats, DeathCause, DiseaseKind, EntityId, Event, EventKind, Health,
-    LifeStage, NEED_MAX, Need, Now, Pos, Season, Sex, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR,
-    Tick, Transmission, World, WorldCommand,
+    Activity, Calendar, Catalog, ChunkPos, DayStats, DeathCause, Decision, DiseaseKind, EntityId, Event, EventKind,
+    Health, LifeStage, NEED_MAX, Need, Now, Pos, Season, Sex, SimTime, Stage, TICKS_PER_DAY, TICKS_PER_HOUR,
+    TICKS_PER_YEAR, Tick, Transmission, World, WorldCommand,
 };
 use genesis_log::chain::hex;
 use genesis_runtime::{Durability, Pace, Pacer, RunStats, Runtime};
@@ -122,6 +122,10 @@ pub struct Live {
     pub history: History,
     /// Illnesses and injuries of the living now (only those with any).
     pub health: BTreeMap<u64, Health>,
+    /// What each agent did lately and why (the decision log).
+    pub decisions: crate::why::Trail,
+    /// Where each day starts in the input log, for older decisions.
+    pub day_marks: Vec<(Tick, u64)>,
 }
 
 impl Live {
@@ -269,6 +273,8 @@ pub struct Shared {
     /// wait for the next tick can be cut short.
     pub wake: AtomicU64,
     pub notify: watch::Sender<u64>,
+    /// The world folder: older decisions are read from its input log.
+    pub root: std::path::PathBuf,
 }
 
 impl Shared {
@@ -360,7 +366,26 @@ impl Shared {
             stats: rt.day_stats().to_vec(),
             history: History::new(cfg.catalog.clone(), cal, start),
             health: BTreeMap::new(),
+            decisions: crate::why::Trail::default(),
+            day_marks: rt.day_marks().to_vec(),
         };
+        // The last day of decisions and their causes, from the input log.
+        let tick = world.tick();
+        if tick > 0 {
+            let from = tick.saturating_sub(crate::why::TRAIL_TICKS);
+            let rows = genesis_runtime::read_decisions(rt.dir().root(), from, tick - 1, None, rt.day_marks())
+                .unwrap_or_default();
+            let mut i = 0;
+            while i < rows.len() {
+                let t = rows[i].tick;
+                let n = rows[i..].iter().take_while(|r| r.tick == t).count();
+                let ds: Vec<Decision> =
+                    rows[i..i + n].iter().map(|r| Decision { agent: r.agent, action: r.action }).collect();
+                let cs: Vec<Cause> = rows[i..i + n].iter().map_while(|r| r.cause).collect();
+                live.decisions.push(t, &ds, if cs.len() == n { &cs } else { &[] });
+                i += n;
+            }
+        }
         // The history of the whole world, from the event and stats logs.
         let old = genesis_runtime::read_events(rt.dir().root(), 1).unwrap_or_default();
         let unflushed = rt.unflushed_events().iter().filter(|e| e.kind.importance() >= 1);
@@ -423,6 +448,7 @@ impl Shared {
             control: Mutex::new(Control { paused: false, pace, steps: 0 }),
             wake: AtomicU64::new(0),
             notify,
+            root: rt.dir().root().to_path_buf(),
         }
     }
 
@@ -562,7 +588,7 @@ pub fn diseases_out(catalog: &Catalog) -> Vec<DiseaseOut> {
         .collect()
 }
 
-fn date_out(cal: &Calendar, tick: Tick) -> DateOut {
+pub(crate) fn date_out(cal: &Calendar, tick: Tick) -> DateOut {
     let t: SimTime = cal.time(tick);
     DateOut {
         year: t.year,
@@ -710,6 +736,8 @@ struct LoopState {
     pending_events: Vec<EventOut>,
     pending_track: Vec<TrackTick>,
     pending_facts: Vec<(u64, Vec<String>)>,
+    /// Decisions and causes of the ticks since the last publish.
+    pending_trail: Vec<(Tick, Vec<Decision>, Vec<Cause>)>,
     speed_window: VecDeque<(Instant, Tick)>,
     last_publish: Instant,
     last_layers: Instant,
@@ -1210,6 +1238,7 @@ fn after_tick<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, ev
             st.pending_history.push(e.clone());
         }
     }
+    st.pending_trail.push((rt.world().tick() - 1, rt.last_decisions().to_vec(), rt.last_causes().to_vec()));
     // Bodies of agents in danger or unwell, and their illnesses, for the
     // facts of a death on a later tick.
     let state = rt.world().state();
@@ -1396,6 +1425,12 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     }
     for (id, facts) in st.pending_facts.drain(..) {
         live.facts.insert(id, facts);
+    }
+    for (t, decisions, causes) in st.pending_trail.drain(..) {
+        live.decisions.push(t, &decisions, &causes);
+    }
+    if live.day_marks.len() != rt.day_marks().len() {
+        live.day_marks = rt.day_marks().to_vec();
     }
     let kept = live.stats.len();
     let new_days = rt.day_stats().get(kept..).unwrap_or_default();
@@ -1984,6 +2019,7 @@ pub fn run_loop<B: Brain>(
         pending_events: Vec::new(),
         pending_track: vec![track_tick(rt)],
         pending_facts: Vec::new(),
+        pending_trail: Vec::new(),
         speed_window: VecDeque::new(),
         last_publish: long_ago,
         last_layers: long_ago,

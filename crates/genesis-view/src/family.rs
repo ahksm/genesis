@@ -181,7 +181,7 @@ impl Families {
     /// Siblings of `p`: (id, kind) — `twin`, `sibling`,
     /// `half_sibling_maternal` or `half_sibling_paternal`; full ones first,
     /// each group the oldest first.
-    fn siblings(&self, p: &Person) -> Vec<(u64, &'static str)> {
+    pub(crate) fn siblings(&self, p: &Person) -> Vec<(u64, &'static str)> {
         let of = |parent: Option<u64>| -> BTreeSet<u64> {
             parent
                 .and_then(|id| self.people.get(&id))

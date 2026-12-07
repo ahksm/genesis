@@ -63,7 +63,8 @@ pub fn wanted(e: &Event) -> bool {
         | EventKind::Born { .. }
         | EventKind::Miscarried
         | EventKind::Weaned
-        | EventKind::BecameAdult => true,
+        | EventKind::BecameAdult
+        | EventKind::Spawned { .. } => true,
         EventKind::NeedCritical { need } | EventKind::NeedRelieved { need } => need == Need::Hunger,
         _ => false,
     }
@@ -700,6 +701,9 @@ pub struct History {
     /// before the events that name them come in.
     pub families: Families,
     pub stories: BTreeMap<u64, Story>,
+    /// Where agents that did not come by birth (founders, the operator's)
+    /// were placed.
+    pub appeared_at: BTreeMap<u64, (i32, i32)>,
 }
 
 impl History {
@@ -710,11 +714,16 @@ impl History {
             fell_ill: BTreeMap::new(),
             families: Families::default(),
             stories: BTreeMap::new(),
+            appeared_at: BTreeMap::new(),
         }
     }
 
     pub fn event(&mut self, e: &Event) {
         if !wanted(e) {
+            return;
+        }
+        if let (EventKind::Spawned { x, y }, Some(a)) = (&e.kind, e.agent) {
+            self.appeared_at.insert(a.0, (*x, *y));
             return;
         }
         self.infections.push(e);

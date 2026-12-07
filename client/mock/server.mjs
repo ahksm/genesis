@@ -2889,6 +2889,83 @@ function storyOut(a) {
   return { agent: a.id, alive: a.alive, entries, omitted: a.storyOmitted, max_entries: STORY_KEPT };
 }
 
+// The mock world has no brain v0 and records no causes. So that the
+// «Why?» trail can be seen without a world, it gives the current action a
+// cause shaped like the real ones (docs/decision-log.md), read off the
+// mock agent's needs; the text says it is the mock's.
+const MOCK_RULES = {
+  drink: ['drink_here', 'thirsty, it drinks the water within reach', 'thirst'],
+  eat: ['eat_here', 'hungry, it eats the food under it', 'hunger'],
+  sleep: ['keeps_sleeping', 'sleeps on: it is night or it is not rested yet', 'energy'],
+  water: ['go_to_water', 'thirsty, it walks to water', 'thirst'],
+  food: ['go_to_food', 'hungry, it walks to the food most worth the walk', 'hunger'],
+  wander: ['idle_wander', 'nothing presses and no one in sight: it wanders', null],
+  idle: ['idle_near_others', 'nothing presses: it potters about near the others', null],
+};
+const MOCK_ACTION_EN = { move: 'walks', eat: 'eats', drink: 'drinks', sleep: 'sleeps', rest: 'rests', idle: 'stands still' };
+
+function mockCause(a) {
+  const pick = a.action === 'move' ? (a.thirst >= 350000 ? 'water' : a.hunger >= 250000 ? 'food' : 'wander') : a.action === 'idle' || a.action === 'rest' ? 'idle' : a.action;
+  const [rule, ruleText, need] = MOCK_RULES[pick] ?? MOCK_RULES.wander;
+  const level = need ? Math.floor(a[need] / 10000) : null;
+  return {
+    rule, rule_text: ruleText,
+    drive: need ? { kind: need, level, text: `${need} ${level}%` } : null,
+    target: null, who: null, instead: null,
+  };
+}
+
+function decisionsOut(a) {
+  const to = Math.max(0, (a.death ? a.death.tick : tick) - 1);
+  const action = a.action ?? 'idle';
+  const cause = mockCause(a);
+  const verb = MOCK_ACTION_EN[action] ?? action;
+  const text = `${verb[0].toUpperCase()}${verb.slice(1)}: ${cause.rule_text}${cause.drive ? ` (${cause.drive.text})` : ''} [mock world]`;
+  const from = Math.max(0, to - 59);
+  const run = { from_tick: from, to_tick: to, ticks: to - from + 1, time_text: dayText(dayOfTick(from)), action, action_text: verb, cause, text };
+  return { agent: a.id, from, to, runs: a.alive ? [run] : [] };
+}
+
+function dossierOut(a) {
+  const kin = (o, relation) =>
+    o ? { agent: o.id, sex: sexOf(o), alive: o.alive, age_years: Math.floor(ageAt(o, o.death ? o.death.tick : tick) / TPY), relation, text: `${relation} A${o.id}` } : null;
+  const age = ageAt(a, a.death ? a.death.tick : tick);
+  const story = storyOut(a);
+  const fam = familyOut(a);
+  const mem = agentOut(a).memory;
+  return {
+    id: a.id, name: null, label: `A${a.id}`, sex: sexOf(a), alive: a.alive,
+    origin: bornHere(a) ? 'born' : founderOf(a) ? 'founder' : 'added', generation: a.generation,
+    born_tick: a.born - a.ageAtSpawn, appeared_tick: a.born, born_date: null, born_text: `appeared at tick ${a.born}`,
+    age_ticks: age, age_days: Math.floor(age / 1440), age_years: Math.floor(age / TPY), age_text: `${Math.floor(age / TPY)} years`,
+    birthplace: null,
+    death: a.death ? { tick: a.death.tick, date_text: dayText(dayOfTick(a.death.tick)), cause: a.death.cause } : null,
+    mother: kin(a.mother !== null ? byId(a.mother) : null, 'mother'),
+    father: kin(a.father !== null && a.father !== undefined ? byId(a.father) : null, 'father'),
+    siblings: fam.siblings.map((s) => kin(byId(s.agent), s.kind)).filter(Boolean),
+    children: fam.children.map((c) => kin(byId(c.agent), 'child')),
+    partners: fam.partners.map((p) => ({ ...kin(byId(p.agent), 'partner'), mated: p.mated, children: p.children, first_tick: p.first_tick, last_tick: p.last_tick })),
+    life_events: story.entries.map((e) => ({ tick: e.tick, date_text: e.date_text, age_text: e.age_text, kind: e.kind, agent: e.agent, text: e.text })),
+    life_events_omitted: story.omitted, now: a.alive ? { text: 'mock world', x: a.x, y: a.y } : null,
+    doing: a.alive ? decisionsOut(a).runs[0] : null,
+    places: a.alive && mem ? { water_places: mem.water_places, food_places: mem.food_places, water_dried: mem.water_dried, home: mem.home ?? null, camp: null, camp_nights: null, text: `remembers ${mem.water_places} water and ${mem.food_places} food places` } : null,
+    learned: a.alive && mem
+      ? {
+          foods: mem.foods.map((f) => ({ species: f.species, name: f.name, relief: Math.round(f.relief / 1000), bites: f.bites })),
+          aversions: mem.aversions.map((v) => ({ species: v.species, name: v.name, since_tick: v.since_tick, until_tick: v.until_tick, meals: v.meals, sick: v.sick, text: `avoids ${v.name}: sick after ${v.sick} of ${v.meals} meals` })),
+          bad_water: [], kin: [], partners: [], attached_to: null,
+        }
+      : null,
+    summary: [`A${a.id} (mock world)`],
+    untracked: [
+      { field: 'name', text: 'agents have no names: nobody in the world gives them one' },
+      { field: 'birthplace', text: 'the mock world keeps no place of birth' },
+      { field: 'skills', text: 'the world has no skills yet' },
+      { field: 'relations', text: 'no bonds but kin, partners and a child\'s attachment are tracked' },
+    ],
+  };
+}
+
 function personOut(o) {
   const from = dateOfDay(dayOfTick(o.born)).year;
   const to = o.death ? dateOfDay(dayOfTick(o.death.tick)).year : null;
@@ -4708,7 +4785,7 @@ async function handle(req, res) {
 
   // Как у сервера genesis: известный адрес с чужим методом — 405, неизвестный — 404.
   const postOnly = path === '/v1/control' || /^\/v1\/proposals\/\d+\/(confirm|reject)$/.test(path);
-  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+(\/story|\/tree)?|map\/chunk\/[^/]*\/[^/]*)$/.test(path);
+  const getOnly = path in STATIC || GET_PATHS.has(path) || /^\/v1\/(events\/\d+\/why|agents\/\d+(\/story|\/tree|\/dossier|\/decisions)?|map\/chunk\/[^/]*\/[^/]*)$/.test(path);
   const known = postOnly || getOnly || path === '/v1/proposals';
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     if (req.method !== 'POST' || getOnly) return fail(res, known ? 405 : 404, known ? NOT_ALLOWED : 'Нет такого адреса.');
@@ -4894,12 +4971,14 @@ async function handle(req, res) {
     }
     return send(res, 200, { event: publicEvent(ev), chain, facts: ev.facts || [] });
   }
-  m = /^\/v1\/agents\/(\d+)(\/story|\/tree)?$/.exec(path);
+  m = /^\/v1\/agents\/(\d+)(\/story|\/tree|\/dossier|\/decisions)?$/.exec(path);
   if (m) {
     const a = agents.find((x) => x.id === Number(m[1]) && x.born <= tick);
     if (!a) return fail(res, 404, 'Такого агента не было.');
     if (m[2] === '/story') return send(res, 200, storyOut(a));
     if (m[2] === '/tree') return send(res, 200, treeOut(a));
+    if (m[2] === '/dossier') return send(res, 200, dossierOut(a));
+    if (m[2] === '/decisions') return send(res, 200, decisionsOut(a));
     return send(res, 200, agentOut(a));
   }
   return fail(res, 404, 'Нет такого адреса.');

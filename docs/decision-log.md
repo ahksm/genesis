@@ -1,0 +1,295 @@
+# Decision log
+
+Every action an agent takes is decided by its brain. Since file format 7
+the brain also says *why*: with each decision it returns a **cause
+record**, and the runtime writes that record into the input log
+(`input.wal`) next to the decision. An observer reads the reason back from
+the record; nothing is guessed after the fact.
+
+This page describes what is recorded, how it is stored, how to read it,
+and what it does not tell. The API for it is in [`api-v1.md`](api-v1.md)
+(`/v1/agents/{id}/decisions` and `/v1/agents/{id}/dossier`).
+
+## What is recorded
+
+For every decision of every agent on every tick, one cause:
+
+| field | meaning |
+|---|---|
+| `rule` | the branch of the brain that returned the action (one of the 88 rules below) |
+| `drive` | the need that drove it, with its level at that moment (optional) |
+| `target` | the cell it walks to and where that place came from (optional) |
+| `who` | another agent the rule went by: a child, a carer, a partner, someone it walks to or away from (optional) |
+| `instead` | the plan a later rule overrode (optional) |
+
+In Rust this is `genesis_brain::Cause` (`crates/genesis-brain/src/cause.rs`).
+All of it is integers and enums; the enums are part of the stored format and
+are only ever appended to.
+
+**Drives** and their levels:
+
+| `drive.kind` | level |
+|---|---|
+| `hunger`, `thirst` | whole % of the need's scale |
+| `energy` | whole % of energy left (low = tired) |
+| `cold`, `heat` | core body temperature, deci-°C |
+| `felt_temperature` | felt (skin) temperature, whole °C |
+| `pain`, `malaise` | whole % |
+| `urge` | the mating urge, whole % of its most |
+| `light` | daylight, whole % of full daylight (night falling) |
+
+Levels are rounded on purpose: needs change by a hair every tick, and a
+cause that differs only in the third digit would make a new record every
+tick (see *Storage* below). When an agent sleeps at night the cause records
+the dark, not its energy, since the dark alone keeps it asleep.
+
+**Where a target came from** (`target.from`): `sight` (in sight now),
+`memory` (a place it remembers), `unexplored` (a region it has not seen
+lately), `camp` (its camp), `home` (where it last slept), `agent` (another
+agent in sight), `last_seen` (where it last saw someone).
+
+**`instead`.** A few rules run after the plan is made and can replace it:
+a sore wound stops a step (`spare_wound`), an agent woken by cold keeps
+moving (`warm_up_after_cold_wake`), care of the young comes first
+(`help_carry` and the other care rules), a target that came no closer for
+long is given up (`give_up_target`). The replaced plan is kept in
+`instead`, so the record shows both what it meant to do and what it did.
+
+## The rules of brain v0
+
+`rule` is a stable snake-case id; the English text is what the API shows
+as `rule_text`.
+
+`unknown` means the brain gave no reason (a brain without cause records).
+
+**A young child**
+
+| rule | meaning |
+|---|---|
+| `child_drinks` | a thirsty young child drinks the water within reach |
+| `child_eats` | a hungry young child eats the food under it |
+| `child_rests_in_arms` | a child carried or too small to walk lies still (asleep when tired or at night) |
+| `child_follows_carer` | a small child walks after the one who cares for it |
+| `child_beside_carer` | a small child stays beside the one who cares for it |
+| `child_looks_for_carer` | a small child goes to where it last saw the one who cares for it |
+| `child_waits_in_dark` | a small child that lost its carer in the dark waits where it is |
+| `child_close_at_dusk` | towards nightfall a small child goes to its carer's side |
+| `child_stays_near_carer` | a small child keeps within a few steps of its carer |
+
+**Care for the young**
+
+| rule | meaning |
+|---|---|
+| `nurse` | a mother with milk nurses her child, which cries or is due |
+| `feed_carried_child` | gives a bite of food to the crying child in its arms |
+| `nurse_crier` | a mother with milk nurses a crying infant beside her |
+| `feed_crier` | gives a bite of food to a crying child beside it |
+| `go_to_crier` | goes to a crying child it treats as kin |
+| `step_toward_crier` | steps toward a crying child |
+| `put_down_to_eat` | puts the child down to eat or drink beside it |
+| `put_down_to_walk` | puts down a child old enough to walk beside it |
+| `put_down_twin` | puts one twin down to take the other along, by turns |
+| `pick_up_child` | picks up its baby before walking off or lying down |
+| `go_to_child` | goes back to its baby |
+| `fetch_child` | goes back to where its baby was left |
+| `carry_child_along` | a need presses: picks up its small child to carry it along |
+| `pick_up_kin_child` | picks up a young relative whose mother has her arms full |
+| `go_to_kin_child` | goes to a young relative whose mother has her arms full |
+| `keep_beside_baby` | keeps beside its other baby, which cannot walk yet |
+| `wait_for_child` | waits instead of stepping away from its baby |
+| `search_lost_child` | goes back to where it last saw its child |
+| `wait_for_walker` | waits for its walking child to keep up |
+| `share_bite` | gives a bite of its meal to its child |
+| `help_carry` | carries a child for its mother and keeps with her |
+
+**Asleep**
+
+| rule | meaning |
+|---|---|
+| `woken_by_cold` | cold woke it: its body is freezing |
+| `woken_by_need` | thirst or hunger woke it |
+| `woken_by_heat` | heat woke it: its body is overheating |
+| `keeps_sleeping` | sleeps on: it is night or it is not rested yet |
+| `wakes_rested` | rested, it wakes up |
+
+**Awake: needs within reach**
+
+| rule | meaning |
+|---|---|
+| `drink_here` | thirsty, it drinks the water within reach |
+| `eat_snow` | thirsty with no water known, it eats snow |
+| `go_to_better_food` | much better food lies a few steps away |
+| `eat_here` | hungry, it eats the food under it |
+| `leave_water` | standing in water chills it: it steps out |
+| `collapse` | exhausted, it falls asleep where it is |
+
+**Heat**
+
+| rule | meaning |
+|---|---|
+| `seek_shade` | in the heat it walks to the coolest place in sight |
+| `wait_before_shade` | in the heat it pauses before setting off for shade |
+| `go_to_cool_place` | its body heats up: it walks to a cool place it remembers |
+| `rest_in_shade` | in the heat it rests where it is coolest |
+| `nap_in_heat` | tired in the heat, it naps where it is coolest |
+
+**Walks for water and food**
+
+| rule | meaning |
+|---|---|
+| `walk_to_camp` | the evening walk back to its camp, in time for the dusk it remembers |
+| `go_to_water` | thirsty, it walks to water |
+| `search_water` | thirsty with no water known, it looks where it has not been lately |
+| `downhill` | thirsty with nowhere left to look, it walks downhill (water lies low) |
+| `go_to_food` | hungry, it walks to the food most worth the walk |
+| `ill_rests_hungry` | hungry but ill or lame: it rests until hunger presses |
+| `search_food` | hungry with no food known, it explores a region worth a look |
+| `wander_for_food` | hungry with nothing known to look at, it wanders |
+
+**Night**
+
+| rule | meaning |
+|---|---|
+| `night_water` | thirsty at night, it walks to water it knows nearby |
+| `night_food` | hungry at night, it walks to food it knows nearby |
+| `night_to_camp` | night has fallen away from its camp: it walks there to sleep |
+| `huddle_shuffle` | too cold to sleep, it keeps moving beside another |
+| `snuggle` | steps to lie where more others are within reach |
+| `sleep_beside` | lies down to sleep beside another |
+| `sleep_here_out_of_reach` | the others are where it could not get to lately: it sleeps here |
+| `go_to_sleeper` | at night it walks to someone in sight to sleep beside them |
+| `sleep_tired` | too tired to walk on at night, it sleeps here |
+| `go_to_roost` | at night it walks to where others slept or it slept before |
+| `keep_moving_cold` | chilled at night with no one near, it keeps moving |
+| `sleep_here` | night: it lies down where it is |
+| `warm_up_after_cold_wake` | woken by cold, it keeps moving to warm up |
+
+**Day, no need pressing**
+
+| rule | meaning |
+|---|---|
+| `lame_follows_carer` | unwell, a small child still keeps near its carer |
+| `cold_to_others` | unwell and cold, it goes to the others |
+| `lie_beside_others` | unwell and cold, it lies beside another |
+| `cold_wander` | cold, it keeps moving to stay warm |
+| `ill_to_water` | ill, it first gets near water it knows |
+| `nap_unwell` | unwell and tired, it sleeps |
+| `lie_still` | ill or in pain, it lies still (rest heals) |
+| `tired_to_camp` | tired away from its camp, it goes there to lie down |
+| `nap` | tired, it naps |
+| `shy_from_ill` | steps away from someone beside it who looks ill |
+| `court` | a strong urge: it chooses to mate with the partner beside it |
+| `go_to_partner` | a strong urge: it walks to a partner it prefers |
+| `cold_huddle` | cold, it keeps close beside another |
+| `rejoin_company` | too far from the others, it walks back to them |
+| `idle_near_others` | nothing presses: it potters about near the others |
+| `go_where_others_were` | alone, it goes where it last saw the others |
+| `go_home` | alone and far from its camp, it walks back |
+| `idle_wander` | nothing presses and no one in sight: it wanders |
+
+**Overrides**
+
+| rule | meaning |
+|---|---|
+| `spare_wound` | its wound aches from walking: it rests instead of the step |
+| `give_up_target` | the target came no closer for long: it gives it up and wanders |
+
+## Storage (file format 7)
+
+The input log gains one record kind, appended to the enum
+(`genesis_runtime::WalRecord`):
+
+```
+Tick(TickInputs)                    -- format 6, and a brain that gives no causes
+Explained(TickInputs, TickWhy)      -- format 7: the inputs and the causes
+```
+
+`TickWhy { fresh: bytes, causes: [Cause] }` holds the causes in the order
+of the tick's decisions. Most agents keep the cause of the tick before (a
+long walk to the same place, a night of sleep), so only new causes are
+stored: bit `i % 8` of `fresh[i / 8]` is set when decision `i` has a new
+cause (the next one in `causes`); a clear bit means "the same cause as
+this agent's on the tick before". On the first tick of each day (a
+multiple of `TICKS_PER_DAY`) every cause is stored in full and `fresh` is
+empty, and the runtime keeps the offset of that record (a *day mark*), so a
+reader can start at any day without reading the log from its beginning.
+
+Records are encoded with postcard like every other record of the log, and
+the hash chain (`chain.log`) covers the cause bytes as part of the record.
+
+What does **not** change:
+
+- The world state, the per-tick state hash and the golden hash. A replay
+  needs only the decisions; the causes are never read back into the world.
+- Brain memory and checkpoints. The cause lives in a field of the agent's
+  mind that is skipped by serialization and reset at the start of every
+  decision, so the brain version did not change and decisions are the
+  same with or without causes (a test compares the two for two days).
+- Old worlds. `FORMAT_VERSION` is 7 and `MIN_FORMAT_VERSION` is 6: a
+  world of format 6 opens and goes on writing plain `Tick` records and
+  format-6 snapshots, so the version that made it can still open it. Its
+  trail has no causes (`cause: null` in the API).
+- Resuming. When a world is reopened, the runtime rebuilds each agent's
+  last cause from the replayed records, so the "same as the tick before"
+  compression continues exactly and the log stays byte-identical to an
+  uninterrupted run.
+
+Cost, measured with `genesis bench` (release build, 4 cores): no
+measurable change in speed; `input.wal` grows by about 1.8 bytes per
+agent-tick (+53 % with 10 agents, +62 % with 100), all logs together by
+about +23 % with 10 agents. In a 3-day, 10-agent world about 17 % of
+decisions carry a new cause; for the rest it is one bit.
+
+## Reading causes
+
+- **Runtime:** `genesis_runtime::read_decisions(root, from, to, agent,
+  day_marks)` returns `(tick, agent, action, cause)` for a range of ticks,
+  starting at the day mark at or before `from` and carrying each agent's
+  last cause forward.
+- **API:** `GET /v1/agents/{id}/decisions?from=&to=` returns *runs*:
+  ticks in a row with the same action and the same cause, each with a line
+  of plain English. The last day is served from memory, older ticks from
+  the log on disk; at most a day per answer.
+- **Client:** the agent panel shows the «Why?» trail (newest first) and
+  the dossier.
+
+A run reads as: action, how long, rule text, then the drive, the target
+and where it came from, the other agent, and the plan set aside:
+
+```
+Walks north-east for 12 minutes: hungry, it walks to the food most worth
+the walk (hunger 62%); to (104, -37), a place it remembers
+```
+
+Read it as "the branch *go to food* of brain v0 fired; hunger was 62 %;
+the place came from memory". To see why the agent was hungry, or why that
+place and not another, look at its condition and memory (the dossier) and
+at the rule's code in `crates/genesis-brain/src/v0.rs`.
+
+## Limits
+
+- **Brain v0 causes are rules, not motives.** Brain v0 is a fixed list of
+  reflexes checked in order. The record names the reflex that fired and
+  the need it went by; it is honest about *that*, and it is all there is
+  to tell: there is no deliberation, no goal held over time and no weighing
+  of alternatives beyond the order of the rules. A later mind (mind v1)
+  will have to record its own kind of reasons.
+- **Rules checked earlier and passed over are not listed.** Only the rule
+  that returned the action, and the plan an overriding rule replaced, are
+  recorded. That a rule ranked higher did not fire (for example "not
+  thirsty enough to go for water") follows from the rule order, not from
+  the record.
+- **Thresholds are not stored.** A need's level is recorded, the
+  threshold it crossed is not: thresholds depend on the moment (heat,
+  night, illness, whether it was already on its way), so a line like
+  "thirst 41 % above the 35 % threshold" would have to be reconstructed
+  from the code, and the API does not do that.
+- **Levels are rounded** (whole %, whole °C), so a cause that "did not
+  change" may hide a small change of the need.
+- **Worlds of format 6** and brains that do not implement
+  `decide_batch_explained` have no causes; the trail shows `cause: null`.
+- **The dossier** says only what the world keeps: agents have no names,
+  the logs keep no place for a birth, the body and memory of the dead are
+  not kept, there are no skills and no bonds beyond kin, partners and a
+  child's attachment. Such fields are listed in the dossier's `untracked`
+  with the reason, never guessed.
