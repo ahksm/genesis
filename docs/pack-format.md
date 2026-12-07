@@ -135,10 +135,10 @@ Rules so that #29, #30 and #32 can add layers without breaking the format:
   basins) are computed **by the pack builder in advance**, not by the core
   on the fly: the core only reads.
 
-What the pack does not know yet: the binding to latitude and longitude
-(where on Earth square 0, 0 is) and layers coarser than 75 m (1 km climate
-can be stored as an ordinary layer: identical values compress into runs to
-almost nothing). #29 and #30 will settle this.
+Where on the Earth the patches lie is recorded in the index (format 2,
+[`earth-pack.md`](earth-pack.md)); a pack without it stays format 1.
+Layers coarser than 75 m (1 km climate) can be stored as ordinary layers:
+identical values compress into runs to almost nothing (#30).
 
 ## How the data reaches the core
 

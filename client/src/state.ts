@@ -26,7 +26,7 @@ export class Emitter<M extends object> {
 
 export type AuthState = 'ok' | 'missing' | 'rejected';
 /** The view of the workspace; the agent record (inspector) is beside every view. */
-export type TabName = 'map' | 'agents' | 'events' | 'stats' | 'chronicle' | 'console';
+export type TabName = 'map' | 'agents' | 'events' | 'stats' | 'chronicle' | 'species' | 'console';
 
 interface StoreEvents {
   frame: Frame;
