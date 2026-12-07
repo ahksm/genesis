@@ -26,9 +26,11 @@ middle; blue lines are channels found from the relief, green is tree cover.*
   named place of the patch under the mouse and of the chosen agent.
 - On Earth ground the founders start on the land by water nearest the
   origin, not where the bands of the invented map would put them.
-- Still not Earth data: climate (the world's climate preset) and plants
-  (procedural placement of the invented catalog on dry land). They are the
-  next steps (#30, #32).
+- A world on the pack takes the pack's content, `genesis.earth.lower-omo`:
+  the climate of the place (Lodwar and Lokitaung stations) and 21 real
+  plants of the lower Omo placed by land cover and water
+  ([`earth-lower-omo.md`](earth-lower-omo.md)). The invented base plants
+  and climates are not used there.
 
 ## Commands
 
@@ -74,7 +76,7 @@ longitude and samples the sources in the patch's own frame:
 | `elevation_dm` | mean of 3 × 3 DEM samples 25 m apart, in dm; for water, the surface minus the water depth |
 | `rugged` | the largest height step between neighbouring samples of the 3 × 3, dm (the rule written in `plan-planet-stage1.md`) |
 | `basin_dm` | water depth, dm (below) |
-| `plant_species`, `plant_richness` | the world's procedural placement (seed 1) on dry land, nothing on water: **not Earth data**, a stand-in until #32 |
+| `plant_species`, `plant_richness` | the lower Omo plants by land cover, distance to water and clumping, nothing on water or above 1 600 m ([`earth-lower-omo.md`](earth-lower-omo.md)) |
 | `land_cover` (new, v1) | the WorldCover class covering most of 8 × 8 samples 9.4 m apart (10 trees, 20 shrubs, 30 grass, 60 bare, 80 water, 90 wetland, …). This version of the rules does not read it |
 
 ### Water
@@ -127,6 +129,9 @@ Nakaa'kire on the west bank of the Omo, Omorate, Omo National Park
   procedural ground and on packs without a reference start as before
   (`golden_hash_is_stable_across_machines` is unchanged).
 - New command `genesis pack build-earth`.
+- `pack.json` of a ground pack may name its `content`; `genesis new --pack`
+  then makes the world with that built-in content pack and its first
+  climate (`--climate` still picks another of the pack's climates).
 
 ## Checks
 
@@ -136,6 +141,7 @@ Nakaa'kire on the west bank of the Omo, Omorate, Omo National Park
   and round-trips; out-of-range or unknown references are refused; a
   format-1 index is unchanged. `tests/ground_pack.rs`: on Earth ground the
   founders start by the water nearest the origin.
-- By hand: a 30-day run of 10 agents on the full pack (all alive), and the
+- By hand: a 365-day run of 10 agents on the full pack with the lower Omo
+  content (12 alive at the end, none dead; +26 °C at 06:00 in April), and the
   page showing `5.3749° N, 35.9045° E (3.7 km south of BNS site)` under the
   mouse.

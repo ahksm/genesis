@@ -959,6 +959,37 @@ pub fn try_base() -> Result<Catalog, PackError> {
     })
 }
 
+/// Id of the built-in content of the lower Omo Earth region.
+pub const EARTH_LOWER_OMO_ID: &str = "genesis.earth.lower-omo";
+const OMO_PACK: &str = include_str!("../../../packs/earth-lower-omo/pack.json");
+const OMO_PLANTS: &str = include_str!("../../../packs/earth-lower-omo/plants.json");
+const OMO_CLIMATES: &str = include_str!("../../../packs/earth-lower-omo/climates.json");
+const OMO_DISEASES: &str = include_str!("../../../packs/earth-lower-omo/diseases.json");
+/// Where each plant of the lower Omo grows, for the Earth pack builder.
+pub const OMO_HABITATS: &str = include_str!("../../../packs/earth-lower-omo/habitats.json");
+
+/// The content of a world on the lower Omo Earth pack: its real plants,
+/// climate and diseases (`packs/earth-lower-omo`); the people's life
+/// history is the base pack's.
+pub fn try_earth_lower_omo() -> Result<Catalog, PackError> {
+    parse(OMO_PACK, |name| match name {
+        "plants.json" => Some(OMO_PLANTS.to_string()),
+        "climates.json" => Some(OMO_CLIMATES.to_string()),
+        "diseases.json" => Some(OMO_DISEASES.to_string()),
+        "life.json" => Some(BASE_LIFE.to_string()),
+        _ => None,
+    })
+}
+
+/// The built-in content pack named `id`.
+pub fn try_content(id: &str) -> Result<Catalog, PackError> {
+    match id {
+        BASE_ID => try_base(),
+        EARTH_LOWER_OMO_ID => try_earth_lower_omo(),
+        other => Err(err("pack.json", format!("no built-in content pack «{other}»"))),
+    }
+}
+
 /// The built-in pack. It is checked by the tests, so it always parses.
 pub fn base() -> Catalog {
     static BASE: OnceLock<Catalog> = OnceLock::new();
@@ -1297,5 +1328,16 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(e.to_string(), "набор данных, файл life.json: файл не найден");
+    }
+}
+
+#[cfg(test)]
+mod earth_content_tests {
+    #[test]
+    fn the_lower_omo_content_parses() {
+        let c = super::try_earth_lower_omo().unwrap();
+        assert_eq!(c.climates[0].id, "lower_omo");
+        assert!(c.plants.iter().any(|p| p.id == "hyphaene_doum"));
+        assert_eq!(c.plants.len(), 21);
     }
 }

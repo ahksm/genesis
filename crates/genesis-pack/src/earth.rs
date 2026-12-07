@@ -17,7 +17,7 @@ use genesis_core::ground_pack::{
     GeoPlace, GeoRef, LAYER_BASIN, LAYER_ELEVATION, LAYER_RICHNESS, LAYER_RUGGED, LAYER_SPECIES, PACK_NO_SPECIES,
     PROJECTION_AEQD_SPHERE,
 };
-use genesis_core::{CHUNK, CHUNK_CELLS, Catalog, ChunkPos, ChunkSource, NO_SPECIES, ProcParams, ProceduralSource};
+use genesis_core::{CHUNK, CHUNK_CELLS, Catalog, ChunkPos};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
@@ -627,11 +627,66 @@ fn drainage(surface: &[i32], side: usize) -> Vec<u32> {
 pub struct BuildOptions {
     /// Folder of the source files.
     pub sources: PathBuf,
-    /// Seed and numbers of the procedural ground whose plants stand on dry
-    /// land until the plants of the region are in the pack.
-    pub plants_seed: u64,
-    pub plants_params: ProcParams,
     pub threads: usize,
+}
+
+/// Where a plant of the region grows (`packs/earth-lower-omo/habitats.json`).
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HabitatsJson {
+    pub format: String,
+    pub species: Vec<SpeciesHabitat>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeciesHabitat {
+    pub id: String,
+    /// Weight of the species on each WorldCover class (by its code).
+    pub cover: std::collections::BTreeMap<String, f64>,
+    /// Patches to the nearest water, inclusive.
+    pub water_dist: [u32; 2],
+    /// Where the numbers come from.
+    pub note: String,
+}
+
+/// Patches above this height get no plant of the lowland list: the lower
+/// Omo species were recorded at 400-1540 m (`research/04`, `research/03`);
+/// the highlands at the north edge of the box need their own list.
+pub const LOWLAND_TOP_DM: i32 = 16_000;
+/// Weight of «no food plant» on a patch: bare ground between bushes.
+const BARE_WEIGHT: f64 = 0.6;
+
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A number in [0, 1) fixed by the position and a salt.
+fn unit(x: i32, y: i32, salt: u64) -> f64 {
+    let h = mix(((x as u32 as u64) | ((y as u32 as u64) << 32)) ^ mix(salt));
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Smooth clumping of a species: value noise on an 8-patch lattice,
+/// 0.2..1.8, so groves and thickets come in patches.
+fn clump(x: i32, y: i32, salt: u64) -> f64 {
+    let (gx, gy) = (x.div_euclid(8), y.div_euclid(8));
+    let (fx, fy) = (f64::from(x.rem_euclid(8)) / 8.0, f64::from(y.rem_euclid(8)) / 8.0);
+    let v = |i: i32, j: i32| unit(gx + i, gy + j, salt);
+    let top = v(0, 0) * (1.0 - fx) + v(1, 0) * fx;
+    let bottom = v(0, 1) * (1.0 - fx) + v(1, 1) * fx;
+    0.2 + 1.6 * (top * (1.0 - fy) + bottom * fy)
+}
+
+/// Steps (4-neighbourhood) from each patch to the nearest water patch, at
+/// most `cap`; 0 on water.
+fn distance_to_water(wet: &[bool], side: usize, cap: u32) -> Vec<u32> {
+    let land: Vec<bool> = wet.iter().map(|w| !w).collect();
+    // Steps to the nearest water = steps to the nearest «not land».
+    distance_to_land(&land, side).into_iter().map(|d| if d == 0 { 0 } else { d.min(cap) }).collect()
 }
 
 /// Builds the ground pack of `region` in `dir`.
@@ -745,14 +800,28 @@ pub fn build(
             "Water and land cover: © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) \
              processed by ESA WorldCover consortium (CC BY 4.0)."
                 .into(),
-            format!(
-                "Plants on dry land: Genesis procedural placement (seed {}), not Earth data, until the plants of the \
-                 region are in the pack.",
-                opts.plants_seed
-            ),
+            "Plants: the food plants recorded in the lower Omo (Teklehaymanot & Giday 2010 and the sources of \
+             docs/research/04), placed by land cover and distance to water; densities and yields partly estimated \
+             (packs/earth-lower-omo/habitats.json)."
+                .into(),
         ],
+        content: Some(crate::EARTH_LOWER_OMO_ID.into()),
     };
     let species: Vec<String> = catalog.plants.iter().map(|p| p.id.clone()).collect();
+    let habitats: HabitatsJson =
+        serde_json::from_str(crate::OMO_HABITATS).map_err(|e| fail(format!("habitats.json: {e}")))?;
+    // Habitat of each species of the catalog, in catalog order.
+    let mut by_species = Vec::new();
+    for (s, id) in species.iter().enumerate() {
+        let h = habitats.species.iter().find(|h| &h.id == id).ok_or_else(|| fail(format!("no habitat for «{id}»")))?;
+        let mut cover = [0f64; 256];
+        for (class, w) in &h.cover {
+            let class: u8 = class.parse().map_err(|_| fail(format!("«{id}»: land cover class «{class}»")))?;
+            cover[usize::from(class)] = *w;
+        }
+        by_species.push((s, cover, h.water_dist));
+    }
+    let water_dist = distance_to_water(&wet, side, 16);
     let mut writer = PackWriter::create(dir, meta, species)?;
     writer.geo(geo);
     let l_elev = writer.layer(LAYER_ELEVATION, 1)?;
@@ -761,27 +830,59 @@ pub fn build(
     let l_species = writer.layer(LAYER_SPECIES, 1)?;
     let l_rich = writer.layer(LAYER_RICHNESS, 1)?;
     let l_cover = writer.layer(LAYER_LAND_COVER, 1)?;
-    let plants = ProceduralSource::new(opts.plants_seed, opts.plants_params);
     let n = 2 * region.half_chunks;
+    let mut weights = vec![0f64; by_species.len()];
+    // Food at the peak of each species' season inside the start window
+    // (128 × 128 patches around the origin), for the report.
+    let mut window_food = 0u64;
+    let mut window_species = vec![0u32; by_species.len()];
     for cy in 0..n {
         for cx in 0..n {
             let pos = ChunkPos { cx: cx - region.half_chunks, cy: cy - region.half_chunks };
-            let proc = plants.generate(pos, catalog);
             let mut planes: [Vec<i64>; 6] = std::array::from_fn(|_| Vec::with_capacity(CHUNK_CELLS));
             for ly in 0..CHUNK as usize {
                 for lx in 0..CHUNK as usize {
                     let at = (cy as usize * CHUNK as usize + ly) * side + cx as usize * CHUNK as usize + lx;
-                    let li = ly * CHUNK as usize + lx;
+                    let (x, y) = (pos.cx * CHUNK + lx as i32, pos.cy * CHUNK + ly as i32);
                     let r = raw[at];
                     let depth = depth_of(at);
                     planes[0].push(i64::from(r.surface_dm) - i64::from(depth));
                     planes[1].push(i64::from(depth));
                     planes[2].push(i64::from(r.rugged_dm.clamp(0, 255)));
-                    let s = proc.species[li];
-                    let (s, rich) = if depth > 0 || s == NO_SPECIES {
+                    let (s, rich) = if depth > 0 || r.surface_dm > LOWLAND_TOP_DM {
                         (PACK_NO_SPECIES, 0)
                     } else {
-                        (i64::from(s), proc.richness[li])
+                        let wd = water_dist[at];
+                        let mut total = BARE_WEIGHT;
+                        for (w, (s, cover, range)) in weights.iter_mut().zip(&by_species) {
+                            let fits = (range[0]..=range[1]).contains(&wd);
+                            *w = if fits { cover[usize::from(r.cover)] * clump(x, y, *s as u64 + 1) } else { 0.0 };
+                            total += *w;
+                        }
+                        let mut pick = unit(x, y, 0x5eed) * total;
+                        let mut chosen = None;
+                        for (i, w) in weights.iter().enumerate() {
+                            if pick < *w {
+                                chosen = Some(i);
+                                break;
+                            }
+                            pick -= w;
+                        }
+                        match chosen {
+                            // Richness: how much of the patch the species
+                            // holds, from how well the place suits it.
+                            Some(i) => {
+                                let w = weights[i];
+                                let rich = (255.0 * (w / 1.8).min(1.0) * (0.5 + 0.5 * unit(x, y, 0x41c4))).round();
+                                let rich = rich.clamp(1.0, 255.0) as u8;
+                                if (-64..64).contains(&x) && (-64..64).contains(&y) {
+                                    window_food += u64::from(genesis_core::peak_units(&catalog.plants[i], rich));
+                                    window_species[i] += 1;
+                                }
+                                (i64::from(by_species[i].0 as u16), rich)
+                            }
+                            None => (PACK_NO_SPECIES, 0),
+                        }
                     };
                     planes[3].push(s);
                     planes[4].push(i64::from(rich));
@@ -793,6 +894,19 @@ pub fn build(
             writer.add(pos, &refs)?;
         }
     }
+    let km2 = 128.0 * 128.0 * PATCH_M * PATCH_M / 1e6;
+    say(&format!(
+        "start window ({km2:.0} km²): {:.0} units of food at the peaks of the seasons, {:.0} kcal per hectare",
+        window_food as f64,
+        window_food as f64 * 165.0 / (km2 * 100.0)
+    ));
+    let mut counts: Vec<(u32, &str)> =
+        window_species.iter().zip(&catalog.plants).map(|(n, p)| (*n, p.id.as_str())).filter(|(n, _)| *n > 0).collect();
+    counts.sort_by_key(|c| std::cmp::Reverse(c.0));
+    say(&format!(
+        "  patches by species: {}",
+        counts.iter().map(|(n, id)| format!("{id} {n}")).collect::<Vec<_>>().join(", ")
+    ));
     let pack = writer.finish()?;
     write_preview(&dir.join("preview.bmp"), &raw, &wet, side).map_err(|e| fail(format!("preview.bmp: {e}")))?;
     Ok(pack)
@@ -924,6 +1038,30 @@ mod tests {
         assert_eq!(&d[0..5], &[0, 1, 2, 3, 4]);
         assert_eq!(water_depth_dm(1), 15);
         assert_eq!(water_depth_dm(100), 255);
+    }
+
+    #[test]
+    fn every_plant_of_the_lower_omo_has_a_habitat() {
+        let catalog = crate::try_earth_lower_omo().unwrap();
+        let h: HabitatsJson = serde_json::from_str(crate::OMO_HABITATS).unwrap();
+        assert_eq!(h.format, "genesis.earth-habitats.v1");
+        for p in &catalog.plants {
+            let hab = h.species.iter().find(|s| s.id == p.id).unwrap_or_else(|| panic!("{}", p.id));
+            assert!(hab.water_dist[0] <= hab.water_dist[1] && !hab.cover.is_empty() && !hab.note.is_empty());
+        }
+        assert_eq!(h.species.len(), catalog.plants.len());
+    }
+
+    #[test]
+    fn clumps_and_water_distance() {
+        for (x, y) in [(0, 0), (-7, 3), (1000, -1000), (5, 9)] {
+            let c = clump(x, y, 3);
+            assert!((0.2..=1.8).contains(&c));
+            assert_eq!(c, clump(x, y, 3));
+        }
+        let wet: Vec<bool> = (0..25).map(|i| i == 12).collect();
+        let d = distance_to_water(&wet, 5, 16);
+        assert_eq!((d[12], d[11], d[10], d[0]), (0, 1, 2, 4));
     }
 
     #[test]

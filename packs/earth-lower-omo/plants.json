@@ -1,0 +1,912 @@
+{
+  "plants": [
+    {
+      "id": "cordia_sinensis",
+      "name": "Cordia sinensis (grey-leaved saucer berry)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 140,
+        "season_start": "04-01",
+        "ripe": [
+          [
+            "04-01",
+            0
+          ],
+          [
+            "04-20",
+            200
+          ],
+          [
+            "05-10",
+            1000
+          ],
+          [
+            "06-29",
+            1000
+          ],
+          [
+            "07-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 7748,
+        "units_per_eat": 1,
+        "gather": 253
+      },
+      "shade": 15
+    },
+    {
+      "id": "grewia",
+      "name": "Grewia (G. bicolor, G. villosa, G. kakothamnos)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 120,
+        "season_start": "04-01",
+        "ripe": [
+          [
+            "04-01",
+            0
+          ],
+          [
+            "04-20",
+            200
+          ],
+          [
+            "05-10",
+            1000
+          ],
+          [
+            "06-29",
+            1000
+          ],
+          [
+            "07-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 990,
+        "units_per_eat": 1,
+        "gather": 152
+      },
+      "shade": 10
+    },
+    {
+      "id": "salvadora_persica",
+      "name": "Salvadora persica (toothbrush tree)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 120,
+        "season_start": "09-01",
+        "ripe": [
+          [
+            "09-01",
+            0
+          ],
+          [
+            "09-20",
+            200
+          ],
+          [
+            "10-10",
+            1000
+          ],
+          [
+            "11-29",
+            1000
+          ],
+          [
+            "12-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 6875,
+        "units_per_eat": 1,
+        "gather": 140
+      },
+      "shade": 20
+    },
+    {
+      "id": "balanites_rotundifolia",
+      "name": "Balanites rotundifolia (desert date)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 100,
+        "season_start": "11-01",
+        "ripe": [
+          [
+            "11-01",
+            0
+          ],
+          [
+            "11-20",
+            200
+          ],
+          [
+            "12-10",
+            1000
+          ],
+          [
+            "01-30",
+            1000
+          ],
+          [
+            "02-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 5940,
+        "units_per_eat": 1,
+        "gather": 101
+      },
+      "shade": 15
+    },
+    {
+      "id": "tamarindus_indica",
+      "name": "Tamarind (Tamarindus indica)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 160,
+        "season_start": "06-01",
+        "ripe": [
+          [
+            "06-01",
+            0
+          ],
+          [
+            "06-20",
+            200
+          ],
+          [
+            "07-10",
+            1000
+          ],
+          [
+            "12-30",
+            1000
+          ],
+          [
+            "01-20",
+            0
+          ]
+        ],
+        "rain_window_days": 180,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 1284,
+        "units_per_eat": 1,
+        "gather": 152
+      },
+      "shade": 40
+    },
+    {
+      "id": "ficus_sycomorus",
+      "name": "Sycamore fig (Ficus sycomorus)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 160,
+        "season_start": "01-01",
+        "ripe": [
+          [
+            "01-01",
+            0
+          ],
+          [
+            "01-20",
+            200
+          ],
+          [
+            "02-10",
+            1000
+          ],
+          [
+            "05-30",
+            1000
+          ],
+          [
+            "06-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 10569,
+        "units_per_eat": 1,
+        "gather": 152
+      },
+      "shade": 50
+    },
+    {
+      "id": "diospyros_mespiliformis",
+      "name": "Jackalberry (Diospyros mespiliformis)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 120,
+        "season_start": "03-01",
+        "ripe": [
+          [
+            "03-01",
+            0
+          ],
+          [
+            "03-20",
+            200
+          ],
+          [
+            "04-10",
+            1000
+          ],
+          [
+            "06-29",
+            1000
+          ],
+          [
+            "07-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 9281,
+        "units_per_eat": 1,
+        "gather": 121
+      },
+      "shade": 40
+    },
+    {
+      "id": "celtis",
+      "name": "Celtis (C. toka, C. africana)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 80,
+        "season_start": "09-01",
+        "ripe": [
+          [
+            "09-01",
+            0
+          ],
+          [
+            "09-20",
+            200
+          ],
+          [
+            "10-10",
+            1000
+          ],
+          [
+            "12-30",
+            1000
+          ],
+          [
+            "01-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 7425,
+        "units_per_eat": 1,
+        "gather": 81
+      },
+      "shade": 35
+    },
+    {
+      "id": "hyphaene_doum",
+      "name": "Doum palm (Hyphaene)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 220,
+        "season_start": "12-01",
+        "ripe": [
+          [
+            "12-01",
+            0
+          ],
+          [
+            "12-20",
+            200
+          ],
+          [
+            "01-10",
+            1000
+          ],
+          [
+            "04-29",
+            1000
+          ],
+          [
+            "05-20",
+            0
+          ]
+        ],
+        "rain_window_days": 300,
+        "year_factor": [
+          600,
+          1400
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 368,
+        "units_per_eat": 1,
+        "gather": 101
+      },
+      "shade": 25
+    },
+    {
+      "id": "borassus_aethiopum",
+      "name": "African fan palm (Borassus aethiopum)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 120,
+        "season_start": "02-01",
+        "ripe": [
+          [
+            "02-01",
+            0
+          ],
+          [
+            "02-20",
+            200
+          ],
+          [
+            "03-10",
+            1000
+          ],
+          [
+            "05-30",
+            1000
+          ],
+          [
+            "06-20",
+            0
+          ]
+        ],
+        "rain_window_days": 300,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 5940,
+        "units_per_eat": 1,
+        "gather": 101
+      },
+      "shade": 25
+    },
+    {
+      "id": "ximenia_americana",
+      "name": "Sour plum (Ximenia americana)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 60,
+        "season_start": "04-01",
+        "ripe": [
+          [
+            "04-01",
+            0
+          ],
+          [
+            "04-20",
+            200
+          ],
+          [
+            "05-10",
+            1000
+          ],
+          [
+            "06-29",
+            1000
+          ],
+          [
+            "07-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 6930,
+        "units_per_eat": 1,
+        "gather": 101
+      },
+      "shade": 10
+    },
+    {
+      "id": "dobera_glabra",
+      "name": "Dobera glabra",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 100,
+        "season_start": "02-01",
+        "ripe": [
+          [
+            "02-01",
+            0
+          ],
+          [
+            "02-20",
+            200
+          ],
+          [
+            "03-10",
+            1000
+          ],
+          [
+            "04-29",
+            1000
+          ],
+          [
+            "05-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          950,
+          1050
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 2640,
+        "units_per_eat": 1,
+        "gather": 101
+      },
+      "shade": 20
+    },
+    {
+      "id": "uvaria_leptocladon",
+      "name": "Uvaria leptocladon",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 60,
+        "season_start": "06-01",
+        "ripe": [
+          [
+            "06-01",
+            0
+          ],
+          [
+            "06-20",
+            200
+          ],
+          [
+            "07-10",
+            1000
+          ],
+          [
+            "12-30",
+            1000
+          ],
+          [
+            "01-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 6930,
+        "units_per_eat": 1,
+        "gather": 101
+      },
+      "shade": 10
+    },
+    {
+      "id": "flueggea_virosa",
+      "name": "White berry bush (Flueggea virosa)",
+      "growth": {
+        "kind": "fruiting",
+        "cap": 80,
+        "season_start": "03-01",
+        "ripe": [
+          [
+            "03-01",
+            0
+          ],
+          [
+            "03-20",
+            200
+          ],
+          [
+            "04-10",
+            1000
+          ],
+          [
+            "06-29",
+            1000
+          ],
+          [
+            "07-20",
+            0
+          ]
+        ],
+        "rain_window_days": 120,
+        "year_factor": [
+          400,
+          1600
+        ]
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 8250,
+        "units_per_eat": 1,
+        "gather": 121
+      },
+      "shade": 10
+    },
+    {
+      "id": "moringa_stenopetala",
+      "name": "Moringa stenopetala (leaves)",
+      "growth": {
+        "kind": "vegetative",
+        "cap": 20,
+        "cap_curve": [
+          [
+            "01-01",
+            1000
+          ]
+        ],
+        "growth": 400,
+        "temp": [
+          150,
+          220,
+          330,
+          420
+        ],
+        "drought": 400
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 12220,
+        "units_per_eat": 1,
+        "gather": 71
+      },
+      "shade": 25
+    },
+    {
+      "id": "leptadenia_ipomoea",
+      "name": "Leptadenia hastata, Ipomoea plebeia (leaves, shoots)",
+      "growth": {
+        "kind": "vegetative",
+        "cap": 12,
+        "cap_curve": [
+          [
+            "01-01",
+            1000
+          ]
+        ],
+        "growth": 300,
+        "temp": [
+          150,
+          220,
+          330,
+          420
+        ],
+        "drought": 500
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 21780,
+        "units_per_eat": 1,
+        "gather": 61
+      }
+    },
+    {
+      "id": "rain_greens",
+      "name": "Cleome, Corchorus, Solanum nigrum, Amaranthus (leaves)",
+      "growth": {
+        "kind": "vegetative",
+        "cap": 15,
+        "cap_curve": [
+          [
+            "01-01",
+            1000
+          ]
+        ],
+        "growth": 1500,
+        "temp": [
+          150,
+          220,
+          330,
+          420
+        ],
+        "drought": 900,
+        "rain": {
+          "days": 21,
+          "mm": 20
+        }
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 25624,
+        "units_per_eat": 1,
+        "gather": 61
+      }
+    },
+    {
+      "id": "nymphaea",
+      "name": "Water lily rhizome (Nymphaea lotus, N. nouchali)",
+      "growth": {
+        "kind": "vegetative",
+        "cap": 15,
+        "cap_curve": [
+          [
+            "01-01",
+            1000
+          ]
+        ],
+        "growth": 60,
+        "temp": [
+          150,
+          220,
+          330,
+          420
+        ],
+        "drought": 200
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 12375,
+        "units_per_eat": 1,
+        "gather": 81
+      }
+    },
+    {
+      "id": "cyphostemma_adenocaule",
+      "name": "Cyphostemma adenocaule (root)",
+      "growth": {
+        "kind": "vegetative",
+        "cap": 11,
+        "cap_curve": [
+          [
+            "01-01",
+            1000
+          ]
+        ],
+        "growth": 74,
+        "temp": [
+          150,
+          220,
+          330,
+          420
+        ],
+        "drought": 300
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 19800,
+        "units_per_eat": 1,
+        "gather": 101
+      }
+    },
+    {
+      "id": "grass_seeds",
+      "name": "Wild grasses (Aristida, Chloris, Sorghum): seeds",
+      "growth": {
+        "kind": "vegetative",
+        "cap": 4,
+        "cap_curve": [
+          [
+            "03-01",
+            0
+          ],
+          [
+            "05-01",
+            1000
+          ],
+          [
+            "07-15",
+            1000
+          ],
+          [
+            "09-01",
+            200
+          ],
+          [
+            "11-01",
+            1000
+          ],
+          [
+            "12-31",
+            1000
+          ]
+        ],
+        "growth": 40,
+        "temp": [
+          150,
+          220,
+          330,
+          420
+        ],
+        "drought": 700
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "food": {
+        "hunger_relief": 25000,
+        "thirst_relief": 291,
+        "units_per_eat": 1,
+        "gather": 20
+      }
+    },
+    {
+      "id": "acacia_commiphora",
+      "name": "Acacia-Commiphora bush (no food)",
+      "growth": {
+        "kind": "none"
+      },
+      "placement": {
+        "patch_spacing": 8,
+        "patch_threshold": 1000,
+        "density": 0
+      },
+      "shade": 30
+    }
+  ]
+}

@@ -45,6 +45,10 @@ pub struct GroundMeta {
     /// Where the data come from, with their licences: shown to people.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// The built-in content pack (plants, climate, diseases) a world on
+    /// this ground should use: its plant layer names that pack's species.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
 
 fn err(file: &str, message: impl Into<String>) -> PackError {
@@ -285,6 +289,7 @@ pub fn build_test(
             "процедурная местность Genesis (зерно {}, уровень воды {} дм, изрезанность {} ‰): не данные Земли",
             config.seed, params.water_level_dm, params.rugged_permille
         )],
+        content: None,
     };
     let species = catalog.plants.iter().map(|p| p.id.clone()).collect();
     let mut writer = PackWriter::create(dir, meta, species)?;
