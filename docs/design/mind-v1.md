@@ -1,13 +1,15 @@
 # Mind v1: drives, affect, memory, attachment, social and moral layers
 
-Design document for issue #65. Status: proposal for review by the owner.
-Nothing in this document changes the world. Implementation follows in
-separate issues, step by step (section 9).
+Design document for issue #65. Status: proposal, revised on 2026-12-07
+after the owner's answers to the open questions; the answers are recorded
+as decisions in section 10 and are reflected in sections 4–9. Nothing in
+this document changes the world. Implementation follows in separate
+issues, step by step (section 9).
 
 Related: #58 (world model, planning, reasoning), #63 (decision log,
 "why"), #66 (hormones, puberty, reproductive cycle), #67 (starting band
 with kin and shared history), #70 (the traveller), #45–#47 (signal grid,
-sight, hearing), #16 (lab).
+sight, hearing), #15 (number registry), #16 (lab), #54 (language).
 
 ## Contents
 
@@ -26,10 +28,16 @@ sight, hearing), #16 (lab).
    - 6.7 Sexual motivation and partner choice
    - 6.8 Social cognition: recognition, empathy, reciprocity, reputation
    - 6.9 Moral emotions: guilt, shame, pride; honour and conscience
-7. Determinism, purity and cost
+   - 6.10 Acts toward others: help, harm, violence and death
+   - 6.11 Expression: intensity, display, concealment and leakage
+   - 6.12 Deception as an emergent use of signals
+7. Determinism, purity, cost and experimental controls
+   - 7.1 Determinism
+   - 7.2 Cost
+   - 7.3 Experimental controls: every trait a per-agent parameter
 8. Explainability: the cause record
 9. Implementation order
-10. Open questions for the owner
+10. Decisions by the owner (2026-12-07)
 11. References
 
 ---
@@ -59,11 +67,21 @@ as an incentive state gated by the body's hormones (#66) and directed by
 familiarity and bond (Toates 2009); and social and moral layers built from
 the same parts (empathy, reciprocity, guilt, shame, pride, conscience).
 Fear of a stranger, including the traveller of #70, is novelty appraised
-as threat, not a rule about strangers. Every decision carries a cause
-record for the "why" log (#63). Everything stays integer and
-deterministic, within about 4 µs per agent per tick. Implementation is in
-nine steps, each runnable, each compared with v0 in the lab, each retiring
-named v0 rules.
+as threat, not a rule about strangers. Who someone is, is never given:
+the senses deliver features whose resolution falls with distance
+(silhouette, posture, gait, colour, voice, and the face only close), and
+identity is an inference the agent learns to make. The repertoire of acts
+toward others is complete in kind, from giving and touching to striking
+and killing, each with consequences in the body; feelings have graded
+intensity, their display is a choice that can fail (leakage), and
+deception is not innate but can arise as a learned use of display. Every
+innate capacity, bias and temperament value is a parameter that the lab
+can set per agent, recorded in the world's passport. Every decision
+carries a cause record for the "why" log (#63). Everything stays integer
+and deterministic, within about 4 µs per agent per tick. Implementation
+is in eleven steps after a preparatory step 0, each runnable, each
+compared with v0 in the lab, each retiring named v0 rules. The owner's
+decisions of 2026-12-07 are in section 10.
 
 ## 2. The problem: what brain v0 does, and which behaviours are scripted
 
@@ -209,6 +227,20 @@ evidence-based and listed (to be recorded in `docs/living-world.md`,
 
 No item names a place, a time of day, a person or an action sequence.
 
+The owner accepted this list as the whole of the innate mind in v1
+(section 10, decision 5). Three clarifications follow from the other
+decisions. First, the senses and the body are not part of the innate
+*mind*: what the eyes resolve at a distance (6.4), the ability to move
+one's face and body independently of what one feels (6.11), and the acts
+the body can perform (6.10) are capacities of body and senses, recorded
+in `docs/living-world.md` with the world rules, as walking and seeing are
+today. Second, item 7 couples the observer to the *perceived display* of
+another, not to the other's true state; what a display means is learned
+(6.11). Third, no concept of any use of these capacities is innate: not
+recognising a person by her clothes, not threatening, not lying. Each
+item and each capacity has a strength that the lab can set per agent,
+including zero (7.3).
+
 ## 5. Architecture
 
 ### 5.1 Data flow per tick
@@ -259,9 +291,18 @@ following) becomes the policy of the movement options. Option kinds:
 - `Care(child)`: nurse, carry, feed, put down (the core actions `Nurse`,
   `Carry`, `Feed`, `PutDown`).
 - `Court(person)`: `Mate` toward a person, only when the body permits
-  (6.7).
-- Later, with core support: `Give(person)`, `Take`, `Threaten`, `Touch`
-  (6.8, 6.9).
+  (6.7); absent from v1 worlds until #66 provides hormones (decision 1).
+- `Inspect(figure)`: approach or watch a distant figure until who it is
+  becomes clearer (6.4).
+- Acts toward others, with core support (6.10): `Give`, `Take`, `Touch`,
+  `Threaten`, `Strike`, and `Fight` (repeated striking until the other
+  flees, yields or falls).
+- Every option carries an expression component: show what is felt, damp
+  it, or show something else (6.11).
+
+A "person" as the target of an option is the mind's best hypothesis about
+a perceived figure, not an entity id (6.4); the core resolves the target
+from the percept the decision refers to.
 
 At most a few dozen options are scored per decision: the current one,
 those suggested by perception (things in sight), and the best few
@@ -472,6 +513,14 @@ computed only when needed for choice and the cause record:
 | Disgust | contamination cue (learned nausea, sick-looking other) |
 | Contentment | positive outcome, certain, needs low |
 
+Each state has a graded *intensity* (0..=1 000 ‰), not an on/off tag: the
+size of the appraisal that produced it (for anger, the size of the loss
+caused by the other times the control the agent appraises; for fear, the
+expected harm times uncertainty), integrated and decaying with the same
+half-life as arousal. Intensity, not the tag alone, scales the effect on
+choice below, how hard the feeling is to hide (6.11) and how strongly an
+observer is affected by it (6.8).
+
 Effect on choice (the only reason affect exists here):
 
 - fear adds a threat term to options that approach its source and
@@ -490,8 +539,8 @@ Effect on choice (the only reason affect exists here):
 error-variance estimate (`u32`). About 64 bytes.
 
 **Needs.** From the senses: change events are derived by the mind from
-consecutive observations; nothing new. For others' affect (6.8) a visible
-expression is needed (section 10, question 4).
+consecutive observations; nothing new. For others' affect (6.8) the
+expression channel of 6.11 (decision 4).
 
 **Cost.** Few events per tick; under 0.2 µs.
 
@@ -547,25 +596,131 @@ networks are layered, with the close layers in the tens):
              given: i32, received: i32,  // 6.8 ledger
              regard: i32,        // how they have treated me lately
              image: i32,         // seen conduct toward others
-             trust: i32 }
+             trust: i32,
+             profile: Profile,   // expected features, see below
+             cue_trust: i32 }    // how far their displays have
+                                 // predicted their acts (6.11, 6.12)
 
-**Needs from senses.** Today `AgentObs.id` gives perfect identity of
-anyone in sight at any distance. With sight (#46), details are seen only
-near. Individual recognition should depend on distance: identity within a
-short range, at larger distance "someone" with size, sex and stage. Then
-misrecognition, approaching to see who it is, and wariness of an unknown
-figure all become possible (question 2).
+*Recognition: identity is an inference* (decision 2). Today
+`AgentObs.id` gives the perfect identity of anyone in sight at any
+distance. The owner rejected the alternative proposed in the first draft,
+a rule that gives identity within a short range and "someone" beyond it.
+In life one sees a silhouette at a distance; with good enough sight and a
+clear line one can make out more (how a person walks, what they wear, a
+bright colour), and one learns by oneself that these can tell who it is.
+If people agree beforehand that one of them will wear red, a red dot in
+the distance is that person; but nobody is born knowing that a colour can
+mean a person. So the design separates two things that `AgentObs.id`
+fuses:
 
-**Cost.** Writes are rare. Lookups of persons in sight: binary search in a
-sorted vector of 64, about 20 ns each, at most ~20 in sight: ~0.4 µs.
-Memory per agent: episodes 256 × 32 B = 8 KB, persons 64 × 64 B = 4 KB.
+1. *Perception* (body and senses, in the core): what features of a figure
+   reach the eye or ear, each with a resolution that falls with distance,
+   light, obstacles and the observer's acuity.
+2. *Identification* (mind): which known individual, if any, those
+   features most probably belong to, with an explicit uncertainty, learned
+   from experience.
 
-**Falsifying experiment.** `one-shot-avoidance`: a fall with injury at a
+*What the senses deliver.* The sight rules (#46) already use Johnson's
+criteria (Johnson 1958): at the eye's daytime acuity of 1′ (one period =
+2′), an object is detected at 50 % when its critical size spans 1 period,
+its kind is recognised at 4 periods and the individual object identified
+at 6.4 periods. For a standing adult (critical size 0.75 m) these give
+about 1 290 m, 322 m and 201 m. The same arithmetic, with the feature's
+own size and the number of periods it needs, sets the range of each
+feature:
+
+| Feature | Resolved when | Range at normal acuity, day (estimate) | Evidence |
+| --- | --- | --- | --- |
+| A figure, moving or not | detection / recognition criterion (as in #46) | moving: whole sight radius; still: 322 m | Johnson 1958; #46 |
+| Size and stature, silhouette, posture (standing, lying, carrying, limping) | recognition criterion on the body | 322 m | Johnson 1958 |
+| Gait (stride, speed, rhythm, asymmetry) | identification criterion on the body, only while the figure walks, over several ticks | about 200 m | Biological motion is seen from the movement of the joints alone (Johansson 1973); friends are recognised from point-light walkers without other cues (Cutting & Kozlowski 1977); gait identifies people learned from video, also in dusk-like light and point-light displays, and from a single brief view above chance (Stevenage, Nixon & Vince 1999) |
+| Colour of a large patch (body colour, later clothing or body paint) | the patch spans at least half a period of the finest *chromatic* grating; chromatic acuity is about 11–12 cycles/deg, far coarser than luminance acuity (Mullen 1985) | a 0.5 m patch: about 630–690 m (upper bound at high colour contrast); a 0.1 m band: about 130 m; none at night | Mullen 1985 |
+| Face (identity, fine expression) | only close | identification of familiar faces falls to 75 % at about 10 m and 25 % at about 23 m in daylight (Loftus & Harley 2005): in the world's grid, own and adjacent patches only | Loftus & Harley 2005 |
+| Voice (pitch, timbre) | heard (hearing, #47), whatever the line of sight | by audibility | hearing rules of #47 |
+
+The numbers are estimates to be fixed, with sources, in the core issue
+that implements them; the principle is that every feature has a physical
+size and a required resolution, and the eye's acuity (the `sight` gene),
+light and the line of sight do the rest. Two consequences follow without
+any rule: whole-body features carry most of the identity at a distance,
+as they do for people (when faces are uninformative, observers recognise
+people from the body without being aware of it: Rice et al. 2013); and a
+large, saturated, distinctive colour is the feature that carries farthest,
+which is what makes the owner's "red dot" possible.
+
+Most of these features need a source in the body: stature, build, sex and
+stage exist; posture and limping exist (`carried`, lying, `visibly_ill`);
+gait follows from stature, age, load and injury, plus a small heritable
+individual signature; face and voice need heritable signatures; colour of
+body or hair needs heritable appearance traits, and clothing or body paint
+need materials that the world does not yet have (section 10, open
+question A).
+
+*What the mind does with them.* Each person record holds a `Profile`:
+for each feature, a running mean and spread of what has been seen of that
+person, and a learned *validity*: how well this feature, for this person
+and in general, has predicted who the figure turned out to be when it was
+later seen close (face, voice, or being beside them). For a figure in
+sight, the mind scores each known person by how well the resolved
+features match the profile (each feature weighted by its validity;
+unresolved features contribute nothing), times a prior from where and
+with whom the person was last seen and how far they could have gone
+since. The result is a short ranked list of hypotheses with integer
+confidences, plus "someone unknown". Values of options that depend on who
+it is are expectations over these hypotheses. Uncertainty itself has
+value: `Inspect(figure)` earns the curiosity bonus of 6.5 for the
+information it is expected to give, so approaching "to see who it is"
+needs no rule.
+
+Everything in the owner's example then arises from learning, not design.
+If a person always shows the same distinctive colour, its validity for
+that person rises because it keeps predicting the close-range identity,
+and the colour begins to identify her at ranges where nothing else can.
+No agreement is needed for that. An *agreed* signal ("I will wear red")
+needs a way to say it, which waits for language (#54); conventions of
+that kind are known to emerge among people from local interactions
+without central coordination (Centola & Baronchelli 2015) and, in
+signalling games, from simple reinforcement learning (Lewis 1969;
+Skyrms 2010). Misrecognition, approaching a stranger thought to be a
+friend, and impersonation (wearing another's colour, once colour can be
+worn) follow from the same inference.
+
+*Keeping the mind honest.* The v1 adapter turns `Observation` into
+percepts that carry features and no entity id; v1 code never sees
+`AgentObs.id` (v0 keeps it, so old worlds are unchanged). A decision that
+targets a person refers to a percept of the current observation, and the
+core resolves it. A metamorphic test enforces this: renumbering all
+entity ids in a world leaves every v1 decision unchanged.
+
+**Cost.** Writes are rare. Identification replaces the lookup by id: for
+each figure in sight, a match against the profiles of the persons
+plausible from the prior (last seen near, typically a handful), a few
+integer terms per feature: about 50 ns per candidate, under 0.6 µs for
+~20 figures in sight; a figure seen in the previous tick at an adjacent
+position keeps its hypotheses (tracking), so full matching runs only for
+new figures. Memory per agent: episodes 256 × 32 B = 8 KB, persons
+64 × 96 B = 6 KB.
+
+**Falsifying experiments.** `one-shot-avoidance`: a fall with injury at a
 place (rugged ground exists) should make the agent avoid that place on the
 next occasions, after a single event, and the avoidance should fade with
 time and with harmless passes. Variant `brain.episodic=false`. If
 avoidance after one event is the same with and without episodic memory,
 the layer is not needed at this granularity.
+
+`recognition-at-distance`: band preset; one founder is given a
+distinctive appearance (a per-agent override of an appearance trait,
+7.3). Indicators: the distance at which others first act on that
+founder's identity (approach a bonded figure, avoid a feared one) against
+the same for founders without a distinctive feature; the confusion rate
+(acting on the wrong person, recorded by the cause record against the
+true id held outside the mind); the validity learned for colour. The
+model predicts that the distinctive founder is identified from farther
+away after weeks of contact, not from the first day, and that confusions
+fall with familiarity and rise at dusk. Variant
+`brain.feature_learning=0` (validities fixed at their prior): no gain with
+time. If identification range does not change with experience, the
+learning is not doing the work and the features alone are.
 
 ### 6.5 Fear of the unfamiliar and curiosity
 
@@ -626,8 +781,10 @@ unfamiliarity, or a bad episode.
 per region (in the region store) and per species (in the taste store): 8
 bytes each.
 
-**Needs.** Recognition range (question 2); visible expressions for social
-learning of fear (question 4).
+**Needs.** Perceived features and inferred identity (6.4, decision 2):
+an unidentified figure counts as unfamiliar in proportion to the
+confidence that it is "someone unknown"; expressions (6.11, decision 4)
+for social learning of fear.
 
 **Cost.** One term per candidate option: under 0.1 µs.
 
@@ -717,8 +874,9 @@ lookup. Proximity values for at most the top 3 attachment figures: under
 0.1 µs.
 
 **Falsifying experiment.** `attachment`: band preset (#67), 6 seeds × 10
-years, v0 against v1 at step 5. Indicators: infant survival to 1 and 5
-years, mother–infant distance distribution by child age, distance under
+years, v0 against v1 at step 6 (until #66, on the children the band
+starts with, over shorter runs; see section 10, open question B).
+Indicators: infant survival to 1 and 5 years, mother–infant distance distribution by child age, distance under
 threat (after a fall, at night, with a stranger present). Predictions of
 the attachment model: mean distance grows with age (secure-base
 exploration) and shrinks under threat at every age. If distance does not
@@ -769,8 +927,12 @@ Pairs may form over weeks as familiarity and bonds grow. With the band of
 moods allow, as they would.
 
 **Until #66 lands.** Without hormones from the body there is no correct
-`sens`. Proposed: in v1 worlds, courtship is disabled until #66 provides
-the signals (question 1). Old worlds keep v0.
+`sens`. Decided (decision 1): in v1 worlds there is no courtship and no
+mating at all until #66 provides the signals; `Court` is not among the v1
+options and the v1 brain never emits `Mate`. Old worlds keep v0. A
+consequence is that v1 worlds have no conceptions until then, so
+population indicators (births, generations) are not compared between v0
+and v1 before #66 (section 10, open question B).
 
 **State.** Per person: incentive components are part of the record. Per
 agent: last hormone readings.
@@ -782,7 +944,7 @@ stays.
 **Cost.** One term per adult of the other sex in sight: negligible.
 
 **Falsifying experiment.** `first-matings`: preset "Group" (strangers)
-and band preset (#67), 6 seeds × 3 years, v0 against v1 at step 6.
+and band preset (#67), 6 seeds × 3 years, v0 against v1 at step 10.
 Indicators: time from world start to first mating per pair, share of
 matings between partners who had spent less than N days near each other,
 age at first birth against forager data in `docs/research/08-people-start.md`.
@@ -810,11 +972,13 @@ defectors (Fehr & Fischbacher 2003), and inequity matters (Fehr & Schmidt
 **Mechanism.**
 
 *Empathy.* When a person `j` is in sight with a visible state (distress
-cry, looks ill, later expressions of fear or pain), that state enters the
-observer's appraisal as an event with valence scaled by
-`empathy_weight × bond_j` (contagion), and options that relieve `j`'s
-state earn the relief as reward (concern). Empathy weight is innate,
-scaled by the sociability gene.
+cry, looks ill, an expression of fear, pain or anger as displayed, 6.11),
+that state enters the observer's appraisal as an event with valence
+scaled by `empathy_weight × bond_j × intensity × confidence` (contagion),
+where `confidence` is how much the observer has learned to trust such a
+display from `j` (`cue_trust`) and in general. Options that relieve
+`j`'s state earn the relief as reward (concern). Empathy weight is
+innate, scaled by the sociability gene.
 
 *Reciprocity ledger.* `given` and `received` per person, in units of
 need reduction (a bite given counts the giver's estimate of what it
@@ -831,11 +995,9 @@ scope for v1.
 
 **Needs from the world.** The social layer is inert unless there are acts
 that help or harm and that others can see. Today the only giving act is
-`Feed` to a child. Needed (question 3): `Give(person)` (food to any
-adjacent agent), seeing that someone gave or took (an observation field),
-and later `Take`, `Threaten`, `Touch` (grooming, comforting). Each is a
-world rule with its own cost and consequence, recorded in
-`docs/living-world.md`.
+`Feed` to a child. Decided (decision 3): the core gains the whole
+repertoire of 6.10, with the act of each agent visible to others at the
+resolution of 6.4.
 
 **Cost.** Per person in sight a few terms: within the person lookup,
 total under 0.3 µs.
@@ -912,9 +1074,9 @@ a table `N[act kind, context bucket]` of expected regard change and a
 count (≤ 1 KB); guilt accumulator per person for the top few.
 
 **Needs from the world.** Acts with social consequences visible to others
-(question 3); expressions (question 4). Until they exist, this layer is
-built and tested only in the lab with synthetic observations, and is off
-in the world.
+(6.10, decision 3); expressions (6.11, decision 4). Until they exist,
+this layer is built and tested only in the lab with synthetic
+observations, and is off in the world.
 
 **Cost.** One norm lookup per candidate social option: under 0.1 µs.
 
@@ -930,7 +1092,220 @@ witnessed and alone closes over time as norms are internalised. If takings
 alone never fall, there is no internalisation, and the conscience
 mechanism is falsified in this world.
 
-## 7. Determinism, purity and cost
+### 6.10 Acts toward others: help, harm, violence and death
+
+**Decision.** The owner approved `Give`, `Take`, `Threaten` and `Touch`
+and asked for more: pain, anger, violence, killing and lying must all be
+possible in the world (decision 3). None of them is given to the agent as
+a concept; the body can do them, and whether and when an agent does is
+learned from consequences. Lying is treated in 6.12.
+
+**Evidence.** Lethal violence between conspecifics is part of the human
+inheritance: a phylogenetic reconstruction puts the share of deaths from
+interpersonal violence at about 2 % at the origin of humans, against
+about 0.3 % for mammals in general, with large later variation by social
+organisation (Gómez, Verdú, González-Megías & Méndez 2016). This is an
+order of magnitude to compare with, not a target. In the recalibrational
+account, anger is a bargaining response that raises the weight another
+puts on one's welfare, and people better able to inflict costs anger more
+easily and feel more entitled (Sell, Tooby & Cosmides 2009). Punishment
+of those who take or defect can sustain cooperation and other norms
+(Boyd & Richerson 1992; Fehr & Fischbacher 2003; 6.9).
+
+**Acts (core, world rules).** Each act reaches the agents within "near"
+(`world.near_radius`), has a cost to the actor and a consequence in the
+body or the world, and is visible to others as an event at the
+resolution of 6.4 (who did it is the observer's inference).
+
+| Act | What the world does | Cost and risk to the actor | Seen as |
+| --- | --- | --- | --- |
+| `Give(p)` | moves food at hand to `p` (generalises `Feed`, which stays for infants) | the food | A gave to B |
+| `Take(p)` | tries to take food `p` has at hand; success depends on relative strength and on `p`'s own decision that tick (hold, yield, strike) | effort; retaliation | A took, or tried to take, from B |
+| `Touch(p)` | contact: grooming, holding, comforting. No effect on the body by rule; what it means to `p` is `p`'s own appraisal (bond, fear, context) | time | A touched B |
+| `Threaten(p)` | a display of attack (posture, approach; voice when voices exist) without contact | energy | an expression of anger toward B (6.11) |
+| `Strike(p)` | a blow: a wound to `p` through the existing wound rules (pain, bleeding, infection, injury), severity from relative strength (body size, age, health, energy) and a keyed chance; the actor may be hurt too | energy, own injury | A struck B |
+| `Fight(p)` (option) | repeated `Strike` until the other flees, yields or falls, or the actor's own cost outweighs the value of going on | as `Strike` | a fight |
+
+There is no act "kill". Death by violence is death from wounds under the
+existing health rules (cause `injury`); the life record gains who dealt
+the wounds (a cause `violence` with the other's id, kept outside the mind,
+for the observer and the lab). Weapons wait for materials.
+
+**Mind.** No act carries an innate value for the actor. Pain is innately
+aversive to the one who feels it (4.3, item 3); seeing pain displayed by a
+bonded other costs the actor through empathy (item 7) and guilt (6.9).
+The value of `Take`, `Threaten` and `Strike` comes from what they have
+brought before: food, the other's retreat, a change in how others treat
+the agent. Anger (6.3) raises their value toward the appraised cause in
+proportion to its intensity and to the agent's learned estimate of its
+own relative formidability (from fights seen and fought, and from seen
+size); fear lowers it and raises the value of fleeing or yielding.
+Killing then has whatever value the world gives it: food or a mate
+gained, a threat removed, against injury, guilt, lost regard with
+witnesses, retaliation by the victim's kin and bonded others, and grief
+for a bonded victim. Feuds, deterrence and the punishment of thieves can
+arise; none is written.
+
+**Needs from the body.** Relative strength from existing body variables;
+wounds exist; acts as events in `Observation`; the perpetrator in the life
+record.
+
+**Cost.** Act options are scored only toward figures within a few patches:
+a few terms each, inside the person processing.
+
+**Falsifying experiment.** `scarcity-aggression`: band preset, 6 seeds ×
+3 years, default food against `food.gather_permille=500`. Indicators:
+takings, threats, strikes and deaths by violence per person-year, by
+relative strength, kinship and bond of the pair. Predictions: all rise
+with scarcity, are directed at the weaker and the less bonded, and are
+rarer toward kin; variant `brain.guilt=0` gives more harm to bonded
+others; variant `brain.cap.strike=0` (7.3) gives none. If violence does
+not depend on scarcity, bond or relative strength, the valuation is not
+doing the work.
+
+### 6.11 Expression: intensity, display, concealment and leakage
+
+**Decision.** Emotions are visible, but people hide them for many
+reasons; agents need motives to show or hide, and the intensity of
+feelings must be modelled (decision 4).
+
+**Evidence.** Display rules are socially learned norms for managing
+expression: intensifying, de-intensifying, neutralising or masking a
+felt emotion (Ekman & Friesen 1969a). Their content differs between
+cultures and, within a culture, with the audience: in-group or out-group,
+higher or lower status (Matsumoto 1990). In the process model of emotion
+regulation, suppression of expression is a late, response-focused
+strategy (Gross 1998); it reduces expressive behaviour without reducing
+the felt emotion to the same extent and raises sympathetic activation
+(Gross & Levenson 1993), so hiding has a cost. Concealment is imperfect:
+felt emotion leaks through the face and body (Ekman & Friesen 1969b);
+leakage occurred in every participant at least once when masking or
+neutralising emotions (Porter & ten Brinke 2008), and lasted longer
+when the masked emotion was intense; fear leaked most, happiness least
+(Porter, ten Brinke & Wallace 2012). Untrained observers in both studies
+told genuine from deceptive expressions at or barely above chance.
+Reading others is itself an inference: facial movements are not reliable
+or specific enough, across people and contexts, to diagnose an emotion
+on their own (Barrett, Adolphs, Marsella, Martinez & Pollak 2019).
+
+**Mechanism.**
+
+*Felt.* The emotional state and its intensity come from appraisal
+(6.3).
+
+*Display choice.* Every decision carries a display mode: `Show` (the
+spontaneous display of what is felt), `Damp` (shown weaker), `Neutral`, or
+`Mask(tag)` (another expression shown). `Threaten` (6.10) is a display
+with a target. The value of a mode is its learned social value minus the
+effort of hiding. The social value is learned per felt state and per
+audience bucket (alone; bonded; kin; unfamiliar; someone who has harmed
+the agent; someone whose regard it weights highly): the running average
+of what followed showing and not showing (comfort or food received, being
+struck, regard gained or lost). This is a display rule learned from
+experience: a child whose shown fear brings its mother keeps showing it
+to her; an adult whose shown anger brought a stronger one's blow learns
+to hide anger in front of him and not elsewhere. The effort of hiding
+adds arousal in proportion to the hidden intensity (Gross & Levenson
+1993), which feeds back into the agent's own affect.
+
+*Capacity and leakage.* A per-agent capacity `display_control` (‰)
+bounds how much can be hidden, and less can be hidden the stronger the
+feeling: the hideable part is `display_control × (1000 − intensity) /
+1000`; whatever is hidden beyond that leaks, at that intensity, in the
+displayed expression, plus a small keyed-random leak. A capable agent
+hides a mild feeling completely and an intense one only in part, as in
+the evidence.
+
+*Production.* The displayed expression (state, intensity, and channel:
+face, body, voice) goes out with the `Decision`, is written to the log and
+is shown by the core to others for that tick, so replay is exact. The
+core never sees the felt state, only what is displayed. The infant's cry
+stays a body signal of distress, outside this choice.
+
+*Reading.* Observers receive a display at the resolution of 6.4: the face
+(state and intensity) only close; at a distance, the body (agitation,
+approach or withdrawal, threat posture); the voice when heard. What a
+display means is learned: per state in general and per individual
+(`cue_trust`), how well it has predicted what the other did next. An
+angry display followed by a blow strengthens the reading of anger; a calm
+display followed by a blow lowers trust in that person's calm. Empathic
+coupling (6.8) and social learning of fear (6.5) use the display weighted
+by this confidence.
+
+**State.** A display-value table (6 states × 6 audiences × 4 modes,
+`i32`: under 1 KB), `display_control`, `cue_trust` in person records.
+
+**Cost.** A few terms per decision; reading is part of person processing:
+under 0.1 µs.
+
+**Falsifying experiment.** `display-rules`: band preset; one founder is
+made stronger and quicker to strike by per-agent parameters (7.3).
+Indicators: displayed intensity of anger and fear by others in that
+founder's presence and absence; frequency of leakage against felt
+intensity. Predictions: anger displays toward that founder are damped
+after the first episodes, and not elsewhere; leakage rises with
+intensity. Variant `brain.display_control=0` (everyone shows what they
+feel): no presence effect, display equals feeling. Variant
+`brain.display_learning=0`: no presence effect. If leakage does not
+depend on intensity, the capacity model is wrong.
+
+### 6.12 Deception as an emergent use of signals
+
+**Decision.** Lying must be possible but is not innate: nobody has the
+concept at the start, and the world does not give it; for an experiment
+it may be given to one agent (decision 3).
+
+**Evidence.** In animal communication, deception is defined functionally:
+a signal that misinforms the receiver to the sender's benefit, with no
+claim about intent; signals are mostly reliable, which is what lets a
+rare deceiver profit (Searcy & Nowicki 2005). Tactical deception in
+primates is the use of acts from the normal repertoire in a context where
+a familiar individual is likely to misinterpret them, to the agent's
+benefit (Whiten & Byrne 1988). Deception has costs: rhesus monkeys who
+found food and did not call, and were caught with it, received more
+aggression than those who called (Hauser 1992). Robots that evolved
+under competition for food learned to suppress a signal that revealed
+food, but never completely, because the receivers' response weakened as
+the information fell (Mitri, Floreano & Keller 2009). In signalling games,
+misleading signals and partial information arise from the dynamics of
+learning alone (Skyrms 2010).
+
+**Mechanism.** There is no option "lie". The signals an agent can send in
+v1 are its displays (6.11), its threats (6.10) and its visible conduct
+(where it goes and what it eats in sight of others). Deception is any use
+of these whose learned value comes from its effect on what others do
+while it does not match the agent's state or next act: masking fear
+before a rival, threatening with no strike to follow, showing calm while
+taking, eating out of sight, walking away from a food place while
+watched. These are ordinary choices of display and option, reinforced by
+others' reactions; no model of others' beliefs is required. Deception in
+words waits for language (#54).
+
+The counter-forces are learned too. An observer lowers `cue_trust` toward
+a sender whose displays failed to predict their conduct, and lowers
+`image` when it sees deceit uncovered (food it was led away from found
+eaten); the deceiver loses regard (6.9), and guilt toward a bonded victim
+adds a cost. Whether deception stays rare, spreads, or settles at a mixed
+level then depends on the world, as in the evidence.
+
+**Parameters.** Two per-agent numbers (7.3) make the owner's experiment
+possible: `brain.display_control` (the capacity of 6.11; 0 means the
+display always equals the feeling, so that the agent cannot deceive by
+display) and `brain.deceit_prior` (the initial value of a display or feint
+that does not match state or intent; default 0, meaning no inclination
+either way, so that deception, if it appears, is learned; a positive value
+gives one agent deception as a strategy it starts with).
+
+**Falsifying experiment.** `one-liar` (the file is in 7.3): all founders
+with `display_control=0` except founder 3, who has the capacity and a
+positive `deceit_prior`. Indicators: the liar's food intake, fights and
+regard against the others', over time; others' `cue_trust` toward the
+liar. Predictions: an early advantage that shrinks as others learn not to
+trust its displays; variant `brain.cue_learning=0` (receivers cannot
+learn): the advantage persists. If the advantage persists equally in both
+variants, receiver learning is not working.
+
+## 7. Determinism, purity, cost and experimental controls
 
 ### 7.1 Determinism
 
@@ -975,20 +1350,115 @@ the mind. At 2 100 ticks/s and 60 s per tick the world still runs about
 | --- | --- | --- |
 | Interoception, drives | 0.05 µs | 6 variables |
 | Appraisal, affect | 0.2 µs | events only |
-| Persons in sight (lookup, bonds, empathy, ledger) | 0.5 µs | sorted vector of 64, binary search |
+| Figures in sight (identification, bonds, empathy, ledger, reading displays) | 0.7 µs | tracking keeps hypotheses; full match only for new figures against plausible persons |
 | Model-free scoring of ~20 options | 0.3 µs | table lookups |
 | Model-based evaluation | 1.0 µs on average | only when uncertain or new; otherwise cached |
-| Fear, curiosity, moral terms | 0.2 µs | one term per option |
+| Fear, curiosity, moral terms, acts toward others | 0.2 µs | one term per option |
+| Display choice and leakage | 0.1 µs | one small table |
 | Motor (v0 navigation) | as today | reused |
 | Slow loop (consolidation, norms) | 0.3 µs amortised | during sleep or hourly |
-| **Total** | **≈ 2.5–4 µs** | |
+| **Total** | **≈ 3–4 µs** | |
 
-Memory: about 30 KB per agent (Q table 16 KB dense or less sparse,
-episodes 8 KB, persons 4 KB, rest small); 60 agents need under 2 MB.
+Memory: about 32 KB per agent (Q table 16 KB dense or less sparse,
+episodes 8 KB, persons with profiles 6 KB, display table and parameters
+under 2 KB); 60 agents need under 2 MB.
+
+The owner accepted the floor of 2 100 ticks/s at 60 agents (decision 6).
 
 Every step in section 9 is measured with `genesis bench --agents 60`; a
 step that pushes the 60-agent speed below 2 100 ticks/s is not merged
 until the cost is found.
+
+### 7.3 Experimental controls: every trait a per-agent parameter
+
+**Decision.** For experiments, every trait and capacity must be a
+parameter that can be set per agent: for example, everyone truthful and
+one liar; nobody has the concept of lying at the start, but it may be set
+for one agent (decision 3). This extends the number registry (#15) and
+the lab (#16), which today set numbers for a whole world.
+
+**What is a parameter.**
+
+1. *Mind numbers* (`brain.*`): every weight, learning rate, innate
+   valence, prior and capacity of the v1 mind is registered in the
+   brain's `NUMBERS` with default, limits, units and source, as v0 numbers
+   are since #15. Nothing in v1 is a hidden constant.
+2. *Capacity switches* (`brain.cap.*`): one per option kind and per
+   mental capacity (`brain.cap.strike`, `brain.cap.take`,
+   `brain.cap.give`, `brain.cap.display_control`, `brain.cap.episodic`,
+   ...), 0 or 1. A switched-off option is never considered by that agent's
+   mind; the cause record of a decision that would otherwise have gone to
+   it says so.
+3. *Traits of the body* (a new area `gene.*`): temperament genes, acuity,
+   strength, appearance. These are set for founders at creation and pass
+   to children by the genetics rules, as any gene does. Rule numbers of
+   the core (`body.*`, `food.*`, `world.*`) stay world-wide: a rule of
+   physics does not differ between agents.
+
+**Selectors.** `--set name=value` gains an optional target,
+`--set name=value@selector`:
+
+| Selector | Agents |
+| --- | --- |
+| (none) | all, as today |
+| `@founder:3`, `@founder:3,5` | founders by number in creation order |
+| `@founders` | all founders, not those born later |
+| `@sex:female`, `@stage:adult` | founders matching at creation |
+| `@lineage:3` | founder 3 and, for mind numbers, every descendant at birth |
+| `@sample:k` | k founders chosen by keyed randomness from the world seed and a fixed salt: reproducible |
+
+A more specific selector wins over a less specific one (founder over
+sex or stage over all); two overrides of one name with the same
+specificity that match the same agent are rejected, and the world is not
+created. Agents born later take the defaults and their inherited genes,
+unless a `@lineage` selector covers them. An operator's "Add agent"
+command may carry overrides; the command is in the input log.
+
+**Lab files.** A variant's `set` list accepts the same syntax. The
+owner's example:
+
+```json
+{
+  "name": "one-liar",
+  "about": "Every display follows feeling; founder 3 can control display and starts with deception as a strategy.",
+  "preset": "band",
+  "years": 3,
+  "seeds": [1, 2, 3, 4, 5, 6],
+  "variants": [
+    { "name": "all_truthful", "set": ["brain.display_control=0"] },
+    { "name": "one_liar", "set": [
+        "brain.display_control=0",
+        "brain.display_control=800@founder:3",
+        "brain.deceit_prior=200@founder:3"] }
+  ]
+}
+```
+
+(The values are illustrative; the "band" preset is #67.)
+
+**Recording.** The passport's `overrides` record gains, for each entry,
+the selector and the resolved, sorted list of agent ids; entries are
+sorted by name and then selector. A world without per-agent overrides has
+the same passport as before, as today a world without overrides has no
+record. The passport hash is in the input log, so the record cannot be
+changed after creation. `genesis info` lists the per-agent overrides.
+Gene overrides enter the world's state at creation and its hash; mind
+numbers are given to the brain at creation and opening, as now, and are
+not in its checkpoint. The cause record (section 8) names a per-agent
+parameter as a term when it contributed ("deceit prior, set for this agent
+by the experiment"), so that a viewer is never led to read a set value as
+learned.
+
+**Determinism.** Selectors are resolved once, at creation, from the
+founders' creation order and keyed randomness; nothing depends on thread
+order or time. Values are integers within the registry's limits. Each
+agent's mind holds its parameters as a fixed struct (about 100 `i32`,
+400 bytes) built at opening from the defaults and the passport, so there
+is no lookup per tick. Tests: an override equal to the default leaves all
+hashes unchanged (the registry already does not record it); a world with
+per-agent overrides replays bit for bit from its log and resumes from a
+checkpoint as an uninterrupted run; the lab's `--check-replay` covers
+each variant.
 
 ## 8. Explainability: the cause record
 
@@ -1010,9 +1480,16 @@ Cause {
 `Term` is an enum of the value components: drive reduction per variable
 (thirst, hunger, energy, heat, cold, pain, malaise), attachment
 (proximity to P, separation from P), care (relief of child C), social
-(expected return, image), curiosity (learning progress, novelty), fear
-(threat from P or place, novelty), effort, moral (guilt toward P, shame
-before witnesses, conscience). Values are the integer contributions.
+(expected return, image), curiosity (learning progress, novelty, who that
+figure is), fear (threat from P or place, novelty), anger (toward P),
+effort, moral (guilt toward P, shame before witnesses, conscience),
+display (social value of showing or hiding, effort of hiding), and
+experimental (a per-agent parameter set by the experiment, 7.3). A
+person P in a cause is the mind's hypothesis with its confidence ("P,
+probably: gait and colour, 70 %"); the true id, from the core's
+resolution of the percept, is added beside it by the viewer, outside the
+mind, so that misrecognition is visible. Values are the integer
+contributions.
 
 Rendered for the observer (example): "Going to the pool 2.1 km west
 (since 06:40): thirst −310, heat −40, effort +60; decided by habit
@@ -1033,69 +1510,121 @@ runner-up's value is the recorded margin below it: the cause cannot lie.
 Every step: a new brain version behind the `Brain` trait; v0 untouched;
 lab experiment against v0 and against the previous step on the same 6
 seeds (short runs of 1 year for each PR, the long 30-year run at the end
-of a milestone); mechanical checks (tests, determinism, checkpoint
-resume, speed); behavioural indicators recorded with causes, not tuned to
-targets. Each step lists what is retired from v0.
+of a milestone, once #66 makes births possible in v1 worlds); mechanical
+checks (tests, determinism, checkpoint resume, speed); behavioural
+indicators recorded with causes, not tuned to targets. Each step lists
+what is retired from v0.
 
 | Step | Content | Depends on | Retired from v0 |
 | --- | --- | --- | --- |
-| 0 | Cause records for v0 (honest "rule R fired"); lab indicators for the mind (time in critical need, distances to carers, matings by familiarity, approach latency) | #63, #16 | nothing |
-| 1 | v1 skeleton: options, commitment, interoception, homeostatic drive, model-based valuation over v0's memory, v0 navigation as motor. Social and care behaviour delegated to v0 code, tagged `Innate/legacy` in the cause | 0 | thirst, hunger, fatigue and thermal thresholds (`THIRST_*`, `HUNGER_*`, `ENERGY_*`, `NIGHT_*`, `WAKE_*`, `CRITICAL_*`, `FEEL_*`, `CORE_*` as decision thresholds), sickness-behaviour rules (`ILL_WATER_RANGE`, `HUNGER_ILL_EXPLORE`) |
-| 2 | Model-free learning and arbitration; episodic memory and consolidation; one place store | 1 | `COOL_SET_OFF*`, `SWITCH_CELLS`, `UNITS_COUNTED`, `FOOD_PER_GLANCE` as fixed scores |
-| 3 | Affect by appraisal; neophobia; curiosity by learning progress | 2 | `UNSEEN_WORTH`, `STALE`; `SHY_STEP` becomes the innate disgust valence; `LIMP_SORE` becomes learned (pain while walking is a cost) |
-| 4 | Persons, familiarity, recognition by distance | 3, question 2 | v0 `Bond` fields move into person records |
-| 5 | Attachment: bonds, proximity under fear, separation, grief; care through empathic distress at the cry; place attachment | 4, #67 | nursing schedule (`NURSE_*`), carrying and waiting rules (`CARRY_UNTIL`, `STAY_NEAR*`, `HAND_BACK_RANGE`, `HELP_LOST`, `NIGHT_FETCH`, `TODDLER_AGE`), feeding rules (`FEED_*`, `SHARE_PERMILLE`), adoption (`ORPHAN_AFTER`, `MOTHER_LAPSE`), children in the dark (`wait_in_dark`, `close_at_dusk`), camp rules (`AWAY_NIGHTS`, `ALONE_NIGHTS`, `SETTLE_NIGHTS`, `OLD_CAMP_NIGHTS`, `DUSK_MARGIN`, `TIRED_EVENING`, `DAY_RANGE`, `LEAN_*`) |
-| 6 | Sexual motivation from hormones and partner incentive | 4, 5, #66 | `URGE_*`, `APPEAL_*`, `FAMILIAR_MAX`, `MATED_MAX`, `ILL_PENALTY`, `PAIR_*`, `COURT_*`; paternity windows (`MATE_YOUNG_*`) become learned association |
-| 7 | Social layer: empathy beyond the cry, reciprocity ledger, image | 5, question 3 (`Give`, seen giving) | nothing left in v0 |
-| 8 | Moral emotions: guilt, shame, pride, norm model, conscience | 7, questions 3–4 | — |
-| 9 | Traveller readiness: the `stranger` experiment passes with a visitor body | 3–8, #70 | — |
+| 0 | Cause records for v0 (honest "rule R fired"); lab indicators for the mind (time in critical need, distances to carers, approach latency, identification range and confusions, acts toward others, displays and leakage) | #63, #16 | nothing |
+| 1 | v1 skeleton: options, commitment, interoception, homeostatic drive, model-based valuation over v0's memory, v0 navigation as motor. Care behaviour delegated to v0 code, tagged `Innate/legacy` in the cause. No courtship and no mating (decision 1): v0's urge is not delegated | 0 | thirst, hunger, fatigue and thermal thresholds (`THIRST_*`, `HUNGER_*`, `ENERGY_*`, `NIGHT_*`, `WAKE_*`, `CRITICAL_*`, `FEEL_*`, `CORE_*` as decision thresholds), sickness-behaviour rules (`ILL_WATER_RANGE`, `HUNGER_ILL_EXPLORE`); in v1 worlds, the mating urge (`URGE_*`, `APPEAL_*`, `COURT_*`) |
+| 2 | Experimental controls (7.3): every v1 number in the registry; capacity switches; per-agent selectors in `genesis new --set` and lab files; per-agent record in the passport; `gene.*` overrides for founders | 1, #15, #16 | nothing |
+| 3 | Model-free learning and arbitration; episodic memory and consolidation; one place store | 2 | `COOL_SET_OFF*`, `SWITCH_CELLS`, `UNITS_COUNTED`, `FOOD_PER_GLANCE` as fixed scores |
+| 4 | Affect by appraisal with graded intensity; neophobia; curiosity by learning progress | 3 | `UNSEEN_WORTH`, `STALE`; `SHY_STEP` becomes the innate disgust valence; `LIMP_SORE` becomes learned (pain while walking is a cost) |
+| 5 | Persons as inferred identities: features with distance-limited resolution in `Observation` (core), percepts without ids in the v1 adapter, profiles and learned feature validities, `Inspect`, the id-permutation test | 4, #46, #47; core: features (stature, posture, gait signature; face and voice signatures; appearance traits, open question A) | v0 `Bond` fields move into person records; perfect identity at any distance (`AgentObs.id`) is no longer used by the mind |
+| 6 | Attachment: bonds, proximity under fear, separation, grief; care through empathic distress at the cry; place attachment | 5, #67 | nursing schedule (`NURSE_*`), carrying and waiting rules (`CARRY_UNTIL`, `STAY_NEAR*`, `HAND_BACK_RANGE`, `HELP_LOST`, `NIGHT_FETCH`, `TODDLER_AGE`), feeding rules (`FEED_*`, `SHARE_PERMILLE`), adoption (`ORPHAN_AFTER`, `MOTHER_LAPSE`), children in the dark (`wait_in_dark`, `close_at_dusk`), camp rules (`AWAY_NIGHTS`, `ALONE_NIGHTS`, `SETTLE_NIGHTS`, `OLD_CAMP_NIGHTS`, `DUSK_MARGIN`, `TIRED_EVENING`, `DAY_RANGE`, `LEAN_*`) |
+| 7 | Expression (6.11): display choice, learned display values, capacity and leakage, reading with `cue_trust`; empathy and social learning of fear through displays | 4, 5; core: expression in `Decision` and `Observation` | nothing |
+| 8 | Acts toward others in the core and the mind (6.10): `Give`, `Take`, `Touch`, `Threaten`, `Strike`, `Fight`; injury and death by violence with the perpetrator in the life record; anger; reciprocity ledger and image (6.8) | 6, 7; core: the acts, act events in `Observation`, cause `violence` | nothing left in v0 except mating |
+| 9 | Moral emotions: guilt, shame, pride, norm model, conscience; deception (6.12) measured with the `one-liar` experiment | 8 | — |
+| 10 | Sexual motivation from hormones and partner incentive; mating returns to v1 worlds | 5, 6, #66 | `FAMILIAR_MAX`, `MATED_MAX`, `ILL_PENALTY`, `PAIR_*` (the urge, `URGE_*`, `APPEAL_*`, `COURT_*`, is already absent from v1 since step 1); paternity windows (`MATE_YOUNG_*`) become learned association |
+| 11 | Traveller readiness: the `stranger` experiment passes with a visitor body | 4–10, #70 | — |
 
-Steps 1–3 can be done without any change to the core. Steps 4–8 need the
-core changes named in the questions. If a step makes the world worse on a
-mechanical check, it is not merged; if it makes a world number worse
-(survival, births), the cause is traced and recorded first, and the owner
-decides.
+Steps 1–4 need no change to the rules of the core (step 2 changes the
+runtime, the passport and the lab, and sets founders' genes at creation).
+Steps 5, 7 and 8 need the core changes named in the table, each a
+separate issue with its own rule version. Step 10 waits for #66 and may
+come earlier or later than 7–9; until it lands, v1 worlds have no births
+(decision 1), so steps 1–9 are compared with v0 on individual and social
+indicators over short runs, not on population indicators. If a step makes
+the world worse on a mechanical check, it is not merged; if it makes a
+world number worse (survival), the cause is traced and recorded first,
+and the owner decides.
 
-The v0 code delegated in step 1 is removed piece by piece in steps 3–6.
-At the end of step 6 the innate package of section 4.3 is all that remains
-of situation-specific design, and `docs/living-world.md` lists it.
+The v0 code delegated in step 1 is removed piece by piece in steps 4–8.
+At the end of step 10 the innate package of section 4.3 is all that
+remains of situation-specific design, and `docs/living-world.md` lists
+it.
 
-## 10. Open questions for the owner
+## 10. Decisions by the owner (2026-12-07)
 
-1. **Mating before #66.** Until the body provides hormones, should v1
-   worlds have no courtship at all (recommended: nothing in the mind
-   should produce it without a body cause), or keep the v0 urge as a
-   tagged legacy rule?
-2. **Recognition by distance.** Should the senses give a person's identity
-   only within a short range (faces), and only "someone" of a size, sex
-   and stage farther away? Recommended: yes. Without it there are no
-   strangers at a distance, no misrecognition, and no approach to see who
-   it is.
-3. **Acts with social consequences.** May the core gain `Give(person)`
-   (food to any adjacent agent), a visible "was given / took" event, and
-   later `Take`, `Threaten` and `Touch`? Without them the social and moral
-   layers have nothing to act on and stay off in the world.
-4. **Visible expressions.** Should an agent's affect be visible to others
-   (fear, distress, anger, calm), produced through the logged decision as
-   an expression channel so that it replays? Recommended: yes; empathy,
-   social learning of fear and shame depend on it.
-5. **The innate package.** Is the list in section 4.3 acceptable as the
-   whole of what agents are born with in v1 (drives, ways of learning,
-   appraisal, the attachment system, kin cues, hormonal gating, empathic
-   coupling, temperament)?
-6. **Speed budget.** Is the floor of 2 100 ticks/s at 60 agents (about
-   4 µs per agent per tick for the mind) acceptable, or must v1 hold the
-   current 3 000?
+The first draft ended with six questions. The owner's answers, and what
+they change in this design:
+
+1. **Mating before #66.** Until the body has hormones (#66), no mating
+   at all in v1 worlds. The v1 brain has no `Court` option and never
+   emits `Mate`; v0's urge is not kept as a legacy rule. Changed: 5.2,
+   6.7, section 9 (steps 1 and 10).
+2. **Recognition at a distance.** Not a rule that gives identity within
+   a short range. As in life: at a distance one sees a silhouette; with
+   good sight and a clear line one can make out gait, build, what and how
+   a person wears, a colour; if people agreed that someone would wear
+   bright red, the red dot in the distance is that person. This is not to
+   be introduced as a rule: it must come from built-in capacities, and
+   the agent must work out by itself that its abilities can be used this
+   way. Changed: perception delivers features with resolution limited by
+   size, distance, light, obstacles and acuity; identity is a learned
+   inference with uncertainty; conventions arise only when agents can
+   communicate and learn (6.4, 6.5, 5.2, section 9, step 5).
+3. **Acts with social consequences.** Yes to `Give`, `Take`, `Threaten`
+   and `Touch`, and more: pain, anger, violence, killing and lying must
+   all be implementable. No concept, lying included, is given innately.
+   For experiments every trait and capacity is a tunable parameter per
+   agent ("make everyone truthful and put in one liar"; "nobody has the
+   concept of lying at the start, we do not set it, but we may set it for
+   one agent"). Changed: 6.10 (acts, injury and death), 6.12 (deception),
+   7.3 (experimental controls), section 9 (steps 2, 8, 9).
+4. **Visible expressions.** Yes, emotions are visible, but people may
+   hide them for many reasons; agents need motives to express or hide,
+   and the intensity of feelings must be modelled. Changed: graded
+   intensity (6.3), expression as a learned choice with a cost, leakage
+   at high intensity and reading with uncertainty (6.11), section 9
+   (step 7).
+5. **The innate package.** The list in section 4.3 is accepted. Its
+   scope is clarified in 4.3.
+6. **Speed budget.** The floor of 2 100 ticks/s at 60 agents (about 4 µs
+   per agent per tick for the mind) is accepted (7.2).
+
+### Open questions
+
+These are new questions raised by the decisions above.
+
+A. **Appearance traits and adornment.** Recognition at a distance needs
+   features that differ between individuals. Stature, build, sex, stage,
+   posture and gait follow from the body; faces and voices need heritable
+   signatures. Colour needs more: should the genome gain a few heritable
+   appearance traits (skin, hair), visible at a distance, now, with step
+   5? Clothing and body paint, which carry the owner's "red dot" best,
+   need materials (fibre, hide, ochre) that the world does not yet have:
+   should they be planned as a separate world issue, or wait for the
+   material culture of a later part?
+B. **v1 worlds without births until #66.** By decision 1, v1 worlds have
+   no conceptions until #66. Is it acceptable that, until then, v1 is
+   compared with v0 only over short runs and on individual and social
+   indicators, with the 30-year population runs deferred to after #66?
+C. **Per-agent settings and descendants.** Section 7.3 proposes that a
+   per-agent mind setting applies to the chosen founders only, and to
+   their descendants only when the experiment says so (`@lineage`), while
+   gene settings pass to children through inheritance. Is this the
+   intended meaning of "set it for one agent", or should a mind setting
+   given to a founder always pass to its descendants?
 
 ## 11. References
 
 Each source below was located and its bibliographic data checked against
 the publisher, PubMed/PMC, arXiv or an institutional repository on
-6 December 2026. Where a DOI could not be confirmed, none is given.
+6 December 2026. Sources added with the owner's
+decisions (6.4, 6.10–6.12) were checked the same way on 7 December 2026.
+Where a DOI could not be confirmed, none is given.
 
 Anderson, J. R., & Schooler, L. J. (1991). Reflections of the environment
 in memory. *Psychological Science*, 2(6), 396–408.
 doi:10.1111/j.1467-9280.1991.tb00174.x
+
+Barrett, L. F., Adolphs, R., Marsella, S., Martinez, A. M., & Pollak, S. D.
+(2019). Emotional expressions reconsidered: challenges to inferring
+emotion from human facial movements. *Psychological Science in the Public
+Interest*, 20(1), 1–68. doi:10.1177/1529100619832930
 
 Battigalli, P., & Dufwenberg, M. (2007). Guilt in games. *American
 Economic Review*, 97(2), 170–176. doi:10.1257/aer.97.2.170
@@ -1130,6 +1659,10 @@ Cañamero, D. (1997). Modeling motivations and emotions as a basis for
 intelligent behavior. In *Proceedings of the First International
 Conference on Autonomous Agents (Agents '97)*, ACM.
 
+Centola, D., & Baronchelli, A. (2015). The spontaneous emergence of
+conventions: an experimental study of cultural evolution. *PNAS*, 112(7),
+1989–1994. doi:10.1073/pnas.1418838112
+
 Cimpeanu, T., Pereira, L. M., & Han, T. A. (2023). Co-evolution of social
 and non-social guilt in structured populations. arXiv:2302.09859.
 
@@ -1141,9 +1674,21 @@ Craig, A. D. (2002). How do you feel? Interoception: the sense of the
 physiological condition of the body. *Nature Reviews Neuroscience*, 3,
 655–666. doi:10.1038/nrn894
 
+Cutting, J. E., & Kozlowski, L. T. (1977). Recognizing friends by their
+walk: gait perception without familiarity cues. *Bulletin of the
+Psychonomic Society*, 9(5), 353–356. doi:10.3758/BF03337021
+
 Daw, N. D., Niv, Y., & Dayan, P. (2005). Uncertainty-based competition
 between prefrontal and dorsolateral striatal systems for behavioral
 control. *Nature Neuroscience*, 8, 1704–1711. doi:10.1038/nn1560
+
+Ekman, P., & Friesen, W. V. (1969a). The repertoire of nonverbal
+behavior: categories, origins, usage, and coding. *Semiotica*, 1(1),
+49–98. doi:10.1515/semi.1969.1.1.49
+
+Ekman, P., & Friesen, W. V. (1969b). Nonverbal leakage and clues to
+deception. *Psychiatry*, 32(1), 88–106.
+doi:10.1080/00332747.1969.11023575
 
 Eldar, E., Rutledge, R. B., Dolan, R. J., & Niv, Y. (2016). Mood as
 representation of momentum. *Trends in Cognitive Sciences*, 20(1), 15–24.
@@ -1166,10 +1711,26 @@ Gagliardi, M. (2022). Human attachment as a multi-dimensional control
 system: a computational implementation. *Frontiers in Psychology*, 13,
 844012. doi:10.3389/fpsyg.2022.844012
 
+Gómez, J. M., Verdú, M., González-Megías, A., & Méndez, M. (2016). The
+phylogenetic roots of human lethal violence. *Nature*, 538, 233–237.
+doi:10.1038/nature19758
+
 Gottlieb, J., Oudeyer, P.-Y., Lopes, M., & Baranes, A. (2013).
 Information-seeking, curiosity, and attention: computational and neural
 mechanisms. *Trends in Cognitive Sciences*, 17(11), 585–593.
 doi:10.1016/j.tics.2013.09.001
+
+Gross, J. J. (1998). The emerging field of emotion regulation: an
+integrative review. *Review of General Psychology*, 2(3), 271–299.
+doi:10.1037/1089-2680.2.3.271
+
+Gross, J. J., & Levenson, R. W. (1993). Emotional suppression:
+physiology, self-report, and expressive behavior. *Journal of Personality
+and Social Psychology*, 64(6), 970–986. doi:10.1037/0022-3514.64.6.970
+
+Hauser, M. D. (1992). Costs of deception: cheaters are punished in rhesus
+monkeys (*Macaca mulatta*). *PNAS*, 89(24), 12137–12139.
+doi:10.1073/pnas.89.24.12137
 
 Hazan, C., & Shaver, P. (1987). Romantic love conceptualized as an
 attachment process. *Journal of Personality and Social Psychology*,
@@ -1179,17 +1740,25 @@ Hill, K. R., Walker, R. S., et al. (2011). Co-residence patterns in hunter-gathe
 human social structure. *Science*, 331, 1286–1289.
 doi:10.1126/science.1199071
 
+Johansson, G. (1973). Visual perception of biological motion and a model
+for its analysis. *Perception & Psychophysics*, 14, 201–211.
+doi:10.3758/BF03212378
+
+Johnson, J. (1958). Analysis of image forming systems. In *Image
+Intensifier Symposium*, AD 220160, 244–273. Fort Belvoir, VA: U.S. Army
+Engineer Research and Development Laboratories.
+
 Kagan, J., Reznick, J. S., & Snidman, N. (1988). Biological bases of
 childhood shyness. *Science*, 240(4849), 167–171.
 doi:10.1126/science.3353713
 
-Keramati, M., Dezfouli, A., & Piray, P. (2011). Speed/accuracy trade-off
-between the habitual and the goal-directed processes. *PLoS Computational
-Biology*, 7(5), e1002055. doi:10.1371/journal.pcbi.1002055
-
 Keramati, M., & Gutkin, B. (2014). Homeostatic reinforcement learning for
 integrating reward collection and physiological stability. *eLife*, 3,
 e04811. doi:10.7554/eLife.04811
+
+Keramati, M., Dezfouli, A., & Piray, P. (2011). Speed/accuracy trade-off
+between the habitual and the goal-directed processes. *PLoS Computational
+Biology*, 7(5), e1002055. doi:10.1371/journal.pcbi.1002055
 
 Lengyel, M., & Dayan, P. (2007). Hippocampal contributions to control:
 the third way. In *Advances in Neural Information Processing Systems 20
@@ -1199,6 +1768,9 @@ Lerner, J. S., Li, Y., Valdesolo, P., & Kassam, K. S. (2015). Emotion and
 decision making. *Annual Review of Psychology*, 66, 799–823.
 doi:10.1146/annurev-psych-010213-115043
 
+Lewis, D. (1969). *Convention: A Philosophical Study*. Cambridge, MA:
+Harvard University Press.
+
 Lieberman, D., Tooby, J., & Cosmides, L. (2007). The architecture of
 human kin detection. *Nature*, 445, 727–731. doi:10.1038/nature05510
 
@@ -1206,9 +1778,20 @@ Lockwood, P. L., Apps, M. A. J., Valton, V., Viding, E., & Roiser, J. P.
 (2016). Neurocomputational mechanisms of prosocial learning and links to
 empathy. *PNAS*, 113(35), 9763–9768. doi:10.1073/pnas.1603198113
 
+Loftus, G. R., & Harley, E. M. (2005). Why is it easier to identify
+someone close than far away? *Psychonomic Bulletin & Review*, 12(1),
+43–65. doi:10.3758/BF03196348
+
 Marsella, S. C., & Gratch, J. (2009). EMA: A process model of appraisal
 dynamics. *Cognitive Systems Research*, 10(1), 70–90.
 doi:10.1016/j.cogsys.2008.03.005
+
+Matsumoto, D. (1990). Cultural similarities and differences in display
+rules. *Motivation and Emotion*, 14(3), 195–214. doi:10.1007/BF00995569
+
+Mitri, S., Floreano, D., & Keller, L. (2009). The evolution of
+information suppression in communicating robots with conflicting
+interests. *PNAS*, 106(37), 15786–15790. doi:10.1073/pnas.0903152106
 
 Moerland, T. M., Broekens, J., & Jonker, C. M. (2018). Emotion in
 reinforcement learning agents and robots: a survey. *Machine Learning*,
@@ -1217,6 +1800,10 @@ reinforcement learning agents and robots: a survey. *Machine Learning*,
 Moors, A., Ellsworth, P. C., Scherer, K. R., & Frijda, N. H. (2013).
 Appraisal theories of emotion: state of the art and future development.
 *Emotion Review*, 5(2), 119–124. doi:10.1177/1754073912468165
+
+Mullen, K. T. (1985). The contrast sensitivity of human colour vision to
+red-green and blue-yellow chromatic gratings. *Journal of Physiology*,
+359, 381–400. doi:10.1113/jphysiol.1985.sp015591
 
 Nave, G., Camerer, C., & McCullough, M. (2015). Does oxytocin increase
 trust in humans? A critical review of research. *Perspectives on
@@ -1245,9 +1832,24 @@ Pereira, L. M., Lenaerts, T., Martinez-Vaquero, L. A., & Han, T. A.
 multi-agent systems. In *Proceedings of the 16th International Conference
 on Autonomous Agents and Multiagent Systems (AAMAS 2017)*.
 
+Porter, S., & ten Brinke, L. (2008). Reading between the lies: identifying
+concealed and falsified emotions in universal facial expressions.
+*Psychological Science*, 19(5), 508–514.
+doi:10.1111/j.1467-9280.2008.02116.x
+
+Porter, S., ten Brinke, L., & Wallace, B. (2012). Secrets and lies:
+involuntary leakage in deceptive facial expressions as a function of
+emotional intensity. *Journal of Nonverbal Behavior*, 36, 23–37.
+doi:10.1007/s10919-011-0120-7
+
 Preston, S. D., & de Waal, F. B. M. (2002). Empathy: its ultimate and
 proximate bases. *Behavioral and Brain Sciences*, 25(1), 1–20.
 doi:10.1017/S0140525X02000018
+
+Rice, A., Phillips, P. J., Natu, V., An, X., & O'Toole, A. J. (2013).
+Unaware person recognition from the body when face identification fails.
+*Psychological Science*, 24(11), 2235–2243.
+doi:10.1177/0956797613492986
 
 Roney, J. R., & Simmons, Z. L. (2013). Hormonal predictors of sexual
 motivation in natural menstrual cycles. *Hormones and Behavior*, 63(4),
@@ -1265,8 +1867,24 @@ Scherer, K. R. (2009). The dynamic architecture of emotion: evidence for
 the component process model. *Cognition and Emotion*, 23(7), 1307–1351.
 doi:10.1080/02699930902928969
 
+Searcy, W. A., & Nowicki, S. (2005). *The Evolution of Animal
+Communication: Reliability and Deception in Signaling Systems*.
+Princeton, NJ: Princeton University Press (Monographs in Behavior and
+Ecology).
+
+Sell, A., Tooby, J., & Cosmides, L. (2009). Formidability and the logic
+of human anger. *PNAS*, 106(35), 15073–15078.
+doi:10.1073/pnas.0904312106
+
+Skyrms, B. (2010). *Signals: Evolution, Learning, and Information*.
+Oxford: Oxford University Press. ISBN 978-0-19-958294-5.
+
 Sterling, P. (2012). Allostasis: a model of predictive regulation.
 *Physiology & Behavior*, 106(1), 5–15. doi:10.1016/j.physbeh.2011.06.004
+
+Stevenage, S. V., Nixon, M. S., & Vince, K. (1999). Visual analysis of
+gait as a cue to identity. *Applied Cognitive Psychology*, 13(6),
+513–526. doi:10.1002/(SICI)1099-0720(199912)13:6<513::AID-ACP616>3.0.CO;2-8
 
 Sutton, R. S., Precup, D., & Singh, S. (1999). Between MDPs and
 semi-MDPs: a framework for temporal abstraction in reinforcement
@@ -1303,6 +1921,10 @@ Biology*, 18(3), 295–311. doi:10.1002/ajhb.20510
 Wallen, K. (2001). Sex and context: hormones and primate sexual
 motivation. *Hormones and Behavior*, 40(2), 339–357.
 doi:10.1006/hbeh.2001.1696
+
+Whiten, A., & Byrne, R. W. (1988). Tactical deception in primates.
+*Behavioral and Brain Sciences*, 11(2), 233–244.
+doi:10.1017/S0140525X00049682
 
 Wilson, M. L., & Wrangham, R. W. (2003). Intergroup relations in
 chimpanzees. *Annual Review of Anthropology*, 32, 363–392.
