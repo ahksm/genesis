@@ -1,11 +1,18 @@
 //! The words of the tools' outputs (the lead's decision of 22.11.2026): a
 //! 75 m patch is «участок», a chunk of 64 × 64 patches is «квадрат», and the
 //! window the audit counts food and water in is «окно переписи 2 × 2
-//! квадрата». The sources of the CLI are read as text: their code comments
-//! are English, so every Russian word in them is one a user can read (an
-//! output, an error or a line of `--help`).
+//! квадрата». The sources of the CLI and of the lab it prints (`genesis-lab`:
+//! the audit and the calibration) are read as text: their code comments are
+//! English, so every Russian word in them is one a user can read (an output,
+//! an error or a line of `--help`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// The source folders: the CLI's own and the lab's.
+fn roots() -> [PathBuf; 2] {
+    let cli = Path::new(env!("CARGO_MANIFEST_DIR"));
+    [cli.join("src"), cli.join("../genesis-lab/src")]
+}
 
 /// Every `.rs` file under `src`, with its text in lower case.
 fn sources() -> Vec<(String, String)> {
@@ -21,13 +28,17 @@ fn sources() -> Vec<(String, String)> {
         }
     }
     let mut out = Vec::new();
-    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut out);
+    for root in roots() {
+        walk(&root, &mut out);
+    }
     assert!(out.len() >= 7, "main, march, calibrate, audit and its modules: {}", out.len());
     out
 }
 
+/// A source file by its path inside its `src` folder, CLI or lab.
 fn source(name: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name)).unwrap()
+    let path = roots().iter().map(|r| r.join(name)).find(|p| p.exists()).unwrap_or_else(|| panic!("нет {name}"));
+    std::fs::read_to_string(path).unwrap()
 }
 
 #[test]

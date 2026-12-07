@@ -210,6 +210,9 @@ embedded in the program.
 # a world to show to others: publication profile public
 .\target\release\genesis.exe new worlds\show --seed 7 --profile public
 
+# world with changed rule numbers (number registry: docs/living-world.md, section «Реестр чисел»)
+.\target\release\genesis.exe new worlds\near0 --seed 7 --set world.near_radius=0
+
 # run and watch in the browser (stop with Ctrl+C in the program window)
 .\target\release\genesis.exe view worlds\first
 
@@ -503,6 +506,7 @@ write down the last link of the chain somewhere (it is shown by `info` and
 | `genesis-log` | Checksummed logs, hash chain, atomic file writes |
 | `genesis-runtime` | Shell: running, logs, snapshots, recovery, verification |
 | `genesis-view` | Local API v1 server and the embedded page with the map |
+| `genesis-lab` | Lab: balance audit (`bench --audit`) and terrain number fitting (`bench --calibrate-terrain`); the audit report is text, identical byte for byte with the same settings |
 | `genesis-cli` | The `genesis` command |
 | `client/` | The page: TypeScript and PixiJS (WebGL), built into `client/dist` |
 

@@ -33,6 +33,7 @@
 use crate::{
     BadWater, Brain, BrainError, BrainInfo, CampMemory, CampRelease, CareNow, FoodAversion, FoodValue, MemorySummary,
 };
+use genesis_core::numbers::{self, NumberDef, Override};
 use genesis_core::rng::{Stream, Subsystem, below, chance, stream};
 use genesis_core::{
     Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, Sex, TICKS_PER_DAY, Temperament, Tick,
@@ -281,6 +282,143 @@ const TASTE_PRIOR: u32 = 12_000;
 const TASTE_WINDOW: u32 = 8;
 /// Bites are learned from only when hunger was above this (no fullness).
 const TASTE_MIN_HUNGER: u32 = 100_000;
+
+const SOURCE_AVERSION: &str =
+    "docs/living-world.md, «Врождённое у агентов», «Что агент умеет запоминать и выучивать» (отвращение к еде)";
+const SOURCE_TASTE: &str =
+    "docs/living-world.md, «Врождённое у агентов», «Что агент умеет запоминать и выучивать» (цена каждого вида)";
+
+/// Numbers of this brain in the registry (meals and learning about food:
+/// what the first experiment of the laboratory changes). The defaults are
+/// the constants above.
+pub const NUMBERS: &[NumberDef] = &[
+    NumberDef {
+        name: "brain.meal_gap",
+        default: MEAL_GAP as i64,
+        min: 1,
+        max: TICKS_PER_DAY as i64,
+        unit: "такты (минуты)",
+        about: "укусы одного вида дальше этого друг от друга — разные приёмы пищи",
+        source: SOURCE_AVERSION,
+    },
+    NumberDef {
+        name: "brain.food_blame",
+        default: FOOD_BLAME as i64,
+        min: 1,
+        max: 7 * TICKS_PER_DAY as i64,
+        unit: "такты (минуты)",
+        about: "пища, съеденная за столько до тошноты, считается виноватой",
+        source: SOURCE_AVERSION,
+    },
+    NumberDef {
+        name: "brain.averse_risk",
+        default: AVERSE_RISK as i64,
+        min: 1,
+        max: 1000,
+        unit: "‰ приёмов пищи",
+        about: "вид избегается, пока за такой долей его приёмов шла тошнота",
+        source: SOURCE_AVERSION,
+    },
+    NumberDef {
+        name: "brain.aversion_hold",
+        default: AVERSION_HOLD as i64,
+        min: 1,
+        max: 3 * 365 * TICKS_PER_DAY as i64,
+        unit: "такты (минуты)",
+        about: "сколько держится отвращение после последней тошноты (каждая следующая удваивает)",
+        source: SOURCE_AVERSION,
+    },
+    NumberDef {
+        name: "brain.taste_prior",
+        default: TASTE_PRIOR as i64,
+        min: 0,
+        max: 1_000_000,
+        unit: "ед. шкалы голода за укус",
+        about: "сколько голода, по ожиданию агента, снимет укус незнакомого вида",
+        source: SOURCE_TASTE,
+    },
+    NumberDef {
+        name: "brain.taste_window",
+        default: TASTE_WINDOW as i64,
+        min: 1,
+        max: 1000,
+        unit: "укусы",
+        about: "укусы, по которым ценность вида усредняется просто, дальше среднее забывает старое",
+        source: SOURCE_TASTE,
+    },
+    NumberDef {
+        name: "brain.taste_min_hunger",
+        default: TASTE_MIN_HUNGER as i64,
+        min: 0,
+        max: 1_000_000,
+        unit: "ед. шкалы голода",
+        about: "укус учит ценности вида, только если голод был выше этого (без сытости)",
+        source: SOURCE_TASTE,
+    },
+];
+
+/// Values of [`NUMBERS`] the brain runs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrainNumbers {
+    pub meal_gap: Tick,
+    pub food_blame: Tick,
+    pub averse_risk: u32,
+    pub aversion_hold: Tick,
+    pub taste_prior: u32,
+    pub taste_window: u32,
+    pub taste_min_hunger: u32,
+}
+
+impl Default for BrainNumbers {
+    fn default() -> Self {
+        Self {
+            meal_gap: MEAL_GAP,
+            food_blame: FOOD_BLAME,
+            averse_risk: AVERSE_RISK,
+            aversion_hold: AVERSION_HOLD,
+            taste_prior: TASTE_PRIOR,
+            taste_window: TASTE_WINDOW,
+            taste_min_hunger: TASTE_MIN_HUNGER,
+        }
+    }
+}
+
+impl BrainNumbers {
+    /// The defaults with `overrides` (names of [`NUMBERS`]) applied.
+    pub fn apply(overrides: &[Override]) -> Result<Self, String> {
+        let mut n = Self::default();
+        for o in overrides {
+            let def = numbers::find(NUMBERS, &o.name).ok_or_else(|| numbers::unknown(&o.name))?;
+            def.check(o.value)?;
+            // In range, so the casts are exact.
+            let v = o.value;
+            match def.name {
+                "brain.meal_gap" => n.meal_gap = v as Tick,
+                "brain.food_blame" => n.food_blame = v as Tick,
+                "brain.averse_risk" => n.averse_risk = v as u32,
+                "brain.aversion_hold" => n.aversion_hold = v as Tick,
+                "brain.taste_prior" => n.taste_prior = v as u32,
+                "brain.taste_window" => n.taste_window = v as u32,
+                "brain.taste_min_hunger" => n.taste_min_hunger = v as u32,
+                _ => return Err(numbers::unknown(&o.name)),
+            }
+        }
+        Ok(n)
+    }
+
+    /// Each number with its value, in the order of [`NUMBERS`].
+    pub fn values(&self) -> Vec<(&'static str, i64)> {
+        vec![
+            ("brain.meal_gap", self.meal_gap as i64),
+            ("brain.food_blame", self.food_blame as i64),
+            ("brain.averse_risk", i64::from(self.averse_risk)),
+            ("brain.aversion_hold", self.aversion_hold as i64),
+            ("brain.taste_prior", i64::from(self.taste_prior)),
+            ("brain.taste_window", i64::from(self.taste_window)),
+            ("brain.taste_min_hunger", i64::from(self.taste_min_hunger)),
+        ]
+    }
+}
 /// How far the agent walks back to sleep with the others or at home.
 const ROOST_RANGE: i32 = 32;
 /// With nothing to do, the agent stays this close to home.
@@ -392,21 +530,21 @@ struct Taste {
 }
 
 impl Taste {
-    fn new(species: u16) -> Self {
-        Self { species, value: TASTE_PRIOR, ..Self::default() }
+    fn new(species: u16, n: &BrainNumbers) -> Self {
+        Self { species, value: n.taste_prior, ..Self::default() }
     }
 
     /// Avoided at tick `t` (hunger aside): most meals of it made the agent
     /// sick, and not long ago.
-    fn averse(&self, t: Tick) -> bool {
+    fn averse(&self, t: Tick, n: &BrainNumbers) -> bool {
         self.sick > 0
-            && self.sick * 1000 >= AVERSE_RISK * self.meals.max(1)
-            && t.saturating_sub(self.sick_at) < self.hold()
+            && self.sick * 1000 >= n.averse_risk * self.meals.max(1)
+            && t.saturating_sub(self.sick_at) < self.hold(n)
     }
 
     /// How long the aversion holds after the last nausea.
-    fn hold(&self) -> Tick {
-        AVERSION_HOLD << self.sick.saturating_sub(1).min(4)
+    fn hold(&self, n: &BrainNumbers) -> Tick {
+        n.aversion_hold << self.sick.saturating_sub(1).min(4)
     }
 }
 
@@ -534,6 +672,10 @@ impl Camp {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Mind {
+    /// The brain's registry numbers, set before every decision. Not part
+    /// of the checkpoint: they come from the world passport.
+    #[serde(skip)]
+    n: BrainNumbers,
     water: BTreeMap<(i32, i32), Tick>,
     /// Places to cool down in the heat: shade or shallow water.
     cool: BTreeMap<(i32, i32), Tick>,
@@ -642,6 +784,9 @@ struct Mind {
 pub struct BrainV0 {
     seed: u64,
     salt: u64,
+    /// Registry numbers (the world passport's overrides of [`NUMBERS`]).
+    #[serde(skip)]
+    numbers: BrainNumbers,
     minds: BTreeMap<EntityId, Mind>,
 }
 
@@ -654,7 +799,17 @@ struct CheckpointHead {
 impl BrainV0 {
     /// `seed` and `salt` key the brain's own random streams.
     pub fn new(seed: u64, salt: u64) -> Self {
-        Self { seed, salt, minds: BTreeMap::new() }
+        Self::with_numbers(seed, salt, BrainNumbers::default())
+    }
+
+    /// A brain that runs with other registry numbers.
+    pub fn with_numbers(seed: u64, salt: u64, numbers: BrainNumbers) -> Self {
+        Self { seed, salt, numbers, minds: BTreeMap::new() }
+    }
+
+    /// The registry numbers it runs with.
+    pub fn numbers(&self) -> &BrainNumbers {
+        &self.numbers
     }
 
     /// Places an agent remembers (for tests and the observer).
@@ -821,7 +976,7 @@ impl Mind {
 
     /// Learned hunger relief of a bite of `species`, or the innate guess.
     fn taste(&self, species: u16) -> u32 {
-        self.tastes.iter().find(|t| t.species == species).map_or(TASTE_PRIOR, |t| t.value)
+        self.tastes.iter().find(|t| t.species == species).map_or(self.n.taste_prior, |t| t.value)
     }
 
     /// What a bite of `species` is worth now: nothing while it is avoided.
@@ -837,7 +992,8 @@ impl Mind {
     fn update_avoid(&mut self, obs: &Observation) {
         self.avoid.clear();
         if obs.hunger < HUNGER_DESPERATE {
-            self.avoid.extend(self.tastes.iter().filter(|t| t.averse(obs.tick)).map(|t| t.species));
+            let n = self.n;
+            self.avoid.extend(self.tastes.iter().filter(|t| t.averse(obs.tick, &n)).map(|t| t.species));
         }
     }
 
@@ -845,7 +1001,7 @@ impl Mind {
     fn note_bite(&mut self, species: u16, t: Tick) {
         self.note_species(species);
         if let Some(ts) = self.tastes.iter_mut().find(|ts| ts.species == species) {
-            if ts.meals == 0 || t.saturating_sub(ts.last_bite) > MEAL_GAP {
+            if ts.meals == 0 || t.saturating_sub(ts.last_bite) > self.n.meal_gap {
                 ts.meals += 1;
             }
             ts.last_bite = t;
@@ -867,10 +1023,11 @@ impl Mind {
     /// suspect food was among them, the places drunk at.
     fn blame(&mut self, t: Tick) {
         let mut suspect = false;
-        for ts in self.tastes.iter_mut().filter(|ts| ts.meals > 0 && t.saturating_sub(ts.last_bite) <= FOOD_BLAME) {
+        let n = self.n;
+        for ts in self.tastes.iter_mut().filter(|ts| ts.meals > 0 && t.saturating_sub(ts.last_bite) <= n.food_blame) {
             ts.sick += 1;
             ts.sick_at = t;
-            suspect |= ts.averse(t);
+            suspect |= ts.averse(t, &n);
         }
         if suspect {
             return;
@@ -892,7 +1049,8 @@ impl Mind {
         if species == NO_SPECIES {
             return;
         }
-        self.gave.retain(|g| (g.0, g.1) != (child, species) && t.saturating_sub(g.2) <= FOOD_BLAME);
+        let blame = self.n.food_blame;
+        self.gave.retain(|g| (g.0, g.1) != (child, species) && t.saturating_sub(g.2) <= blame);
         if self.gave.len() == GAVE_LIMIT {
             self.gave.remove(0);
         }
@@ -907,7 +1065,8 @@ impl Mind {
     /// ill.
     fn blame_from_child(&mut self, obs: &Observation) {
         let t = obs.tick;
-        self.gave.retain(|g| t.saturating_sub(g.2) <= FOOD_BLAME);
+        let (blame, hold) = (self.n.food_blame, self.n.aversion_hold);
+        self.gave.retain(|g| t.saturating_sub(g.2) <= blame);
         let ill = |c: EntityId| obs.others.iter().any(|o| o.id == c && o.visibly_ill);
         let mut blamed: Vec<u16> = self.gave.iter().filter(|g| ill(g.0)).map(|g| g.1).collect();
         if blamed.is_empty() {
@@ -916,7 +1075,7 @@ impl Mind {
         self.gave.retain(|g| !ill(g.0));
         blamed.sort_unstable();
         blamed.dedup();
-        self.spoiled.retain(|(s, at)| !blamed.contains(s) && t.saturating_sub(*at) < AVERSION_HOLD);
+        self.spoiled.retain(|(s, at)| !blamed.contains(s) && t.saturating_sub(*at) < hold);
         self.spoiled.extend(blamed.iter().map(|s| (*s, t)));
         if self.spoiled.len() > GAVE_LIMIT {
             self.spoiled.remove(0);
@@ -941,7 +1100,8 @@ impl Mind {
     /// A species it has eaten itself (operator food, with no species, too)
     /// and that no child looked ill after lately: fit for a child.
     fn own_food(&self, species: u16) -> bool {
-        let spoiled = self.spoiled.iter().any(|(s, at)| *s == species && self.now.saturating_sub(*at) < AVERSION_HOLD);
+        let hold = self.n.aversion_hold;
+        let spoiled = self.spoiled.iter().any(|(s, at)| *s == species && self.now.saturating_sub(*at) < hold);
         species == NO_SPECIES || (!spoiled && self.tastes.iter().any(|t| t.species == species && t.meals > 0))
     }
 
@@ -953,20 +1113,21 @@ impl Mind {
     fn note_species(&mut self, species: u16) {
         if species != NO_SPECIES && !self.known_food(species) {
             let at = self.tastes.partition_point(|t| t.species < species);
-            self.tastes.insert(at, Taste::new(species));
+            self.tastes.insert(at, Taste::new(species, &self.n));
         }
     }
 
     /// Learns from the bite of the last tick: how much hunger went away.
     fn learn(&mut self, obs: &Observation) {
         let Some(bite) = self.bite.take() else { return };
-        if bite.hunger < TASTE_MIN_HUNGER || bite.shared {
+        if bite.hunger < self.n.taste_min_hunger || bite.shared {
             return;
         }
         let gain = bite.hunger.saturating_sub(obs.hunger);
         self.note_species(bite.species);
+        let window = self.n.taste_window;
         if let Some(t) = self.tastes.iter_mut().find(|t| t.species == bite.species) {
-            let n = t.bites.min(TASTE_WINDOW - 1);
+            let n = t.bites.min(window - 1);
             t.value = ((u64::from(t.value) * u64::from(n) + u64::from(gain)) / u64::from(n + 1)) as u32;
             t.bites += 1;
         }
@@ -1911,12 +2072,13 @@ impl Mind {
     fn learn_fed(&mut self, obs: &Observation) {
         let Some(f) = obs.fed.filter(|f| f.species != NO_SPECIES) else { return };
         self.note_bite(f.species, obs.tick);
-        if self.last_hunger < TASTE_MIN_HUNGER {
+        if self.last_hunger < self.n.taste_min_hunger {
             return;
         }
         let gain = self.last_hunger.saturating_sub(obs.hunger);
+        let window = self.n.taste_window;
         if let Some(t) = self.tastes.iter_mut().find(|t| t.species == f.species) {
-            let n = t.bites.min(TASTE_WINDOW - 1);
+            let n = t.bites.min(window - 1);
             t.value = ((u64::from(t.value) * u64::from(n) + u64::from(gain)) / u64::from(n + 1)) as u32;
             t.bites += 1;
         }
@@ -2444,6 +2606,15 @@ impl Brain for BrainV0 {
         BrainInfo { name: NAME.into(), version: VERSION, deterministic: true }
     }
 
+    fn number_defs(&self) -> &'static [NumberDef] {
+        NUMBERS
+    }
+
+    fn set_numbers(&mut self, overrides: &[Override]) -> Result<(), BrainError> {
+        self.numbers = BrainNumbers::apply(overrides).map_err(BrainError::Number)?;
+        Ok(())
+    }
+
     fn decide_batch(&mut self, tick: Tick, observations: &[Observation]) -> Vec<Decision> {
         // Forget the dead.
         let alive: std::collections::BTreeSet<EntityId> = observations.iter().map(|o| o.agent).collect();
@@ -2454,6 +2625,7 @@ impl Brain for BrainV0 {
             .map(|obs| {
                 let mut rng = stream(self.seed, self.salt, Subsystem::Brain, obs.agent.0, tick);
                 let mind = self.minds.entry(obs.agent).or_default();
+                mind.n = self.numbers;
                 Decision { agent: obs.agent, action: mind.decide(obs, &mut rng) }
             })
             .collect()
@@ -2479,11 +2651,11 @@ impl Brain for BrainV0 {
         let aversions = mind
             .tastes
             .iter()
-            .filter(|ts| ts.averse(t))
+            .filter(|ts| ts.averse(t, &self.numbers))
             .map(|ts| FoodAversion {
                 species: ts.species,
                 since: ts.sick_at,
-                until: ts.sick_at.saturating_add(ts.hold()),
+                until: ts.sick_at.saturating_add(ts.hold(&self.numbers)),
                 meals: ts.meals,
                 sick: ts.sick,
             })
@@ -2612,6 +2784,45 @@ mod tests {
                 assert!(t.value <= 60_000, "taste {t:?}");
             }
         }
+    }
+
+    #[test]
+    fn registry_numbers_default_to_the_constants() {
+        let n = BrainNumbers::default();
+        for def in NUMBERS {
+            assert!(def.name.starts_with("brain.") && def.min <= def.default && def.default <= def.max, "{}", def.name);
+            let value = n.values().into_iter().find(|(name, _)| *name == def.name).unwrap().1;
+            assert_eq!(value, def.default, "{}", def.name);
+            // Every number is applied.
+            let other = if def.default < def.max { def.default + 1 } else { def.default - 1 };
+            let set = BrainNumbers::apply(&[Override { name: def.name.into(), value: other }]).unwrap();
+            assert_eq!(set.values().into_iter().find(|(name, _)| *name == def.name).unwrap().1, other);
+        }
+        assert_eq!(n.values().len(), NUMBERS.len());
+        assert_eq!((n.meal_gap, n.taste_window, n.aversion_hold), (60, 8, 180 * TICKS_PER_DAY));
+        let mut brain = BrainV0::new(1, 0);
+        let e = brain.set_numbers(&[Override { name: "brain.nothing".into(), value: 1 }]).unwrap_err();
+        assert!(e.to_string().contains("неизвестное число «brain.nothing»"), "{e}");
+        let e = brain.set_numbers(&[Override { name: "brain.averse_risk".into(), value: 0 }]).unwrap_err();
+        assert!(e.to_string().contains("от 1 до 1000"), "{e}");
+        brain.set_numbers(&[Override { name: "brain.meal_gap".into(), value: 30 }]).unwrap();
+        assert_eq!(brain.numbers().meal_gap, 30);
+    }
+
+    /// A meal gap of one tick makes every bite a meal: the brain reads its
+    /// numbers, and the defaults decide as before.
+    #[test]
+    fn the_meal_gap_is_read_from_the_numbers() {
+        let mut mind = Mind::default();
+        for k in 0..5 {
+            mind.note_bite(6, k * 2);
+        }
+        assert_eq!(mind.tastes[0].meals, 1);
+        let mut mind = Mind { n: BrainNumbers { meal_gap: 1, ..BrainNumbers::default() }, ..Mind::default() };
+        for k in 0..5 {
+            mind.note_bite(6, k * 2);
+        }
+        assert_eq!(mind.tastes[0].meals, 5);
     }
 
     #[test]
@@ -3075,9 +3286,14 @@ mod tests {
         assert_eq!(mind.decide(&on_food(later.clone(), 3, 8), &mut rng), Action::Eat);
         assert_eq!(mind.worth(6, 8), 0);
         // The observer sees what it avoids, and since when.
-        let summary = BrainV0 { seed: 1, salt: 0, minds: BTreeMap::from([(EntityId(1), mind.clone())]) }
-            .memory_summary(EntityId(1))
-            .unwrap();
+        let summary = BrainV0 {
+            seed: 1,
+            salt: 0,
+            numbers: BrainNumbers::default(),
+            minds: BTreeMap::from([(EntityId(1), mind.clone())]),
+        }
+        .memory_summary(EntityId(1))
+        .unwrap();
         assert_eq!(summary.aversions.len(), 1);
         assert_eq!((summary.aversions[0].species, summary.aversions[0].since), (6, sick.tick));
         assert!(summary.bad_water.is_empty(), "a new food was to blame, not the water");

@@ -19,6 +19,7 @@ genesis-log.workspace = true
 genesis-runtime.workspace = true
 genesis-view.workspace = true
 genesis-pack.workspace = true
+genesis-lab.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
