@@ -331,10 +331,13 @@ pub struct ProceduralSource {
     forest: Stream,
 }
 
-/// The source a terrain spec asks for.
-pub fn source_of(spec: &TerrainSpec, seed: u64) -> Box<dyn ChunkSource> {
+/// The source a terrain spec asks for, when the core can make it alone:
+/// `None` for a ground pack, whose data the shell reads
+/// ([`crate::ground_pack::PackSource::open`]).
+pub fn source_of(spec: &TerrainSpec, seed: u64) -> Option<Box<dyn ChunkSource>> {
     match spec {
-        TerrainSpec::Procedural(params) => Box::new(ProceduralSource::new(seed, *params)),
+        TerrainSpec::Procedural(params) => Some(Box::new(ProceduralSource::new(seed, *params))),
+        TerrainSpec::Pack(_) => None,
     }
 }
 
