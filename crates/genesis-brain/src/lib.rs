@@ -16,8 +16,9 @@
 
 pub mod cause;
 pub mod v0;
+pub mod v1;
 
-pub use cause::{Cause, Drive, Rule, Target, TargetFrom};
+pub use cause::{Cause, Drive, Need, Rule, Target, TargetFrom};
 
 use genesis_core::numbers::{NumberDef, Override};
 use genesis_core::{Decision, EntityId, Observation, Tick};

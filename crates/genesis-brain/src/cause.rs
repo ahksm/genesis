@@ -15,7 +15,11 @@
 use genesis_core::EntityId;
 use serde::{Deserialize, Serialize};
 
-/// The rule of brain v0 that chose the action. Only append.
+/// The rule of the brain that chose the action: a branch of brain v0, or
+/// (from [`Rule::V1DrinkHere`] on) an option of mind v1. In a world of
+/// mind v1, a v0 rule marks innate or legacy behaviour that mind v1 hands
+/// to v0's code (care of the young, the night's camp, company): see
+/// [`Rule::legacy_in_v1`]. Only append.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Rule {
     /// The brain did not say (a brain without cause records).
@@ -117,6 +121,22 @@ pub enum Rule {
     // Overrides.
     SpareWound,
     GiveUpTarget,
+    // Mind v1: options chosen by their value to the drives.
+    V1DrinkHere,
+    V1EatHere,
+    V1GoToWater,
+    V1GoToFood,
+    V1SearchWater,
+    V1SearchFood,
+    V1Sleep,
+    V1KeepSleeping,
+    V1Wake,
+    V1SeekCool,
+    V1WarmUp,
+    V1Rest,
+    V1Social,
+    V1Night,
+    V1Startled,
 }
 
 /// What a need was when it drove the choice. Levels are whole percent
@@ -146,6 +166,46 @@ pub enum Drive {
     Urge(u8),
     /// Daylight, % of full daylight (nightfall).
     Dark(u8),
+    /// Mind v1: the drive the chosen option serves most, its deviation
+    /// from its set point (‰ of the drive's scale), the option's value and
+    /// its margin over the runner-up, both in drive points (thousandths of
+    /// the drive of one need at full deviation and full weight), as they
+    /// were when the option was chosen.
+    Homeostatic { need: Need, deviation: u16, value: i32, margin: i32 },
+}
+
+/// A body variable mind v1 regulates (its drives, `docs/design/mind-v1.md`,
+/// 6.1). Only append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Need {
+    Thirst,
+    Hunger,
+    /// Energy spent (low energy is a large deviation).
+    Fatigue,
+    /// Core above its set point, or the skin above the comfort band.
+    Heat,
+    /// Core below its set point, or the skin below the comfort band.
+    Cold,
+    Pain,
+    Malaise,
+}
+
+impl Need {
+    /// Every need, in stored order.
+    pub const ALL: [Need; 7] =
+        [Need::Thirst, Need::Hunger, Need::Fatigue, Need::Heat, Need::Cold, Need::Pain, Need::Malaise];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Need::Thirst => "thirst",
+            Need::Hunger => "hunger",
+            Need::Fatigue => "fatigue",
+            Need::Heat => "heat",
+            Need::Cold => "cold",
+            Need::Pain => "pain",
+            Need::Malaise => "malaise",
+        }
+    }
 }
 
 impl Drive {
@@ -215,7 +275,7 @@ pub struct Cause {
 
 impl Rule {
     /// Every rule, in stored order.
-    pub const ALL: [Rule; 88] = {
+    pub const ALL: [Rule; 103] = {
         use Rule::*;
         [
             Unknown,
@@ -306,8 +366,30 @@ impl Rule {
             IdleWander,
             SpareWound,
             GiveUpTarget,
+            V1DrinkHere,
+            V1EatHere,
+            V1GoToWater,
+            V1GoToFood,
+            V1SearchWater,
+            V1SearchFood,
+            V1Sleep,
+            V1KeepSleeping,
+            V1Wake,
+            V1SeekCool,
+            V1WarmUp,
+            V1Rest,
+            V1Social,
+            V1Night,
+            V1Startled,
         ]
     };
+
+    /// A rule of brain v0: in a world of mind v1 it marks innate or legacy
+    /// behaviour that mind v1 hands to v0's code (step 1 of
+    /// `docs/design/mind-v1.md`, section 9), not a choice by the drives.
+    pub fn legacy_in_v1(self) -> bool {
+        (self as u32) < (Rule::V1DrinkHere as u32) && self != Rule::Unknown
+    }
 
     /// A stable id for the API (snake case).
     pub fn id(self) -> &'static str {
@@ -420,6 +502,23 @@ impl Rule {
             IdleWander => ("idle_wander", "nothing presses and no one in sight: it wanders"),
             SpareWound => ("spare_wound", "its wound aches from walking: it rests instead of the step"),
             GiveUpTarget => ("give_up_target", "the target came no closer for long: it gives it up and wanders"),
+            V1DrinkHere => {
+                ("v1_drink_here", "drinks the water within reach: worth more to its drives than anything else")
+            }
+            V1EatHere => ("v1_eat_here", "eats the food under it: worth more to its drives than anything else"),
+            V1GoToWater => ("v1_go_to_water", "walks to water it knows: the drink is worth the walk"),
+            V1GoToFood => ("v1_go_to_food", "walks to food it knows: the meal is worth the walk"),
+            V1SearchWater => ("v1_search_water", "looks for water where it has not been lately: worth the chance"),
+            V1SearchFood => ("v1_search_food", "looks for food where it has not been lately: worth the chance"),
+            V1Sleep => ("v1_sleep", "lies down to sleep: the rest is worth the time"),
+            V1KeepSleeping => ("v1_keep_sleeping", "sleeps on: more sleep is still worth the time"),
+            V1Wake => ("v1_wake", "wakes up: something else is now worth more than sleep"),
+            V1SeekCool => ("v1_seek_cool", "too hot: goes to, or stays at, the coolest place it knows"),
+            V1WarmUp => ("v1_warm_up", "too cold: gets out of water, close to others, or moving"),
+            V1Rest => ("v1_rest", "rests where it is: nothing is worth the effort"),
+            V1Social => ("v1_social", "no need is worth acting on: it keeps with the others (brain v0's ways)"),
+            V1Night => ("v1_night", "no need is worth acting on at night: it settles for the night (brain v0's ways)"),
+            V1Startled => ("v1_startled", "a loud sound, or a cry from its young one, woke it (innate startle)"),
         }
     }
 }
@@ -437,10 +536,12 @@ impl Drive {
             Drive::Malaise(_) => "malaise",
             Drive::Urge(_) => "urge",
             Drive::Dark(_) => "light",
+            Drive::Homeostatic { need, .. } => need.id(),
         }
     }
 
-    /// The level as a number (%; deci-°C for the body, whole °C felt).
+    /// The level as a number (%; deci-°C for the body, whole °C felt; for
+    /// mind v1 the deviation from the set point, %).
     pub fn level(self) -> i32 {
         match self {
             Drive::Hunger(v)
@@ -452,6 +553,7 @@ impl Drive {
             | Drive::Dark(v) => i32::from(v),
             Drive::Cold(t) | Drive::Heat(t) => i32::from(t),
             Drive::Felt(t) => i32::from(t),
+            Drive::Homeostatic { deviation, .. } => i32::from(deviation / 10),
         }
     }
 
@@ -474,6 +576,11 @@ impl Drive {
             Drive::Malaise(v) => format!("feels unwell {}", pct(v)),
             Drive::Urge(v) => format!("urge {}", pct(v)),
             Drive::Dark(v) => format!("light {}", pct(v)),
+            Drive::Homeostatic { need, deviation, value, margin } => format!(
+                "{} {}% off its set point; the option was worth {value}, {margin} more than the next best",
+                need.id(),
+                deviation / 10
+            ),
         }
     }
 }

@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 mod kin;
+pub(crate) use kin::CHILD_SIZE;
 
 const NAME: &str = "genesis.brain.v0.associative";
 /// 18: hearing (#47): a cry heard from out of sight draws one whose young
@@ -139,7 +140,7 @@ const FEEL_COLD: i16 = 150;
 /// Felt temperature above which the agent feels hot.
 const FEEL_HOT: i16 = 280;
 /// Light below which it is night for the agent.
-const NIGHT: u16 = 300;
+pub(crate) const NIGHT: u16 = 300;
 /// Light of the sun in which shade helps.
 const SUN: u16 = 600;
 /// Core temperature below which the agent seeks warmth before sleep.
@@ -264,7 +265,7 @@ const WATER_LIMIT: usize = 64;
 /// Places to cool down remembered per agent.
 const COOL_LIMIT: usize = 24;
 /// How far a heating agent walks to a cool place it knows.
-const COOL_RANGE: i32 = 16;
+pub(crate) const COOL_RANGE: i32 = 16;
 /// Chance per tick, ‰, that an agent sets off for a cooler place in
 /// sight: not yet heating, and heating.
 const COOL_SET_OFF: u32 = 300;
@@ -515,10 +516,10 @@ enum Goal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct FoodPlace {
-    species: u16,
-    units: u16,
-    seen: Tick,
+pub(crate) struct FoodPlace {
+    pub(crate) species: u16,
+    pub(crate) units: u16,
+    pub(crate) seen: Tick,
 }
 
 /// What the agent learned about one species.
@@ -538,7 +539,7 @@ struct Taste {
 }
 
 impl Taste {
-    fn new(species: u16, n: &BrainNumbers) -> Self {
+    pub(crate) fn new(species: u16, n: &BrainNumbers) -> Self {
         Self { species, value: n.taste_prior, ..Self::default() }
     }
 
@@ -576,16 +577,16 @@ struct Seen {
 
 /// A bite taken last tick, to learn from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Bite {
-    species: u16,
-    hunger: u32,
+pub(crate) struct Bite {
+    pub(crate) species: u16,
+    pub(crate) hunger: u32,
     /// Someone else stood on the cell: they may have taken the food.
-    shared: bool,
+    pub(crate) shared: bool,
 }
 
 /// What a walk is for: what to forget if the target cannot be reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Why {
+pub(crate) enum Why {
     Food,
     Water,
     Roam,
@@ -657,7 +658,7 @@ struct Camp {
 }
 
 impl Camp {
-    fn new(at: (i32, i32), since: Tick, grown: bool) -> Self {
+    pub(crate) fn new(at: (i32, i32), since: Tick, grown: bool) -> Self {
         Self {
             x: at.0,
             y: at.1,
@@ -679,15 +680,15 @@ impl Camp {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Mind {
+pub(crate) struct Mind {
     /// The brain's registry numbers, set before every decision. Not part
     /// of the checkpoint: they come from the world passport.
     #[serde(skip)]
-    n: BrainNumbers,
-    water: BTreeMap<(i32, i32), Tick>,
+    pub(crate) n: BrainNumbers,
+    pub(crate) water: BTreeMap<(i32, i32), Tick>,
     /// Places to cool down in the heat: shade or shallow water.
-    cool: BTreeMap<(i32, i32), Tick>,
-    food: BTreeMap<(i32, i32), FoodPlace>,
+    pub(crate) cool: BTreeMap<(i32, i32), Tick>,
+    pub(crate) food: BTreeMap<(i32, i32), FoodPlace>,
     tastes: Vec<Taste>,
     regions: BTreeMap<(i32, i32), Region>,
     camp: Option<Camp>,
@@ -703,10 +704,10 @@ struct Mind {
     /// Its last action was a step, and the share of its recent steps that
     /// did not move it, ‰.
     tried: bool,
-    pace_lost: u16,
+    pub(crate) pace_lost: u16,
     /// Hunger or thirst is critical and not yet relieved: the day range
     /// does not bind.
-    critical: bool,
+    pub(crate) critical: bool,
     /// On its evening walk to the camp.
     returning: bool,
     /// The worst hunger since it last lay down for the night.
@@ -721,9 +722,9 @@ struct Mind {
     heading: Option<Dir>,
     goal: Option<Goal>,
     /// Where the agent is walking to explore.
-    roam: Option<(i32, i32)>,
+    pub(crate) roam: Option<(i32, i32)>,
     nav: Option<Nav>,
-    bite: Option<Bite>,
+    pub(crate) bite: Option<Bite>,
     /// Remembered water places later seen dry.
     dried: u32,
     /// Where the agent stood at the last decision.
@@ -776,7 +777,7 @@ struct Mind {
     swap: Option<EntityId>,
     /// A wound is open (or a small child of its own on foot looks ill) and
     /// no need presses: by day it keeps within [`CAMP_RADIUS`] of its camp.
-    lame: bool,
+    pub(crate) lame: bool,
     /// Bites given lately to a child that looked well: the child, the
     /// species, when.
     gave: Vec<(EntityId, u16, Tick)>,
@@ -789,7 +790,7 @@ struct Mind {
     /// Why it chose the action of this decision (taken out after each
     /// decision; never part of a checkpoint).
     #[serde(skip)]
-    cause: Cause,
+    pub(crate) cause: Cause,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -852,8 +853,8 @@ impl BrainV0 {
 /// The cells in sight, indexed by offset. Cells come row by row inside
 /// the square of the sight radius, with holes where hills or trees hide
 /// the ground: a hole is unknown, like what lies beyond the square.
-struct View<'a> {
-    cells: &'a [CellObs],
+pub(crate) struct View<'a> {
+    pub(crate) cells: &'a [CellObs],
     x0: i32,
     y0: i32,
     w: i32,
@@ -864,7 +865,7 @@ struct View<'a> {
 }
 
 impl<'a> View<'a> {
-    fn new(obs: &'a Observation) -> Self {
+    pub(crate) fn new(obs: &'a Observation) -> Self {
         let cells = obs.cells.as_slice();
         let (Some(first), Some(last)) = (cells.first(), cells.last()) else {
             return Self { cells, x0: 0, y0: 0, w: 0, h: 0, index: Vec::new() };
@@ -892,7 +893,7 @@ impl<'a> View<'a> {
         self.cells.is_empty()
     }
 
-    fn at(&self, dx: i32, dy: i32) -> Option<&'a CellObs> {
+    pub(crate) fn at(&self, dx: i32, dy: i32) -> Option<&'a CellObs> {
         let (i, j) = (dx - self.x0, dy - self.y0);
         if i < 0 || j < 0 || i >= self.w || j >= self.h {
             return None;
@@ -911,7 +912,7 @@ impl<'a> View<'a> {
     }
 
     /// Passable without wading.
-    fn dry(&self, d: Dir) -> bool {
+    pub(crate) fn dry(&self, d: Dir) -> bool {
         self.dir(d).is_some_and(|c| c.passable() && !c.water)
     }
 
@@ -919,7 +920,7 @@ impl<'a> View<'a> {
         self.dir(d).is_some_and(|c| c.passable())
     }
 
-    fn water_near(&self) -> bool {
+    pub(crate) fn water_near(&self) -> bool {
         (-1..=1).any(|dy| (-1..=1).any(|dx| self.at(dx, dy).is_some_and(|c| c.drinkable())))
     }
 }
@@ -936,7 +937,7 @@ fn region_center(r: (i32, i32)) -> (i32, i32) {
     (r.0 * REGION + REGION / 2, r.1 * REGION + REGION / 2)
 }
 
-fn reach(dx: i8, dy: i8) -> i32 {
+pub(crate) fn reach(dx: i8, dy: i8) -> i32 {
     i32::from(dx).abs().max(i32::from(dy).abs())
 }
 
@@ -991,7 +992,7 @@ fn forget_oldest(map: &mut BTreeMap<(i32, i32), Tick>, limit: usize) {
 
 impl Mind {
     /// The camp as the observer sees it.
-    fn camp_memory(&self) -> Option<CampMemory> {
+    pub(crate) fn camp_memory(&self) -> Option<CampMemory> {
         self.camp.map(|c| CampMemory {
             x: c.x,
             y: c.y,
@@ -1009,16 +1010,16 @@ impl Mind {
     }
 
     /// Learned hunger relief of a bite of `species`, or the innate guess.
-    fn taste(&self, species: u16) -> u32 {
+    pub(crate) fn taste(&self, species: u16) -> u32 {
         self.tastes.iter().find(|t| t.species == species).map_or(self.n.taste_prior, |t| t.value)
     }
 
     /// What a bite of `species` is worth now: nothing while it is avoided.
-    fn appeal(&self, species: u16) -> u32 {
+    pub(crate) fn appeal(&self, species: u16) -> u32 {
         if self.avoids(species) { 0 } else { self.taste(species) }
     }
 
-    fn avoids(&self, species: u16) -> bool {
+    pub(crate) fn avoids(&self, species: u16) -> bool {
         self.avoid.contains(&species)
     }
 
@@ -1032,7 +1033,7 @@ impl Mind {
     }
 
     /// A bite of `species` decided at `t`: a meal begins after a pause.
-    fn note_bite(&mut self, species: u16, t: Tick) {
+    pub(crate) fn note_bite(&mut self, species: u16, t: Tick) {
         self.note_species(species);
         if let Some(ts) = self.tastes.iter_mut().find(|ts| ts.species == species) {
             if ts.meals == 0 || t.saturating_sub(ts.last_bite) > self.n.meal_gap {
@@ -1043,7 +1044,7 @@ impl Mind {
     }
 
     /// A drink decided at `t` where the agent stands.
-    fn note_drink(&mut self, obs: &Observation) {
+    pub(crate) fn note_drink(&mut self, obs: &Observation) {
         let (here, t) = ((obs.x, obs.y), obs.tick);
         self.drinks.retain(|(p, at)| *p != here && t.saturating_sub(*at) <= WATER_BLAME);
         if self.drinks.len() == DRINKS_LIMIT {
@@ -1079,7 +1080,7 @@ impl Mind {
     }
 
     /// A bite of `species` given at `t` to `child`, which looked well.
-    fn note_gave(&mut self, child: EntityId, species: u16, t: Tick) {
+    pub(crate) fn note_gave(&mut self, child: EntityId, species: u16, t: Tick) {
         if species == NO_SPECIES {
             return;
         }
@@ -1125,7 +1126,7 @@ impl Mind {
 
     /// Drinking at `p` made the agent sick lately (`margin` more cells
     /// count for water seen from afar: one drinks beside it).
-    fn bad_water_at(&self, p: (i32, i32), margin: i32, t: Tick) -> bool {
+    pub(crate) fn bad_water_at(&self, p: (i32, i32), margin: i32, t: Tick) -> bool {
         self.bad_water.iter().any(|(q, at)| {
             chebyshev(q.0, q.1, p.0, p.1) <= BAD_WATER_NEAR + margin && t.saturating_sub(*at) < BAD_WATER_FOR
         })
@@ -1302,7 +1303,7 @@ impl Mind {
     }
 
     /// `p` was given up as a target lately.
-    fn shuns(&self, p: (i32, i32), tick: Tick) -> bool {
+    pub(crate) fn shuns(&self, p: (i32, i32), tick: Tick) -> bool {
         self.shunned.iter().any(|(q, t)| *q == p && tick.saturating_sub(*t) < SHUN_FOR)
     }
 
@@ -1323,7 +1324,7 @@ impl Mind {
         })
     }
 
-    fn nearest_in(
+    pub(crate) fn nearest_in(
         &self,
         map: &BTreeMap<(i32, i32), Tick>,
         obs: &Observation,
@@ -1370,7 +1371,7 @@ impl Mind {
 
     /// The nearest region not seen for a day within the day range, to look
     /// for water.
-    fn unseen_region(&self, obs: &Observation, wide: bool) -> Option<(i32, i32)> {
+    pub(crate) fn unseen_region(&self, obs: &Observation, wide: bool) -> Option<(i32, i32)> {
         let here = region_of(obs.x, obs.y);
         let mut best: Option<(i32, (i32, i32))> = None;
         for dy in -4..=4 {
@@ -1393,7 +1394,7 @@ impl Mind {
 
     /// A region worth a look when no food is known: one with food plants
     /// not seen for a while, or one never seen; within the day range.
-    fn explore_target(&self, obs: &Observation) -> Option<(i32, i32)> {
+    pub(crate) fn explore_target(&self, obs: &Observation) -> Option<(i32, i32)> {
         let here = region_of(obs.x, obs.y);
         let score = |r: (i32, i32), worth: u64| {
             let (cx, cy) = region_center(r);
@@ -1435,7 +1436,7 @@ impl Mind {
     /// opens closer to the target. A target that comes no closer for a
     /// while, or that the agent walks round in a circle for, is given up:
     /// what it was for (`why`) is then forgotten.
-    fn step_towards(
+    pub(crate) fn step_towards(
         &mut self,
         obs: &Observation,
         view: &View<'_>,
@@ -1577,7 +1578,7 @@ impl Mind {
 
     /// Walks on in the same direction most of the time, turning at
     /// obstacles. `move_per_mille` is the chance to move at all.
-    fn wander(&mut self, view: &View<'_>, rng: &mut Stream, move_per_mille: u32, wade: bool) -> Action {
+    pub(crate) fn wander(&mut self, view: &View<'_>, rng: &mut Stream, move_per_mille: u32, wade: bool) -> Action {
         if !chance(rng, move_per_mille) {
             return Action::Rest;
         }
@@ -1609,7 +1610,7 @@ impl Mind {
     }
 
     /// Water is found low down: with none known, walk downhill.
-    fn downhill(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream) -> Action {
+    pub(crate) fn downhill(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream) -> Action {
         let here = obs.elevation;
         let lowest = Dir::ALL
             .into_iter()
@@ -1897,7 +1898,7 @@ impl Mind {
     /// at its own pace. Not while a need is critical; a carer does not
     /// start while a child of hers in sight is not beside her; a child
     /// with the one it is attached to in sight stays with that one.
-    fn homeward(&mut self, obs: &Observation) -> Option<(i32, i32)> {
+    pub(crate) fn homeward(&mut self, obs: &Observation) -> Option<(i32, i32)> {
         let due = self.due_home(obs).filter(|_| self.carer_in_sight(obs).is_none());
         self.returning = due.is_some() && (self.returning || !self.dependant_astray(obs));
         due.filter(|_| self.returning)
@@ -1923,7 +1924,7 @@ impl Mind {
         (d > reached && (left <= walk || left >= TICKS_PER_DAY - DUSK_PASSED || tired)).then_some(camp)
     }
 
-    fn fall_asleep(&mut self, obs: &Observation) -> Action {
+    pub(crate) fn fall_asleep(&mut self, obs: &Observation) -> Action {
         if obs.light < NIGHT {
             self.note_night(obs);
         }
@@ -2568,7 +2569,7 @@ impl Mind {
     /// How much cooler a cell in sight would leave the agent than the
     /// open ground, deci-°C (innate: shade cools in the sun, water cools
     /// a heating body, company and walking warm). `None`: no place to be.
-    fn coolness(obs: &Observation, c: &CellObs, heating: bool) -> Option<i32> {
+    pub(crate) fn coolness(obs: &Observation, c: &CellObs, heating: bool) -> Option<i32> {
         if !c.passable() || (c.water && !heating) {
             return None;
         }
@@ -3888,7 +3889,7 @@ mod tests {
         }
     }
 
-    fn at(obs: &Observation, tick: Tick, others: Vec<AgentObs>) -> Observation {
+    pub(crate) fn at(obs: &Observation, tick: Tick, others: Vec<AgentObs>) -> Observation {
         Observation { tick, others, ..obs.clone() }
     }
 
