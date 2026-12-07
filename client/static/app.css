@@ -1276,6 +1276,8 @@ body.no-inspector .inspector { display: none; }
 .dtable thead th.sorted::after { content: " ▲"; font-size: 9px; }
 .dtable thead th.sorted.desc::after { content: " ▼"; }
 .dtable td.num, .dtable th.num { text-align: right; font-family: var(--mono); font-size: 12px; }
+.dtable td.num, .dtable th.num { background: transparent; border: 0; border-bottom: 1px solid #23282d; border-radius: 0; width: auto; padding: 5px 9px; }
+.dtable thead th.num { background: var(--panel-2); font-family: inherit; font-size: 11px; }
 .dtable td.mono { font-family: var(--mono); font-size: 12px; }
 .dtable td.wrap { white-space: normal; min-width: 220px; max-width: 460px; line-height: 1.35; }
 .dtable tbody tr { cursor: pointer; }
