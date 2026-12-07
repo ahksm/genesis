@@ -9,7 +9,8 @@
 //!   table ([`SURVIVAL_PPM`]);
 //! - a woman's first birth at 18–21 years (mean 19.5) and births 36–53
 //!   months apart (mean 3.7 years), weaning before 2.8 years (Robson &
-//!   Wood 2008, table 2: forager means);
+//!   Wood 2008, table 2 and its notes: forager means; first birth 18.8
+//!   Hadza to 20.5 Hiwi, birth intervals 3.2 Ache to 4.1 !Kung years);
 //! - kin who live together: an elder couple (or the one left of it) with
 //!   adult children who stayed, their partners from elsewhere and their
 //!   children; unrelated nuclear families; unrelated single adults. Either
@@ -30,9 +31,11 @@ use crate::time::{TICKS_PER_DAY, TICKS_PER_YEAR};
 const KEY_COMPOSE: u64 = 1 << 62 | 1;
 const KEY_GENES: u64 = 1 << 62 | 2;
 
-/// Size of the band when the config does not say: Kelly's "magic number"
-/// of about 25 and below the medians of 28–30 (see `docs/presets.md`),
-/// kept small so that a world year still runs in well under a minute.
+/// Size of the band when the config does not say: just under the median
+/// residential group of foragers, 27 people (263 groups, Marlowe 2005, as
+/// tabulated by Smith et al. 2010, table 1), and under the ~30 of a Hadza
+/// camp (see `docs/presets.md`); kept small so that a world year still
+/// runs in well under a minute.
 pub const BAND_SIZE: u32 = 25;
 /// Fewest and most founders of a band.
 pub const BAND_MIN: u32 = 4;
@@ -56,8 +59,8 @@ pub const SURVIVAL_PPM: [u32; 81] = [
     117_307, 107_421, 97_708, 88_223, 79_023, 70_168, 61_716, 53_722, 46_239,
 ];
 
-/// A woman's first birth, days of age (18–21 years: mean 19.5).
-const FIRST_BIRTH_DAYS: (u32, u32) = (18 * YEAR_DAYS, 22 * YEAR_DAYS - 1);
+/// A woman's first birth, days of age (from 18 to 21 years: mean 19.5).
+const FIRST_BIRTH_DAYS: (u32, u32) = (18 * YEAR_DAYS, 21 * YEAR_DAYS);
 /// Between two births, days (36–53 months of 30 days: mean 3.7 years).
 const BIRTH_GAP_DAYS: (u32, u32) = (36 * 30, 53 * 30);
 /// No births from this age, years (the base pack's female fertility is 0 from 45).
