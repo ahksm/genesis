@@ -197,6 +197,9 @@
 # мир для показа другим: профиль публикации public
 .\target\release\genesis.exe new worlds\show --seed 7 --profile public
 
+# мир с изменёнными числами правил (реестр чисел: docs/living-world.md, «Реестр чисел»)
+.\target\release\genesis.exe new worlds\near0 --seed 7 --set world.near_radius=0
+
 # запустить и смотреть в браузере (остановка — Ctrl+C в окне программы)
 .\target\release\genesis.exe view worlds\first
 
@@ -480,6 +483,7 @@ Node.js). Как программа и страница говорят друг 
 | `genesis-log` | Журналы с контрольными суммами, цепочка хешей, атомарная запись файлов |
 | `genesis-runtime` | Оболочка: запуск, журналы, снимки, восстановление, проверка |
 | `genesis-view` | Локальный сервер API v1 и встроенная страница с картой |
+| `genesis-lab` | Лаборатория: аудит баланса (`bench --audit`) и подбор чисел местности (`bench --calibrate-terrain`); отчёт аудита — текст, одинаковый байт в байт при тех же настройках |
 | `genesis-cli` | Команда `genesis` |
 | `client/` | Страница: TypeScript и PixiJS (WebGL), собранная в `client/dist` |
 

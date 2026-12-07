@@ -1,7 +1,7 @@
 //! `genesis`: create, run, check and inspect worlds.
 
 /// `println!` that survives a closed reader (`genesis events | head`): see [`print_line`].
-/// Defined before `mod audit`, so that module prints through it too.
+/// Defined before `mod march`, so that module prints through it too.
 macro_rules! println {
     () => {
         $crate::print_line(format_args!(""))
@@ -11,23 +11,24 @@ macro_rules! println {
     };
 }
 
-mod audit;
-mod calibrate;
 mod march;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use genesis_access::{Action, Actor, Profile, authorize};
 use genesis_brain::v0::BrainV0;
+use genesis_core::numbers::{self, parse_assignment};
 use genesis_core::{Activity, EventKind, Preset, TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_YEAR, Tick, WorldConfig};
+pub(crate) use genesis_lab::{PATCH_M, distance};
+use genesis_lab::{audit, calibrate};
 use genesis_log::chain::hex;
 use genesis_pack::ground::{self, GroundPack};
 use genesis_runtime::{
-    Durability, Options, Pace, Problem, Runtime, inspect, inspect_with, read_events, read_passport, read_run_header,
-    verify, verify_with,
+    Durability, NumberOverride, Options, Pace, Problem, Runtime, inspect, inspect_with, read_events, read_passport,
+    read_run_header, verify, verify_with,
 };
 use genesis_view::{ViewOptions, text};
-use std::io::{self, Write as _};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -55,8 +56,38 @@ fn print_line(args: std::fmt::Arguments<'_>) {
             Err(e) => panic!("failed printing to stdout: {e}"),
         }
     }
+    reader_gone();
+}
+
+/// Stdout's reader has gone: a running world stops as on Ctrl+C.
+fn reader_gone() {
     if let Some(stop) = RUNNING.get() {
         stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Stdout as a writer for the lab's reports, with the rules of [`print_line`]:
+/// once the reader has gone, the rest is dropped.
+struct Stdout;
+
+impl Write for Stdout {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !STDOUT_GONE.load(Ordering::SeqCst) {
+            match io::stdout().lock().write_all(buf) {
+                Ok(()) => return Ok(buf.len()),
+                Err(e) if e.kind() == io::ErrorKind::BrokenPipe => STDOUT_GONE.store(true, Ordering::SeqCst),
+                Err(e) => return Err(e),
+            }
+        }
+        reader_gone();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match io::stdout().lock().flush() {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -91,6 +122,10 @@ enum Command {
         /// Климат: warm_dry_summer (тёплый, сухое лето), temperate (умеренный) или harsh (суровый)
         #[arg(long)]
         climate: Option<String>,
+        /// Изменить число правил из реестра: --set имя=значение, можно несколько раз (например
+        /// --set world.near_radius=0); список чисел — docs/living-world.md, «Реестр чисел»
+        #[arg(long = "set", value_name = "ИМЯ=ЗНАЧЕНИЕ")]
+        set: Vec<String>,
         /// Папка пакета местности: местность берётся из него, а не строится из зерна
         #[arg(long, value_name = "ПАПКА")]
         pack: Option<PathBuf>,
@@ -255,13 +290,13 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, preset, salt, profile, climate, pack, outside } => {
+        Command::New { dir, seed, agents, preset, salt, profile, climate, set, pack, outside } => {
             let mut c = config(seed, agents, salt, climate.as_deref(), &preset)?;
             if let Some(at) = &pack {
                 c.terrain = pack_terrain(at, &outside)?;
                 c.validate().map_err(anyhow::Error::msg)?;
             }
-            new(&dir, c, &profile, pack.as_deref())
+            new(&dir, c, &profile, &set, pack.as_deref())
         }
         Command::Pack { action } => match action {
             PackCommand::BuildTest { dir, seed, margin, layers } => {
@@ -295,7 +330,7 @@ fn real_main() -> Result<()> {
             keep,
         } => {
             if calibrate_terrain {
-                calibrate::calibrate_terrain()
+                calibrate::calibrate_terrain(&mut Stdout)
             } else if let Some(km) = march_km {
                 march::march(km, config(seed, agents, 0, climate.as_deref(), &preset)?, keep.as_deref())
             } else if audit {
@@ -319,7 +354,17 @@ fn real_main() -> Result<()> {
                     };
                     removed.push(config.catalog.diseases.remove(usize::from(d)).name);
                 }
-                audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })
+                let done = audit::audit(&audit::AuditOptions { seeds, years, config, feed, without: removed })?;
+                Stdout.write_all(done.report.as_bytes())?;
+                // The speed varies run to run: it goes to stderr, so that the
+                // report on stdout can be compared byte for byte.
+                let speed: Vec<String> = done
+                    .speed
+                    .iter()
+                    .map(|(seed, tps)| format!("зерно {seed} — {} тактов/с", text::int(*tps as u64)))
+                    .collect();
+                eprintln!("Скорость счёта (в отчёт не входит): {}.", speed.join(", "));
+                Ok(())
             } else {
                 bench(config(seed, agents, 0, climate.as_deref(), &preset)?, days)
             }
@@ -349,18 +394,6 @@ fn config(seed: u64, agents: Option<u32>, salt: u64, climate: Option<&str>, pres
     }
     c.validate().map_err(anyhow::Error::msg)?;
     Ok(c)
-}
-
-/// Side of a patch of ground, metres.
-pub(crate) const PATCH_M: i64 = 75;
-
-/// A distance for a reader: «750 м», «1,2 км», «57 км».
-pub(crate) fn distance(metres: i64) -> String {
-    match metres.abs() {
-        m if m < 1000 => format!("{m} м"),
-        m if m < 10_000 => format!("{},{} км", m / 1000, m % 1000 / 100),
-        m => format!("{} км", (m + 500) / 1000),
-    }
 }
 
 /// Bytes for a reader: «812 Б», «36,7 КБ», «44,1 МБ», «4,41 ГБ».
@@ -447,6 +480,21 @@ pub(crate) fn print_folder(root: &Path, ticks: Tick, indent: &str) -> (u64, u64)
         bytes((per_year * 100.0) as u64 + snaps + other)
     );
     (logs, snaps)
+}
+
+/// Lines about the registry numbers a world changed (none: the default
+/// world).
+fn override_lines(overrides: &[NumberOverride]) -> Vec<String> {
+    if overrides.is_empty() {
+        return vec!["Числа правил: все по умолчанию.".into()];
+    }
+    let all = genesis_runtime::numbers::registry(genesis_brain::v0::NUMBERS);
+    let mut out = vec![format!("Числа правил, изменённые в этом мире ({}):", overrides.len())];
+    for o in overrides {
+        let unit = numbers::find(&all, &o.name).map_or(String::new(), |d| format!("; {}", d.unit));
+        out.push(format!("  {} = {} (по умолчанию {}{unit})", o.name, o.value, o.default));
+    }
+    out
 }
 
 fn brain_for(c: &WorldConfig) -> BrainV0 {
@@ -563,14 +611,17 @@ fn pack_info(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn new(dir: &Path, c: WorldConfig, profile: &str, pack: Option<&Path>) -> Result<()> {
+fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String], pack: Option<&Path>) -> Result<()> {
+    let overrides =
+        set.iter().map(|s| parse_assignment(s)).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| anyhow!(e))?;
     let profile = Profile::by_name(profile)?;
     authorize(Actor::Owner, &Action::CreateWorld { preset: Some(c.preset.id().into()) }, &profile)?;
     let seed = c.seed;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     let start = text::when(&genesis_core::Calendar::new(c.start), 0);
     let opts = Options { pack: pack.map(Path::to_path_buf), ..Options::default() };
-    let rt = Runtime::create(dir, &world_name(dir), c.clone(), profile, brain_for(&c), opts)?;
+    let rt = Runtime::create_with_numbers(dir, &world_name(dir), c.clone(), &overrides, profile, brain_for(&c), opts)?;
+    let changed = rt.manifest().overrides.clone();
     let alive = rt.world().alive();
     let profile_id = rt.profile().profile_id.clone();
     let from_origin = {
@@ -586,6 +637,9 @@ fn new(dir: &Path, c: WorldConfig, profile: &str, pack: Option<&Path>) -> Result
     println!("Местность: {}.", ground_words(&c));
     println!("Место старта выбрано в {from_origin} от начала координат: там есть вода, еда и суша у берега.");
     println!("Начало: {start}.");
+    for line in override_lines(&changed) {
+        println!("{line}");
+    }
     println!("Запуск: genesis run {}", dir.display());
     Ok(())
 }
@@ -838,6 +892,11 @@ fn info(dir: &Path, pack: Option<&Path>) -> Result<()> {
             p.profile.version
         ),
         Err(e) => println!("  ВНИМАНИЕ: паспорт мира или профиль изменены после создания: {e}"),
+    }
+    if let Ok(p) = &i.passport {
+        for line in override_lines(&p.manifest.overrides) {
+            println!("  {line}");
+        }
     }
     println!("  хеш паспорта мира (manifest.json): {}", i.header.manifest_hash);
     println!("  местность: {}", ground_words(c));

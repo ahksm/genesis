@@ -8,6 +8,11 @@
 //! whitespace and key order do not matter. The input log header holds the
 //! passport hash, and the passport holds the profile hash: changing
 //! either file after creation is detected.
+//!
+//! The overrides of registry numbers (`overrides`) are a separate record
+//! of the passport. It is written only when there are some, so the
+//! passport of a default world, and its hash, are what they were before
+//! the registry; a passport without the record is a default world.
 
 use crate::records::{FORMAT_VERSION, RunHeader};
 use crate::{RunDir, RuntimeError};
@@ -57,6 +62,15 @@ pub struct BrainRef {
     pub version: u32,
 }
 
+/// A registry number of this world that is not at its default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumberOverride {
+    pub name: String,
+    pub value: i64,
+    /// The default when the world was made (for people; not read back).
+    pub default: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileRef {
     pub id: String,
@@ -96,6 +110,10 @@ pub struct Manifest {
     pub data_packs: Vec<Value>,
     pub brain: BrainRef,
     pub publication_profile: ProfileRef,
+    /// Registry numbers set otherwise than by default, sorted by name.
+    /// Absent (and not written) in a default world.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<NumberOverride>,
 }
 
 /// World settings as JSON, with `u64` values as decimal strings: canonical
@@ -172,7 +190,20 @@ impl Manifest {
                 hash: profile.hash(),
                 features_used: Vec::new(),
             },
+            overrides: Vec::new(),
         }
+    }
+
+    /// The same passport with these overrides of registry numbers (sorted
+    /// by name, none at its default).
+    pub fn with_overrides(mut self, overrides: Vec<NumberOverride>) -> Manifest {
+        self.overrides = overrides;
+        self
+    }
+
+    /// The overrides as the registry reads them.
+    pub fn number_overrides(&self) -> Vec<genesis_core::Override> {
+        self.overrides.iter().map(|o| genesis_core::Override { name: o.name.clone(), value: o.value }).collect()
     }
 
     /// BLAKE3 of the canonical JSON, lowercase hex.
@@ -297,6 +328,8 @@ mod tests {
         assert_eq!(v["publication_profile"]["class"], "personal");
         assert_eq!(v["publication_profile"]["hash"], Profile::personal().hash());
         assert_eq!(v["parent"], Value::Null);
+        // A default world writes no record of overrides.
+        assert!(v.get("overrides").is_none());
         assert_eq!(v["core"]["format_version"], FORMAT_VERSION);
         assert_eq!(m.hash().len(), 64);
         assert_eq!(v["systems"][0]["id"], "genesis.commands");
@@ -312,5 +345,28 @@ mod tests {
         let ours = config_json(&fields);
         let names = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
         assert_eq!(names(&keys), names(&ours));
+    }
+
+    #[test]
+    fn overrides_are_a_separate_optional_record() {
+        let config = genesis_pack::mvp(3);
+        let brain = BrainInfo { name: "test".into(), version: 3, deterministic: true };
+        let plain = Manifest::new("w", &config, &brain, &Profile::personal());
+        let set = plain.clone().with_overrides(vec![NumberOverride {
+            name: "world.near_radius".into(),
+            value: 0,
+            default: 1,
+        }]);
+        let v = serde_json::to_value(&set).unwrap();
+        assert_eq!(v["overrides"][0]["name"], "world.near_radius");
+        assert_eq!(v["overrides"][0]["value"], 0);
+        assert_ne!(set.hash(), plain.hash());
+        // A passport of before the registry (no record) reads as a default world.
+        let mut old = serde_json::to_value(&plain).unwrap();
+        assert!(old.as_object_mut().unwrap().remove("overrides").is_none());
+        let back: Manifest = serde_json::from_value(old).unwrap();
+        assert_eq!(back, plain);
+        assert!(back.number_overrides().is_empty());
+        assert_eq!(set.number_overrides(), [genesis_core::Override { name: "world.near_radius".into(), value: 0 }]);
     }
 }

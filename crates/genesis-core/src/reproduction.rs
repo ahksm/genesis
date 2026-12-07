@@ -125,7 +125,7 @@ pub(crate) fn can_mate(w: &WorldMut<'_>, id: EntityId, partner: EntityId) -> boo
         && awake(s, partner)
         && ra.carried_by.is_none()
         && rb.carried_by.is_none()
-        && dist(*pa, *pb) <= 1
+        && dist(*pa, *pb) <= w.numbers.near_radius
         && rested(ra)
         && rested(rb)
 }
@@ -171,7 +171,7 @@ fn can_mate_pair(w: &WorldMut<'_>, a: EntityId, b: EntityId) -> bool {
     let s = &*w.state;
     let (Some(pa), Some(pb)) = (s.pos.get(a), s.pos.get(b)) else { return false };
     let different = s.life.get(a).zip(s.life.get(b)).is_some_and(|(x, y)| x.sex != y.sex);
-    different && dist(*pa, *pb) <= 1 && awake(s, a) && awake(s, b)
+    different && dist(*pa, *pb) <= w.numbers.near_radius && awake(s, a) && awake(s, b)
 }
 
 /// Chance of conception for one mating, ppm.
@@ -255,7 +255,7 @@ pub(crate) fn nurse(w: &mut WorldMut<'_>, id: EntityId, child: EntityId) -> bool
     if id == child || !r.is_lactating() || age >= u64::from(life.carry_below_years) * crate::TICKS_PER_YEAR {
         return false;
     }
-    if !held && dist(*p, *pc) > 1 {
+    if !held && dist(*p, *pc) > w.numbers.near_radius {
         return false;
     }
     // A starving mother's milk feeds little, a parched one's quenches little.
@@ -291,7 +291,7 @@ pub(crate) fn can_feed(w: &WorldMut<'_>, id: EntityId, child: EntityId) -> bool 
     let held = s.reproduction.get(id).is_some_and(|r| r.carrying == Some(child));
     let age = lc.age(t);
     id != child
-        && (held || dist(*p, *pc) <= 1)
+        && (held || dist(*p, *pc) <= w.numbers.near_radius)
         && age >= u64::from(life.solid_food_days) * TICKS_PER_DAY
         && age < u64::from(life.feed_until_years) * crate::TICKS_PER_YEAR
 }
@@ -313,7 +313,7 @@ pub(crate) fn carry(w: &mut WorldMut<'_>, id: EntityId, child: EntityId) -> bool
         || r.carried_by.is_some()
         || rc.carried_by.is_some()
         || rc.carrying.is_some()
-        || dist(*p, *pc) > 1
+        || dist(*p, *pc) > w.numbers.near_radius
     {
         return false;
     }
