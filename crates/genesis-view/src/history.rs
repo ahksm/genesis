@@ -316,8 +316,8 @@ impl Chronicle {
                 if self.seen.insert(disease) {
                     let how =
                         via.map(|v| format!(" ({})", text::transmission(&self.catalog, v, sex).1)).unwrap_or_default();
-                    let verb = text::by_sex(sex, "Заболел", "Заболела");
-                    let text = format!("Впервые в мире: {}. {verb} агент A{a}{how}.", self.name(disease));
+                    let verb = text::by_sex(sex, "fell ill", "fell ill");
+                    let text = format!("First case in the world: {}. A{a} {verb}{how}.", self.name(disease));
                     self.add(t, "first_case", text, Some(a), Some(e.id.0), Some(disease));
                 }
                 self.open.insert(e.id.0, (a, disease));
@@ -331,8 +331,8 @@ impl Chronicle {
                     let agents = self.sick[&disease].clone();
                     self.epidemics.insert(disease, Epidemic { start: t, agents, peak: now, deaths: 0 });
                     let n = now as u64;
-                    let verb = text::plural(n, "болен", "больны", "больны");
-                    let text = format!("Началась эпидемия: {} — {verb} {} сразу.", self.name(disease), text::agents(n));
+
+                    let text = format!("An epidemic began: {}, {} ill at once.", self.name(disease), text::agents(n));
                     self.add(t, "epidemic_start", text, None, Some(e.id.0), Some(disease));
                 }
             }
@@ -364,9 +364,9 @@ impl Chronicle {
                     f.deaths += 1;
                 }
                 let what = illness.map(|d| format!(" ({})", self.name(d))).unwrap_or_default();
-                let died = text::by_sex(sex, "умер", "умерла");
+                let died = text::by_sex(sex, "died", "died");
                 let mut text =
-                    format!("Агент A{a} {died} {}{what} в возрасте {}", text::died_of(cause), text::age_of(age_ticks));
+                    format!("A{a} {died} {}{what} at the age of {}", text::died_of(cause), text::age_of(age_ticks));
                 let kind = if cause == DeathCause::Childbirth {
                     let first = e.cause.and_then(|c| self.life.births.iter().position(|(ev, _)| *ev == c.0));
                     let children: Vec<String> = first
@@ -384,8 +384,8 @@ impl Chronicle {
                         .unwrap_or_default();
                     match children.len() {
                         0 => {}
-                        1 => text.push_str(&format!("; ребёнок — {}", children[0])),
-                        _ => text.push_str(&format!("; дети — {}", children.join(" и "))),
+                        1 => text.push_str(&format!("; child {}", children[0])),
+                        _ => text.push_str(&format!("; children {}", children.join(" and "))),
                     }
                     "maternal_death"
                 } else {
@@ -398,8 +398,8 @@ impl Chronicle {
                     let founders = families.iter().filter(|p| p.founder()).count();
                     if self.life.founders_dead == founders {
                         let text = format!(
-                            "Из первых агентов мира не осталось никого: {} A{a}, в возрасте {}.",
-                            text::by_sex(sex, "последним умер", "последней умерла"),
+                            "No founders are left: {} A{a}, at the age of {}.",
+                            text::by_sex(sex, "the last to die was", "the last to die was"),
                             text::age_of(age_ticks)
                         );
                         self.add(t, "last_founder_died", text, Some(a), Some(e.id.0), None);
@@ -411,7 +411,7 @@ impl Chronicle {
             }
             (EventKind::BecameElder, Some(a)) if !self.elder_seen => {
                 self.elder_seen = true;
-                let text = format!("Впервые агент дожил до старости: агенту A{a} исполнилось 45 лет.");
+                let text = format!("For the first time an agent reached old age: A{a} turned 45.");
                 self.add(t, "first_elder", text, Some(a), Some(e.id.0), None);
             }
             (EventKind::NeedCritical { need: Need::Hunger }, Some(a)) => {
@@ -434,26 +434,26 @@ impl Chronicle {
         while self.life.births.len() > 8 {
             self.life.births.pop_front();
         }
-        let born = text::by_sex(Some(sex), "родился сын", "родилась дочь");
+        let born = text::by_sex(Some(sex), "gave birth to a son", "gave birth to a daughter");
         let parents = |p: u64| families.get(p);
         if !self.life.first_birth {
             self.life.first_birth = true;
-            let text = format!("Впервые в мире родился ребёнок: у A{mother} {born} A{c}, отец — A{father}.");
+            let text = format!("The first child was born in the world: A{mother} {born}, A{c}; father A{father}.");
             self.add(t, "first_birth", text, Some(c), id, None);
         }
         if twin {
-            let child = text::by_sex(Some(sex), "сын", "дочь");
+            let child = text::by_sex(Some(sex), "son", "daughter");
             match self.life.twins_entry {
                 None if !self.life.first_twins => {
                     self.life.first_twins = true;
                     self.life.twins_entry = Some((self.next_id, mother, t));
-                    let text = format!("Впервые родилась двойня: у A{mother} — {child} A{c}, отец — A{father}.");
+                    let text = format!("The first twins were born: A{mother} had a {child}, A{c}; father A{father}.");
                     self.add(t, "first_twins", text, Some(mother), id, None);
                 }
                 Some((entry, m, at)) if m == mother && at == t => {
                     self.life.twins_entry = None;
                     if let Some(en) = self.entries.iter_mut().rev().find(|en| en.id == entry) {
-                        en.text = en.text.replace(", отец", &format!(" и {child} A{c}, отец"));
+                        en.text = en.text.replace("; father", &format!(" and a {child}, A{c}; father"));
                     }
                 }
                 _ => {}
@@ -464,16 +464,22 @@ impl Chronicle {
             self.life.first_grandchild = true;
             let text = match sex {
                 Sex::Female => {
-                    format!("Родилась первая внучка — A{c}, дочь A{mother} и A{father}: в мире третье поколение.")
+                    format!(
+                        "The first granddaughter was born, A{c}, daughter of A{mother} and A{father}: a third generation in the world."
+                    )
                 }
-                Sex::Male => format!("Родился первый внук — A{c}, сын A{mother} и A{father}: в мире третье поколение."),
+                Sex::Male => format!(
+                    "The first grandson was born, A{c}, son of A{mother} and A{father}: a third generation in the world."
+                ),
             };
             self.add(t, "first_grandchild", text, Some(c), id, None);
         }
         let here = |p: u64| parents(p).is_some_and(|p| p.born_here());
         if here(mother) && here(father) && !self.life.world_born_parents {
             self.life.world_born_parents = true;
-            let text = format!("Впервые у ребёнка оба родителя родились в мире: у A{mother} и A{father} {born} A{c}.");
+            let text = format!(
+                "For the first time both parents of a child were born in the world: A{mother} and A{father}, child A{c}."
+            );
             self.add(t, "world_born_parents", text, Some(c), id, None);
         }
     }
@@ -497,22 +503,21 @@ impl Chronicle {
             let step = (u64::from(last) * RECORD_STEP).div_ceil(1000).max(1) as u32;
             if alive >= last + step || (last == 0 && alive > 0) {
                 m.record_written = Some(alive);
-                let text =
-                    format!("Население мира — {}: больше, чем когда-либо раньше.", text::agents(u64::from(alive)));
+                let text = format!("World population {}: more than ever before.", text::agents(u64::from(alive)));
                 self.add(t, "population_record", text, None, None, None);
             }
         } else if !m.halved && peak >= HALVED_FROM && alive * 2 <= peak && alive > 0 {
             m.halved = true;
             let text = format!(
-                "Население сократилось вдвое: {} {}, а больше всего было {peak} ({}).",
-                text::plural(u64::from(alive), "жив", "живы", "живы"),
+                "The population has halved: {}{} alive, the most was {peak} ({}).",
+                "",
                 text::agents(u64::from(alive)),
                 text::calendar_day(peak_day)
             );
             self.add(t, "population_halved", text, None, None, None);
         }
         if alive == 0 && last_alive > 0 {
-            self.add(t, "extinct", "В мире не осталось ни одного живого агента.".to_string(), None, None, None);
+            self.add(t, "extinct", "Not a single living agent is left in the world.".to_string(), None, None, None);
         }
     }
 
@@ -526,13 +531,13 @@ impl Chronicle {
         let Some(ep) = self.epidemics.remove(&d) else { return };
         let lasted = (t - ep.start).div_ceil(TICKS_PER_DAY).max(1);
         let ill = ep.agents.len() as u64;
-        let word = text::plural(ill, "переболел", "переболели", "переболели");
+        let word = "were ill";
         let died = match ep.deaths {
             0 => String::new(),
-            n => format!(" (из них {} {n})", text::plural(n, "умер", "умерли", "умерли")),
+            n => format!(" ({n} of them died)"),
         };
         let text = format!(
-            "Эпидемия кончилась: {}. Она длилась {}, {word} {}{died}, больше всего больных сразу — {}.",
+            "The epidemic ended: {}. It lasted {}, {} {word}{died}, at most {} ill at once.",
             self.name(d),
             text::days(lasted),
             text::agents(ill),
@@ -563,8 +568,8 @@ impl Chronicle {
         match self.famine {
             None if hungry >= 2 && share >= FAMINE_START => {
                 self.famine = Some(Famine { first: d.day, deaths: 0 });
-                let verb = text::plural(hungry, "голодал", "голодали", "голодали");
-                let text = format!("Голод: за день критически {verb} {} из {living}.", text::agents(hungry));
+
+                let text = format!("Famine: {} of {living} critically hungry in a day.", text::agents(hungry));
                 self.add(t, "famine_start", text, None, None, None);
             }
             Some(f) if share < FAMINE_END => {
@@ -572,10 +577,10 @@ impl Chronicle {
                 // This day is the first without famine: it does not count.
                 let lasted = d.day - f.first;
                 let deaths = match f.deaths {
-                    0 => "никто не умер от голода".to_string(),
-                    n => format!("от голода {} {}", text::plural(n, "умер", "умерли", "умерли"), text::agents(n)),
+                    0 => "nobody died of hunger".to_string(),
+                    n => format!("{} died of hunger", text::agents(n)),
                 };
-                let text = format!("Голод кончился. Он длился {}, {deaths}.", text::days(lasted));
+                let text = format!("The famine ended. It lasted {}, {deaths}.", text::days(lasted));
                 self.add(t, "famine_end", text, None, None, None);
             }
             _ => {}
@@ -590,7 +595,7 @@ impl Chronicle {
         {
             let n = s.last - s.first + 1;
             let text = format!(
-                "Жара: {}, {} подряд, до {}.",
+                "Heat wave: {}, {} in a row, up to {}.",
                 text::day_range(s.first, s.last),
                 text::days(n),
                 text::temp(i32::from(s.extreme))
@@ -603,7 +608,7 @@ impl Chronicle {
         {
             let n = s.last - s.first + 1;
             let text = format!(
-                "Морозы: {}, {} подряд ниже нуля, до {}.",
+                "Frost: {}, {} in a row below zero, down to {}.",
                 text::day_range(s.first, s.last),
                 text::days(n),
                 text::temp(i32::from(s.extreme))
@@ -618,14 +623,15 @@ impl Chronicle {
             match &mut self.drought {
                 None if share < DROUGHT_START => {
                     self.drought = Some(Drought { first: d.day, lowest: share });
-                    let text = format!("Засуха: воды вокруг группы осталось меньше половины — {}\u{a0}%.", share / 10);
+                    let text =
+                        format!("Drought: less than half the water around the group is left, {}\u{a0}%.", share / 10);
                     self.add(t, "drought_start", text, None, None, None);
                 }
                 Some(dr) if share >= DROUGHT_END => {
                     let (first, lowest) = (dr.first, dr.lowest);
                     self.drought = None;
                     let text = format!(
-                        "Засуха кончилась: воды снова {}\u{a0}%. Она длилась {}; меньше всего воды было {}\u{a0}%.",
+                        "The drought ended: water is back to {}\u{a0}%. It lasted {}; the least water was {}\u{a0}%.",
                         share / 10,
                         text::days(d.day - first),
                         lowest / 10
@@ -646,7 +652,7 @@ impl Chronicle {
         let reached = FAR_KM.iter().take_while(|mark| km >= f64::from(**mark)).count();
         if reached > self.far {
             self.far = reached;
-            let text = format!("Группа ушла на {}\u{a0}км от старта.", FAR_KM[reached - 1]);
+            let text = format!("The group went {}\u{a0}km from the start.", FAR_KM[reached - 1]);
             self.add(t, "group_far", text, None, None, None);
         }
     }
@@ -790,52 +796,48 @@ impl History {
             |kind: &'static str, text: String, agent: Option<u64>| StoryItem { tick: t, kind, text, event, agent };
         match e.kind {
             EventKind::Born { mother, father, twin, sex: child } => {
-                let one = if twin {
-                    text::by_sex(Some(child), " (один из двойни)", " (одна из двойни)")
-                } else {
-                    ""
-                };
-                let text = format!("{}{one}; мать — {mother}, отец — {father}", v("Родился", "Родилась"));
+                let one = if twin { " (a twin)" } else { "" };
+                let text = format!("{}{one}; mother {mother}, father {father}", v("Born", "Born"));
                 self.tell(a, item("born", text, Some(mother.0)));
-                let born = text::by_sex(Some(child), "Родился сын", "Родилась дочь");
-                let twins = if twin { " (двойня)" } else { "" };
+                let born = text::by_sex(Some(child), "A son was born:", "A daughter was born:");
+                let twins = if twin { " (twins)" } else { "" };
                 for parent in [mother.0, father.0] {
                     self.tell(parent, item("child_born", format!("{born} A{a}{twins}"), Some(a)));
                 }
             }
             EventKind::Mated { partner } if first_pair => {
-                let text = format!("{} пару с {partner}", v("Впервые образовал", "Впервые образовала"));
+                let text = format!("{} with {partner}", v("Mated for the first time", "Mated for the first time"));
                 self.tell(a, item("paired", text, Some(partner.0)));
             }
-            EventKind::Miscarried => self.tell(a, item("miscarried", "Беременность прервалась".into(), None)),
+            EventKind::Miscarried => self.tell(a, item("miscarried", "Lost the pregnancy".into(), None)),
             // The core also marks agents that came into the world weaned
             // already (founders): only a child born here was weaned.
             EventKind::Weaned if self.families.get(a).is_some_and(|p| p.born_here()) => {
-                let text = v("Перестал кормиться грудью", "Перестала кормиться грудью").to_string();
+                let text = v("Weaned", "Weaned").to_string();
                 self.tell(a, item("weaned", text, None));
             }
             EventKind::BecameAdult => {
-                let text = format!("Исполнилось 16 лет: {}", v("стал взрослым", "стала взрослой"));
+                let text = format!("Turned 16: {}", v("became an adult", "became an adult"));
                 self.tell(a, item("became_adult", text, None));
             }
             EventKind::BecameElder => {
-                self.tell(a, item("became_elder", "Исполнилось 45 лет: началась старость".into(), None));
+                self.tell(a, item("became_elder", "Turned 45: old age began".into(), None));
             }
             EventKind::FellIll { disease, severity } => {
                 let name = text::disease_name(&self.chronicle.catalog, disease);
-                let text = format!("{}: {name}, тяжесть {}", v("Заболел", "Заболела"), text::permille(severity));
+                let text = format!("{}: {name}, severity {}", v("Fell ill", "Fell ill"), text::permille(severity));
                 self.tell(a, item("fell_ill", text, None));
             }
             EventKind::Recovered { .. } => {
-                let well = v("выздоровел", "выздоровела");
-                self.amend(a, e.cause.map(|c| c.0), t, |d| format!("; {well} через {}", text::days(d)));
+                let well = v("recovered", "recovered");
+                self.amend(a, e.cause.map(|c| c.0), t, |d| format!("; {well} after {}", text::days(d)));
             }
             EventKind::Injured { severity } => {
-                let text = format!("{}, тяжесть {}", v("Поранился", "Поранилась"), text::permille(severity));
+                let text = format!("{}, severity {}", v("Injured", "Injured"), text::permille(severity));
                 self.tell(a, item("injured", text, None));
             }
             EventKind::WoundHealed => {
-                self.amend(a, e.cause.map(|c| c.0), t, |d| format!("; рана зажила через {}", text::days(d)));
+                self.amend(a, e.cause.map(|c| c.0), t, |d| format!("; the wound healed after {}", text::days(d)));
             }
             EventKind::Died { cause, age_ticks } => {
                 let illness = match cause {
@@ -846,22 +848,22 @@ impl History {
                     .map(|d| format!(" ({})", text::disease_name(&self.chronicle.catalog, d)))
                     .unwrap_or_default();
                 let of = text::died_of(cause);
-                let text = format!("{} {of}{what} в возрасте {}", v("Умер", "Умерла"), text::age_of(age_ticks));
+                let text = format!("{} {of}{what} at the age of {}", v("Died", "Died"), text::age_of(age_ticks));
                 self.tell(a, item("died", text, None));
                 // Parents, children and partners who had children with it.
                 let Some(p) = self.families.get(a).cloned() else { return };
                 let female = p.sex == Sex::Female;
                 let mut kin: Vec<(u64, &'static str)> = Vec::new();
                 for parent in [p.mother, p.father].into_iter().flatten() {
-                    kin.push((parent, if female { "Умерла дочь" } else { "Умер сын" }));
+                    kin.push((parent, if female { "Daughter died:" } else { "Son died:" }));
                 }
-                let as_parent = if female { "Умерла мать" } else { "Умер отец" };
+                let as_parent = if female { "Mother died:" } else { "Father died:" };
                 kin.extend(p.children.iter().map(|c| (*c, as_parent)));
-                let as_partner = if female { "Умерла партнёрша" } else { "Умер партнёр" };
+                let as_partner = "Partner died:";
                 kin.extend(p.partners.iter().filter(|(_, pr)| pr.children > 0).map(|(o, _)| (*o, as_partner)));
                 for (other, words) in kin {
                     if self.families.get(other).is_some_and(|o| o.alive_at(t)) {
-                        self.tell(other, item("relative_died", format!("{words} — A{a} ({of})"), Some(a)));
+                        self.tell(other, item("relative_died", format!("{words} A{a} ({of})"), Some(a)));
                     }
                 }
             }
@@ -885,15 +887,11 @@ impl History {
         };
         let mut entries = Vec::new();
         if !p.born_here() {
-            let came = text::by_sex(Some(p.sex), "Появился в мире", "Появилась в мире");
-            let how = if p.founder() {
-                "вместе с первыми агентами"
-            } else {
-                "по команде оператора"
-            };
+            let came = "Appeared in the world";
+            let how = if p.founder() { "together with the founders" } else { "by operator command" };
             let age = match p.age_at_spawn {
-                0 => text::by_sex(Some(p.sex), "новорождённым", "новорождённой").to_string(),
-                a => format!("в возрасте {}", text::age_of(a)),
+                0 => "as a newborn".to_string(),
+                a => format!("at the age of {}", text::age_of(a)),
             };
             let first = StoryItem {
                 tick: p.born,
@@ -1050,11 +1048,10 @@ mod tests {
         let t = texts(&h);
         assert_eq!(
             t[0],
-            ("first_case", "Впервые в мире: простуда. Заболел агент A1 (не от другого агента — подхватил сам).".into())
+            ("first_case", "First case in the world: common cold. A1 fell ill (not from another agent: caught from the surroundings).".into())
         );
-        assert_eq!(t[1], ("epidemic_start", "Началась эпидемия: простуда — больны 3 агента сразу.".into()));
-        let end =
-            "Эпидемия кончилась: простуда. Она длилась 7 дней, переболели 4 агента, больше всего больных сразу — 4.";
+        assert_eq!(t[1], ("epidemic_start", "An epidemic began: common cold, 3 agents ill at once.".into()));
+        let end = "The epidemic ended: common cold. It lasted 7 days, 4 agents were ill, at most 4 ill at once.";
         assert_eq!(t[2], ("epidemic_end", end.into()));
         assert_eq!(t.len(), 3);
         // Contacts know their source.
@@ -1090,9 +1087,9 @@ mod tests {
         ];
         h.feed(&events, &[]);
         let t = texts(&h);
-        assert_eq!(t[1].1, "Агент A7 умер от болезни (лихорадка) в возрасте 72 лет.");
-        assert_eq!(t[2].1, "Агент A8 умер от раны в возрасте 31 года.");
-        assert_eq!(t[3], ("first_elder", "Впервые агент дожил до старости: агенту A9 исполнилось 45 лет.".into()));
+        assert_eq!(t[1].1, "A7 died of disease (fever) at the age of 72 years.");
+        assert_eq!(t[2].1, "A8 died of a wound at the age of 31 years.");
+        assert_eq!(t[3], ("first_elder", "For the first time an agent reached old age: A9 turned 45.".into()));
         assert_eq!(t.len(), 4);
         assert!(h.fell_ill.is_empty(), "the dead are forgotten");
     }
@@ -1128,19 +1125,19 @@ mod tests {
             ["famine_start", "death", "famine_end", "heat_wave", "drought_start", "drought_end", "frost"],
             "{t:?}"
         );
-        assert_eq!(t[0].1, "Голод: за день критически голодали 3 агента из 10.");
-        assert_eq!(t[2].1, "Голод кончился. Он длился 2 дня, от голода умер 1 агент.");
-        assert_eq!(t[3].1, "Жара: с 1 по 4 июля, 1-й год, 4 дня подряд, до +35,3\u{a0}°C.");
-        assert_eq!(t[4].1, "Засуха: воды вокруг группы осталось меньше половины — 45\u{a0}%.");
+        assert_eq!(t[0].1, "Famine: 3 agents of 10 critically hungry in a day.");
+        assert_eq!(t[2].1, "The famine ended. It lasted 2 days, 1 agent died of hunger.");
+        assert_eq!(t[3].1, "Heat wave: 1–4 July, year 1, 4 days in a row, up to +35.3\u{a0}°C.");
+        assert_eq!(t[4].1, "Drought: less than half the water around the group is left, 45\u{a0}%.");
         assert_eq!(
             t[5].1,
-            "Засуха кончилась: воды снова 62\u{a0}%. Она длилась 2 дня; меньше всего воды было 45\u{a0}%."
+            "The drought ended: water is back to 62\u{a0}%. It lasted 2 days; the least water was 45\u{a0}%."
         );
-        assert_eq!(t[6].1, "Морозы: с 1 по 3 января, 2-й год, 3 дня подряд ниже нуля, до −2,2\u{a0}°C.");
+        assert_eq!(t[6].1, "Frost: 1–3 January, year 2, 3 days in a row below zero, down to −2.2\u{a0}°C.");
         // A heat wave is dated by the day it ended.
         let heat = &h.chronicle.entries()[3];
         assert_eq!(heat.day, 185);
-        assert_eq!(heat.date_text, "5 июля, 1-й год");
+        assert_eq!(heat.date_text, "5 July, year 1");
         let e = h.chronicle.entries();
         assert!(e.iter().zip(e.iter().skip(1)).all(|(a, b)| a.tick <= b.tick));
         // The same day twice changes nothing.
@@ -1160,7 +1157,7 @@ mod tests {
         h.feed(&events, &days);
         let t = texts(&h);
         assert_eq!(t.len(), 2, "{t:?}");
-        assert_eq!(t[1].1, "Голод кончился. Он длился 1 день, никто не умер от голода.");
+        assert_eq!(t[1].1, "The famine ended. It lasted 1 day, nobody died of hunger.");
     }
 
     /// A long life: illnesses are trimmed first, family entries stay, and
@@ -1248,16 +1245,19 @@ mod tests {
         h.feed(&events, &[]);
         let t = texts(&h);
         let want = [
-            ("first_birth", "Впервые в мире родился ребёнок: у A1 родилась дочь A5, отец — A2."),
-            ("first_twins", "Впервые родилась двойня: у A3 — сын A6 и дочь A7, отец — A4."),
-            ("maternal_death", "Агент A3 умерла при родах в возрасте 24 лет; дети — A6 и A7."),
-            ("first_grandchild", "Родился первый внук — A8, сын A5 и A6: в мире третье поколение."),
-            ("world_born_parents", "Впервые у ребёнка оба родителя родились в мире: у A5 и A6 родился сын A8."),
-            ("first_case", "Впервые в мире: простуда. Заболела агент A5."),
-            ("death", "Агент A1 умерла от старости в возрасте 70 лет."),
-            ("death", "Агент A2 умер от старости в возрасте 71 года."),
-            ("death", "Агент A4 умер от старости в возрасте 72 лет."),
-            ("last_founder_died", "Из первых агентов мира не осталось никого: последним умер A4, в возрасте 72 лет."),
+            ("first_birth", "The first child was born in the world: A1 gave birth to a daughter, A5; father A2."),
+            ("first_twins", "The first twins were born: A3 had a son, A6 and a daughter, A7; father A4."),
+            ("maternal_death", "A3 died in childbirth at the age of 24 years; children A6 and A7."),
+            ("first_grandchild", "The first grandson was born, A8, son of A5 and A6: a third generation in the world."),
+            (
+                "world_born_parents",
+                "For the first time both parents of a child were born in the world: A5 and A6, child A8.",
+            ),
+            ("first_case", "First case in the world: common cold. A5 fell ill."),
+            ("death", "A1 died of old age at the age of 70 years."),
+            ("death", "A2 died of old age at the age of 71 years."),
+            ("death", "A4 died of old age at the age of 72 years."),
+            ("last_founder_died", "No founders are left: the last to die was A4, at the age of 72 years."),
         ];
         let got: Vec<(&str, &str)> = t.iter().map(|(k, s)| (*k, s.as_str())).collect();
         assert_eq!(got, want);
@@ -1270,23 +1270,26 @@ mod tests {
         assert_eq!(
             story(5),
             [
-                ("born", "Родилась; мать — A1, отец — A2".to_string()),
-                ("paired", "Впервые образовала пару с A6".to_string()),
-                ("child_born", "Родился сын A8".to_string()),
-                ("fell_ill", "Заболела: простуда, тяжесть 20\u{a0}%; выздоровела через 3 дня".to_string()),
-                ("relative_died", "Умерла мать — A1 (от старости)".to_string()),
-                ("relative_died", "Умер отец — A2 (от старости)".to_string()),
+                ("born", "Born; mother A1, father A2".to_string()),
+                ("paired", "Mated for the first time with A6".to_string()),
+                ("child_born", "A son was born: A8".to_string()),
+                ("fell_ill", "Fell ill: common cold, severity 20\u{a0}%; recovered after 3 days".to_string()),
+                ("relative_died", "Mother died: A1 (of old age)".to_string()),
+                ("relative_died", "Father died: A2 (of old age)".to_string()),
             ]
         );
-        assert_eq!(story(6)[0].1, "Родился (один из двойни); мать — A3, отец — A4");
-        assert_eq!(story(6)[1], ("relative_died", "Умерла мать — A3 (при родах)".to_string()));
+        assert_eq!(story(6)[0].1, "Born (a twin); mother A3, father A4");
+        assert_eq!(story(6)[1], ("relative_died", "Mother died: A3 (in childbirth)".to_string()));
         let four = story(4);
-        assert_eq!(four[0], ("appeared", "Появился в мире вместе с первыми агентами, в возрасте 20 лет".to_string()));
-        assert!(four.contains(&("relative_died", "Умерла партнёрша — A3 (при родах)".to_string())), "{four:?}");
-        assert_eq!(four.last().unwrap(), &("died", "Умер от старости в возрасте 72 лет".to_string()));
+        assert_eq!(
+            four[0],
+            ("appeared", "Appeared in the world together with the founders, at the age of 20 years".to_string())
+        );
+        assert!(four.contains(&("relative_died", "Partner died: A3 (in childbirth)".to_string())), "{four:?}");
+        assert_eq!(four.last().unwrap(), &("died", "Died of old age at the age of 72 years".to_string()));
         let one = h.story_out(1).unwrap();
         assert_eq!(one.entries[1].kind, "paired");
-        assert_eq!(one.entries[0].age_text, "20 лет");
+        assert_eq!(one.entries[0].age_text, "20 years");
         assert!(!one.alive);
         assert!(h.story_out(99).is_none());
         // The partners of each, from the pairings and the births.
@@ -1309,13 +1312,10 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("population_record", "Население мира — 12 агентов: больше, чем когда-либо раньше."),
-                ("population_record", "Население мира — 15 агентов: больше, чем когда-либо раньше."),
-                (
-                    "population_halved",
-                    "Население сократилось вдвое: живы 7 агентов, а больше всего было 15 (24 июля, 1-й год)."
-                ),
-                ("extinct", "В мире не осталось ни одного живого агента."),
+                ("population_record", "World population 12 agents: more than ever before."),
+                ("population_record", "World population 15 agents: more than ever before."),
+                ("population_halved", "The population has halved: 7 agents alive, the most was 15 (24 July, year 1)."),
+                ("extinct", "Not a single living agent is left in the world."),
             ]
         );
     }
@@ -1339,9 +1339,9 @@ mod tests {
         assert_eq!(
             far,
             [
-                "Группа ушла на 10\u{a0}км от старта.",
-                "Группа ушла на 50\u{a0}км от старта.",
-                "Группа ушла на 100\u{a0}км от старта."
+                "The group went 10\u{a0}km from the start.",
+                "The group went 50\u{a0}km from the start.",
+                "The group went 100\u{a0}km from the start."
             ]
         );
         assert_eq!(h.chronicle.entries().iter().find(|e| e.kind == "group_far").map(|e| e.day), Some(102));

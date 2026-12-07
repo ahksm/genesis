@@ -64,13 +64,13 @@ impl CommandKind {
 
     fn title(self) -> &'static str {
         match self {
-            CommandKind::AddFood => "добавить еду",
-            CommandKind::ClearFood => "убрать еду",
-            CommandKind::SetRegrowth => "изменить рост растений",
-            CommandKind::SpawnAgent => "новый агент",
-            CommandKind::TendAgent => "позаботиться об агенте",
-            CommandKind::InfectAgent => "заразить агента",
-            CommandKind::HealAgent => "вылечить агента",
+            CommandKind::AddFood => "add food",
+            CommandKind::ClearFood => "remove food",
+            CommandKind::SetRegrowth => "change plant regrowth",
+            CommandKind::SpawnAgent => "new agent",
+            CommandKind::TendAgent => "tend an agent",
+            CommandKind::InfectAgent => "infect an agent",
+            CommandKind::HealAgent => "cure an agent",
         }
     }
 }
@@ -121,15 +121,15 @@ impl Action {
     /// What the action does, after «не разрешает».
     fn verb(&self) -> &'static str {
         match self {
-            Action::ViewWorld => "смотреть мир",
-            Action::ControlClock => "управлять ходом времени",
-            Action::Propose(_) => "предлагать команды мира",
-            Action::Confirm(_) => "подтверждать команды мира",
-            Action::Reject => "отменять предложения",
-            Action::CreateWorld { .. } => "создавать мир",
-            Action::RunWorld => "запускать мир",
-            Action::VerifyWorld => "проверять мир",
-            Action::RevealTerrain => "смотреть неоткрытую местность",
+            Action::ViewWorld => "viewing the world",
+            Action::ControlClock => "controlling the clock",
+            Action::Propose(_) => "proposing world commands",
+            Action::Confirm(_) => "confirming world commands",
+            Action::Reject => "rejecting proposals",
+            Action::CreateWorld { .. } => "creating a world",
+            Action::RunWorld => "running a world",
+            Action::VerifyWorld => "verifying a world",
+            Action::RevealTerrain => "viewing unexplored terrain",
         }
     }
 }
@@ -170,7 +170,7 @@ impl std::error::Error for Denied {}
 fn disabled(profile: &Profile, what: String) -> Denied {
     Denied {
         code: DenyCode::DisabledByProfile,
-        message: format!("профиль публикации «{}» не разрешает {what}", profile.profile_id),
+        message: format!("publication profile «{}» does not allow {what}", profile.profile_id),
     }
 }
 
@@ -185,7 +185,7 @@ pub fn authorize(actor: Actor, action: &Action, profile: &Profile) -> Result<(),
             Action::ViewWorld | Action::VerifyWorld => Ok(()),
             _ => Err(Denied {
                 code: DenyCode::NeedKey,
-                message: "нет ключа доступа: откройте ссылку из окна программы genesis".into(),
+                message: "no access key: open the link shown by the genesis program".into(),
             }),
         };
     }
@@ -197,13 +197,13 @@ pub fn authorize(actor: Actor, action: &Action, profile: &Profile) -> Result<(),
     match action {
         Action::Propose(kind) | Action::Confirm(kind) => {
             if profile.feature(kind.feature()) == FeatureState::Off {
-                return Err(disabled(profile, format!("команду «{}»", kind.title())));
+                return Err(disabled(profile, format!("the command «{}»", kind.title())));
             }
         }
         Action::CreateWorld { preset: Some(p) } => {
             let listed = profile.presets_allowed.iter().any(|a| a == p);
             if !listed || profile.feature(&format!("preset.{p}")) == FeatureState::Off {
-                return Err(disabled(profile, format!("пресет {p}")));
+                return Err(disabled(profile, format!("preset {p}")));
             }
         }
         Action::RevealTerrain if profile.feature(REVEAL_TERRAIN) == FeatureState::Off => {
@@ -259,13 +259,13 @@ mod tests {
         let p = Profile::public();
         let denied = authorize(Actor::Owner, &Action::CreateWorld { preset: Some("P2".into()) }, &p).unwrap_err();
         assert_eq!(denied.code, DenyCode::DisabledByProfile);
-        assert_eq!(denied.message, "профиль публикации «public» не разрешает пресет P2");
+        assert_eq!(denied.message, "publication profile «public» does not allow preset P2");
         assert_eq!(authorize(Actor::Owner, &Action::CreateWorld { preset: Some("P1".into()) }, &p), Ok(()));
         assert_eq!(authorize(Actor::Owner, &Action::Propose(CommandKind::AddFood), &p), Ok(()));
         // Infecting agents is off in a world shown to others; healing is on.
         let denied = authorize(Actor::Owner, &Action::Confirm(CommandKind::InfectAgent), &p).unwrap_err();
         assert_eq!(denied.code, DenyCode::DisabledByProfile);
-        assert_eq!(denied.message, "профиль публикации «public» не разрешает команду «заразить агента»");
+        assert_eq!(denied.message, "publication profile «public» does not allow the command «infect an agent»");
         assert_eq!(authorize(Actor::Owner, &Action::Confirm(CommandKind::HealAgent), &p), Ok(()));
     }
 
@@ -277,7 +277,7 @@ mod tests {
         for a in [Action::Propose(CommandKind::SpawnAgent), Action::Confirm(CommandKind::SpawnAgent)] {
             let d = authorize(Actor::Owner, &a, &p).unwrap_err();
             assert_eq!(d.code, DenyCode::DisabledByProfile);
-            assert_eq!(d.message, "профиль публикации «personal» не разрешает команду «новый агент»");
+            assert_eq!(d.message, "publication profile «personal» does not allow the command «new agent»");
         }
         // Gated is allowed for now.
         assert_eq!(authorize(Actor::Owner, &Action::Confirm(CommandKind::ClearFood), &p), Ok(()));
@@ -304,7 +304,7 @@ mod tests {
         let mut q = Profile::personal();
         q.forbids.push("run_world".into());
         let d = authorize(Actor::Owner, &Action::RunWorld, &q).unwrap_err();
-        assert_eq!(d.to_string(), "профиль публикации «personal» не разрешает запускать мир");
+        assert_eq!(d.to_string(), "publication profile «personal» does not allow running a world");
     }
 
     #[test]
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(authorize(Actor::Owner, &Action::RevealTerrain, &personal), Ok(()));
         let d = authorize(Actor::Owner, &Action::RevealTerrain, &public).unwrap_err();
         assert_eq!(d.code, DenyCode::DisabledByProfile);
-        assert_eq!(d.message, "профиль публикации «public» не разрешает смотреть неоткрытую местность");
+        assert_eq!(d.message, "publication profile «public» does not allow viewing unexplored terrain");
         for p in [&personal, &public] {
             assert_eq!(authorize(Actor::Viewer, &Action::RevealTerrain, p).unwrap_err().code, DenyCode::NeedKey);
         }
