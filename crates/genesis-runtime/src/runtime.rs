@@ -16,11 +16,12 @@ use genesis_core::{
 use genesis_log::chain::genesis_link;
 use genesis_log::{ChainLink, FrameReader, FrameWriter, Hash, ReadOutcome, SegmentHasher, atomic};
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::RunDir;
+use crate::ground::Ground;
 
 /// When logs are forced to disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,11 +42,14 @@ pub struct Options {
     pub snapshot_every: Tick,
     /// How many snapshots to keep.
     pub keep_snapshots: usize,
+    /// Folder of the ground pack of a world on a pack; without it, the
+    /// folder recorded beside the world (`ground.json`).
+    pub pack: Option<PathBuf>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { durability: Durability::Tick, snapshot_every: TICKS_PER_DAY, keep_snapshots: 7 }
+        Self { durability: Durability::Tick, snapshot_every: TICKS_PER_DAY, keep_snapshots: 7, pack: None }
     }
 }
 
@@ -237,7 +241,12 @@ pub fn read_run_header(root: &Path) -> Result<RunHeader> {
 }
 
 /// Reads a snapshot file and checks it against the world config.
-pub(crate) fn load_snapshot(path: &Path, config: &WorldConfig, numbers: &RuleNumbers) -> Result<(Snapshot, World)> {
+pub(crate) fn load_snapshot(
+    path: &Path,
+    config: &WorldConfig,
+    ground: &Ground,
+    numbers: &RuleNumbers,
+) -> Result<(Snapshot, World)> {
     let mut reader = FrameReader::open(path, SNAPSHOT_MAGIC)?;
     let bytes = reader
         .next_frame()?
@@ -246,7 +255,7 @@ pub(crate) fn load_snapshot(path: &Path, config: &WorldConfig, numbers: &RuleNum
     if snap.format_version != FORMAT_VERSION {
         return Err(RuntimeError::Format { found: snap.format_version, expected: FORMAT_VERSION });
     }
-    let world = World::from_state(config.clone(), snap.world.clone())?.with_numbers(*numbers);
+    let world = ground.from_state(config, snap.world.clone())?.with_numbers(*numbers);
     if world.tick() != snap.tick || world.state_hash() != snap.state_hash || !snap.tick.is_multiple_of(TICKS_PER_HOUR) {
         return Err(RuntimeError::Decode {
             what: "снимок", detail: "хеш состояния не совпадает".into()
@@ -317,6 +326,7 @@ pub(crate) type Unreadable = Vec<(Tick, String)>;
 pub(crate) fn newest_snapshot(
     dir: &RunDir,
     config: &WorldConfig,
+    ground: &Ground,
     numbers: &RuleNumbers,
     end_tick: Tick,
 ) -> (Option<(Snapshot, World)>, Unreadable) {
@@ -325,7 +335,7 @@ pub(crate) fn newest_snapshot(
         if tick > end_tick {
             continue;
         }
-        match load_snapshot(&path, config, numbers) {
+        match load_snapshot(&path, config, ground, numbers) {
             Ok(loaded) => return (Some(loaded), unreadable),
             Err(e) => unreadable.push((tick, e.to_string())),
         }
@@ -382,8 +392,10 @@ impl<B: Brain> Runtime<B> {
         for (_, snap) in dir.list_snapshots() {
             fs::remove_file(&snap).map_err(io(&snap))?;
         }
-        let (world, genesis_events) = World::genesis(config.clone())?;
+        let ground = Ground::resolve(&dir, &config, opts.pack.as_deref())?;
+        let (world, genesis_events) = ground.genesis(&config)?;
         let world = world.with_numbers(rule_numbers);
+        ground.remember(&dir)?;
         let manifest = Manifest::new(name, &config, &brain.describe(), &profile).with_overrides(record);
         let header = RunHeader {
             format_version: FORMAT_VERSION,
@@ -458,7 +470,9 @@ impl<B: Brain> Runtime<B> {
         brain.set_numbers(&brain_set)?;
 
         // The newest usable snapshot not beyond the log.
-        let (start, unreadable) = newest_snapshot(&dir, &header.config, &rule_numbers, end_tick);
+        let ground = Ground::resolve(&dir, &header.config, opts.pack.as_deref())?;
+        ground.remember(&dir)?;
+        let (start, unreadable) = newest_snapshot(&dir, &header.config, &ground, &rule_numbers, end_tick);
         report.bad_snapshots = unreadable.len() as u32;
         report.unreadable = unreadable;
         let (world, segment_events, prev_link, from) = match start {
@@ -470,7 +484,7 @@ impl<B: Brain> Runtime<B> {
                 (world, Vec::new(), snap.prev_link, snap.tick)
             }
             None => {
-                let (world, events) = World::genesis(header.config.clone())?;
+                let (world, events) = ground.genesis(&header.config)?;
                 (world.with_numbers(rule_numbers), events, genesis_link(&header_bytes), 0)
             }
         };
