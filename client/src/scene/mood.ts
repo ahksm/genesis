@@ -89,44 +89,44 @@ export interface MoodRow {
 const units = (text: string): string => text.replace(/(\d) %/g, `$1${NO_BREAK}%`);
 
 const ROWS: readonly MoodRow[] = [
-  { mood: 'sleep', label: 'спит', cause: 'агент спит', face: 'глаза закрыты, лежит', drawn: true },
+  { mood: 'sleep', label: 'asleep', cause: 'the agent is asleep', face: 'eyes closed, lying down', drawn: true },
   {
     mood: 'cry',
-    label: 'плачет',
-    cause: 'ребёнок до 3 лет, у которого голод или жажда выше 50 % или которому холодно (его плач слышат взрослые рядом)',
-    face: 'глаза зажмурены, рот широко открыт, слёзы с обеих сторон',
+    label: 'crying',
+    cause: 'a child under 3 with hunger or thirst above 50 % or cold (adults nearby hear the crying)',
+    face: 'eyes squeezed shut, mouth wide open, tears on both sides',
     drawn: true,
   },
   {
     mood: 'suffer',
-    label: 'страдает',
-    cause: 'голод или жажда от 80 %, силы не выше 20 % или здоровье ниже 30 %',
-    face: 'глаза зажмурены, брови домиком, слеза, рот открыт',
+    label: 'distressed',
+    cause: 'hunger or thirst ≥ 80 %, energy ≤ 20 % or health below 30 %',
+    face: 'eyes shut, brows raised, a tear, mouth open',
     drawn: true,
   },
-  { mood: 'pain', label: 'больно', cause: 'открытая рана', face: 'один глаз зажмурен, зубы сжаты; на голове повязка', drawn: true },
-  { mood: 'sick', label: 'болен', cause: 'есть признаки болезни', face: 'под глазами тени, рот кривится; кожа бледная, с зеленцой', drawn: true },
-  { mood: 'cold', label: 'мёрзнет', cause: 'тело остыло: самая острая нужда — холод', face: 'брови домиком, губы синие; фигурка дрожит', drawn: true },
-  { mood: 'hot', label: 'жарко', cause: 'тело перегрелось: самая острая нужда — жара', face: 'веки опущены, рот открыт, щёки красные; капля пота', drawn: true },
-  { mood: 'worry', label: 'тревожится', cause: 'голод или жажда выше 50 %, но ещё не 80 %', face: 'брови домиком, рот уголками вниз', drawn: true },
+  { mood: 'pain', label: 'in pain', cause: 'an open wound', face: 'one eye shut, teeth clenched; a bandage on the head', drawn: true },
+  { mood: 'sick', label: 'ill', cause: 'symptoms of a disease', face: 'shadows under the eyes, mouth twisted; pale, greenish skin', drawn: true },
+  { mood: 'cold', label: 'cold', cause: 'the body has cooled: cold is the most pressing need', face: 'brows raised, blue lips; the figure shivers', drawn: true },
+  { mood: 'hot', label: 'hot', cause: 'the body has overheated: heat is the most pressing need', face: 'eyelids low, mouth open, red cheeks; a drop of sweat', drawn: true },
+  { mood: 'worry', label: 'uneasy', cause: 'hunger or thirst above 50 % but below 80 %', face: 'brows raised, corners of the mouth down', drawn: true },
   {
     mood: 'care',
-    label: 'заботится',
-    cause: 'несёт ребёнка на руках или только что кормил его (пока свой голод не вырос на 3 %)',
-    face: 'глаза прикрыты, мягкая улыбка, румянец',
+    label: 'caring',
+    cause: 'carries a child or has just fed one (until its own hunger has grown by 3 %)',
+    face: 'eyes half closed, soft smile, blush',
     drawn: true,
   },
-  { mood: 'tired', label: 'устал', cause: 'сил меньше 50 %', face: 'веки опущены, рот прямой; голова опущена', drawn: true },
+  { mood: 'tired', label: 'tired', cause: 'energy below 50 %', face: 'eyelids low, mouth straight; head down', drawn: true },
   {
     mood: 'content',
-    label: 'доволен',
-    cause: 'только что поел или попил, либо голод и жажда ниже 30 %, а сил больше 70 %',
-    face: 'улыбка, румянец',
+    label: 'content',
+    cause: 'has just eaten or drunk, or hunger and thirst below 30 % with energy above 70 %',
+    face: 'smile, blush',
     drawn: true,
   },
-  { mood: 'calm', label: 'спокоен', cause: 'ничего срочного', face: 'глаза открыты, рот прямой', drawn: true },
+  { mood: 'calm', label: 'calm', cause: 'nothing pressing', face: 'eyes open, mouth straight', drawn: true },
   // Место на будущее: рисунка нет, `moodOf` его не возвращает.
-  { mood: 'fear', label: 'боится', cause: 'опасность рядом (появится в части 4)', face: '', drawn: false },
+  { mood: 'fear', label: 'afraid', cause: 'danger nearby (not modelled yet)', face: '', drawn: false },
 ];
 
 export const MOODS: readonly MoodRow[] = ROWS.map((r) => ({ ...r, cause: units(r.cause) }));
@@ -194,61 +194,61 @@ function pickMood(a: MoodInput, prev?: MoodMemory | null): MoodResult {
   else if (nursed !== null && (hunger === null || hunger >= nursed + HOLD)) nursed = null;
 
   // 1. Спит.
-  if (a.asleep) return result('sleep', energy === null ? '' : `силы ${pct(energy)}`, meal, undefined, nursed);
+  if (a.asleep) return result('sleep', energy === null ? '' : `energy ${pct(energy)}`, meal, undefined, nursed);
 
   // 2. Плачет: ребёнок до 3 лет, которому голодно, хочется пить или холодно
   // (тот же порог, что у плача в мире: выше 50 %).
   if (a.stage === 'infant') {
     const c = was === 'cry';
     const limit = c ? PRESSING - HOLD : PRESSING;
-    if (thirst !== null && thirst > limit && thirst >= (hunger ?? 0)) return result('cry', `хочет пить, жажда ${pct(thirst)}`, meal, undefined, nursed);
-    if (hunger !== null && hunger > limit) return result('cry', `хочет есть, голод ${pct(hunger)}`, meal, undefined, nursed);
-    if (a.need === 'cold') return result('cry', 'холодно', meal, undefined, nursed);
+    if (thirst !== null && thirst > limit && thirst >= (hunger ?? 0)) return result('cry', `thirsty, thirst ${pct(thirst)}`, meal, undefined, nursed);
+    if (hunger !== null && hunger > limit) return result('cry', `hungry, hunger ${pct(hunger)}`, meal, undefined, nursed);
+    if (a.need === 'cold') return result('cry', 'cold', meal, undefined, nursed);
   }
 
   // 3. Страдает: критическая нужда или здоровье на исходе.
   const s = was === 'suffer';
-  if (under(health, LOW_HEALTH, s)) return result('suffer', `здоровье на исходе, ${pct(health ?? 0)}`, meal, undefined, nursed);
-  if (over(thirst, CRITICAL, s)) return result('suffer', `критическая жажда, ${pct(thirst ?? 0)}`, meal, undefined, nursed);
-  if (over(hunger, CRITICAL, s)) return result('suffer', `критический голод, ${pct(hunger ?? 0)}`, meal, undefined, nursed);
-  if (energy !== null && energy <= (s ? FULL - CRITICAL + HOLD : FULL - CRITICAL)) return result('suffer', `сил почти нет, ${pct(energy)}`, meal, undefined, nursed);
+  if (under(health, LOW_HEALTH, s)) return result('suffer', `health running out, ${pct(health ?? 0)}`, meal, undefined, nursed);
+  if (over(thirst, CRITICAL, s)) return result('suffer', `critical thirst, ${pct(thirst ?? 0)}`, meal, undefined, nursed);
+  if (over(hunger, CRITICAL, s)) return result('suffer', `critical hunger, ${pct(hunger ?? 0)}`, meal, undefined, nursed);
+  if (energy !== null && energy <= (s ? FULL - CRITICAL + HOLD : FULL - CRITICAL)) return result('suffer', `almost no energy, ${pct(energy)}`, meal, undefined, nursed);
 
   // 4. Больно: открытая рана. 5. Болен: есть признаки болезни.
-  if ((marks & MARK_INJURED) !== 0) return result('pain', 'болит рана', meal, 'болит рана', nursed);
-  if ((marks & MARK_SICK) !== 0) return result('sick', 'есть признаки болезни', meal, 'болен', nursed);
+  if ((marks & MARK_INJURED) !== 0) return result('pain', 'wound hurts', meal, 'wound hurts', nursed);
+  if ((marks & MARK_SICK) !== 0) return result('sick', 'symptoms of a disease', meal, 'ill', nursed);
 
   // 6. Мёрзнет. 7. Жарко. Уровня холода и жары в кадре нет — только сама нужда.
-  if (a.need === 'cold') return result('cold', 'тело остыло', meal, 'мёрзнет', nursed);
-  if (a.need === 'heat') return result('hot', 'тело перегрелось', meal, 'жарко: перегрелся', nursed);
+  if (a.need === 'cold') return result('cold', 'body has cooled', meal, 'cold', nursed);
+  if (a.need === 'heat') return result('hot', 'body has overheated', meal, 'hot: overheated', nursed);
 
   // 8. Тревожится: голод или жажда заметны, но ещё не критические.
   const w = was === 'worry';
   const thirsty = thirst !== null && thirst > (w ? PRESSING - HOLD : PRESSING);
   const hungry = hunger !== null && hunger > (w ? PRESSING - HOLD : PRESSING);
-  if (thirsty && (!hungry || (thirst ?? 0) >= (hunger ?? 0))) return result('worry', `хочет пить, жажда ${pct(thirst ?? 0)}`, meal, undefined, nursed);
-  if (hungry) return result('worry', `хочет есть, голод ${pct(hunger ?? 0)}`, meal, undefined, nursed);
+  if (thirsty && (!hungry || (thirst ?? 0) >= (hunger ?? 0))) return result('worry', `thirsty, thirst ${pct(thirst ?? 0)}`, meal, undefined, nursed);
+  if (hungry) return result('worry', `hungry, hunger ${pct(hunger ?? 0)}`, meal, undefined, nursed);
 
   // 9. Заботится: несёт ребёнка на руках или только что кормил его.
-  if (a.carrying !== null && a.carrying !== undefined) return result('care', `несёт на руках A${a.carrying}`, meal, undefined, nursed);
+  if (a.carrying !== null && a.carrying !== undefined) return result('care', `carries A${a.carrying}`, meal, undefined, nursed);
   if (nursed !== null) {
-    const why = a.action === 'nurse' ? 'кормит ребёнка грудью' : a.action === 'feed' ? 'кормит ребёнка' : 'после кормления ребёнка';
+    const why = a.action === 'nurse' ? 'breastfeeds a child' : a.action === 'feed' ? 'feeds a child' : 'after feeding a child';
     return result('care', why, meal, undefined, nursed);
   }
 
   // 10. Устал.
-  if (under(energy, FULL - PRESSING, was === 'tired')) return result('tired', `силы ${pct(energy ?? 0)}`, meal, undefined, nursed);
+  if (under(energy, FULL - PRESSING, was === 'tired')) return result('tired', `energy ${pct(energy ?? 0)}`, meal, undefined, nursed);
 
   // 11. Доволен: только что поел или попил, либо все нужды низкие.
   if (meal) {
-    return meal.kind === 'eat' ? result('content', `поел, голод ${pct(hunger ?? 0)}`, meal, undefined, nursed) : result('content', `попил, жажда ${pct(thirst ?? 0)}`, meal, undefined, nursed);
+    return meal.kind === 'eat' ? result('content', `ate, hunger ${pct(hunger ?? 0)}`, meal, undefined, nursed) : result('content', `drank, thirst ${pct(thirst ?? 0)}`, meal, undefined, nursed);
   }
   const c = was === 'content';
   if (under(hunger, EASY, c) && under(thirst, EASY, c) && energy !== null && energy > (c ? FULL - EASY - HOLD : FULL - EASY)) {
-    return result('content', `сыт и полон сил (голод ${pct(hunger ?? 0)}, жажда ${pct(thirst ?? 0)}, силы ${pct(energy)})`, meal, undefined, nursed);
+    return result('content', `fed and rested (hunger ${pct(hunger ?? 0)}, thirst ${pct(thirst ?? 0)}, energy ${pct(energy)})`, meal, undefined, nursed);
   }
 
   // 12. Спокоен.
-  return result('calm', 'ничего срочного', meal, undefined, nursed);
+  return result('calm', 'nothing pressing', meal, undefined, nursed);
 }
 
 /**

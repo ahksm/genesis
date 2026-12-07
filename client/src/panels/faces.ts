@@ -69,13 +69,13 @@ function renderLookLine(c: CardFace, id: number): void {
   c.lookKey = key;
   clear(c.lookLine);
   const words = describeLook(l)
-    .map((f) => `${f.name.toLowerCase()} — ${f.value}`)
+    .map((f) => `${f.name.toLowerCase()}: ${f.value}`)
     .join('; ');
-  c.lookLine.append(el('span', { class: 'muted', text: 'Облик: ' }), words);
+  c.lookLine.append(el('span', { class: 'muted', text: 'Illustration look (not simulated): ' }), words);
   const kin: string[] = [];
-  if (p && p.mother !== null && p.father !== null) kin.push(`кожа — между матерью A${p.mother} и отцом A${p.father}, цвет волос — от одного из них`);
-  else if (p && (p.mother !== null || p.father !== null)) kin.push(`кожа и цвет волос — от ${p.mother !== null ? `матери A${p.mother}` : `отца A${p.father}`}`);
-  if (kin.length) c.lookLine.append(el('div', { class: 'hint', text: `${kin.join('; ')}; причёска и одежда — свои.` }));
+  if (p && p.mother !== null && p.father !== null) kin.push(`skin between mother A${p.mother} and father A${p.father}, hair colour from one of them`);
+  else if (p && (p.mother !== null || p.father !== null)) kin.push(`skin and hair colour from ${p.mother !== null ? `mother A${p.mother}` : `father A${p.father}`}`);
+  if (kin.length) c.lookLine.append(el('div', { class: 'hint', text: `${kin.join('; ')}; hairstyle and clothing are drawn, not simulated.` }));
 }
 
 /** Обновляет портрет и строку настроения. `live` — агент из кадра (жив), иначе он умер или кадра ещё нет. */
@@ -86,7 +86,7 @@ export function renderCardFace(c: CardFace, id: number, alive: boolean, live: Fr
   if (look !== 'token') renderLookLine(c, id);
   if (!alive) {
     if (look !== 'token') drawPortrait(c.face, looks.of(id), null, { still: faces });
-    c.face.title = 'умер';
+    c.face.title = 'died';
     setLine(c, 'dead', () => []);
     c.line.hidden = true;
     return;
@@ -94,12 +94,12 @@ export function renderCardFace(c: CardFace, id: number, alive: boolean, live: Fr
   c.line.hidden = false;
   const mood = live ? (look === 'token' ? moods.of(id) : drawAgentFace(c.face, live, look)) : null;
   if (!mood) {
-    setLine(c, 'none', () => [el('span', { class: 'muted', text: faces ? 'Выражение: ' : 'Состояние: ' }), '—']);
+    setLine(c, 'none', () => [el('span', { class: 'muted', text: faces ? 'Drawn expression: ' : 'Body state: ' }), '—']);
     return;
   }
   c.face.title = mood.reason;
   setLine(c, `${look}|${mood.mood}|${mood.why}`, () => [
-    el('span', { class: 'muted', text: faces ? 'Выражение: ' : 'Состояние: ' }),
+    el('span', { class: 'muted', text: faces ? 'Drawn expression: ' : 'Body state: ' }),
     faces ? null : moodIconCanvas(mood.mood, 2),
     el('strong', { text: mood.label }),
     mood.why && mood.why !== mood.label ? ` — ${mood.why}` : '',
@@ -120,7 +120,7 @@ function setLine(c: CardFace, key: string, build: () => Array<Node | string | nu
 function moodHelp(id: number, look: AgentLook): HTMLDetailsElement {
   const faces = look === 'figure_face';
   const box = el('details', { class: 'mood-help' });
-  box.append(el('summary', { text: faces ? 'Что выражают лица' : 'Что означают значки состояния' }));
+  box.append(el('summary', { text: faces ? 'How the drawn faces are chosen' : 'What the state icons mean' }));
   let built = false;
   box.addEventListener('toggle', () => {
     if (!box.open || built) return;
@@ -145,8 +145,8 @@ function moodHelp(id: number, look: AgentLook): HTMLDetailsElement {
             'div',
             { class: 'mood-text' },
             el('div', { class: 'mood-name', text: row.label }),
-            el('div', { class: 'mood-cause', text: `Когда: ${row.cause}.` }),
-            faces && row.face ? el('div', { class: 'mood-how', text: `Как видно: ${row.face}.` }) : null,
+            el('div', { class: 'mood-cause', text: `When: ${row.cause}.` }),
+            faces && row.face ? el('div', { class: 'mood-how', text: `Drawn as: ${row.face}.` }) : null,
           ),
         ),
       );
@@ -156,12 +156,12 @@ function moodHelp(id: number, look: AgentLook): HTMLDetailsElement {
       el('div', {
         class: 'hint',
         text: faces
-          ? `Лицо берётся из состояния агента в эту минуту: подходит первая строка сверху вниз. Случайного в нём нет; у порогов есть запас в 3${NO_BREAK}%, чтобы лицо не мигало.`
-          : 'Состояние берётся из тела агента в эту минуту: подходит первая строка сверху вниз. Случайного в нём нет.',
+          ? `The page picks the face from the agent’s body values this minute: the first row from the top that fits. It is a drawing of the body state, not an emotion simulated in the agent’s mind (emotions come with mind v1). Nothing in it is random; thresholds have a 3${NO_BREAK}% margin so the face does not flicker.`
+          : 'The page picks the state from the agent’s body values this minute: the first row from the top that fits. It is not a simulated emotion. Nothing in it is random.',
       }),
       table,
     );
-    if (later.length) box.append(el('div', { class: 'hint', text: `Позже появится ещё: ${later.join(' и ')}.` }));
+    if (later.length) box.append(el('div', { class: 'hint', text: `Later also: ${later.join(' and ')}.` }));
   });
   return box;
 }

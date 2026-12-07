@@ -24,9 +24,9 @@ pub enum CanonicalError {
 impl std::fmt::Display for CanonicalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CanonicalError::Fraction(n) => write!(f, "допустимы только целые числа, а найдено {n}"),
+            CanonicalError::Fraction(n) => write!(f, "only whole numbers are allowed, but found {n}"),
             CanonicalError::TooBig(n) => {
-                write!(f, "число {n} больше 2^53: такие числа записываются строкой")
+                write!(f, "number {n} is above 2^53: write such numbers as strings")
             }
         }
     }

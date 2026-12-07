@@ -158,7 +158,7 @@ export class TimeChart {
     this.spec = spec;
     this.cal = cal;
     this.bus = bus;
-    this.tableBtn = el('button', { class: 'btn btn-small btn-table', text: 'Таблица', attrs: { type: 'button', 'aria-pressed': 'false' } });
+    this.tableBtn = el('button', { class: 'btn btn-small btn-table', text: 'Table', attrs: { type: 'button', 'aria-pressed': 'false' } });
     this.tableBtn.addEventListener('click', () => this.toggleTable());
     const head = el(
       'div',
@@ -168,7 +168,7 @@ export class TimeChart {
     );
     const legend = el('div', { class: 'chart-legend' });
     for (const item of spec.legend ?? []) legend.append(legendKey(item));
-    this.wrap = el('div', { class: 'chart-plot', attrs: { tabindex: '0', role: 'img', 'aria-label': `${spec.title}. Стрелки влево и вправо — по дням.` } });
+    this.wrap = el('div', { class: 'chart-plot', attrs: { tabindex: '0', role: 'img', 'aria-label': `${spec.title}. Left and right arrows move by day.` } });
     this.tip = el('div', { class: 'chart-tip', hidden: true });
     this.wrap.append(this.tip);
     this.tableWrap = el('div', { class: 'chart-table', hidden: true });
@@ -192,7 +192,7 @@ export class TimeChart {
   private toggleTable(): void {
     this.tableOn = !this.tableOn;
     this.tableBtn.setAttribute('aria-pressed', String(this.tableOn));
-    this.tableBtn.textContent = this.tableOn ? 'График' : 'Таблица';
+    this.tableBtn.textContent = this.tableOn ? 'Chart' : 'Table';
     this.tableWrap.hidden = !this.tableOn;
     this.wrap.hidden = this.tableOn;
     if (this.tableOn) this.renderTable();
@@ -204,7 +204,7 @@ export class TimeChart {
     clear(box);
     const t = this.spec.table;
     const table = el('table', { class: 'data-table' });
-    const head = el('tr', null, el('th', { text: t.labelTitle ?? 'Дата' }));
+    const head = el('tr', null, el('th', { text: t.labelTitle ?? 'Date' }));
     for (const c of t.columns) head.append(el('th', { text: c }));
     table.append(el('thead', null, head));
     const body = el('tbody');
@@ -310,7 +310,7 @@ export class TimeChart {
       const marks = span <= 35 ? [1, 8, 15, 22] : [1, 15];
       for (let d = d0; d <= d1; d++) {
         const c = this.cal.date(d);
-        if (marks.includes(c.day)) ticks.push({ day: d, label: `${c.day} ${MONTH_SHORT_OF[c.month - 1] ?? ''}`, year: c.month === 1 && c.day === 1 ? `${c.year}-й год` : null, month: 0, y: c.year });
+        if (marks.includes(c.day)) ticks.push({ day: d, label: `${c.day} ${MONTH_SHORT_OF[c.month - 1] ?? ''}`, year: c.month === 1 && c.day === 1 ? `year ${c.year}` : null, month: 0, y: c.year });
       }
     } else {
       let year = first.year;
@@ -318,7 +318,7 @@ export class TimeChart {
       for (;;) {
         const day = this.cal.monthStartDay(year, month);
         if (day > d1) break;
-        if (day >= d0) ticks.push({ day, label: MONTH_SHORT[month - 1] ?? '', year: month === 1 ? `${year}-й год` : null, month, y: year });
+        if (day >= d0) ticks.push({ day, label: MONTH_SHORT[month - 1] ?? '', year: month === 1 ? `year ${year}` : null, month, y: year });
         month += 1;
         if (month > 12) {
           month = 1;

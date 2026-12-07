@@ -525,7 +525,7 @@ fn climate_out(world: &World) -> ClimateOut {
     let c = world.climate().preset();
     ClimateOut {
         id: c.id.clone(),
-        name: c.name.clone(),
+        name: text::en(&c.name).to_string(),
         freezes: c.freezes,
         monthly_mean: c.monthly_mean,
         diurnal_swing: c.diurnal_swing,
@@ -541,7 +541,7 @@ pub fn plants_out(catalog: &genesis_core::Catalog) -> Vec<PlantOut> {
         .map(|(i, p)| PlantOut {
             index: i as u16,
             id: p.id.clone(),
-            name: p.name.clone(),
+            name: text::en(&p.name).to_string(),
             kind: text::plant_kind(&p.growth),
             hunger_relief: p.food.hunger_relief,
             thirst_relief: p.food.thirst_relief,
@@ -576,7 +576,7 @@ pub fn diseases_out(catalog: &Catalog) -> Vec<DiseaseOut> {
             DiseaseOut {
                 index: i as u16,
                 id: d.id.clone(),
-                name: d.name.clone(),
+                name: text::en(&d.name).to_string(),
                 kind: text::disease_kind(d.kind),
                 contagious: d.contagious(),
                 via,
@@ -782,9 +782,9 @@ const FOOD_SEARCH: i32 = 40;
 fn water_fact(world: &World, ground: &mut Reader<'_>, x: i32, y: i32) -> String {
     let (env, now) = (world.env(), world.now());
     match nearest(x, y, WATER_SEARCH, |cx, cy| env.drinkable(now, &ground.patch(cx, cy))) {
-        Some(0) => "Вода была там же, где умер агент.".to_string(),
-        Some(steps) => format!("До ближайшей воды было {}.", text::distance(steps as u64)),
-        None => format!("В {} вокруг воды не было.", text::distance(WATER_SEARCH as u64)),
+        Some(0) => "There was water where the agent died.".to_string(),
+        Some(steps) => format!("The nearest water was {} away.", text::distance(steps as u64)),
+        None => format!("There was no water within {}.", text::distance(WATER_SEARCH as u64)),
     }
 }
 
@@ -813,18 +813,18 @@ fn death_facts<B: Brain>(
     let memory = rt.brain().memory_summary(agent);
     // Born while watched: its whole life was seen.
     let since = if dead.born >= st.started_tick {
-        "за всю жизнь".to_string()
+        "in its whole life".to_string()
     } else {
-        format!("с начала наблюдения ({})", when(st.started_tick))
+        format!("since observation began ({})", when(st.started_tick))
     };
     let last = |map: &BTreeMap<u64, Tick>, verb: &str| match map.get(&agent.0) {
-        Some(at) => format!("Последний раз {verb}: {}, за {} до смерти.", when(*at), text::span(e.tick - at)),
-        None => format!("Не {verb} ни разу {since}."),
+        Some(at) => format!("Last {verb}: {}, {} before death.", when(*at), text::span(e.tick - at)),
+        None => format!("Never {verb} {since}."),
     };
     let tended = |need: Need, what: &str| {
         st.last_tended
             .get(&(agent.0, need))
-            .map(|at| format!("Оператор {what}: {}, за {} до смерти.", when(*at), text::span(e.tick - at)))
+            .map(|at| format!("The operator {what}: {}, {} before death.", when(*at), text::span(e.tick - at)))
     };
     // A young child lives on its mother's milk and care.
     let young = dead.age < u64::from(world.config().catalog.life.carry_below_years) * TICKS_PER_YEAR;
@@ -832,25 +832,23 @@ fn death_facts<B: Brain>(
         let mother = dead.mother?;
         let s = world.state();
         if let Some(m) = s.dead.iter().rev().find(|d| d.id == mother) {
-            return Some(format!("Мать (агент {mother}) умерла {} ({}).", text::died_of(m.cause), when(m.died)));
+            return Some(format!("The mother ({mother}) died {} ({}).", text::died_of(m.cause), when(m.died)));
         }
         let p = s.pos.get(mother)?;
         let d = (p.x - x).abs().max((p.y - y).abs()) as u64;
         Some(match d {
-            0 => format!("Мать (агент {mother}) была рядом."),
-            _ => format!("Мать (агент {mother}) была в {}.", text::distance(d)),
+            0 => format!("The mother ({mother}) was close by."),
+            _ => format!("The mother ({mother}) was {} away.", text::distance(d)),
         })
     };
     if young && matches!(cause, DeathCause::Dehydration | DeathCause::Starvation) {
         facts.extend(mother_fact());
-        let fed = text::by_sex(Some(dead.sex), "кормился", "кормилась");
+        let fed = "breastfed";
         facts.push(match st.notes.get(&agent.0).and_then(|n| n.nursed) {
-            Some((at, by)) => format!(
-                "Последний раз {fed} грудью: {}, у агента {by}, за {} до смерти.",
-                when(at),
-                text::span(e.tick.saturating_sub(at))
-            ),
-            None => format!("Не {fed} грудью ни разу {since}."),
+            Some((at, by)) => {
+                format!("Last {fed}: {}, by {by}, {} before death.", when(at), text::span(e.tick.saturating_sub(at)))
+            }
+            None => format!("Never {fed} {since}."),
         });
     }
     match cause {
@@ -858,28 +856,28 @@ fn death_facts<B: Brain>(
         DeathCause::Dehydration => {
             facts.push(water_fact(world, &mut ground, x, y));
             if let Some(m) = &memory {
-                facts.push(format!("Агент помнил мест с водой: {}.", m.water_places));
+                facts.push(format!("Water places the agent remembered: {}.", m.water_places));
             }
-            facts.push(last(&st.last_drank, v("пил", "пила")));
-            facts.extend(tended(Need::Thirst, "напоил агента"));
+            facts.push(last(&st.last_drank, v("drank", "drank")));
+            facts.extend(tended(Need::Thirst, "gave the agent water"));
         }
         DeathCause::Starvation => {
             let state = world.state();
             let near = nearest(x, y, FOOD_SEARCH, |cx, cy| ground.food(&env, state, now, cx, cy) > 0);
             facts.push(match near {
-                Some(0) => "Еда была там же, где умер агент.".to_string(),
-                Some(r) => format!("Ближайшая еда была в {}.", text::distance(r as u64)),
-                None => format!("В {} вокруг еды не было.", text::distance(FOOD_SEARCH as u64)),
+                Some(0) => "There was food where the agent died.".to_string(),
+                Some(r) => format!("The nearest food was {} away.", text::distance(r as u64)),
+                None => format!("There was no food within {}.", text::distance(FOOD_SEARCH as u64)),
             });
             if let Some(m) = &memory {
-                facts.push(format!("Агент помнил мест с едой: {}.", m.food_places));
+                facts.push(format!("Food places the agent remembered: {}.", m.food_places));
             }
-            facts.push(last(&st.last_ate, v("ел", "ела")));
-            facts.extend(tended(Need::Hunger, "накормил агента"));
+            facts.push(last(&st.last_ate, v("ate", "ate")));
+            facts.extend(tended(Need::Hunger, "fed the agent"));
         }
         DeathCause::Exhaustion => {
-            facts.push(last(&st.last_woke, v("просыпался", "просыпалась")));
-            facts.extend(tended(Need::Energy, "дал агенту отдохнуть"));
+            facts.push(last(&st.last_woke, v("woke up", "woke up")));
+            facts.extend(tended(Need::Energy, "restored the agent’s energy"));
         }
         DeathCause::Hypothermia | DeathCause::Heatstroke => {
             let cold = cause == DeathCause::Hypothermia;
@@ -891,7 +889,7 @@ fn death_facts<B: Brain>(
                 (lo.min(a), hi.max(a))
             });
             facts.push(format!(
-                "Воздух в момент смерти: {}, погода: {}; с начала суток от {} до {}.",
+                "Air at the moment of death: {}, weather: {}; since the start of the day from {} to {}.",
                 text::temp(air),
                 text::weather(now.weather),
                 text::temp(low),
@@ -899,47 +897,43 @@ fn death_facts<B: Brain>(
             ));
             if let Some(b) = st.notes.get(&agent.0) {
                 facts.push(format!(
-                    "Перед смертью: тело {}, ощущалось {}.",
+                    "Before death: body {}, felt {}.",
                     text::temp(b.core / 100),
                     text::temp(i32::from(b.felt))
                 ));
                 if cold && b.hunger >= phys.critical_level {
                     let h = text::need_percent(b.hunger);
-                    facts.push(format!("Голод перед смертью: {h}; голодный дрожит слабее и мёрзнет быстрее."));
+                    facts.push(format!("Hunger before death: {h}; a hungry body shivers less and cools faster."));
                 }
                 if !cold && b.thirst >= phys.critical_level {
                     let h = text::need_percent(b.thirst);
-                    facts.push(format!("Жажда перед смертью: {h}; без воды пот почти не охлаждает."));
+                    facts.push(format!("Thirst before death: {h}; without water sweat hardly cools."));
                 }
                 if b.wet >= 500 {
-                    facts.push("Тело было мокрым (от дождя или воды).".to_string());
+                    facts.push("The body was wet (from rain or water).".to_string());
                 }
             }
             if env.water_depth(now, idx) > 0 {
-                facts.push("Агент стоял в воде.".to_string());
+                facts.push("The agent stood in water.".to_string());
             }
             if cold {
                 let around = world.state().pos.iter().filter(|(_, p)| (p.x - x).abs() <= 1 && (p.y - y).abs() <= 1);
-                facts.push(format!("Других агентов рядом (не дальше 75\u{a0}м): {}.", around.count()));
+                facts.push(format!("Other agents nearby (within 75\u{a0}m): {}.", around.count()));
             } else {
                 facts.push(if env.shade(idx) > 0 {
-                    "Агент был в тени деревьев.".to_string()
+                    "The agent was in the shade of trees.".to_string()
                 } else {
-                    "Там, где умер агент, тени не было.".to_string()
+                    "There was no shade where the agent died.".to_string()
                 });
                 facts.push(water_fact(world, &mut ground, x, y));
             }
-            let (need, what) = if cold {
-                (Need::Cold, "согрел агента")
-            } else {
-                (Need::Heat, "охладил агента")
-            };
+            let (need, what) = if cold { (Need::Cold, "warmed the agent") } else { (Need::Heat, "cooled the agent") };
             if let Some(from) = st.critical_since.get(&(agent.0, need)) {
                 let how_long = text::span(e.tick - from);
                 facts.push(if cold {
-                    format!("Переохлаждение длилось {how_long}.")
+                    format!("Hypothermia lasted {how_long}.")
                 } else {
-                    format!("Перегрев длился {how_long}.")
+                    format!("Overheating lasted {how_long}.")
                 });
             }
             facts.extend(tended(need, what));
@@ -949,8 +943,8 @@ fn death_facts<B: Brain>(
             facts.extend(health_facts(world, &st.infections, health, e.tick, dead.sex));
             if cause == DeathCause::Injury && health.and_then(|h| h.injury).is_some() {
                 facts.push(
-                    "Свежая тяжёлая рана (тяжелее 50\u{a0}%) кровоточит: здоровье уходит, пока она не подживёт; \
-                     во сне и в отдыхе рана заживает вдвое быстрее."
+                    "A fresh severe wound (over 50\u{a0}%) bleeds: health drains until it begins to heal; \
+                     in sleep and rest a wound heals twice as fast."
                         .to_string(),
                 );
             }
@@ -958,37 +952,37 @@ fn death_facts<B: Brain>(
                 if b.hunger >= genesis_core::health::HUNGRY {
                     let h = text::need_percent(b.hunger);
                     facts.push(format!(
-                        "Голод перед смертью: {h}; голодному болезнь тяжелее, а рана заживает медленнее."
+                        "Hunger before death: {h}; for a hungry body disease is harder and wounds heal more slowly."
                     ));
                 }
                 if b.thirst >= phys.critical_level {
-                    facts.push(format!("Жажда перед смертью: {}.", text::need_percent(b.thirst)));
+                    facts.push(format!("Thirst before death: {}.", text::need_percent(b.thirst)));
                 }
             }
             if dead.age >= world.config().catalog.life.stages.elder_ticks() {
-                facts.push("С 45 лет болезни тяжелее, а иммунитет после них короче.".to_string());
+                facts.push("From 45 years diseases are harder and immunity after them is shorter.".to_string());
             }
-            facts.push(last(&st.last_ate, v("ел", "ела")));
-            facts.push(last(&st.last_drank, v("пил", "пила")));
+            facts.push(last(&st.last_ate, v("ate", "ate")));
+            facts.push(last(&st.last_drank, v("drank", "drank")));
         }
         DeathCause::OldAge => {
-            facts.push("Смерть от старости: с 45 лет шанс умереть растёт с каждым годом.".to_string());
+            facts.push("Death of old age: from 45 years the chance of dying grows every year.".to_string());
             // Daily hazard (ppm) as a yearly chance.
             let life = &world.config().catalog.life;
             let daily = f64::from(genesis_core::lifecycle::old_age_hazard(dead.age, life)) / 1e6;
             let yearly = (1.0 - (1.0 - daily).powi(365)) * 100.0;
             let yearly = match yearly {
-                y if y < 1.0 => "меньше 1\u{a0}%".to_string(),
-                y if y >= 99.5 => "больше 99\u{a0}%".to_string(),
-                y => format!("около {}\u{a0}%", y.round()),
+                y if y < 1.0 => "under 1\u{a0}%".to_string(),
+                y if y >= 99.5 => "over 99\u{a0}%".to_string(),
+                y => format!("about {}\u{a0}%", y.round()),
             };
-            facts.push(format!("В {} шанс умереть от старости — {yearly} в год.", text::age(dead.age)));
+            facts.push(format!("At {} the chance of dying of old age is {yearly} a year.", text::age(dead.age)));
             let max = genesis_core::lifecycle::max_health(dead.age, phys, life);
-            facts.push(format!("Наибольшее здоровье в этом возрасте: {}.", text::need_percent(max)));
+            facts.push(format!("Most health possible at this age: {}.", text::need_percent(max)));
             facts.extend(health_facts(world, &st.infections, st.health_notes.get(&agent.0), e.tick, dead.sex));
         }
     }
-    facts.push(format!("Возраст: {}.", text::age(dead.age)));
+    facts.push(format!("Age: {}.", text::age(dead.age)));
     facts
 }
 
@@ -1007,9 +1001,9 @@ fn born_to(mother: EntityId, events: &[Event]) -> Vec<(EntityId, Sex)> {
 fn chance_text(ppm: u64) -> String {
     match ppm {
         0 => "0\u{a0}%".to_string(),
-        p if p < 1000 => "меньше 0,1\u{a0}%".to_string(),
-        p if p < 100_000 => format!("около {},{}\u{a0}%", p / 10_000, p / 1000 % 10),
-        p => format!("около {}\u{a0}%", (p + 5000) / 10_000),
+        p if p < 1000 => "under 0.1\u{a0}%".to_string(),
+        p if p < 100_000 => format!("about {}.{}\u{a0}%", p / 10_000, p / 1000 % 10),
+        p => format!("about {}\u{a0}%", (p + 5000) / 10_000),
     }
 }
 
@@ -1020,15 +1014,15 @@ fn childbirth_facts(world: &World, st: &LoopState, mother: EntityId, events: &[E
     let mut facts = Vec::new();
     let children: Vec<String> = born_to(mother, events)
         .iter()
-        .map(|(c, sex)| format!("{} — агент {c}", text::by_sex(Some(*sex), "сын", "дочь")))
+        .map(|(c, sex)| format!("{} {c}", text::by_sex(Some(*sex), "son", "daughter")))
         .collect();
     match children.len() {
         0 => {}
-        1 => facts.push(format!("Роды: {}.", children[0])),
-        _ => facts.push(format!("Роды двойней: {}.", children.join(", "))),
+        1 => facts.push(format!("Birth: {}.", children[0])),
+        _ => facts.push(format!("Twin birth: {}.", children.join(", "))),
     }
     facts.push(
-        "Смерть при родах: роды тяжелее у очень молодых и немолодых матерей, у больных, голодных и при двойне."
+        "Death in childbirth: birth is harder for very young and older mothers, for the ill and the hungry, and with twins."
             .to_string(),
     );
     let Some(n) = st.pregnant.get(&mother.0) else { return facts };
@@ -1036,29 +1030,29 @@ fn childbirth_facts(world: &World, st: &LoopState, mother: EntityId, events: &[E
     let years = age / TICKS_PER_YEAR;
     if years < u64::from(life.maternal_young_years) {
         let y = life.maternal_young_years;
-        facts.push(format!("Возраст матери — {}: моложе {y} лет роды опаснее.", text::age(age)));
+        facts.push(format!("Mother’s age {}: under {y} years birth is more dangerous.", text::age(age)));
     }
     if years > u64::from(life.maternal_old_years) {
         let y = life.maternal_old_years;
-        facts.push(format!("Возраст матери — {}: после {y} лет роды опаснее.", text::age(age)));
+        facts.push(format!("Mother’s age {}: after {y} years birth is more dangerous.", text::age(age)));
     }
     let catalog = &world.config().catalog;
     if !n.sick.is_empty() {
         let names: Vec<&str> = n.sick.iter().map(|d| text::disease_name(catalog, *d)).collect();
-        facts.push(format!("Мать была больна: {}; больной роды опаснее.", names.join(", ")));
+        facts.push(format!("The mother was ill: {}; birth is more dangerous when ill.", names.join(", ")));
     }
     let starving = n.hunger >= life.maternal_starving_hunger;
     if starving {
-        facts.push(format!("Голод матери: {}; голодной роды опаснее.", text::need_percent(n.hunger)));
+        facts.push(format!("Mother’s hunger: {}; birth is more dangerous when hungry.", text::need_percent(n.hunger)));
     }
     if n.twins {
-        facts.push("Двойня: роды двойней опаснее.".to_string());
+        facts.push("Twins: a twin birth is more dangerous.".to_string());
     }
     let ppm = genesis_core::reproduction::maternal_death_ppm(life, years, !n.sick.is_empty(), n.hunger, n.twins);
-    facts.push(format!("Шанс умереть при таких родах — {}.", chance_text(ppm)));
+    facts.push(format!("Chance of dying in such a birth: {}.", chance_text(ppm)));
     if n.health <= life.birth_health {
         facts.push(format!(
-            "Роды отняли у матери последние силы: здоровья было {}, а роды забирают {}.",
+            "The birth took the mother’s last strength: health was {}, and a birth takes {}.",
             text::need_percent(n.health),
             text::need_percent(life.birth_health)
         ));
@@ -1069,7 +1063,7 @@ fn childbirth_facts(world: &World, st: &LoopState, mother: EntityId, events: &[E
 /// Facts of a birth (the child's `born` event): the parents, the
 /// pregnancy, twins, the mother's earlier births and her state.
 fn birth_facts(world: &World, st: &LoopState, e: &Event, events: &[Event]) -> Vec<String> {
-    let EventKind::Born { mother, father, sex, .. } = e.kind else { return Vec::new() };
+    let EventKind::Born { mother, father, .. } = e.kind else { return Vec::new() };
     let (Some(child), s) = (e.agent, world.state()) else { return Vec::new() };
     let cal = world.calendar();
     let when = |tick: Tick| text::when(&cal, tick);
@@ -1077,56 +1071,56 @@ fn birth_facts(world: &World, st: &LoopState, e: &Event, events: &[Event]) -> Ve
     let catalog = &world.config().catalog;
     let who = |id: EntityId| -> String {
         if let Some(l) = s.life.get(id) {
-            return format!("агент {id}, {}", text::age(l.age(e.tick)));
+            return format!("{id}, {}", text::age(l.age(e.tick)));
         }
         match s.dead.iter().rev().find(|d| d.id == id) {
             Some(d) if d.died < e.tick => format!(
-                "агент {id} ({} {}, за {} до родов)",
-                text::by_sex(Some(d.sex), "умер", "умерла"),
+                "{id} ({} {}, {} before the birth)",
+                text::by_sex(Some(d.sex), "died", "died"),
                 when(d.died),
                 text::span(e.tick - d.died)
             ),
-            Some(d) => format!("агент {id}, {}", text::age(d.age)),
-            None => format!("агент {id}"),
+            Some(d) => format!("{id}, {}", text::age(d.age)),
+            None => format!("{id}"),
         }
     };
-    let mut facts = vec![format!("Мать — {}; отец — {}.", who(mother), who(father))];
+    let mut facts = vec![format!("Mother {}; father {}.", who(mother), who(father))];
     let note = st.pregnant.get(&mother.0);
     if let Some(n) = note {
         let days = (e.tick - n.conceived) / TICKS_PER_DAY;
-        facts.push(format!("Беременность длилась {}: зачатие — {}.", text::days(days), when(n.conceived)));
+        facts.push(format!("The pregnancy lasted {}: conception {}.", text::days(days), when(n.conceived)));
     }
-    let with = text::by_sex(Some(sex), "вместе с ним", "вместе с ней");
+    let with = "together with it";
     for (other, osex) in born_to(mother, events).into_iter().filter(|(c, _)| *c != child) {
-        let word = text::by_sex(Some(osex), "родился брат", "родилась сестра");
-        facts.push(format!("Двойня: {with} {word} — агент {other}."));
+        let word = text::by_sex(Some(osex), "a brother was born", "a sister was born");
+        facts.push(format!("Twins: {with} {word}, {other}."));
     }
     if let Some(n) = note {
         facts.push(match n.last_birth {
-            None => "Это первые роды матери.".to_string(),
+            None => "This is the mother’s first birth.".to_string(),
             Some(b) => format!(
-                "Это {}-е роды матери; прошлые были {}, {} назад.",
+                "This is the mother’s birth number {}; the previous one was {}, {} ago.",
                 n.births + 1,
                 text::day(&cal.time(b)),
                 text::age_long(e.tick - b)
             ),
         });
         if n.hunger >= life.maternal_starving_hunger {
-            facts.push(format!("Мать при родах голодала: голод {}.", text::need_percent(n.hunger)));
+            facts.push(format!("The mother was hungry at the birth: hunger {}.", text::need_percent(n.hunger)));
         }
         if !n.sick.is_empty() {
             let names: Vec<&str> = n.sick.iter().map(|d| text::disease_name(catalog, *d)).collect();
-            facts.push(format!("Мать при родах болела: {}.", names.join(", ")));
+            facts.push(format!("The mother was ill at the birth: {}.", names.join(", ")));
         }
     }
     let died = events
         .iter()
         .any(|x| x.agent == Some(mother) && matches!(x.kind, EventKind::Died { cause: DeathCause::Childbirth, .. }));
     if died {
-        facts.push("Мать умерла при родах.".to_string());
+        facts.push("The mother died in childbirth.".to_string());
     }
     if let Some(l) = s.life.get(child) {
-        facts.push(format!("Поколение: {} (у первых агентов мира — 0).", l.generation));
+        facts.push(format!("Generation: {} (0 for the founders).", l.generation));
     }
     facts
 }
@@ -1136,7 +1130,7 @@ fn health_facts(world: &World, infections: &Infections, health: Option<&Health>,
     let mut facts = Vec::new();
     let Some(h) = health else { return facts };
     let v = |male: &'static str, female: &'static str| text::by_sex(Some(sex), male, female);
-    let caught = v("Заразился", "Заразилась");
+    let caught = v("Infected", "Infected");
     let catalog = &world.config().catalog;
     let cal = world.calendar();
     let when = |tick: Tick| text::when(&cal, tick);
@@ -1144,44 +1138,45 @@ fn health_facts(world: &World, infections: &Infections, health: Option<&Health>,
         let name = text::disease_name(catalog, ill.disease);
         match ill.stage {
             Stage::Sick { since, severity, .. } => facts.push(format!(
-                "Болезнь: {name}, тяжесть {}; {} {}, за {} до смерти.",
+                "Disease: {name}, severity {}; {} {}, {} before death.",
                 text::permille(severity),
-                v("заболел", "заболела"),
+                v("fell ill", "fell ill"),
                 when(since),
                 text::span(died - since)
             )),
-            Stage::Incubating { .. } => {
-                facts.push(format!("{}: {name}, признаков ещё не было.", v("Заражён", "Заражена")))
-            }
+            Stage::Incubating { .. } => facts.push(format!("{}: {name}, no symptoms yet.", v("Infected", "Infected"))),
             Stage::Immune { .. } => continue,
         }
         if let Some(i) = infections.get(ill.infected.0) {
             let at = when(i.tick);
             facts.push(match i.via {
                 Transmission::Contact => match i.from {
-                    Some(from) => format!("{caught} {at}: от агента A{from}."),
-                    None => format!("{caught} {at}: от другого агента."),
+                    Some(from) => format!("{caught} {at}: from agent A{from}."),
+                    None => format!("{caught} {at}: from another agent."),
                 },
-                Transmission::Water => format!("{caught} {at}: от стоячей воды."),
+                Transmission::Water => format!("{caught} {at}: from stagnant water."),
                 Transmission::Food { species } => {
-                    let plant = catalog.plant(species).map_or("растение", |p| p.name.as_str());
-                    format!("{} {at}: {} {plant}.", v("Отравился", "Отравилась"), v("съел", "съела"))
+                    let plant = catalog.plant(species).map_or("plant", |p| text::en(&p.name));
+                    format!("{} {at}: {} {plant}.", v("Poisoned", "Poisoned"), v("ate", "ate"))
                 }
-                Transmission::Wound => format!("Зараза попала в рану {at}."),
+                Transmission::Wound => format!("The wound became infected {at}."),
                 Transmission::Environment => {
-                    format!("{caught} {at}: не от другого агента, {}.", v("подхватил сам", "подхватила сама"))
+                    format!(
+                        "{caught} {at}: not from another agent, {}.",
+                        v("caught from the surroundings", "caught from the surroundings")
+                    )
                 }
-                Transmission::Operator => format!("{caught} {at}: по команде оператора."),
+                Transmission::Operator => format!("{caught} {at}: by operator command."),
             });
         }
     }
     if let Some(inj) = h.injury {
         let now = inj.severity_at(died);
         facts.push(format!(
-            "Рана: тяжесть {} (перед смертью {}); {} {}, за {} до смерти.",
+            "Wound: severity {} (before death {}); {} {}, {} before death.",
             text::permille(inj.severity),
             text::permille(now),
-            v("поранился", "поранилась"),
+            v("injured", "injured"),
             when(inj.since),
             text::span(died - inj.since)
         ));
@@ -1317,6 +1312,12 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
     let tick = world.tick();
     let decisions: BTreeMap<u64, &'static str> =
         rt.last_decisions().iter().map(|d| (d.agent.0, action_name(d.action))).collect();
+    // The causes come in the order of the decisions, or not at all.
+    let causes: BTreeMap<u64, Cause> = if rt.last_causes().len() == rt.last_decisions().len() {
+        rt.last_decisions().iter().zip(rt.last_causes()).map(|(d, c)| (d.agent.0, *c)).collect()
+    } else {
+        BTreeMap::new()
+    };
     let cal = world.calendar();
     let sim = cal.time(tick);
     let catalog = &world.config().catalog;
@@ -1365,6 +1366,8 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
                     .and_then(|r| r.pregnancy.as_ref())
                     .is_some_and(|p| p.day(tick) >= u64::from(lh.pregnancy_visible_days)),
                 age_days: age / TICKS_PER_DAY,
+                why: causes.get(&id.0).map(|c| c.rule.id()),
+                why_text: causes.get(&id.0).map(|c| c.rule.text()),
             })
         })
         .collect();
@@ -1510,7 +1513,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             .get(&d.id.0)
             .and_then(|l| l.iter().rev().find(|e| e.kind == "died"))
             .map(|e| e.text.clone())
-            .unwrap_or_else(|| format!("агент {} умер", d.id));
+            .unwrap_or_else(|| format!("{} died", d.id));
         // Not seen alive in this launch: what is not known stays unknown.
         let entry = live.agents.entry(d.id.0).or_insert_with(|| AgentDetail {
             id: d.id.0,
@@ -1535,7 +1538,7 @@ fn publish<B: Brain>(rt: &Runtime<B>, shared: &Shared, st: &mut LoopState, contr
             age_days: 0,
             age_years: 0,
             life_stage: "adult",
-            life_stage_text: "взрослый",
+            life_stage_text: "adult",
             life_text: String::new(),
             sex: text::sex_id(d.sex),
             generation: Some(d.generation),
@@ -1591,7 +1594,7 @@ fn names(ids: &[EntityId]) -> String {
     match all.split_last() {
         None => String::new(),
         Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} и {last}", rest.join(", ")),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -1604,17 +1607,17 @@ pub fn reproduction_out(r: &genesis_core::Reproduction, lh: &genesis_core::LifeH
         let visible = day >= u64::from(lh.pregnancy_visible_days);
         let months = (day + 15) / 30;
         let mut text = match (day, months) {
-            (0, _) => "беременна, срок меньше суток".to_string(),
-            (d, 0) => format!("беременна, срок {}", text::days(d)),
-            (_, m) => format!("беременна, срок примерно {m} {}", text::plural(m, "месяц", "месяца", "месяцев")),
+            (0, _) => "pregnant, less than a day".to_string(),
+            (d, 0) => format!("pregnant, {}", text::days(d)),
+            (_, m) => format!("pregnant, about {m} {}", text::plural(m, "month", "months", "months")),
         };
         if p.twins {
-            text.push_str(", двойня");
+            text.push_str(", twins");
         }
         if !felt {
-            text.push_str("; сама ещё не чувствует");
+            text.push_str("; she does not feel it yet");
         } else if !visible {
-            text.push_str("; другим пока не видно");
+            text.push_str("; not yet visible to others");
         }
         texts.push(text.clone());
         PregnancyOut {
@@ -1631,17 +1634,17 @@ pub fn reproduction_out(r: &genesis_core::Reproduction, lh: &genesis_core::LifeH
     });
     let lactating = r.is_lactating();
     if lactating && !r.nursing.is_empty() {
-        texts.push(format!("кормит грудью {}", names(&r.nursing)));
+        texts.push(format!("breastfeeds {}", names(&r.nursing)));
     }
     if let Some(c) = r.carrying {
-        texts.push(format!("несёт на руках {c}"));
+        texts.push(format!("carries {c}"));
     }
     if let Some(c) = r.carried_by {
-        texts.push(format!("на руках у {c}"));
+        texts.push(format!("carried by {c}"));
     }
     let recent = r.nursed.filter(|(at, _)| !r.weaned && tick.saturating_sub(*at) <= TICKS_PER_DAY);
     if let Some((_, by)) = recent {
-        texts.push(format!("кормится грудью у {by}"));
+        texts.push(format!("breastfed by {by}"));
     }
     ReproductionOut {
         pregnancy,
@@ -1699,11 +1702,7 @@ fn illness_out(ill: &genesis_core::Illness, h: &Health, catalog: &Catalog, tick:
     match ill.stage {
         Stage::Incubating { onset_at, .. } => {
             out.onset_tick = Some(onset_at);
-            out.text = if infectious {
-                "скрытый период, уже заразен".into()
-            } else {
-                "скрытый период".into()
-            };
+            out.text = if infectious { "incubating, already infectious".into() } else { "incubating".into() };
         }
         Stage::Sick { since, until, severity } => {
             let day = tick.saturating_sub(since) / TICKS_PER_DAY + 1;
@@ -1712,12 +1711,12 @@ fn illness_out(ill: &genesis_core::Illness, h: &Health, catalog: &Catalog, tick:
             out.severity = Some(severity);
             out.day = Some(day);
             if until == Tick::MAX {
-                out.text = format!("болеет, {day}-й день; пройдёт, когда заживёт рана");
+                out.text = format!("ill, day {day}; ends when the wound heals");
             } else {
                 let days = (until - since).div_ceil(TICKS_PER_DAY).max(day);
                 out.until_tick = Some(until);
                 out.days = Some(days);
-                out.text = format!("болеет, {day}-й день из ~{days}");
+                out.text = format!("ill, day {day} of ~{days}");
             }
         }
         Stage::Immune { .. } => return None,
@@ -1738,7 +1737,7 @@ pub fn condition_out(h: &Health, catalog: &Catalog, cal: &Calendar, tick: Tick) 
                 id: catalog.disease(i.disease).map_or_else(String::new, |d| d.id.clone()),
                 name: text::disease_name(catalog, i.disease).to_string(),
                 until_tick: until,
-                text: format!("иммунитет до {}", text::day(&cal.time(until))),
+                text: format!("immune until {}", text::day(&cal.time(until))),
             }),
             _ => None,
         })
@@ -1752,15 +1751,15 @@ pub fn condition_out(h: &Health, catalog: &Catalog, cal: &Calendar, tick: Tick) 
                 && catalog.disease(ill.disease).is_some_and(|d| d.kind == DiseaseKind::WoundInfection)
         });
         let what = if festers {
-            "рана воспалилась"
+            "the wound is inflamed"
         } else if i.infected {
-            "в рану попала зараза"
+            "the wound is infected"
         } else {
-            "рана"
+            "wound"
         };
         let when = match days_left {
-            0 => "скоро заживёт".to_string(),
-            n => format!("заживёт примерно через {}", text::days(n)),
+            0 => "will heal soon".to_string(),
+            n => format!("will heal in about {}", text::days(n)),
         };
         InjuryOut {
             severity: i.severity,
@@ -1779,16 +1778,16 @@ pub fn condition_out(h: &Health, catalog: &Catalog, cal: &Calendar, tick: Tick) 
     let mut parts = Vec::new();
     let sick = names("sick");
     if !sick.is_empty() {
-        parts.push(format!("болен: {}", sick.join(", ")));
+        parts.push(format!("ill: {}", sick.join(", ")));
     }
     let incubating = names("incubating");
     if !incubating.is_empty() {
-        parts.push(format!("заражён: {}, признаков ещё нет", incubating.join(", ")));
+        parts.push(format!("infected: {}, no symptoms yet", incubating.join(", ")));
     }
     if h.injury.is_some() {
-        parts.push("ранен".to_string());
+        parts.push("injured".to_string());
     }
-    let text = if parts.is_empty() { "здоров".to_string() } else { parts.join("; ") };
+    let text = if parts.is_empty() { "healthy".to_string() } else { parts.join("; ") };
     let m = marks(h, catalog, tick);
     ConditionOut {
         malaise: f.malaise,
@@ -1810,9 +1809,9 @@ pub fn condition_out(h: &Health, catalog: &Catalog, cal: &Calendar, tick: Tick) 
 fn after_sick(catalog: &Catalog, cal: &Calendar, illness: Option<u16>, tick: Tick) -> String {
     let date = text::day(&cal.time(tick));
     match illness.and_then(|d| catalog.disease(d)) {
-        Some(d) if d.kind == DiseaseKind::Poisoning => format!("после отравления {date}"),
-        Some(d) => format!("после болезни ({}) {date}", d.name),
-        None => format!("после того как ему стало плохо {date}"),
+        Some(d) if d.kind == DiseaseKind::Poisoning => format!("after poisoning {date}"),
+        Some(d) => format!("after illness ({}) {date}", text::en(&d.name)),
+        None => format!("after it felt sick {date}"),
     }
 }
 
@@ -1826,8 +1825,8 @@ fn after_sick(catalog: &Catalog, cal: &Calendar, illness: Option<u16>, tick: Tic
 pub fn camp_out(m: &genesis_brain::MemorySummary, start: Pos) -> Option<CampOut> {
     let c = m.camp.as_ref()?;
     let why = c.released.map(|r| match r {
-        genesis_brain::CampRelease::Lean => "после голодного месяца ищет новое место",
-        genesis_brain::CampRelease::Alone => "остался один и ищет своих",
+        genesis_brain::CampRelease::Lean => "after a hungry month it looks for a new place",
+        genesis_brain::CampRelease::Alone => "was left alone and looks for the others",
     });
     Some(camp_from(c.x, c.y, c.nights, c.lean_nights, why, start))
 }
@@ -1837,7 +1836,7 @@ pub fn camp_out(m: &genesis_brain::MemorySummary, start: Pos) -> Option<CampOut>
 /// 30 — 3», then `note` (why the camp does not hold the agent now), if any.
 pub fn camp_from(x: i32, y: i32, nights: u32, lean_nights: u32, note: Option<&str>, start: Pos) -> CampOut {
     let mut text = format!(
-        "стоянка: {}; ночей там — {nights}; голодных ночей из последних 30 — {lean_nights}",
+        "camp: {}; nights there: {nights}; hungry nights of the last 30: {lean_nights}",
         text::place(x, y, start)
     );
     if let Some(note) = note {
@@ -1873,12 +1872,12 @@ pub fn memory_out(
         .iter()
         .map(|a| {
             let p = plants.get(usize::from(a.species));
-            let name = p.map_or_else(String::new, |p| p.name.clone());
+            let name = p.map_or_else(String::new, |p| text::en(&p.name).to_string());
             let illness = sick_with(a.since);
             AversionOut {
                 species: a.species,
                 id: p.map_or_else(String::new, |p| p.id.clone()),
-                text: format!("не ест: {name} — {}", after_sick(catalog, cal, illness, a.since)),
+                text: format!("refuses {name}: {}", after_sick(catalog, cal, illness, a.since)),
                 name,
                 since_tick: a.since,
                 until_tick: a.until,
@@ -1897,7 +1896,7 @@ pub fn memory_out(
             since_tick: w.since,
             until_tick: w.until,
             text: format!(
-                "не пьёт воду в одном месте ({}) — {}",
+                "avoids drinking at one place ({}): {}",
                 text::place(w.x, w.y, start),
                 after_sick(catalog, cal, sick_with(w.since), w.since)
             ),
@@ -1911,7 +1910,7 @@ pub fn memory_out(
             FoodOut {
                 species: f.species,
                 id: p.map_or_else(String::new, |p| p.id.clone()),
-                name: p.map_or_else(String::new, |p| p.name.clone()),
+                name: p.map_or_else(String::new, |p| text::en(&p.name).to_string()),
                 relief: f.relief,
                 bites: f.bites,
             }

@@ -232,8 +232,8 @@ impl Families {
         let life_text = text::person(p.sex, p.age(now), stages);
         let death_text = p.died.map(|(_, cause)| {
             format!(
-                "{} {} в возрасте {}",
-                text::by_sex(Some(p.sex), "умер", "умерла"),
+                "{} {} at the age of {}",
+                text::by_sex(Some(p.sex), "died", "died"),
                 text::died_of(cause),
                 text::age_of(p.age(now))
             )
@@ -244,7 +244,7 @@ impl Families {
             sex: text::sex_id(p.sex),
             alive: p.alive(),
             kind,
-            text: format!("{relation} — A{}, {status}", p.id),
+            text: format!("{relation} A{}, {status}", p.id),
             relation,
             life_text,
             died_tick: p.died.map(|d| d.0),
@@ -261,8 +261,8 @@ impl Families {
             let o = self.people.get(&other?)?;
             Some(self.relative(o, kind, word(o.sex).to_string(), now, stages))
         };
-        let mother = rel(p.mother, "mother", |_| "мать");
-        let father = rel(p.father, "father", |_| "отец");
+        let mother = rel(p.mother, "mother", |_| "mother");
+        let father = rel(p.father, "father", |_| "father");
         let mut pairs: Vec<(&u64, &Pairing)> = p.partners.iter().collect();
         pairs.sort_by_key(|(_, pr)| std::cmp::Reverse(pr.last));
         pairs.truncate(PARTNERS_SHOWN);
@@ -271,15 +271,15 @@ impl Families {
             .into_iter()
             .filter_map(|(other, pr)| {
                 let o = self.people.get(other)?;
-                let word = text::by_sex(Some(o.sex), "партнёр", "партнёрша").to_string();
+                let word = "partner".to_string();
                 let mut relative = self.relative(o, "partner", word, now, stages);
                 let mut more = Vec::new();
                 if pr.times > 0 {
                     let n = u64::from(pr.times);
-                    more.push(format!("образовывали пару {} {}", text::int(n), text::plural(n, "раз", "раза", "раз")));
+                    more.push(format!("mated {} {}", text::int(n), text::plural(n, "time", "times", "times")));
                 }
                 if pr.children > 0 {
-                    more.push(format!("общих детей: {}", pr.children));
+                    more.push(format!("children together: {}", pr.children));
                 }
                 if !more.is_empty() {
                     relative.text = format!("{}; {}", relative.text, more.join(", "));
@@ -298,12 +298,12 @@ impl Families {
             .iter()
             .filter_map(|c| {
                 let o = self.people.get(c)?;
-                let word = text::by_sex(Some(o.sex), "сын", "дочь").to_string();
+                let word = text::by_sex(Some(o.sex), "son", "daughter").to_string();
                 let mut r = self.relative(o, "child", word, now, stages);
                 // Whose child it is besides this agent: «…; мать — A15».
-                let (other, role) = if o.mother == Some(id) { (o.father, "отец") } else { (o.mother, "мать") };
+                let (other, role) = if o.mother == Some(id) { (o.father, "father") } else { (o.mother, "mother") };
                 if let Some(other) = other {
-                    r.text = format!("{}; {role} — A{other}", r.text);
+                    r.text = format!("{}; {role} A{other}", r.text);
                     r.other_parent = Some(other);
                 }
                 Some(r)
@@ -316,25 +316,23 @@ impl Families {
                 let o = self.people.get(&sid)?;
                 let f = o.sex == Sex::Female;
                 let word = match (kind, f) {
-                    ("twin", true) => "сестра-близнец",
-                    ("twin", false) => "брат-близнец",
-                    ("half_sibling_maternal", true) => "единоутробная сестра",
-                    ("half_sibling_maternal", false) => "единоутробный брат",
-                    ("half_sibling_paternal", true) => "единокровная сестра",
-                    ("half_sibling_paternal", false) => "единокровный брат",
-                    (_, true) => "сестра",
-                    (_, false) => "брат",
+                    ("twin", true) => "twin sister",
+                    ("twin", false) => "twin brother",
+                    ("half_sibling_maternal", true) => "maternal half-sister",
+                    ("half_sibling_maternal", false) => "maternal half-brother",
+                    ("half_sibling_paternal", true) => "paternal half-sister",
+                    ("half_sibling_paternal", false) => "paternal half-brother",
+                    (_, true) => "sister",
+                    (_, false) => "brother",
                 };
                 Some(self.relative(o, kind, word.to_string(), now, stages))
             })
             .collect();
         let (desc, living) = self.descendants(id);
         let generation_text = match (p.generation, p.founder(), p.born_here()) {
-            (0, true, _) => "поколение 0, из первых агентов мира".to_string(),
-            (0, false, false) => {
-                format!("поколение 0, {} оператором", text::by_sex(Some(p.sex), "добавлен", "добавлена"))
-            }
-            (g, ..) => format!("поколение {g}"),
+            (0, true, _) => "generation 0, one of the founders".to_string(),
+            (0, false, false) => "generation 0, added by the operator".to_string(),
+            (g, ..) => format!("generation {g}"),
         };
         Some(FamilyOut {
             generation: p.generation,
@@ -356,10 +354,10 @@ impl Families {
         let to_year = p.died.map(|(d, _)| cal.time(d).year);
         let years_text = match to_year {
             // «со второго», «со сто первого», but «с третьего».
-            None if from_year == 2 || (101..=199).contains(&from_year) => format!("со {from_year}-го года"),
-            None => format!("с {from_year}-го года"),
-            Some(y) if y == from_year => format!("{y}-й год"),
-            Some(y) => format!("годы {from_year}–{y}"),
+            None if from_year == 2 || (101..=199).contains(&from_year) => format!("from year {from_year}"),
+            None => format!("from year {from_year}"),
+            Some(y) if y == from_year => format!("year {y}"),
+            Some(y) => format!("years {from_year}–{y}"),
         };
         TreePersonOut {
             id: p.id,
@@ -405,11 +403,11 @@ impl Families {
         let f = |s: Sex, male: &'static str, female: &'static str| if s == Sex::Female { female } else { male };
         // Up: parents, then their parents.
         for parent in [p.mother, p.father].into_iter().flatten() {
-            if add(&mut people, parent, -1, &|s| f(s, "отец", "мать"))
+            if add(&mut people, parent, -1, &|s| f(s, "father", "mother"))
                 && let Some(pp) = self.people.get(&parent)
             {
                 for gp in [pp.mother, pp.father].into_iter().flatten() {
-                    add(&mut people, gp, -2, &|s| f(s, "дедушка", "бабушка"));
+                    add(&mut people, gp, -2, &|s| f(s, "grandfather", "grandmother"));
                 }
             }
         }
@@ -417,12 +415,13 @@ impl Families {
         for c in &p.children {
             if let Some(cp) = self.people.get(c) {
                 for other in [cp.mother, cp.father].into_iter().flatten().filter(|o| *o != id) {
-                    add(&mut people, other, 0, &|s| f(s, "партнёр", "партнёрша"));
+                    add(&mut people, other, 0, &|s| f(s, "partner", "partner"));
                 }
             }
         }
         // Down, a generation at a time.
-        let words: [(&'static str, &'static str); 3] = [("сын", "дочь"), ("внук", "внучка"), ("правнук", "правнучка")];
+        let words: [(&'static str, &'static str); 3] =
+            [("son", "daughter"), ("grandson", "granddaughter"), ("great-grandson", "great-granddaughter")];
         let mut level = vec![id];
         for (depth, (male, female)) in (1..=3).zip(words) {
             let mut next = Vec::new();
@@ -452,11 +451,11 @@ impl Families {
                     desc.iter().filter_map(|d| self.people.get(d)).map(|d| d.generation).max().unwrap_or(0);
                 let n = desc.len() as u64;
                 let text = if n == 0 {
-                    format!("A{}: потомков нет", p.id)
+                    format!("A{}: no descendants", p.id)
                 } else {
-                    let word = text::plural(n, "потомок", "потомка", "потомков");
-                    let alive = text::plural(u64::from(living), "жив", "живы", "живы");
-                    format!("A{}: {n} {word}, из них {alive} {living}, до {generations}-го поколения", p.id)
+                    let word = text::plural(n, "descendant", "descendants", "descendants");
+
+                    format!("A{}: {n} {word}, {living} alive, down to generation {generations}", p.id)
                 };
                 LineageOut {
                     agent: p.id,
@@ -537,29 +536,29 @@ pub(crate) mod tests {
         let f = world();
         let st = LifeStages::default();
         let five = f.family(5, 30 * Y, &st).unwrap();
-        assert_eq!(five.mother.as_ref().unwrap().text, "мать — A1, пожилая женщина, 50 лет");
-        assert_eq!(five.father.as_ref().unwrap().relation, "отец");
+        assert_eq!(five.mother.as_ref().unwrap().text, "mother A1, elderly woman, 50 years");
+        assert_eq!(five.father.as_ref().unwrap().relation, "father");
         let sib: Vec<(u64, &str)> = five.siblings.iter().map(|s| (s.agent, s.relation.as_str())).collect();
-        assert_eq!(sib, [(6, "брат"), (9, "единоутробный брат")]);
+        assert_eq!(sib, [(6, "brother"), (9, "maternal half-brother")]);
         assert_eq!(five.children.len(), 1);
-        assert_eq!(five.children[0].text, "дочь — A10, девочка, 10 лет; отец — A7");
+        assert_eq!(five.children[0].text, "daughter A10, girl, 10 years; father A7");
         assert_eq!(five.children[0].other_parent, Some(7));
         assert_eq!(five.mother.as_ref().unwrap().other_parent, None);
         let p = &five.partners[0];
         assert_eq!((p.relative.agent, p.mated, p.children), (7, 2, 1));
-        assert_eq!(p.relative.text, "партнёр — A7, мужчина, 28 лет; образовывали пару 2 раза, общих детей: 1");
+        assert_eq!(p.relative.text, "partner A7, man, 28 years; mated 2 times, children together: 1");
         assert_eq!((five.descendants, five.living_descendants), (3, 3));
-        assert_eq!(five.generation_text, "поколение 1");
+        assert_eq!(five.generation_text, "generation 1");
 
         let seven = f.family(7, 30 * Y, &st).unwrap();
         let mother = seven.mother.unwrap();
         assert!(!mother.alive);
         assert_eq!(mother.death_cause, Some("childbirth"));
-        assert_eq!(mother.text, "мать — A3, умерла при родах в возрасте 22 лет");
+        assert_eq!(mother.text, "mother A3, died in childbirth at the age of 22 years");
         let sib: Vec<(&str, &str)> = seven.siblings.iter().map(|s| (s.kind, s.relation.as_str())).collect();
-        assert_eq!(sib, [("twin", "сестра-близнец"), ("half_sibling_paternal", "единокровный брат")]);
+        assert_eq!(sib, [("twin", "twin sister"), ("half_sibling_paternal", "paternal half-brother")]);
         let one = f.family(1, 30 * Y, &st).unwrap();
-        assert_eq!(one.generation_text, "поколение 0, из первых агентов мира");
+        assert_eq!(one.generation_text, "generation 0, one of the founders");
         assert!(one.founder && !one.born_here && one.mother.is_none());
         assert_eq!(one.descendants, 6);
         assert!(f.family(99, 0, &st).is_none());
@@ -577,12 +576,12 @@ pub(crate) mod tests {
             rows,
             [
                 (5, 0, None),
-                (1, -1, Some("мать")),
-                (2, -1, Some("отец")),
-                (7, 0, Some("партнёр")),
-                (10, 1, Some("дочь")),
-                (11, 2, Some("внук")),
-                (12, 3, Some("правнучка")),
+                (1, -1, Some("mother")),
+                (2, -1, Some("father")),
+                (7, 0, Some("partner")),
+                (10, 1, Some("daughter")),
+                (11, 2, Some("grandson")),
+                (12, 3, Some("great-granddaughter")),
             ]
         );
         assert!(!t.truncated);
@@ -592,18 +591,18 @@ pub(crate) mod tests {
         assert_eq!(
             up,
             [
-                (5, -1, Some("мать")),
-                (1, -2, Some("бабушка")),
-                (2, -2, Some("дедушка")),
-                (7, -1, Some("отец")),
-                (3, -2, Some("бабушка")),
-                (4, -2, Some("дедушка")),
+                (5, -1, Some("mother")),
+                (1, -2, Some("grandmother")),
+                (2, -2, Some("grandfather")),
+                (7, -1, Some("father")),
+                (3, -2, Some("grandmother")),
+                (4, -2, Some("grandfather")),
             ]
         );
         let three = &ten.people.iter().find(|n| n.person.id == 3).unwrap().person;
-        assert_eq!((three.years_text.as_str(), three.alive, three.founder), ("годы 1–3", false, true));
+        assert_eq!((three.years_text.as_str(), three.alive, three.founder), ("years 1–3", false, true));
         let me = &ten.people[0].person;
-        assert_eq!((me.years_text.as_str(), me.mother, me.father, me.children), ("с 21-го года", Some(5), Some(7), 1));
+        assert_eq!((me.years_text.as_str(), me.mother, me.father, me.children), ("from year 21", Some(5), Some(7), 1));
 
         // A big family is cut, the nearest first.
         let mut big = world();
@@ -622,7 +621,7 @@ pub(crate) mod tests {
         let l = f.lineages(70 * Y, &cal, &LifeStages::default());
         let rows: Vec<(u64, u32, u32)> = l.founders.iter().map(|x| (x.agent, x.descendants, x.generations)).collect();
         assert_eq!(rows, [(1, 6, 4), (2, 5, 4), (3, 5, 4), (4, 6, 4)]);
-        assert_eq!(l.founders[0].text, "A1: 6 потомков, из них живы 6, до 4-го поколения");
+        assert_eq!(l.founders[0].text, "A1: 6 descendants, 6 alive, down to generation 4");
         assert!(l.complete);
         assert_eq!((l.people.len(), l.total), (12, 12));
     }

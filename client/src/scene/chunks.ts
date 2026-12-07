@@ -849,7 +849,7 @@ export class Chunks {
     const had = this.colourCache[id];
     if (had) return had;
     const skin = this.cells.skin;
-    if (!skin) throw new Error('нет красок времени года');
+    if (!skin) throw new Error('no colours for the season');
     let ramp = skin.ground[KIND_NAME[kind]];
     if (lift > 0) {
       // Чем выше камень, тем он светлее: вершина заметна издали.
