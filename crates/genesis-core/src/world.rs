@@ -16,6 +16,7 @@ use crate::ids::{EntityId, EventId};
 use crate::input::{Dir, TickInputs};
 use crate::life::{GeneEffect, Genome, Sex};
 use crate::lifecycle::{LifeStage, draw_adult_age};
+use crate::numbers::RuleNumbers;
 use crate::obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, Observation, Temperament};
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
 use crate::reproduction::{Reproduction, founder_draw, max_health};
@@ -321,6 +322,8 @@ fn dead_link(before: &[u8; 32], entry: &DeadAgent) -> [u8; 32] {
 
 pub struct World {
     config: WorldConfig,
+    /// Core numbers of the registry that are not in the config.
+    numbers: RuleNumbers,
     config_digest: [u8; 32],
     /// Where the untouched ground comes from, and the bases made so far.
     /// Neither is stored or hashed.
@@ -346,9 +349,15 @@ pub struct World {
     signals: SignalField,
 }
 
-fn config_digest(config: &WorldConfig) -> [u8; 32] {
-    let bytes = postcard::to_allocvec(config).expect("config serializes");
-    blake3::derive_key("genesis.config.v1", &bytes)
+/// Digest of the config and of the registry numbers beside it. A world
+/// with the default numbers has the digest it had before the registry.
+fn config_digest(config: &WorldConfig, numbers: &RuleNumbers) -> [u8; 32] {
+    let mut bytes = postcard::to_allocvec(config).expect("config serializes");
+    if *numbers == RuleNumbers::default() {
+        return blake3::derive_key("genesis.config.v1", &bytes);
+    }
+    bytes.extend(postcard::to_allocvec(numbers).expect("numbers serialize"));
+    blake3::derive_key("genesis.config.v1+numbers.v1", &bytes)
 }
 
 /// What the state hash covers: the state, with the three parts that grow
@@ -442,7 +451,8 @@ impl World {
             seen_root: SetRoot::of(SEEN_HASH, &state.discovered),
             dead_digest: [0; 32],
             dead_hashed: 0,
-            config_digest: config_digest(&config),
+            config_digest: config_digest(&config, &RuleNumbers::default()),
+            numbers: RuleNumbers::default(),
             config,
             source,
             cache: BaseCache::default(),
@@ -624,6 +634,20 @@ impl World {
 
     pub fn config(&self) -> &WorldConfig {
         &self.config
+    }
+
+    /// The same world run with other registry numbers (those not in the
+    /// config). Meant for a world just made or loaded, before its next
+    /// tick: the numbers are bound into the state hash.
+    pub fn with_numbers(mut self, numbers: RuleNumbers) -> World {
+        self.config_digest = config_digest(&self.config, &numbers);
+        self.numbers = numbers;
+        self
+    }
+
+    /// The registry numbers this world runs with (those not in the config).
+    pub fn numbers(&self) -> &RuleNumbers {
+        &self.numbers
     }
 
     /// Where the untouched ground comes from.
@@ -992,6 +1016,7 @@ impl World {
                 state: &mut self.state,
                 inputs,
                 scratch: &mut self.scratch,
+                numbers: &self.numbers,
             };
             for system in SYSTEMS {
                 system.run(&mut w, &mut ev);
