@@ -148,7 +148,7 @@ Constant information about the world.
   "map": {
     "cell_m": 75, "chunk": 64, "block": 8, "start": {"x": 12, "y": -7},
     "source": {"kind": "procedural", "version": 1},
-    "fall_drop_dm": 30, "max_food_cap": 110, "reveal": true
+    "fall_drop_dm": 30, "max_food_cap": 110, "reveal": true, "geo": null
   },
   "rules_version": 5,
   "brain": {"name": "genesis.brain.v0.associative", "version": 12},
@@ -230,6 +230,12 @@ decimetres from which a step down may end in a fall (where a cell's
 how much food the richest cell holds at the height of its season in an
 ordinary year (the largest value of the last layer of `/v1/map/chunk`); in
 a bumper year and with food added by the operator a cell can hold more.
+`geo` is where on the Earth the cells lie, for a world on an Earth ground
+pack, and `null` otherwise: cell (x, y) is x · `patch_m` metres east and
+y · `patch_m` metres south of (`origin_lat`, `origin_lon`) on an azimuthal
+equidistant projection of a sphere of radius `radius_m`; `region` names the
+area and `places` lists named places with their `lat`, `lon` and `kind`
+(see [`earth-pack.md`](earth-pack.md)).
 `reveal` is whether **the one asking** may view land that nobody in the
 world has seen yet (`reveal=1` in the map addresses, "Show all land" on the
 page): `true` only for the owner (a request with the `X-Genesis-Token`

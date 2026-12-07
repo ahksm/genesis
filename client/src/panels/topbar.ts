@@ -98,7 +98,7 @@ export class TopBar {
   setWorld(world: WorldInfo, calendar: WorldCalendar): void {
     this.calendar = calendar;
     setText(this.nameEl, world.name);
-    this.nameEl.title = world.name;
+    this.nameEl.title = world.map.geo ? `${world.name}: ${world.map.geo.region}` : world.name;
     document.title = `Genesis — ${world.name}`;
     const p = world.profile;
     // В узком окне видно только название профиля; «профиль: …» целиком — в подсказке.

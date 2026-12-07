@@ -25,6 +25,7 @@ import { button, byId, clear, el, setText } from './dom';
 import { agentName, formatDecimal, formatInt, formatPercent, formatTemp, healthShare } from './format';
 import { Layers } from './layers';
 import { fromStartText } from './mapapi';
+import { placeText, setGeo } from './geo';
 import { Minimap } from './scene/minimap';
 // [персонажи] настроения агентов: одно на карту, список, карточку и подсказку
 import { moodOf, moods } from './scene/mood';
@@ -213,6 +214,7 @@ async function main(): Promise<void> {
   const calendar = new WorldCalendar(world.calendar);
   topbar.setWorld(world, calendar);
   const data = new WorldData(world);
+  setGeo(world.map.geo);
 
   // ---- карта ----
   let pickHandlers: { onPick: (x: number, y: number) => void; onCancel: () => void } | null = null;
@@ -227,7 +229,8 @@ async function main(): Promise<void> {
       return;
     }
     const { x, y } = hovered;
-    const parts = [fromStartText(x, y, world.map.start)];
+    const where = placeText(x, y);
+    const parts = where ? [where] : [fromStartText(x, y, world.map.start)];
     const c = data.cell(x, y);
     if (!data.seenAt(x, y)) parts.push('эта местность ещё не открыта');
     else if (!c) parts.push('загружается…');

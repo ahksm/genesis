@@ -6157,6 +6157,83 @@
           "reveal": {
             "type": "boolean",
             "description": "The one asking may view land not yet explored (reveal=1 in the map addresses): the owner with the key, in a world whose profile leaves ui.reveal_terrain on."
+          },
+          "geo": {
+            "description": "Where on the Earth the cells lie, for a world on an Earth ground pack (docs/earth-pack.md); null for land that is not the Earth's. Cell (x, y) is x · patch_m metres east and y · patch_m metres south of the origin on an azimuthal equidistant projection of a sphere of radius radius_m centred on the origin.",
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "projection": {
+                    "type": "string",
+                    "enum": [
+                      "aeqd-sphere-v1"
+                    ]
+                  },
+                  "radius_m": {
+                    "type": "number"
+                  },
+                  "origin_lat": {
+                    "type": "number",
+                    "minimum": -90,
+                    "maximum": 90,
+                    "description": "Latitude of the centre of cell (0, 0), degrees north."
+                  },
+                  "origin_lon": {
+                    "type": "number",
+                    "minimum": -180,
+                    "maximum": 180,
+                    "description": "Longitude of the centre of cell (0, 0), degrees east."
+                  },
+                  "patch_m": {
+                    "type": "number"
+                  },
+                  "region": {
+                    "type": "string",
+                    "description": "Name of the region the pack covers."
+                  },
+                  "places": {
+                    "type": "array",
+                    "description": "Named places, for \"12 km north-west of …\".",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "lat": {
+                          "type": "number"
+                        },
+                        "lon": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "kind",
+                        "lat",
+                        "lon"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "projection",
+                  "radius_m",
+                  "origin_lat",
+                  "origin_lon",
+                  "patch_m",
+                  "region",
+                  "places"
+                ]
+              }
+            ]
           }
         },
         "required": [
@@ -6167,7 +6244,8 @@
           "source",
           "fall_drop_dm",
           "max_food_cap",
-          "reveal"
+          "reveal",
+          "geo"
         ]
       },
       "FrameMap": {

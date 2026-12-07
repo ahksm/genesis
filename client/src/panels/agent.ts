@@ -6,6 +6,7 @@
 // родными), что любит есть, последние события.
 
 import { fromStartText } from '../mapapi';
+import { placeText } from '../geo';
 import { api, ApiError, type AgentDetail, type AgentMemory, type Command, type Condition, type Disease, type Family, type FrameAgent, type Need, type Partner, type Relative, type Story } from '../api';
 import { button, clear, el, setText } from '../dom';
 import { agentName, count, formatDecimal, formatInt, formatPercent, formatTemp, healthShare, NO_BREAK, toPercent } from '../format';
@@ -425,7 +426,8 @@ export class AgentPanel {
     const src = live ?? d;
     if (!src) return;
     const alive = live ? true : d ? d.alive : true;
-    setText(v.pos, fromStartText(src.x, src.y, startOf()));
+    const where = placeText(src.x, src.y);
+    setText(v.pos, where ? `${where}; ${fromStartText(src.x, src.y, startOf())}` : fromStartText(src.x, src.y, startOf()));
     const sex = live?.sex ?? d?.sex ?? '';
     const state = !alive ? stateWord(sex, 'dead') : src.asleep ? 'спит' : 'бодрствует';
     setText(v.stateChip, state);

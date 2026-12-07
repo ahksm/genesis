@@ -826,8 +826,23 @@ impl World {
             return Err(WorldError::NoLand);
         }
         let mut rng = stream(self.config.seed, 0, Subsystem::Spawn, 0, 0);
-        let center = candidates[below(&mut rng, candidates.len() as u32) as usize];
-        let (cx, cy) = (window.cx * CHUNK + (center % side) as i32, window.cy * CHUNK + (center / side) as i32);
+        let at = |i: usize| (window.cx * CHUNK + (i % side) as i32, window.cy * CHUNK + (i / side) as i32);
+        let center = if self.source.geo().is_some() {
+            // On the Earth: the land by water nearest the origin, the place
+            // research names (for the lower Omo, the bank nearest the Omo I
+            // site). The draw below still happens, so the stream is the same.
+            let _ = below(&mut rng, candidates.len() as u32);
+            *candidates
+                .iter()
+                .min_by_key(|i| {
+                    let (x, y) = at(**i);
+                    (i64::from(x) * i64::from(x) + i64::from(y) * i64::from(y), **i)
+                })
+                .expect("candidates are not empty")
+        } else {
+            candidates[below(&mut rng, candidates.len() as u32) as usize]
+        };
+        let (cx, cy) = at(center);
         let start = Pos { x: cx, y: cy };
 
         let pair = self.config.preset == Preset::Pair;

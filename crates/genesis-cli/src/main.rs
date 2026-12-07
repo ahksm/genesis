@@ -298,6 +298,27 @@ enum PackCommand {
         #[arg(long)]
         layers: Option<String>,
     },
+    /// Build a ground pack of the real Earth: relief from Copernicus DEM, water and land cover from ESA
+    /// WorldCover, for the lower Omo start region (docs/earth-pack.md)
+    BuildEarth {
+        /// Folder of the new pack
+        dir: PathBuf,
+        /// Folder of the source files (downloaded there with --fetch)
+        #[arg(long, default_value = "earth-sources")]
+        sources: PathBuf,
+        /// Download missing source files with curl first (about 1 GB for the default region)
+        #[arg(long)]
+        fetch: bool,
+        /// Chunks (4.8 km) on each side of the Omo I site: 32 gives 307 × 307 km
+        #[arg(long, default_value_t = 32)]
+        half_chunks: i32,
+        /// Seed of the procedural plants that stand on dry land until the region's real plants are in
+        #[arg(long, default_value_t = 1)]
+        plants_seed: u64,
+        /// Only list the source files and their addresses
+        #[arg(long)]
+        list: bool,
+    },
     /// Показать пакет местности и проверить все его плитки
     Info {
         /// Папка пакета
@@ -325,6 +346,9 @@ fn real_main() -> Result<()> {
         Command::Pack { action } => match action {
             PackCommand::BuildTest { dir, seed, margin, layers } => {
                 pack_build_test(&dir, seed, margin, layers.as_deref())
+            }
+            PackCommand::BuildEarth { dir, sources, fetch, half_chunks, plants_seed, list } => {
+                pack_build_earth(&dir, &sources, fetch, half_chunks, plants_seed, list)
             }
             PackCommand::Info { dir } => pack_info(&dir),
         },
@@ -640,6 +664,44 @@ fn pack_build_test(dir: &Path, seed: u64, margin: i32, layers: Option<&str>) -> 
     );
     println!("Хеш пакета: {}", pack.hash);
     println!("Мир на нём: genesis new <папка мира> --seed {seed} --pack {}", dir.display());
+    Ok(())
+}
+
+fn pack_build_earth(
+    dir: &Path,
+    sources: &Path,
+    fetch: bool,
+    half_chunks: i32,
+    plants_seed: u64,
+    list: bool,
+) -> Result<()> {
+    use genesis_pack::earth;
+    if !(1..=256).contains(&half_chunks) {
+        bail!("--half-chunks must be 1 to 256");
+    }
+    let region = earth::lower_omo(half_chunks);
+    let files = earth::sources(&region);
+    if list {
+        for f in &files {
+            println!("{}  {}", f.name, f.url);
+        }
+        return Ok(());
+    }
+    let mut say = |m: &str| println!("{m}");
+    if fetch {
+        earth::fetch(&files, sources, &mut say)?;
+    }
+    let catalog = genesis_pack::try_base()?;
+    let opts = earth::BuildOptions {
+        sources: sources.to_path_buf(),
+        plants_seed,
+        plants_params: genesis_core::ProcParams::default(),
+        threads: std::thread::available_parallelism().map_or(4, |n| n.get()),
+    };
+    let pack = earth::build(dir, &region, &catalog, &opts, &mut say)?;
+    println!("Earth ground pack built in {}: {} chunks, {}.", dir.display(), pack.index.tiles.len(), region.name);
+    println!("Pack hash: {}", pack.hash);
+    println!("A world on it: genesis new <world folder> --pack {} --outside flat", dir.display());
     Ok(())
 }
 

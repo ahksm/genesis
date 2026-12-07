@@ -204,6 +204,11 @@ impl PackWriter {
         Ok(PackWriter { dir: dir.to_path_buf(), meta, builder, tiles })
     }
 
+    /// Ties the pack to the Earth: see [`PackBuilder::geo`].
+    pub fn geo(&mut self, geo: genesis_core::ground_pack::GeoRef) {
+        self.builder.geo(geo);
+    }
+
     /// Declares a layer: see [`PackBuilder::layer`].
     pub fn layer(&mut self, name: &str, version: u32) -> Result<u16, PackError> {
         self.builder.layer(name, version).map_err(|m| err(INDEX_BIN, m))
