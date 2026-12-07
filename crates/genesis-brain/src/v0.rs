@@ -36,7 +36,8 @@ use crate::{
 use genesis_core::numbers::{self, NumberDef, Override};
 use genesis_core::rng::{Stream, Subsystem, below, chance, stream};
 use genesis_core::{
-    Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, Sex, TICKS_PER_DAY, Temperament, Tick,
+    Action, CellObs, Decision, Dir, EntityId, LifeStage, NO_SPECIES, Observation, Sex, SoundKind, TICKS_PER_DAY,
+    Temperament, Tick,
 };
 use kin::Bond;
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,9 @@ use std::collections::BTreeMap;
 mod kin;
 
 const NAME: &str = "genesis.brain.v0.associative";
+/// 18: hearing (#47): a cry heard from out of sight draws one whose young
+/// one is out of sight toward its bearing (others now and then, by day),
+/// and wakes it; thunder startles a sleeper awake.
 /// 17: sight with a line of sight (#46): the cells in sight may have
 /// holes, and the food of a cell is known only near (`food_seen`); a
 /// remembered food place is refreshed or forgotten only when seen near.
@@ -124,7 +128,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 17;
+const VERSION: u32 = 18;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -1903,6 +1907,17 @@ impl Mind {
 
     fn sleeping(&mut self, obs: &Observation) -> Action {
         let night = obs.light < NIGHT;
+        // Asleep, only what is loud enough to wake is heard: thunder
+        // startles it awake; a cry wakes one whose young one is not beside
+        // it.
+        let woken = obs.heard.iter().any(|h| match h.kind {
+            SoundKind::Boom => true,
+            SoundKind::CryLike => self.young_astray(obs),
+            _ => false,
+        });
+        if woken && obs.size >= kin::CHILD_SIZE {
+            return Action::Idle;
+        }
         // At night hunger wakes only when food is known nearby: searching
         // in the dark is no use, and waking for nothing breaks the sleep.
         let hungry = obs.hunger >= WAKE_HUNGER && (!night || self.food_near(obs).is_some());
@@ -2229,6 +2244,10 @@ impl Mind {
     fn night(&mut self, obs: &Observation, view: &View<'_>, rng: &mut Stream, wade: bool, air: i32) -> Action {
         if obs.thirst >= WAKE_THIRST {
             return self.go_drink(obs, view, rng, wade);
+        }
+        // A cry in the dark from where its young one may be.
+        if let Some(a) = self.go_to_cry(obs, view, None) {
+            return a;
         }
         if obs.thirst >= NIGHT_THIRST
             && let Some(t) = self.nearest_water(obs)
@@ -2922,6 +2941,7 @@ mod tests {
             cells,
             others: Vec::new(),
             far: Vec::new(),
+            heard: Vec::new(),
         }
     }
 

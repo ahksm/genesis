@@ -78,6 +78,43 @@ pub struct Observation {
     /// [`crate::sight::FAR_SIGHT`] patches): a smoke column by day when
     /// its top shows over the ground between, a fire's light in the dark.
     pub far: Vec<FarObs>,
+    /// Sounds heard this tick, loudest first (at most
+    /// [`crate::hearing::HEARD_MAX`]): a coarse kind, the level at the ear
+    /// and a bearing with the ear's error. Never who made it: a sound
+    /// tells its maker only when the maker is also seen. Asleep, only
+    /// what is loud enough to wake (see `docs/living-world.md`, «Слух»).
+    pub heard: Vec<HeardObs>,
+}
+
+/// A sound as the ear gets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeardObs {
+    pub kind: SoundKind,
+    /// Level at the ear, tenths of a dB (re 20 µPa).
+    pub level: i32,
+    /// Bearing toward the sound as heard, degrees clockwise from north
+    /// (north is −y), with an error that grows in noise; `None` when it
+    /// comes from all around (its own patch).
+    pub bearing: Option<u16>,
+}
+
+/// What a sound sounds like, coarsely. A sound only just above what the
+/// ear can catch is `Unknown`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SoundKind {
+    /// A crying child (or anything that sounds like one).
+    CryLike,
+    /// Footsteps.
+    Steps,
+    /// A loud boom: thunder.
+    Boom,
+    /// Running or lapping water.
+    Water,
+    /// A human voice (a hook: nobody speaks yet).
+    Voice,
+    /// An animal call (a hook: there are no animals yet).
+    Call,
+    Unknown,
 }
 
 /// Something seen far away: a smoke column or a fire.

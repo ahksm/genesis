@@ -26,6 +26,7 @@ pub mod event;
 pub mod flora;
 pub mod ground_pack;
 pub mod health;
+pub mod hearing;
 pub mod ids;
 pub mod input;
 pub mod life;
@@ -63,7 +64,7 @@ pub use input::{Action, CommandEnvelope, Decision, Dir, TickInputs, WorldCommand
 pub use life::{Gene, GeneEffect, Genome, LifeHistory, LifeStages, Sex};
 pub use lifecycle::LifeStage;
 pub use numbers::{NumberDef, Override, RuleNumbers, WORLD_NUMBERS};
-pub use obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, Observation, Temperament};
+pub use obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, Observation, SoundKind, Temperament};
 pub use params::{CORE_NORMAL, Fallback, NEED_MAX, PackSpec, Physiology, Preset, ProcParams, TerrainSpec, WorldConfig};
 pub use reproduction::{Lactation, Pregnancy, Reproduction};
 pub use stats::{DEATH_BANDS, DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
@@ -93,4 +94,7 @@ pub use world::{
 /// seen by their size and motion (Johnson criteria), food and plant
 /// species only near; smoke and fire seen far; the body records whether
 /// it moved in the last tick.
-pub const RULES_VERSION: u32 = 6;
+/// 7: hearing (#47): footsteps, a child's cry, thunder and water heard
+/// with the ear's threshold (age, illness, sleep), masking by noise and a
+/// bearing error; the cry is heard as a sound instead of within a radius.
+pub const RULES_VERSION: u32 = 7;

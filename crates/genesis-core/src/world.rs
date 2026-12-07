@@ -12,17 +12,18 @@ use crate::env::{Env, Ground, frozen_at, snow_at, stagnant_at};
 use crate::event::{DeathCause, Event, EventKind, Need};
 use crate::flora::{ChunkDelta, FloraTable, PlantRecord, hour_end_at_or_before};
 use crate::health::{DayCounts, Health, Stage};
+use crate::hearing::{self, Ear};
 use crate::ids::{EntityId, EventId};
 use crate::input::{Dir, TickInputs};
 use crate::life::{GeneEffect, Genome, Sex};
 use crate::lifecycle::{LifeStage, draw_adult_age};
 use crate::numbers::RuleNumbers;
-use crate::obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, Observation, Temperament};
+use crate::obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, Observation, SoundKind, Temperament};
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
 use crate::reproduction::{Reproduction, founder_draw, max_health};
 use crate::rng::{Subsystem, below, stream};
 use crate::sight::{self, Look};
-use crate::signal::SignalField;
+use crate::signal::{Band, Db10, SignalField, SoundSource, WorldCover};
 use crate::stats::{DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
 use crate::systems::{Events, SYSTEMS, Scratch, Tuning, WorldMut, discover, refresh_active};
 use crate::terrain::{Patch, START_CHUNKS, START_SHORE, START_SIDE, find_start, peak_units, source_of};
@@ -470,6 +471,7 @@ impl World {
             seen_ground: Mutex::default(),
             signals: SignalField::new(seed, salt),
         };
+        world.signals.set_air(&world.now);
         world.sync_hashes();
         world.wake();
         Ok(world)
@@ -1057,6 +1059,7 @@ impl World {
         self.climate.ensure(today + 1);
         self.flora.ensure(&self.climate, today + 1);
         self.now = self.climate.now(&self.calendar, self.state.tick);
+        self.signals.set_air(&self.now);
         Ok(out)
     }
 
@@ -1095,7 +1098,118 @@ impl World {
     /// What one agent perceives now.
     pub fn observe(&self, id: EntityId) -> Option<Observation> {
         let seen = self.seen_agents();
-        self.observe_with(id, &seen, None)
+        let sounds = self.sounds_now();
+        self.observe_with(id, &seen, &sounds, None)
+    }
+
+    /// The sounds of this moment, from the state of the world (so that a
+    /// reloaded world hears the same): the steps of everyone who moved in
+    /// the last tick, the cry of every young child in distress, thunder in
+    /// a thunderstorm, and whatever tools emitted into the signal field
+    /// (heard as «something»). In id order, then thunder by chunk.
+    fn sounds_now(&self) -> Vec<(SoundSource, SoundKind)> {
+        let lh = &self.config.catalog.life;
+        let tick = self.state.tick;
+        let env = self.env();
+        let mut out = Vec::new();
+        for (id, p) in self.state.pos.iter() {
+            let carried = self.state.reproduction.get(id).is_some_and(|r| r.carried_by.is_some());
+            if !carried && self.state.body.get(id).is_some_and(|b| b.moved) {
+                let patch = self.patch(p.x, p.y);
+                let soft = env.shade(&patch) > 0 || env.snow(&self.now, &patch);
+                let wading = env.water_depth(&self.now, &patch) > 0 && !env.frozen(&self.now, &patch);
+                let small = self.state.life.get(id).is_some_and(|l| lh.size(l.age(tick)) < 500);
+                let level = hearing::step_level(soft, wading, small, false);
+                out.push((SoundSource { emitter: id.0, pos: *p, level, band: Band::Hz2k }, SoundKind::Steps));
+            }
+            if self.in_distress(id) {
+                let cry = SoundSource { emitter: id.0, pos: *p, level: hearing::CRY_LEVEL, band: Band::Hz1k };
+                out.push((cry, SoundKind::CryLike));
+            }
+        }
+        if self.now.storm {
+            let mut chunks = std::collections::BTreeSet::new();
+            for (_, p) in self.state.pos.iter() {
+                let (c, _) = chunk_of(*p);
+                for (dy, dx) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)] {
+                    chunks.insert(ChunkPos { cy: c.cy + dy, cx: c.cx + dx });
+                }
+            }
+            let (seed, salt) = (self.config.seed, self.config.rng_salt);
+            for c in chunks {
+                if let Some(pos) = hearing::thunder(seed, salt, c, tick) {
+                    let clap = SoundSource { emitter: 0, pos, level: hearing::THUNDER_LEVEL, band: Band::Hz125 };
+                    out.push((clap, SoundKind::Boom));
+                }
+            }
+        }
+        out.extend(self.signals.sounds().iter().map(|s| (*s, SoundKind::Unknown)));
+        out
+    }
+
+    /// What one agent at `pos` with `ear` hears of `sounds`, loudest first,
+    /// and the makers of the cries it caught (for the core only: a sleeper
+    /// knows the crying child beside it).
+    fn hear(
+        &self,
+        id: EntityId,
+        pos: Pos,
+        ear: &Ear,
+        sounds: &[(SoundSource, SoundKind)],
+    ) -> (Vec<HeardObs>, Vec<u64>) {
+        let air = self.signals.air();
+        let mut cover = WorldCover::new(self);
+        let (air_noise, water) = crate::signal::sound::background_parts(pos, air, &mut cover);
+        let noise = match water {
+            Some((_, w)) => crate::signal::math::add_db(air_noise, w),
+            None => air_noise,
+        };
+        // (true bearing, margin over the need, kind heard, level)
+        let mut caught: Vec<(Option<u16>, Db10, SoundKind, Db10)> = Vec::new();
+        let mut criers = Vec::new();
+        if let Some((p, level)) = water {
+            let need = ear.need(Band::Hz500, SoundKind::Water, air_noise);
+            if level >= need {
+                let b = crate::signal::math::bearing(p.x - pos.x, p.y - pos.y);
+                let kind = hearing::kind_heard(SoundKind::Water, level, ear.awake_need(Band::Hz500, air_noise));
+                caught.push((b, level - need, kind, level));
+            }
+        }
+        for (src, kind) in sounds {
+            if src.emitter == id.0 && *kind != SoundKind::Boom {
+                continue;
+            }
+            let need = ear.need(src.band, *kind, noise);
+            // Spreading alone first: most sources are too far for it.
+            let d_cm = crate::signal::sound::distance_cm(src.pos, pos);
+            if src.level - crate::signal::math::db20(d_cm as u64, 100) < need {
+                continue;
+            }
+            let Some(level) = self.signals.level_from(src, pos, &mut cover) else { continue };
+            if level < need {
+                continue;
+            }
+            if *kind == SoundKind::CryLike {
+                criers.push(src.emitter);
+            }
+            let b = crate::signal::math::bearing(src.pos.x - pos.x, src.pos.y - pos.y);
+            // Woken or not, it is told apart as an awake ear would.
+            let heard_as = hearing::kind_heard(*kind, level, ear.awake_need(src.band, noise));
+            caught.push((b, level - need, heard_as, level));
+        }
+        caught.sort_by(|a, b| b.3.cmp(&a.3).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
+        caught.truncate(hearing::HEARD_MAX);
+        let (seed, salt) = (self.config.seed, self.config.rng_salt);
+        let heard = caught
+            .into_iter()
+            .enumerate()
+            .map(|(nth, (b, margin, kind, level))| HeardObs {
+                kind,
+                level,
+                bearing: b.map(|b| hearing::blur(seed, salt, id.0, self.state.tick, nth as u32, b, margin)),
+            })
+            .collect();
+        (heard, criers)
     }
 
     /// Sight radius of an agent now: its daylight sight, the light, and
@@ -1301,6 +1415,7 @@ impl World {
         &self,
         id: EntityId,
         seen: &[(Pos, AgentObs, Look)],
+        sounds: &[(SoundSource, SoundKind)],
         memo: Option<&mut GroundMemo>,
     ) -> Option<Observation> {
         let pos = *self.state.pos.get(id)?;
@@ -1315,7 +1430,9 @@ impl World {
         let health = self.state.health.get(id);
         let feeling = health.map(|h| h.feeling(catalog, tick)).unwrap_or_default();
         let r = self.sight_of(id, life);
-        let cry = i32::from(lh.cry_radius);
+        let years = (life.age(tick) / TICKS_PER_YEAR).min(u64::from(u32::MAX)) as u32;
+        let ear = Ear::of(years, life.sex, health.map_or(0, Health::worst_severity), asleep);
+        let (heard, criers) = self.hear(id, pos, &ear, sounds);
         let mut cells = Vec::new();
         let mut others = Vec::new();
         // The full square: the ground has no edge. Sight then keeps what
@@ -1347,21 +1464,22 @@ impl World {
         };
         // O(n²) is fine for tens of agents; a spatial grid comes with crowds.
         // Awake, the agent sees those in the line of sight that are large
-        // enough at their distance, and hears young children crying within
-        // the cry radius; asleep, it only hears the crying.
+        // enough at their distance; a cry from out of sight is only a sound
+        // (`heard`). Asleep, it knows a crying child beside it whose cry
+        // woke it.
         for (p, o, look) in seen {
             let (dx, dy) = (p.x - pos.x, p.y - pos.y);
             let d = dx.abs().max(dy.abs());
-            if o.id == id || (d > r || asleep) && d > cry {
+            if o.id == id || d > r {
                 continue;
             }
             let in_sight = !asleep
-                && d <= r
                 && (sight::beside(dx, dy)
                     || full
                         && sight::within(dx, dy, look.range_cm)
                         && sight::line_clear(&mut ground, (0, 0), eye, (dx, dy), look.top_dm));
-            if !in_sight && !(o.distress && d <= cry) {
+            let woke_by_cry = asleep && o.distress && sight::beside(dx, dy) && criers.contains(&o.id.0);
+            if !in_sight && !woke_by_cry {
                 continue;
             }
             others.push(AgentObs { dx: dx as i8, dy: dy as i8, ..*o });
@@ -1408,6 +1526,7 @@ impl World {
             cells,
             others,
             far,
+            heard,
         })
     }
 
@@ -1469,7 +1588,8 @@ impl World {
             memo.chunks.clear();
             memo.key = Some(key);
         }
-        self.state.body.ids().filter_map(|id| self.observe_with(id, &seen, Some(&mut memo))).collect()
+        let sounds = self.sounds_now();
+        self.state.body.ids().filter_map(|id| self.observe_with(id, &seen, &sounds, Some(&mut memo))).collect()
     }
 
     /// Statistics of the calendar day of the last tick run, with body and

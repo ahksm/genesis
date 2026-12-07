@@ -1048,7 +1048,7 @@ async fn the_world_tells_its_calendar_climate_and_plants() {
     );
     assert_eq!(world["water"]["wade_depth"], 3);
     assert_eq!(world["stats_max_days"], 730);
-    assert_eq!(world["rules_version"], 6);
+    assert_eq!(world["rules_version"], 7);
     // The ground has no edge: its scale and the start instead of a size.
     let map = &world["map"];
     assert_eq!((map["cell_m"].as_u64(), map["chunk"].as_u64(), map["block"].as_u64()), (Some(75), Some(64), Some(8)));

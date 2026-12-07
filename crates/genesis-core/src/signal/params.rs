@@ -108,9 +108,10 @@ pub const WATER_NOISE: Db10 = 400;
 /// Water patches within this many patches are heard as background.
 pub const WATER_NOISE_RADIUS: i32 = 2;
 
-/// A source is heard only if its level is at least this far above the
-/// background (masking). 0 dB is the plain rule; hearing (#47) will
-/// refine it with critical ratios per band.
+/// A source is heard by the raw query of the grid (`heard_at`) only if
+/// its level is at least this far above the background. 0 dB is the plain
+/// rule; the ear of the agents (`crate::hearing`, #47) uses critical
+/// ratios per band instead.
 pub const MASK_MARGIN: Db10 = 0;
 
 // ---------------------------------------------------------------------------
