@@ -12,6 +12,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ground;
+
 use genesis_core::WorldConfig;
 use genesis_core::catalog::{
     Catalog, ClimatePreset, CurvePoint, Disease, DiseaseKind, FoodProps, FoodSource, Fruiting, Growth, Habitat,

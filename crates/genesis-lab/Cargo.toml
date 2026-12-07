@@ -13,3 +13,6 @@ genesis-brain.workspace = true
 genesis-pack.workspace = true
 genesis-view.workspace = true
 anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true

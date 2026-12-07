@@ -52,6 +52,12 @@ impl RunDir {
         self.root.join("world.json")
     }
 
+    /// Where the ground pack of a world on a pack lies (a hint, not part
+    /// of the world: see `ground.rs`).
+    pub fn ground_json(&self) -> PathBuf {
+        self.root.join("ground.json")
+    }
+
     /// The world passport: what the world is made of.
     pub fn manifest_json(&self) -> PathBuf {
         self.root.join("manifest.json")

@@ -438,10 +438,13 @@ name = "genesis-lab"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "genesis-brain",
  "genesis-core",
  "genesis-pack",
  "genesis-view",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -462,6 +465,7 @@ dependencies = [
  "genesis-core",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

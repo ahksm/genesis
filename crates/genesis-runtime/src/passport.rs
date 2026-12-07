@@ -18,7 +18,7 @@ use crate::records::{FORMAT_VERSION, RunHeader};
 use crate::{RunDir, RuntimeError};
 use genesis_access::{Profile, ProfileClass, hash_hex};
 use genesis_brain::BrainInfo;
-use genesis_core::{Catalog, RULES_VERSION, WorldConfig, system_list};
+use genesis_core::{Catalog, RULES_VERSION, TerrainSpec, WorldConfig, system_list};
 use genesis_log::atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -104,7 +104,9 @@ pub struct Manifest {
     pub rng: String,
     pub plugins: Vec<Value>,
     /// `{id, version, hash}` of each data pack; the hash is the BLAKE3
-    /// digest of the parsed catalog (hex), as in the config digest.
+    /// digest of the parsed catalog (hex), as in the config digest. A world
+    /// on a ground pack lists it last, with `"kind": "ground"` and the
+    /// pack's own hash (`docs/pack-format.md`).
     pub data_packs: Vec<Value>,
     pub brain: BrainRef,
     pub publication_profile: ProfileRef,
@@ -142,6 +144,14 @@ pub fn hash_of(catalog: &Catalog) -> String {
     catalog.digest().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The ground pack of a world on one, as in the passport.
+pub fn ground_pack(config: &WorldConfig) -> Option<Value> {
+    match &config.terrain {
+        TerrainSpec::Procedural(_) => None,
+        TerrainSpec::Pack(p) => Some(json!({ "id": p.id, "version": p.version, "hash": p.hash, "kind": "ground" })),
+    }
+}
+
 /// The data packs of a catalog, as in the passport.
 pub fn data_packs(catalog: &Catalog) -> Vec<Value> {
     let hash = hash_of(catalog);
@@ -171,7 +181,7 @@ impl Manifest {
             seed: config.seed.to_string(),
             rng: RNG.into(),
             plugins: Vec::new(),
-            data_packs: data_packs(&config.catalog),
+            data_packs: data_packs(&config.catalog).into_iter().chain(ground_pack(config)).collect(),
             brain: BrainRef { name: brain.name.clone(), version: brain.version },
             publication_profile: ProfileRef {
                 id: profile.profile_id.clone(),
