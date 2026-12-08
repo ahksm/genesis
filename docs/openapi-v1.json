@@ -1944,7 +1944,8 @@
               "carry",
               "put_down",
               "pick",
-              "drop"
+              "drop",
+              "strike"
             ],
             "description": "What the agent did on the last tick; rest means lying without falling asleep."
           },
@@ -2234,7 +2235,8 @@
               "became_adult",
               "chunk_discovered",
               "picked",
-              "dropped"
+              "dropped",
+              "struck"
             ]
           },
           "importance": {
@@ -6685,7 +6687,8 @@
               "carry",
               "put_down",
               "pick",
-              "drop"
+              "drop",
+              "strike"
             ]
           },
           "action_text": {

@@ -93,6 +93,23 @@ pub enum Action {
     Pick(PickTarget),
     /// Let the piece in a hand fall onto the ground of one's patch.
     Drop(Hand),
+    /// Strike with the piece in `hand` (the hammer) a piece held in the
+    /// other hand or lying on one's own patch, aiming at a platform angle
+    /// and depth with a swing of some strength (`crate::knap`).
+    Strike {
+        hand: Hand,
+        target: StrikeTarget,
+        blow: crate::knap::Blow,
+    },
+}
+
+/// What [`Action::Strike`] hits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StrikeTarget {
+    /// The piece in the other hand.
+    OtherHand,
+    /// A piece lying on the striker's patch (struck on the ground).
+    Ground(EntityId),
 }
 
 /// What [`Action::Pick`] takes.

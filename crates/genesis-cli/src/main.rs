@@ -286,6 +286,16 @@ enum LabCommand {
         #[arg(long)]
         check_replay: bool,
     },
+    /// Knapping bench: the strike rule on fixed cores of every stone substance (flake mass by angle and
+    /// depth, terminations, weakest swing); exits with an error if a check fails
+    Knap {
+        /// Aimed blows per substance in the session with aiming error
+        #[arg(long, default_value_t = 2000)]
+        blows: u32,
+        /// Write the report to this file as well
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -384,6 +394,7 @@ fn real_main() -> Result<()> {
         Command::Lab { command: LabCommand::Run { file, out, jobs, check_replay } } => {
             lab_run(&file, out.as_deref(), jobs, check_replay)
         }
+        Command::Lab { command: LabCommand::Knap { blows, out } } => lab_knap(blows, out.as_deref()),
         Command::Verify { dir, pack } => check(&dir, pack.as_deref()),
         Command::Info { dir, pack } => info(&dir, pack.as_deref()),
         Command::Events { dir, last, all } => events(&dir, last, all),
@@ -1232,6 +1243,20 @@ fn bench(c: WorldConfig, kind: Kind, days: u64) -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     if !r.ok() {
         bail!("повтор не совпал: {:?}", r.problem);
+    }
+    Ok(())
+}
+
+/// `genesis lab knap`: prints the knapping bench and fails if a check fails.
+fn lab_knap(blows: u32, out: Option<&Path>) -> Result<()> {
+    let catalog = genesis_pack::try_base()?;
+    let report = genesis_lab::knap::report(&catalog.substances, &genesis_core::RuleNumbers::default(), blows);
+    print!("{report}");
+    if let Some(path) = out {
+        std::fs::write(path, &report).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    if !genesis_lab::knap::passed(&report) {
+        bail!("knapping bench: a check failed");
     }
     Ok(())
 }

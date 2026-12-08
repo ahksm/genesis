@@ -520,6 +520,10 @@ pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>, start: Pos) ->
             format!("{who} picked up piece {piece}{from}")
         }
         EventKind::Dropped { piece } => format!("{who} dropped piece {piece}"),
+        EventKind::Struck { hammer, target, flake } => match flake {
+            Some(f) => format!("{who} struck piece {target} with piece {hammer}: piece {f} came off"),
+            None => format!("{who} struck piece {target} with piece {hammer}"),
+        },
         EventKind::CommandApplied { command_id, cells } => {
             if *cells > 0 {
                 format!("command #{command_id} applied, cells: {cells}")
@@ -586,6 +590,7 @@ pub fn event_kind(kind: &EventKind) -> &'static str {
         EventKind::BecameAdult => "became_adult",
         EventKind::Picked { .. } => "picked",
         EventKind::Dropped { .. } => "dropped",
+        EventKind::Struck { .. } => "struck",
     }
 }
 

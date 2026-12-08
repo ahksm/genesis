@@ -162,6 +162,13 @@ pub fn action_words(a: Action) -> String {
         Action::Drop(h) => {
             format!("lets fall what the {} hand holds", if h == genesis_core::Hand::Left { "left" } else { "right" })
         }
+        Action::Strike { target, blow, .. } => {
+            let on = match target {
+                genesis_core::StrikeTarget::OtherHand => "the piece in the other hand".to_string(),
+                genesis_core::StrikeTarget::Ground(p) => format!("piece {p} on the ground"),
+            };
+            format!("strikes {on} (aimed at {}°, {:.1} mm deep)", blow.epa_deg, f64::from(blow.pd_dmm) / 10.0)
+        }
     }
 }
 
@@ -181,6 +188,7 @@ pub fn action_id(a: Action) -> &'static str {
         Action::PutDown => "put_down",
         Action::Pick(_) => "pick",
         Action::Drop(_) => "drop",
+        Action::Strike { .. } => "strike",
     }
 }
 

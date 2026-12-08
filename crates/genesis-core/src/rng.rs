@@ -58,6 +58,9 @@ pub enum Subsystem {
     /// Hormones: the length of each ovarian cycle and whether it is
     /// ovulatory (keyed by agent); the tick selects the stream.
     Endocrine = 17,
+    /// Blows of stone on stone: the aiming error and the new edges, keyed
+    /// by the striker; the tick selects the stream.
+    Knap = 18,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }

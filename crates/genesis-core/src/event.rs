@@ -119,6 +119,13 @@ pub enum EventKind {
     Dropped {
         piece: EntityId,
     },
+    /// Struck a piece with another. `flake` is the piece that came off, if
+    /// any; it falls to the ground of the patch.
+    Struck {
+        hammer: EntityId,
+        target: EntityId,
+        flake: Option<EntityId>,
+    },
 }
 
 impl EventKind {
@@ -144,7 +151,8 @@ impl EventKind {
             | EventKind::Weaned
             | EventKind::BecameAdult
             | EventKind::ChunkDiscovered { .. } => 1,
-            EventKind::Picked { .. } | EventKind::Dropped { .. } => 0,
+            EventKind::Picked { .. } | EventKind::Dropped { .. } | EventKind::Struck { flake: None, .. } => 0,
+            EventKind::Struck { flake: Some(_), .. } => 1,
             EventKind::Miscarried => 2,
             EventKind::Born { .. } => 3,
         }
