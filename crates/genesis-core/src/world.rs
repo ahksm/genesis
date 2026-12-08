@@ -19,9 +19,11 @@ use crate::life::{GeneEffect, Genome, Sex};
 use crate::lifecycle::{LifeStage, draw_adult_age};
 use crate::matter::{Hands, PatchMatter, Piece};
 use crate::numbers::RuleNumbers;
-use crate::obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, Observation, PieceObs, SoundKind, Temperament};
+use crate::obs::{
+    AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, PieceObs, SoundKind, Temperament,
+};
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
-use crate::reproduction::{Reproduction, founder_draw, max_health};
+use crate::reproduction::{Lactation, Reproduction, founder_draw, max_health};
 use crate::rng::{Subsystem, below, stream};
 use crate::sight::{self, Look};
 use crate::signal::{Band, Db10, SignalField, SoundSource, WorldCover};
@@ -869,6 +871,9 @@ impl World {
         let (cx, cy) = at(center);
         let start = Pos { x: cx, y: cy };
 
+        if self.config.preset == Preset::Band {
+            return Ok(self.spawn_band(start, &mut rng));
+        }
         let pair = self.config.preset == Preset::Pair;
         let mut placed = Vec::new();
         for i in 0..self.config.agent_count {
@@ -920,7 +925,10 @@ impl World {
             self.state.life.insert(id, life);
             self.state.activity.insert(id, Activity::Awake);
             self.state.health.insert(id, Health::default());
-            self.state.reproduction.insert(id, Reproduction::arrived(&self.config.catalog.life, age_at_spawn));
+            let hormones = crate::endocrine::arrived(&self.config, id, sex, age_at_spawn, 0);
+            self.state
+                .reproduction
+                .insert(id, Reproduction::arrived(&self.config.catalog.life, age_at_spawn, hormones));
             events.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
         }
         // What the founders see at once is on the map of the discovered
@@ -932,6 +940,91 @@ impl World {
         self.scratch.clear();
         self.wake();
         Ok(out)
+    }
+
+    /// Places the band ([`crate::band`]) around `start`: each household on
+    /// its own hearth, a dry patch within three of the start; a mother
+    /// holds the child she nurses.
+    fn spawn_band(&mut self, start: Pos, rng: &mut crate::rng::Stream) -> Vec<Event> {
+        let now = self.now;
+        let members = crate::band::compose(&self.config);
+        let env = Env { config: &self.config, climate: &self.climate, flora: &self.flora, calendar: self.calendar };
+        let mut ground = Ground::new(&*self.source, &mut self.cache, &self.config.catalog, 0);
+        let households = members.iter().map(|m| usize::from(m.household) + 1).max().unwrap_or(0);
+        let mut hearths: Vec<Pos> = Vec::with_capacity(households);
+        for _ in 0..households {
+            let mut at = start;
+            for _ in 0..64 {
+                let p = Pos { x: start.x + below(rng, 7) as i32 - 3, y: start.y + below(rng, 7) as i32 - 3 };
+                if env.water_depth(&now, &ground.patch(p)) == 0 {
+                    at = p;
+                    if !hearths.contains(&p) {
+                        break;
+                    }
+                }
+            }
+            hearths.push(at);
+        }
+        let mut placed = Vec::with_capacity(members.len());
+        for m in &members {
+            let pos = hearths[usize::from(m.household)];
+            let hunger = 200_000 + below(rng, 100_000);
+            let thirst = 200_000 + below(rng, 100_000);
+            let energy = 800_000 + below(rng, 200_000);
+            let felt = env.air_at(&now, &ground.patch(pos)) as i16;
+            placed.push((pos, Body::new(hunger, thirst, energy, felt)));
+        }
+        self.state.start = start;
+        let mut next_event = self.state.next_event;
+        let mut events = Events::new(&mut next_event, 0);
+        let first = self.state.next_entity;
+        let id_of = |i: usize| EntityId(first + i as u64);
+        let life_history = &self.config.catalog.life;
+        for (i, (m, (pos, mut body))) in members.iter().zip(placed).enumerate() {
+            let id = id_of(i);
+            self.state.next_entity += 1;
+            let life = Life {
+                born: 0,
+                generation: 0,
+                age_at_spawn: m.age,
+                sex: m.sex,
+                mother: m.mother.map(id_of),
+                father: m.father.map(id_of),
+                genome: m.genome.clone(),
+            };
+            body.health = max_health(&self.config, &life, 0);
+            let mut r = Reproduction::arrived(life_history, m.age);
+            if m.births > 0 {
+                // Her deliveries before the world began; the last one is
+                // put at tick 0 (ticks do not go below it).
+                r.births = m.births;
+                r.last_birth = Some(0);
+            }
+            if let Some(child) = m.nursing {
+                r.lactation = Some(Lactation { since: 0, last_nursed: 0 });
+                r.nursing = vec![id_of(child)];
+                r.carrying = Some(id_of(child));
+            }
+            if let Some(mother) = m.nursed_by {
+                r.weaned = false;
+                r.nursed = Some((0, id_of(mother)));
+                r.carried_by = Some(id_of(mother));
+            }
+            self.state.pos.insert(id, pos);
+            self.state.body.insert(id, body);
+            self.state.life.insert(id, life);
+            self.state.activity.insert(id, Activity::Awake);
+            self.state.health.insert(id, Health::default());
+            self.state.reproduction.insert(id, r);
+            events.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
+        }
+        discover(&self.config, &self.now, &mut self.state, &mut self.scratch, &mut events);
+        let out = events.into_events();
+        self.state.next_event = next_event;
+        self.sync_hashes();
+        self.scratch.clear();
+        self.wake();
+        out
     }
 
     /// The untouched ground of a chunk: from the cache, or generated for
@@ -1552,6 +1645,18 @@ impl World {
             size: lh.size(life.age(tick)).min(1000) as u16,
             pregnant: repro.pregnancy.as_ref().is_some_and(|p| p.day(tick) >= u64::from(lh.pregnancy_felt_days)),
             lactating: repro.is_lactating(),
+            hormones: {
+                let en = &repro.endocrine;
+                HormoneObs {
+                    puberty: en.puberty_permille(),
+                    estradiol: en.estradiol,
+                    progesterone: en.progesterone,
+                    testosterone: en.testosterone,
+                    prolactin: en.prolactin,
+                    libido: en.libido,
+                    balance: en.balance,
+                }
+            },
             carrying: repro.carrying,
             carried_by: repro.carried_by,
             nursed_by: repro.nursed.filter(|(at, _)| last(*at)).map(|(_, by)| by),

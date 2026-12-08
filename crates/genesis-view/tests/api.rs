@@ -1057,7 +1057,7 @@ async fn the_world_tells_its_calendar_climate_and_plants() {
     );
     assert_eq!(world["water"]["wade_depth"], 3);
     assert_eq!(world["stats_max_days"], 730);
-    assert_eq!(world["rules_version"], 8);
+    assert_eq!(world["rules_version"], 9);
     // The ground has no edge: its scale and the start instead of a size.
     let map = &world["map"];
     assert_eq!((map["cell_m"].as_u64(), map["chunk"].as_u64(), map["block"].as_u64()), (Some(75), Some(64), Some(8)));
@@ -2059,10 +2059,14 @@ fn fertile_pair(twins: bool, mother_dies: bool) -> WorldConfig {
     for d in &mut c.catalog.diseases {
         d.introduction_ppm = 0;
     }
+    // Since hormones (#66, rules v9) a woman conceives only on a fertile
+    // day of her cycle. The shortest cycle (8 + 6 days, ovulation on day 7)
+    // and a certain conception on each fertile day: with seed 5 the woman
+    // conceives on day 2 of the world (day 5 before the cycle drew its own
+    // random stream 17, when matter, #36, took 16).
+    let e = &mut c.physiology.endocrine;
+    (e.follicular_days, e.follicular_spread, e.luteal_days, e.conception_scale) = (8, 0, 6, 10_000);
     let l = &mut c.catalog.life;
-    l.female_fertility = vec![1000; l.female_fertility.len()];
-    l.male_fertility = vec![1000; l.male_fertility.len()];
-    l.conception = 1000;
     l.miscarriage_ppm = 0;
     l.maternal_death = if mother_dies { 1000 } else { 0 };
     l.twins = if twins { 1000 } else { 0 };
@@ -2086,8 +2090,9 @@ fn kinds(v: &Value) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     let w =
-        start_config(fertile_pair(false, false), Profile::personal(), PairBrain, Pace::Max, Some(12 * TICKS_PER_DAY));
-    w.wait_for("12 days", |v| v["tick"] == 12 * TICKS_PER_DAY, "/v1/state").await;
+        start_config(fertile_pair(false, false), Profile::personal(), PairBrain, Pace::Max, Some(14 * TICKS_PER_DAY));
+    // Conceived on day 2 (see `fertile_pair`): day 12 of the pregnancy.
+    w.wait_for("14 days", |v| v["tick"] == 14 * TICKS_PER_DAY, "/v1/state").await;
     let (_, frame) = w.get("/v1/state").await;
     let agents = frame["agents"].as_array().unwrap().clone();
     let mother = agents.iter().find(|a| a["sex"] == "female").unwrap()["id"].as_u64().unwrap();
@@ -2099,7 +2104,7 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     );
     assert!(m["carried_by"].is_null() && m["mother"].is_null());
     assert_eq!(frame_agent(&frame, father)["pregnant"], false);
-    // Day 12: others do not see it yet (they do from day 20); founders are adults.
+    // Day 12 of the pregnancy: others do not see it yet (they do from day 20); founders are adults.
     assert_eq!(m["pregnancy_visible"], false);
     assert!(m["age_days"].as_u64().unwrap() >= 16 * 365, "{m}");
     // Pregnant: the observer knows from the start, she feels it from day 5,
@@ -2131,7 +2136,7 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
     assert_eq!(mated["related"].as_array().unwrap().len(), 1);
     let (_, guard) = w.finish();
 
-    // After a restart the pairing is still known; the birth comes on day 30.
+    // After a restart the pairing is still known; the birth comes on day 30 of the pregnancy.
     // The world stops an hour after it, so the checks below do not depend on
     // how fast the test could pause a world running at full speed.
     let w = reopen_until(guard, PairBrain, Pace::Max, Some(due + 60));
@@ -2297,7 +2302,8 @@ async fn a_birth_shows_in_the_card_story_tree_and_chronicle() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mother_who_dies_giving_birth_to_twins_is_explained() {
-    let until = 31 * TICKS_PER_DAY;
+    // Conceived on day 2 (see `fertile_pair`), born on day 32.
+    let until = 36 * TICKS_PER_DAY;
     let w = start_config(fertile_pair(true, true), Profile::personal(), PairBrain, Pace::Max, Some(until));
     let ev = w
         .wait_for(
@@ -2793,4 +2799,33 @@ async fn why_an_agent_did_what_it_did_and_its_dossier() {
     let logged: Vec<(u64, String)> = rows.iter().map(|r| (r.tick, r.cause.unwrap().rule.id().to_string())).collect();
     assert_eq!(logged, edge_ticks);
     assert!(verify(&root).unwrap().ok());
+}
+
+/// The band's founders: the dossier names the kin they came with, and
+/// what it cannot know of their past.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_band_founder_dossier_shows_its_kin() {
+    use genesis_core::Preset;
+    let config = genesis_pack::mvp(5).with_preset(Preset::Band);
+    let (world, _) = genesis_core::World::genesis(config.clone()).unwrap();
+    let s = world.state();
+    // A founder with both parents in the band.
+    let (child, life) = s.life.iter().find(|(_, l)| l.mother.is_some() && l.father.is_some()).unwrap();
+    let (mother, father) = (life.mother.unwrap().0, life.father.unwrap().0);
+    let lone = s.life.iter().find(|(_, l)| l.mother.is_none()).map(|(id, _)| id.0).unwrap();
+    let w = start_config(config, Profile::personal(), IdleBrain, Pace::Max, Some(10));
+    let path = format!("/v1/agents/{}/dossier", child.0);
+    let d = w.wait_for("the founder's dossier", |v| v["mother"]["agent"].as_u64() == Some(mother), &path).await;
+    assert_eq!(d["origin"], "founder");
+    assert_eq!(d["father"]["agent"].as_u64(), Some(father));
+    assert!(d["born_tick"].as_i64().unwrap() < 0);
+    let (_, m) = w.get(&format!("/v1/agents/{mother}/dossier")).await;
+    assert!(m["children"].as_array().unwrap().iter().any(|c| c["agent"].as_u64() == Some(child.0)), "{m}");
+    let partner = m["partners"].as_array().unwrap().iter().find(|p| p["agent"].as_u64() == Some(father)).unwrap();
+    assert!(partner["children"].as_u64().unwrap() >= 1 && partner["mated"] == 0, "{partner}");
+    let (_, l) = w.get(&format!("/v1/agents/{lone}/dossier")).await;
+    let untracked: Vec<&str> =
+        l["untracked"].as_array().unwrap().iter().map(|u| u["field"].as_str().unwrap()).collect();
+    assert!(untracked.contains(&"mother") && untracked.contains(&"partners"), "{untracked:?}");
+    w.finish();
 }

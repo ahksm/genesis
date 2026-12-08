@@ -107,11 +107,11 @@ enum Command {
         /// Зерно мира: одно зерно — один и тот же мир
         #[arg(long, default_value_t = 1)]
         seed: u64,
-        /// Число агентов (по умолчанию 10; у пары основателей всегда 2)
+        /// Number of agents (the band: 25 by default, 4 to 200; the group: 10; the founding pair: always 2)
         #[arg(long)]
         agents: Option<u32>,
-        /// Начало мира: group («Группа»: женщины и мужчины поровну, 16–35 лет) или pair («Пара основателей»: женщина и мужчина 18–25 лет у воды)
-        #[arg(long, default_value = "group")]
+        /// World start: band (people of all ages with kin, pairs and a shared past; default, see docs/presets.md), group (10 unrelated adults, 16–35) or pair (a woman and a man, 18–25, near water)
+        #[arg(long, default_value = "band")]
         preset: String,
         /// Соль ветки: тот же мир, другие случайности
         #[arg(long, default_value_t = 0)]
@@ -222,7 +222,7 @@ enum Command {
         /// Brain: v0 (the default) or v1 (mind v1)
         #[arg(long, default_value = "v0")]
         brain: String,
-        /// Начало мира: group или pair
+        /// World start: group (default here: the balance audit was made with it), band or pair
         #[arg(long, default_value = "group")]
         preset: String,
         /// Сколько симуляционных дней считать

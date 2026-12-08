@@ -60,14 +60,15 @@ impl Person {
         self.age_at_spawn + t.saturating_sub(self.born)
     }
 
-    /// Born in the world: it has parents.
+    /// Born in the world: it has parents and came newborn. (A founder of
+    /// the band may have parents in the world too, but was born before it.)
     pub fn born_here(&self) -> bool {
-        self.mother.is_some()
+        self.mother.is_some() && self.age_at_spawn == 0
     }
 
     /// One of the agents the world began with.
     pub fn founder(&self) -> bool {
-        self.born == 0 && self.mother.is_none()
+        self.born == 0 && !self.born_here()
     }
 }
 
@@ -142,11 +143,27 @@ impl Families {
     }
 
     /// Adds people that are not known yet and links them to their parents.
+    /// The parents of a founder who was born before the world began (the
+    /// band) were a pair then: they are partners with that child, with no
+    /// mating seen.
     pub fn add(&mut self, new: Vec<Person>) {
         // All first, then the links: a dead child may come before its parent.
         let links: Vec<(u64, [Option<u64>; 2])> = new.iter().map(|p| (p.id, [p.mother, p.father])).collect();
+        let mut before: Vec<(u64, u64)> = Vec::new();
         for p in new {
+            if let (false, false, Some(m), Some(f)) =
+                (self.people.contains_key(&p.id), p.born_here(), p.mother, p.father)
+            {
+                before.push((m, f));
+            }
             self.people.entry(p.id).or_insert(p);
+        }
+        for (m, f) in before {
+            for (a, b) in [(m, f), (f, m)] {
+                if let Some(p) = self.people.get_mut(&a) {
+                    p.partners.entry(b).or_insert(Pairing { first: 0, last: 0, times: 0, children: 0 }).children += 1;
+                }
+            }
         }
         for (id, parents) in links {
             for parent in parents.into_iter().flatten() {

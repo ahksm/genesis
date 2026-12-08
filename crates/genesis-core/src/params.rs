@@ -21,24 +21,32 @@ pub enum Preset {
     /// «Пара основателей» (P1): one woman and one man of the catalog's pair
     /// ages, side by side near water.
     Pair,
+    /// "Band" (P4): `agent_count` people of all ages with kin, pairs and
+    /// a shared past, made from documented forager demography
+    /// ([`crate::band`], `docs/presets.md`). The default of new worlds in
+    /// the command line; [`WorldConfig::new`] keeps «Группа» so that the
+    /// reference worlds of the tests stay as they were.
+    Band,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 2] = [Preset::Group, Preset::Pair];
+    pub const ALL: [Preset; 3] = [Preset::Group, Preset::Pair, Preset::Band];
 
     /// Preset id of the publication profile and the passport.
     pub fn id(self) -> &'static str {
         match self {
             Preset::Group => "P3",
             Preset::Pair => "P1",
+            Preset::Band => "P4",
         }
     }
 
-    /// Word of the command line (`--preset group|pair`).
+    /// Word of the command line (`--preset band|group|pair`).
     pub fn key(self) -> &'static str {
         match self {
             Preset::Group => "group",
             Preset::Pair => "pair",
+            Preset::Band => "band",
         }
     }
 
@@ -46,6 +54,7 @@ impl Preset {
         match self {
             Preset::Group => "Группа",
             Preset::Pair => "Пара основателей",
+            Preset::Band => "Band",
         }
     }
 
@@ -124,7 +133,8 @@ pub struct WorldConfig {
     pub terrain: TerrainSpec,
     /// Who starts the world.
     pub preset: Preset,
-    /// Number of agents created at the start (2 for [`Preset::Pair`]).
+    /// Number of agents created at the start (2 for [`Preset::Pair`], the
+    /// band's size for [`Preset::Band`]).
     pub agent_count: u32,
     /// How far agents see in daylight, in patches (Chebyshev distance).
     pub sight_radius: u8,
@@ -156,11 +166,14 @@ impl WorldConfig {
         }
     }
 
-    /// The same settings with another preset (two agents for the pair).
+    /// The same settings with another preset (two agents for the pair,
+    /// [`crate::band::BAND_SIZE`] for the band).
     pub fn with_preset(mut self, preset: Preset) -> Self {
         self.preset = preset;
-        if preset == Preset::Pair {
-            self.agent_count = 2;
+        match preset {
+            Preset::Pair => self.agent_count = 2,
+            Preset::Band => self.agent_count = crate::band::BAND_SIZE,
+            Preset::Group => {}
         }
         self
     }
@@ -193,6 +206,9 @@ impl WorldConfig {
         }
         if self.preset == Preset::Pair && self.agent_count != 2 {
             return Err("у пресета «Пара основателей» ровно два агента".into());
+        }
+        if self.preset == Preset::Band && !(crate::band::BAND_MIN..=crate::band::BAND_MAX).contains(&self.agent_count) {
+            return Err(format!("a band has {} to {} people", crate::band::BAND_MIN, crate::band::BAND_MAX));
         }
         if self.sight_radius == 0 || self.sight_radius > 16 {
             return Err("дальность зрения должна быть от 1 до 16 участков".into());
@@ -303,6 +319,8 @@ pub struct Physiology {
     pub wound_rest_steps: u16,
     /// Ages of the founders and of agents the operator adds, years (inclusive).
     pub founder_age: (u16, u16),
+    /// Numbers of the hormones (`crate::endocrine`, registry `body.*`).
+    pub endocrine: crate::endocrine::EndocrineNumbers,
     /// For each year past 45: maximum health lost, and frailty gained (‰).
     pub senescence_health: u32,
     pub senescence_frailty: u16,
@@ -361,6 +379,7 @@ impl Default for Physiology {
             injury_bleed: 40,
             wound_rest_steps: 120,
             founder_age: (16, 35),
+            endocrine: crate::endocrine::EndocrineNumbers::default(),
             senescence_health: 8_000,
             senescence_frailty: 25,
         }
@@ -428,6 +447,6 @@ impl Physiology {
         if self.fall_energy > NEED_MAX || self.injury_bleed > NEED_MAX || self.senescence_health > NEED_MAX / 100 {
             return Err("параметры тела не могут превышать шкалу 1 000 000");
         }
-        Ok(())
+        self.endocrine.check()
     }
 }
