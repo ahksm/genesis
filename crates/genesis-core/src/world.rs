@@ -993,7 +993,16 @@ impl World {
                 genome: m.genome.clone(),
             };
             body.health = max_health(&self.config, &life, 0);
-            let mut r = Reproduction::arrived(life_history, m.age);
+            let mut hormones = crate::endocrine::arrived(&self.config, id, m.sex, m.age, 0);
+            if m.nursing.is_some() {
+                // A mother nursing her infant at the start is in
+                // lactational amenorrhoea: no cycle, and suckling as from
+                // one child fed only at the breast (1000 ‰ of its food).
+                hormones.cycle = None;
+                hormones.suckling = 1000;
+                crate::endocrine::set_levels(&mut hormones, m.sex, false, &self.config.physiology.endocrine);
+            }
+            let mut r = Reproduction::arrived(life_history, m.age, hormones);
             if m.births > 0 {
                 // Her deliveries before the world began; the last one is
                 // put at tick 0 (ticks do not go below it).
