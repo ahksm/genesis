@@ -12,7 +12,19 @@ fn defaults_are_the_rules_of_today() {
     );
     assert_eq!(
         RuleNumbers::default(),
-        RuleNumbers { hunger_per_step: 0, gather_permille: 1000, near_radius: 1, hand_max_g: 3000 }
+        RuleNumbers {
+            hunger_per_step: 0,
+            gather_permille: 1000,
+            near_radius: 1,
+            hand_max_g: 3000,
+            knap: genesis_core::knap::KnapNumbers {
+                flake_k_milli: 5000,
+                fracture_factor: 100,
+                swing_mm_s: 6000,
+                error_deg: 10,
+                error_pd_permille: 300,
+            },
+        }
     );
     let e = Physiology::default().endocrine;
     assert_eq!((e.balance_days, e.follicular_days, e.menopause_years), (60, 17, 50));

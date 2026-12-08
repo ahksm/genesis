@@ -106,6 +106,7 @@ pub fn normalize(defs: &[NumberDef], overrides: &[Override]) -> Result<Vec<Overr
 
 const LIVING_WORLD_SCALE: &str = "docs/living-world.md, «Числа правил в метрах»";
 const LIVING_WORLD_G: &str = "docs/living-world.md, «Известные несоответствия (G1–G3)»";
+const KNAP: &str = "docs/design/material-culture.md, section 8.1 (assumed until fitted)";
 const MATERIAL_CULTURE: &str = "docs/design/material-culture.md, section 7 (assumed until sourced)";
 
 const BODY_REPRODUCTION: &str = "docs/body-reproduction.md";
@@ -229,6 +230,51 @@ pub const WORLD_NUMBERS: &[NumberDef] = &[
     endo!("body.suckling_days", 7, 1, 60, "days", "suckling is smoothed over this many days"),
     endo!("body.resume_lean", 450, 0, 1000, "‰ prolactin", "a fully lean mother's cycles return only below this"),
     endo!("body.resume_fed", 800, 0, 1000, "‰ prolactin", "a well-fed mother's cycles return below this"),
+    NumberDef {
+        name: "body.swing_mm_s",
+        default: 6000,
+        min: 0,
+        max: 30_000,
+        unit: "mm/s, for an adult (scaled by body size)",
+        about: "speed of a full swing of a hammer stone",
+        source: KNAP,
+    },
+    NumberDef {
+        name: "body.strike_error_deg",
+        default: 10,
+        min: 0,
+        max: 45,
+        unit: "degrees",
+        about: "largest error of the platform angle a blow lands at",
+        source: KNAP,
+    },
+    NumberDef {
+        name: "body.strike_error_pd_permille",
+        default: 300,
+        min: 0,
+        max: 900,
+        unit: "‰ of the aimed depth",
+        about: "largest error of the platform depth a blow lands at",
+        source: KNAP,
+    },
+    NumberDef {
+        name: "matter.flake_k_milli",
+        default: 5000,
+        min: 1,
+        max: 1_000_000,
+        unit: "k × 1000 in V = k·PT³·tan(EPA)",
+        about: "volume of a flake from its platform",
+        source: KNAP,
+    },
+    NumberDef {
+        name: "matter.fracture_factor",
+        default: 100,
+        min: 1,
+        max: 1_000_000,
+        unit: "blow energy per unit fracture energy of the new surface",
+        about: "how much of a blow is lost before a flake comes off",
+        source: KNAP,
+    },
 ];
 
 /// Core numbers that are not part of the config.
@@ -243,6 +289,9 @@ pub struct RuleNumbers {
     pub near_radius: i32,
     /// Heaviest piece an adult's hand holds, g (`body.hand_max_g`).
     pub hand_max_g: u32,
+    /// Numbers of striking stone (`body.swing_mm_s`, `body.strike_error_*`,
+    /// `matter.*`).
+    pub knap: crate::knap::KnapNumbers,
 }
 
 impl Default for RuleNumbers {
@@ -253,6 +302,13 @@ impl Default for RuleNumbers {
             gather_permille: d("food.gather_permille") as u32,
             near_radius: d("world.near_radius") as i32,
             hand_max_g: d("body.hand_max_g") as u32,
+            knap: crate::knap::KnapNumbers {
+                flake_k_milli: d("matter.flake_k_milli") as u32,
+                fracture_factor: d("matter.fracture_factor") as u32,
+                swing_mm_s: d("body.swing_mm_s") as u32,
+                error_deg: d("body.strike_error_deg") as u32,
+                error_pd_permille: d("body.strike_error_pd_permille") as u32,
+            },
         }
     }
 }
@@ -274,6 +330,11 @@ pub fn apply_world(overrides: &[Override], config: &mut WorldConfig) -> Result<R
             "food.gather_permille" => n.gather_permille = v as u32,
             "world.near_radius" => n.near_radius = v as i32,
             "body.hand_max_g" => n.hand_max_g = v as u32,
+            "body.swing_mm_s" => n.knap.swing_mm_s = v as u32,
+            "body.strike_error_deg" => n.knap.error_deg = v as u32,
+            "body.strike_error_pd_permille" => n.knap.error_pd_permille = v as u32,
+            "matter.flake_k_milli" => n.knap.flake_k_milli = v as u32,
+            "matter.fracture_factor" => n.knap.fracture_factor = v as u32,
             name if config.physiology.endocrine.set(name, v as u32) => {}
             _ => return Err(unknown(&o.name)),
         }
@@ -290,6 +351,11 @@ pub fn world_values(config: &WorldConfig, n: &RuleNumbers) -> Vec<(&'static str,
         ("food.gather_permille", i64::from(n.gather_permille)),
         ("world.near_radius", i64::from(n.near_radius)),
         ("body.hand_max_g", i64::from(n.hand_max_g)),
+        ("body.swing_mm_s", i64::from(n.knap.swing_mm_s)),
+        ("body.strike_error_deg", i64::from(n.knap.error_deg)),
+        ("body.strike_error_pd_permille", i64::from(n.knap.error_pd_permille)),
+        ("matter.flake_k_milli", i64::from(n.knap.flake_k_milli)),
+        ("matter.fracture_factor", i64::from(n.knap.fracture_factor)),
     ];
     v.extend(config.physiology.endocrine.values());
     v

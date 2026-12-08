@@ -1197,6 +1197,45 @@ holder dies.
 pieces lying on its own patch (up to 32) and the stocks there that still
 hold pieces; which piece a stock gives is not known before.
 
+### Striking stone
+
+Rules v10 (#36, design section 8.1). `Strike { hand, target, blow }` hits,
+with the piece in `hand` (the hammer), the piece in the other hand or a
+piece lying on one's own patch. The blow names the exterior platform angle
+(EPA) and the platform depth (PD) aimed at and the strength of the swing;
+the core adds an aiming error (`body.strike_error_deg`,
+`body.strike_error_pd_permille`). Nothing tells an agent which angle works:
+brain v0 never strikes, and the craft mind (step 6) will have to find it.
+
+What the blow does follows from the matter (`crates/genesis-core/src/knap.rs`):
+
+- **Sourced relations.** Flake volume grows with platform depth and angle,
+  V = k · PT³ · tan(EPA) with PT = PD · sin(EPA) (EPA–PD model: Dibble &
+  Pelcin 1995; Dibble & Rezek 2009). Terminations follow the angle: feather
+  below 52°, hinge from 52°, overshoot from 69° (class means 41.8°, 61.5°
+  and 76.7°: Dibble & Whittaker 1981). A blow on a face (EPA ≥ 90°) or
+  deeper than half the piece's thickness only bruises it. A flake comes off
+  only if the blow energy ½mv² covers the fracture energy of the new surface,
+  G = K_IC² / E of the core's substance, times a loss factor.
+- **Assumed numbers** (registry, until fitted to experiments): `k`
+  (`matter.flake_k_milli`, 5), the loss factor (`matter.fracture_factor`,
+  100), the full swing of an adult (`body.swing_mm_s`, 6 m/s, scaled by body
+  size), a hinge flake being 60 % of a full one, the length-to-width ratio of
+  a flake (tan EPA / 2, 1–3), the angle and radius of new edges (15–45° and
+  1–5 µm for conchoidal stone, 35–70° and 20–80 µm for irregular), a scar
+  removing 100 ‰ of cortex.
+- **Matter is kept:** the flake's mass is taken from the core; the flake
+  falls to the ground of the patch (event `struck`, with the flake when one
+  came off).
+
+**Bench.** `genesis lab knap` strikes a 1 kg core of every stone substance
+with a 600 g basalt hammer: a grid of angle × depth without aiming error,
+2 000 aimed blows with it, and the weakest swing that detaches a flake by
+hammer mass. It fails if mass falls with depth or with angle within a
+termination class, if a termination is off its angle band, if a flake comes
+off at 90°, or if a heavier hammer needs a harder swing. Haematite is not
+struck: its Young's modulus and toughness are not in the table.
+
 ## Правила мира и их порядок
 
 Каждый такт ядро выполняет системы правил по порядку. Список и версии
@@ -1314,6 +1353,11 @@ genesis new worlds/near0 --seed 7 --set world.near_radius=0 --set body.hunger_pe
 | `food.gather_permille` | 1000 | 1–1000 | ‰ | множитель шанса сбора каждого вида: доля удачных укусов (G2) | «Известные несоответствия (G1–G3)» |
 | `world.near_radius` | 1 | 0–4 | участки (75 м) по большей из осей | «рядом»: касание и заражение, тепло соседей, пара, кормление грудью и едой, ношение (G3) | «Известные несоответствия (G1–G3)» |
 | `body.hand_max_g` | 3 000 | 0–50 000 | g, for an adult (scaled by body size) | heaviest piece one hand picks up and holds (assumed until sourced) | «Matter: substances, stocks and pieces» |
+| `body.swing_mm_s` | 6 000 | 0–30 000 | mm/s, for an adult (scaled by body size) | speed of a full swing of a hammer stone (assumed) | «Striking stone» |
+| `body.strike_error_deg` | 10 | 0–45 | degrees | largest error of the platform angle a blow lands at (assumed) | «Striking stone» |
+| `body.strike_error_pd_permille` | 300 | 0–900 | ‰ of the aimed depth | largest error of the platform depth (assumed) | «Striking stone» |
+| `matter.flake_k_milli` | 5 000 | 1–1 000 000 | k × 1000 | k in V = k·PT³·tan(EPA) (assumed) | «Striking stone» |
+| `matter.fracture_factor` | 100 | 1–1 000 000 | × fracture energy | blow energy needed per unit fracture energy of the new surface (assumed) | «Striking stone» |
 | `brain.meal_gap` | 60 | 1–1 440 | такты | укусы одного вида дальше друг от друга — разные приёмы пищи | «Врождённое у агентов», отвращение к еде |
 | `brain.food_blame` | 720 (12 ч) | 1–10 080 | такты | пища, съеденная за столько до тошноты, считается виноватой | там же |
 | `brain.averse_risk` | 250 | 1–1000 | ‰ приёмов пищи | вид избегается, пока за такой долей приёмов шла тошнота | там же |

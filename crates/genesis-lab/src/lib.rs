@@ -6,11 +6,13 @@
 //!   `String` that the same options reproduce byte for byte;
 //! - [`calibrate`]: the numbers of the procedural ground
 //!   (`genesis bench --calibrate-terrain`);
-//! - [`experiment`]: variants × seeds → one table (`genesis lab run`).
+//! - [`experiment`]: variants × seeds → one table (`genesis lab run`);
+//! - [`knap`]: the knapping bench (`genesis lab knap`).
 
 pub mod audit;
 pub mod calibrate;
 pub mod experiment;
+pub mod knap;
 
 use anyhow::{Result, bail};
 use genesis_core::{Preset, WorldConfig};
