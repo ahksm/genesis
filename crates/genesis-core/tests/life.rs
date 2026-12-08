@@ -32,12 +32,12 @@ fn calm_pair(seed: u64) -> WorldConfig {
     c
 }
 
-/// Every mating conceives, no pregnancy is lost and no mother dies.
+/// Every mating on a fertile day conceives, no pregnancy is lost and no
+/// mother dies. With [`genesis_fertile`], the women start two days before
+/// ovulation.
 fn fertile(mut c: WorldConfig) -> WorldConfig {
+    c.physiology.endocrine.conception_scale = 10_000;
     let l = &mut c.catalog.life;
-    l.female_fertility = vec![1000; l.female_fertility.len()];
-    l.male_fertility = vec![1000; l.male_fertility.len()];
-    l.conception = 1000;
     l.miscarriage_ppm = 0;
     l.maternal_death = 0;
     for g in &mut l.genes {
@@ -46,6 +46,21 @@ fn fertile(mut c: WorldConfig) -> WorldConfig {
         }
     }
     c
+}
+
+/// A new world whose women are two days before ovulation of an ovulatory
+/// cycle (so a mating in the next day conceives with [`fertile`]).
+fn genesis_fertile(c: WorldConfig) -> (World, Vec<Event>) {
+    let (w, events) = World::genesis(c).unwrap();
+    let w = edit(&w, |s| {
+        let women: Vec<EntityId> = s.life.iter().filter(|(_, l)| l.sex == Sex::Female).map(|(id, _)| id).collect();
+        for id in women {
+            let en = &mut s.reproduction.get_mut(id).unwrap().endocrine;
+            en.cycle = Some(Cycle { day: 14, length: 29, ovulation: 16, ovulatory: true, luteal: 1000 });
+            en.balance = 1000;
+        }
+    });
+    (w, events)
 }
 
 fn by_sex(w: &World, sex: Sex) -> EntityId {
@@ -175,7 +190,7 @@ fn founders_vary_and_the_pair_starts_side_by_side() {
 
 #[test]
 fn conception_needs_both_to_choose_mate_within_the_window() {
-    let (mut w, _) = World::genesis(fertile(calm_pair(4))).unwrap();
+    let (mut w, _) = genesis_fertile(fertile(calm_pair(4)));
     let (f, m) = (by_sex(&w, Sex::Female), by_sex(&w, Sex::Male));
     let mated = |e: &[Event]| e.iter().any(|e| matches!(e.kind, EventKind::Mated { .. }));
     // One side only.
@@ -206,7 +221,7 @@ fn conception_needs_both_to_choose_mate_within_the_window() {
     let events = w.step(&acts(&w, &[(f, Action::Mate(m)), (m, Action::Mate(f))])).unwrap();
     assert!(!mated(&events));
     // Two men do not mate, nor does anyone with a child.
-    let (mut g, _) = World::genesis(fertile(mvp(4))).unwrap();
+    let (mut g, _) = genesis_fertile(fertile(mvp(4)));
     let men: Vec<EntityId> = g.state().life.iter().filter(|(_, l)| l.sex == Sex::Male).map(|(id, _)| id).collect();
     let (a, b) = (men[0], men[1]);
     let pos = *g.state().pos.get(a).unwrap();
@@ -223,7 +238,7 @@ fn a_pregnancy_is_felt_noticed_and_ends_in_a_birth() {
     let mut c = fertile(calm_pair(5));
     let l = &mut c.catalog.life;
     (l.pregnancy_felt_days, l.pregnancy_noticed_days, l.pregnancy_visible_days) = (4, 6, 8);
-    let (mut w, _) = World::genesis(c).unwrap();
+    let (mut w, _) = genesis_fertile(c);
     let (f, m) = (by_sex(&w, Sex::Female), by_sex(&w, Sex::Male));
     let conceived = conceive(&mut w);
     let at = conceived.tick;
@@ -274,7 +289,7 @@ fn a_pregnancy_is_felt_noticed_and_ends_in_a_birth() {
 fn twins_are_born_together_and_the_first_is_carried() {
     let mut c = fertile(calm_pair(6));
     c.catalog.life.twins = 1000;
-    let (mut w, _) = World::genesis(c).unwrap();
+    let (mut w, _) = genesis_fertile(c);
     let f = by_sex(&w, Sex::Female);
     conceive(&mut w);
     let events = give_birth(&mut w);
@@ -293,7 +308,7 @@ fn nursing_keeps_an_infant_alive_and_without_it_the_infant_dies() {
     let base = mvp(7).physiology;
     c.physiology.hunger_per_tick = base.hunger_per_tick;
     c.physiology.thirst_per_tick = base.thirst_per_tick;
-    let (mut w, _) = World::genesis(c).unwrap();
+    let (mut w, _) = genesis_fertile(c);
     let (f, m) = (by_sex(&w, Sex::Female), by_sex(&w, Sex::Male));
     conceive(&mut w);
     let events = give_birth(&mut w);
@@ -340,7 +355,7 @@ fn nursing_keeps_an_infant_alive_and_without_it_the_infant_dies() {
 
 #[test]
 fn a_carried_infant_moves_with_the_carrier() {
-    let (mut w, _) = World::genesis(fertile(calm_pair(8))).unwrap();
+    let (mut w, _) = genesis_fertile(fertile(calm_pair(8)));
     let f = by_sex(&w, Sex::Female);
     conceive(&mut w);
     let events = give_birth(&mut w);
@@ -393,7 +408,7 @@ fn a_reloaded_world_continues_exactly_across_conception_and_birth() {
     l.pregnancy_noticed_days = 10;
     l.pregnancy_visible_days = 15;
     c.catalog.life.miscarriage_ppm = 150;
-    let (mut a, _) = World::genesis(c).unwrap();
+    let (mut a, _) = genesis_fertile(c);
     let mut b = reload(&a);
     let (f, m) = (by_sex(&a, Sex::Female), by_sex(&a, Sex::Male));
     let script = |w: &World| {

@@ -124,8 +124,9 @@ What is done:
   shallow in summer and freezes in frost, ten plant species (among them
   poisonous berries and mushrooms) with their own seasons, and food
   shortages. Details: `docs/living-world.md`.
-- **10 agents** with hunger, thirst, energy, health, body temperature and
-  age (the first agents are adults aged 16–35). They fall ill (cold, fever,
+- **Agents** (25 in a new band) with hunger, thirst, energy, health, body
+  temperature and age (a band starts with all ages, from infants to
+  elders; the group with adults aged 16–35). They fall ill (cold, fever,
   gut infection, poisoning, wound inflammation), infect each other, acquire
   immunity, get wounded and age. They die of thirst, hunger, exhaustion,
   hypothermia, heat stroke, disease, wounds or old age; each death has a
@@ -133,8 +134,10 @@ What is done:
 - **Life cycle:** agents have a sex; they form pairs, become pregnant, give
   birth (twins occur), breastfeed their children and carry them; children
   grow and inherit traits from both parents (ten genes: metabolism, size,
-  vision, immunity, cold tolerance and others). Two world starts: "Group"
-  and "Founding pair" (`genesis new --preset pair`).
+  vision, immunity, cold tolerance and others). Three world starts: "Band"
+  (the default: 25 people of all ages with kin, couples and nursing
+  mothers, composed from forager demography; `docs/presets.md`), "Group"
+  (`--preset group`) and "Founding pair" (`--preset pair`).
 - **Brain v0** behind a common interface: drives plus a memory of places
   where there was water and food. A sick agent lies down and stays near
   water (it does not mistake the heat of fever for overheating, and sleeps
@@ -203,8 +206,10 @@ embedded in the program.
 # a world with a different climate: temperate (snowy winter) or harsh
 .\target\release\genesis.exe new worlds\cold --seed 42 --climate temperate
 
-# world start: group ("Group": 10 adults, equal numbers of women and men; default)
-# or pair ("Founding pair": a woman and a man near water)
+# world start (docs/presets.md): band (people of all ages with kin; default,
+# 25 people, --agents 4 to 200), group (10 unrelated adults, equal numbers of
+# women and men) or pair ("Founding pair": a woman and a man near water)
+.\target\release\genesis.exe new worlds\group --seed 42 --preset group
 .\target\release\genesis.exe new worlds\pair --seed 42 --preset pair
 
 # a world to show to others: publication profile public
@@ -538,6 +543,8 @@ Checks: `cargo test --workspace`.
   acceptance checks, findings and known discrepancies.
 - `docs/api-v1.md` and `docs/openapi-v1.json`: the page API contract (the
   single source of truth).
+- `docs/presets.md`: the world starts (band, group, pair): composition,
+  sources, what is generated and what is not;
 - `docs/pack-format.md`: the ground pack: tiles, layers, hash, loading into
   the core.
 - `docs/research/`: the survey of Earth research for "Planet": relief and

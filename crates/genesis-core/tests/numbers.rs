@@ -26,6 +26,8 @@ fn defaults_are_the_rules_of_today() {
             },
         }
     );
+    let e = Physiology::default().endocrine;
+    assert_eq!((e.balance_days, e.follicular_days, e.menopause_years), (60, 17, 50));
 }
 
 #[test]

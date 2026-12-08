@@ -14,6 +14,7 @@
 use crate::catalog::Growth;
 use crate::chunk::{ACTIVE_RADIUS, BLOCK, CHUNK, ChunkPos, MAX_COORD, chunk_of};
 use crate::climate::Now;
+use crate::endocrine::Hormones;
 use crate::env::{Env, Ground, SHADE_AIR, SHADE_LIGHT};
 use crate::event::{DeathCause, Event, EventKind, Need, RejectReason};
 use crate::flora::{Eaten, PlantRecord, hour_end_at_or_before, hour_end_before};
@@ -188,8 +189,8 @@ pub trait RuleSystem {
 }
 
 /// The systems of these rules, in the order they run.
-pub static SYSTEMS: [&(dyn RuleSystem + Sync); 9] =
-    [&Commands, &Climate, &Actions, &Thermo, &Metabolism, &HealthRules, &Lifecycle, &Flora, &Chunks];
+pub static SYSTEMS: [&(dyn RuleSystem + Sync); 10] =
+    [&Commands, &Climate, &Actions, &Thermo, &Metabolism, &HealthRules, &Lifecycle, &Hormones, &Flora, &Chunks];
 
 /// Ids and versions of the systems, in order.
 pub fn system_list() -> Vec<(&'static str, u32)> {
@@ -255,7 +256,8 @@ pub(crate) fn add_agent(
     w.state.life.insert(id, life);
     w.state.activity.insert(id, Activity::Awake);
     w.state.health.insert(id, Health::default());
-    w.state.reproduction.insert(id, Reproduction::arrived(&c.catalog.life, age_at_spawn));
+    let hormones = crate::endocrine::arrived(c, id, sex, age_at_spawn, t);
+    w.state.reproduction.insert(id, Reproduction::arrived(&c.catalog.life, age_at_spawn, hormones));
     ev.emit(Some(id), EventKind::Spawned { x: pos.x, y: pos.y }, None);
     id
 }
@@ -271,10 +273,11 @@ impl RuleSystem for Commands {
         "genesis.commands"
     }
     fn version(&self) -> u32 {
+        // 4: an added agent arrives with the hormones of its age (#66).
         // 3: spawn_agent with sex and age (age 0 is a newborn), agents with
         // sexes and genes; one past the solid-food age arrives weaned.
         // 2: infect_agent and heal_agent.
-        3
+        4
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         for cmd in &w.inputs.commands {
@@ -532,7 +535,10 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
-        // 7: `Strike` with a held piece; flakes fall to the ground.
+        // 8: `Strike` with a held piece; flakes fall to the ground.
+        // 7: mating needs a body past puberty, conception follows the
+        // ovarian cycle (`crate::endocrine`), suckling counts toward the
+        // mother's prolactin (#66).
         // 6: `Pick` and `Drop` of pieces of matter; carrying a child needs
         // a free left hand.
         // 5: ground without an edge (no step beyond the coordinate limit);
@@ -542,7 +548,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        7
+        8
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();

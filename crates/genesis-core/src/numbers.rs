@@ -109,6 +109,24 @@ const LIVING_WORLD_G: &str = "docs/living-world.md, «Известные нес�
 const KNAP: &str = "docs/design/material-culture.md, section 8.1 (assumed until fitted)";
 const MATERIAL_CULTURE: &str = "docs/design/material-culture.md, section 7 (assumed until sourced)";
 
+const BODY_REPRODUCTION: &str = "docs/body-reproduction.md";
+
+/// A number of the endocrine rules (`crate::endocrine`): its source is
+/// the section of the same name in `docs/body-reproduction.md`.
+macro_rules! endo {
+    ($name:literal, $default:expr, $min:expr, $max:expr, $unit:literal, $about:literal) => {
+        NumberDef {
+            name: $name,
+            default: $default,
+            min: $min,
+            max: $max,
+            unit: $unit,
+            about: $about,
+            source: BODY_REPRODUCTION,
+        }
+    };
+}
+
 /// Numbers of the core rules.
 pub const WORLD_NUMBERS: &[NumberDef] = &[
     NumberDef {
@@ -156,6 +174,62 @@ pub const WORLD_NUMBERS: &[NumberDef] = &[
         about: "heaviest piece one hand can pick up and hold",
         source: MATERIAL_CULTURE,
     },
+    endo!("body.balance_days", 60, 1, 365, "days", "energy balance is hunger smoothed over this many days"),
+    endo!(
+        "body.balance_lean",
+        450,
+        0,
+        999,
+        "‰ energy balance",
+        "at or below it the reproductive axis is fully held back"
+    ),
+    endo!("body.balance_full", 800, 1, 1000, "‰ energy balance", "at or above it energy holds nothing back"),
+    endo!("body.puberty_start_female", 9, 0, 30, "years", "a girl's puberty can begin from this age"),
+    endo!("body.puberty_start_male", 10, 0, 30, "years", "a boy's puberty can begin from this age"),
+    endo!("body.puberty_days", 1300, 100, 10_000, "days", "puberty takes this long in a well-fed, healthy body"),
+    endo!("body.puberty_min_rate", 300, 0, 1000, "‰ of full speed", "speed of puberty in a fully lean body"),
+    endo!(
+        "body.spermarche",
+        700,
+        1,
+        1000,
+        "‰ of puberty",
+        "a boy makes sperm (can father a child) from this point of puberty"
+    ),
+    endo!("body.founder_menarche", 16, 8, 30, "years", "age at which founders and added agents went through puberty"),
+    endo!("body.follicular_days", 17, 8, 40, "days", "mean follicular phase, from menses to ovulation"),
+    endo!("body.follicular_spread", 3, 0, 7, "days", "the follicular phase varies by up to this either way"),
+    endo!("body.luteal_days", 12, 6, 20, "days", "luteal phase, from ovulation to the next menses"),
+    endo!("body.ovulatory_at_menarche", 200, 0, 1000, "‰ of cycles", "share of ovulatory cycles just after menarche"),
+    endo!(
+        "body.ovulatory_ramp_days",
+        1825,
+        1,
+        10_000,
+        "days",
+        "after menarche the ovulatory share reaches all cycles in this long"
+    ),
+    endo!(
+        "body.lean_floor",
+        500,
+        0,
+        1000,
+        "‰",
+        "luteal progesterone, conception and testosterone in a fully lean body"
+    ),
+    endo!(
+        "body.conception_scale",
+        1000,
+        0,
+        10_000,
+        "‰ of the measured chance",
+        "factor of the chance of conception per mating by day"
+    ),
+    endo!("body.menopause_years", 50, 30, 70, "years", "cycles stop at this age"),
+    endo!("body.postpartum_days", 45, 0, 365, "days", "no cycle for at least this long after a birth"),
+    endo!("body.suckling_days", 7, 1, 60, "days", "suckling is smoothed over this many days"),
+    endo!("body.resume_lean", 450, 0, 1000, "‰ prolactin", "a fully lean mother's cycles return only below this"),
+    endo!("body.resume_fed", 800, 0, 1000, "‰ prolactin", "a well-fed mother's cycles return below this"),
     NumberDef {
         name: "body.swing_mm_s",
         default: 6000,
@@ -261,15 +335,17 @@ pub fn apply_world(overrides: &[Override], config: &mut WorldConfig) -> Result<R
             "body.strike_error_pd_permille" => n.knap.error_pd_permille = v as u32,
             "matter.flake_k_milli" => n.knap.flake_k_milli = v as u32,
             "matter.fracture_factor" => n.knap.fracture_factor = v as u32,
+            name if config.physiology.endocrine.set(name, v as u32) => {}
             _ => return Err(unknown(&o.name)),
         }
     }
+    config.physiology.endocrine.check()?;
     Ok(n)
 }
 
 /// The values of the core numbers in a world (for `genesis info`).
 pub fn world_values(config: &WorldConfig, n: &RuleNumbers) -> Vec<(&'static str, i64)> {
-    vec![
+    let mut v = vec![
         ("body.energy_per_step", i64::from(config.physiology.energy_per_step)),
         ("body.hunger_per_step", i64::from(n.hunger_per_step)),
         ("food.gather_permille", i64::from(n.gather_permille)),
@@ -280,5 +356,7 @@ pub fn world_values(config: &WorldConfig, n: &RuleNumbers) -> Vec<(&'static str,
         ("body.strike_error_pd_permille", i64::from(n.knap.error_pd_permille)),
         ("matter.flake_k_milli", i64::from(n.knap.flake_k_milli)),
         ("matter.fracture_factor", i64::from(n.knap.fracture_factor)),
-    ]
+    ];
+    v.extend(config.physiology.endocrine.values());
+    v
 }

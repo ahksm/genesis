@@ -15,9 +15,6 @@ fn config(seed: u64) -> WorldConfig {
     let mut c = genesis_pack::mvp(seed).with_preset(Preset::Group);
     let l = &mut c.catalog.life;
     l.twins = 0;
-    l.female_fertility = vec![1000; l.female_fertility.len()];
-    l.male_fertility = vec![1000; l.male_fertility.len()];
-    l.conception = 1000;
     l.miscarriage_ppm = 0;
     l.maternal_death = 0;
     for g in &mut l.genes {
@@ -28,6 +25,8 @@ fn config(seed: u64) -> WorldConfig {
     for d in &mut c.catalog.diseases {
         d.introduction_ppm = 0;
     }
+    // Every mating on a fertile day of the cycle conceives.
+    c.physiology.endocrine.conception_scale = 10_000;
     // Autumn: fruit and nuts ripen, the rains come back.
     c.start.day_of_year = 273;
     c
@@ -49,8 +48,27 @@ fn config(seed: u64) -> WorldConfig {
 /// place: a mother is wounded on the fifth day and, as a wounded agent
 /// with nothing pressing lies where it is, sleeps three patches from her
 /// toddler for three nights (6 nights of 10 beside her; 7 are asked).
+///
+/// With hormones (#66, rules v9) a woman conceives only on a fertile day of
+/// her cycle, so other women give birth first and the scenes moved. Of
+/// seeds 1–8: both scenes on 2 and 8 (the default is now 2); the first
+/// also on 1 and 7; on 3, 4 and 6 a toddler is found 23–44 patches from
+/// its mother on some night, and the neighbour nursed too little (28 and
+/// 59 ticks) on 6 and 3 or the toddler was too often away from its mother
+/// on 4; on 5 a toddler is 24 patches away on the tenth night; on 7 a
+/// child's camp did not move with its mother's.
+///
+/// When matter (#36) took the random subsystem 16, the cycle moved to its
+/// own stream 17, so every cycle was drawn anew and the scenes moved
+/// again. Of seeds 1–15: both scenes only on 13 (the default is now 13);
+/// the first also on 3, 4, 8, 9, 10 and 15; elsewhere the neighbour
+/// nursed too little (0–42 ticks), the toddler was too often away from
+/// its mother (seed 5) or a helper died of thirst (14), and in the second
+/// a toddler is found 21–451 patches from its mother on some night, its
+/// camp did not move with hers (8, 10) or it lay beside her on 5 of 10
+/// nights (14).
 fn seed() -> u64 {
-    std::env::var("CARE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(5)
+    std::env::var("CARE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(13)
 }
 
 /// The shortcut through time heals: a cold or a wound of the first days

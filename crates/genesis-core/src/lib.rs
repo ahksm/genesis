@@ -17,10 +17,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod band;
 pub mod catalog;
 pub mod chunk;
 pub mod climate;
 pub mod ecs;
+pub mod endocrine;
 pub mod env;
 pub mod event;
 pub mod flora;
@@ -56,6 +58,7 @@ pub use chunk::{
 };
 pub use climate::{ClimateTable, DayClimate, Now, WeatherKind};
 pub use ecs::Store;
+pub use endocrine::{Cycle, Endocrine, EndocrineNumbers};
 pub use env::{Env, Ground};
 pub use event::{DeathCause, Event, EventKind, Need, RejectReason, Transmission};
 pub use flora::{ChunkDelta, Eaten, FloraTable, PlantRecord, Settle};
@@ -67,7 +70,9 @@ pub use life::{Gene, GeneEffect, Genome, LifeHistory, LifeStages, Sex};
 pub use lifecycle::LifeStage;
 pub use matter::{Hand, Hands, PatchMatter, Piece, Where};
 pub use numbers::{NumberDef, Override, RuleNumbers, WORLD_NUMBERS};
-pub use obs::{AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, Observation, PieceObs, SoundKind, Temperament};
+pub use obs::{
+    AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, PieceObs, SoundKind, Temperament,
+};
 pub use params::{CORE_NORMAL, Fallback, NEED_MAX, PackSpec, Physiology, Preset, ProcParams, TerrainSpec, WorldConfig};
 pub use reproduction::{Lactation, Pregnancy, Reproduction};
 pub use stats::{DEATH_BANDS, DayStats, PYRAMID_BANDS, Spread, death_band, pyramid_band};
@@ -103,7 +108,13 @@ pub use world::{
 /// 8: matter (#36): substances, stocks of pebbles and dead wood on
 /// patches, pieces, two hands (a child in arms takes the left), `Pick` and
 /// `Drop`; held pieces fall where their holder dies.
-/// 9: striking stone (#36): `Strike` with a held piece on a piece in the
+/// 9: hormones (#66): energy balance, puberty, an ovarian cycle with a
+/// fertile window (Wilcox et al. 1995), adolescent subfertility,
+/// lactational amenorrhoea from suckling and energy, menopause and
+/// testosterone (`genesis.endocrine`); mating needs a body past puberty
+/// instead of an age, and conception follows the cycle instead of the
+/// age tables of the pack.
+/// 10: striking stone (#36): `Strike` with a held piece on a piece in the
 /// other hand or on the ground; flakes by platform angle and depth
 /// (`knap`), blow energy against fracture energy.
-pub const RULES_VERSION: u32 = 9;
+pub const RULES_VERSION: u32 = 10;

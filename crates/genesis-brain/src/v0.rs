@@ -47,6 +47,11 @@ use std::collections::BTreeMap;
 mod kin;
 
 const NAME: &str = "genesis.brain.v0.associative";
+/// 19: hormones from the body (#66): the mating urge leads to courting
+/// only while the body's hormones allow sexual interest
+/// (`Observation::hormones.libido` at least [`kin::LIBIDO_MIN`]); before
+/// puberty, in the luteal days, after a birth while nursing and after
+/// menopause there is none, so no `Mate` is chosen then.
 /// 18: hearing (#47): a cry heard from out of sight draws one whose young
 /// one is out of sight toward its bearing (others now and then, by day),
 /// and wakes it; thunder startles a sleeper awake.
@@ -129,7 +134,7 @@ const NAME: &str = "genesis.brain.v0.associative";
 /// memory by species with a learned value; a coarse map; home place;
 /// huddling. 2: the living world (wading, changing water, plant species,
 /// snow).
-const VERSION: u32 = 18;
+const VERSION: u32 = 19;
 
 // Innate package: what the drives react to. Needs use the 0..=1 000 000
 // scale of the observation, temperatures deci-°C.
@@ -2936,7 +2941,7 @@ impl Brain for BrainV0 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use genesis_core::{AgentObs, EventKind, TICKS_PER_YEAR, TickInputs, World};
+    use genesis_core::{AgentObs, EventKind, HormoneObs, TICKS_PER_YEAR, TickInputs, World};
 
     fn run(seed: u64, ticks: u64) -> (World, BrainV0, Vec<genesis_core::Event>) {
         let (mut world, mut events) = World::genesis(genesis_pack::mvp(seed)).unwrap();
@@ -3121,6 +3126,15 @@ mod tests {
             size: 1000,
             pregnant: false,
             lactating: false,
+            // A grown body whose hormones allow interest.
+            hormones: HormoneObs {
+                puberty: 1000,
+                estradiol: 700,
+                progesterone: 50,
+                libido: 675,
+                balance: 900,
+                ..HormoneObs::default()
+            },
             carrying: None,
             carried_by: None,
             nursed_by: None,
@@ -3875,6 +3889,29 @@ mod tests {
             let a = mind.decide(&at(&base, t + k, vec![agent(5, 1, 0, Sex::Male, LifeStage::Adult)]), &mut rng);
             assert_ne!(a, Action::Mate(EntityId(5)));
         }
+    }
+
+    #[test]
+    fn no_courting_until_the_body_allows_it() {
+        let mut rng = stream(1, 0, Subsystem::Brain, 4, 0);
+        let mut mind = Mind::default();
+        let base = view_obs();
+        let stranger = || vec![agent(9, 1, 0, Sex::Male, LifeStage::Adult)];
+        // A body before menarche, or in the luteal days, or nursing with
+        // high prolactin: the urge is there, but she courts no one.
+        for libido in [0, kin::LIBIDO_MIN - 1] {
+            let cold = Observation { hormones: HormoneObs { libido, ..base.hormones }, ..base.clone() };
+            mind.urge = 1000;
+            mind.courting = None;
+            for k in 0..100 {
+                let a = mind.decide(&at(&cold, base.tick + k, stranger()), &mut rng);
+                assert_ne!(a, Action::Mate(EntityId(9)), "libido {libido}");
+            }
+        }
+        // Her hormones allow it: she courts him.
+        mind.urge = 1000;
+        let t = base.tick + 200;
+        assert_eq!(mind.decide(&at(&base, t, stranger()), &mut rng), Action::Mate(EntityId(9)));
     }
 
     #[test]
