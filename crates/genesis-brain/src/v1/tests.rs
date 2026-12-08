@@ -332,3 +332,22 @@ fn the_numbers_of_mind_v1_are_in_its_registry_and_checked() {
     assert!(brain.set_numbers(&[set("brain.v1.drive_exponent", 3)]).is_err());
     assert!(brain.set_numbers(&[set("brain.v1.nothing", 3)]).is_err());
 }
+
+#[test]
+fn in_the_dark_a_walk_is_worth_less_by_the_ticks_awake() {
+    // Water 40 cells away at 25 % thirst: in the dark every tick awake is
+    // felt (circadian sleep pressure), so the same walk is worth less.
+    let value = |light: u16| {
+        let mut obs = view_obs();
+        obs.thirst = 250_000;
+        obs.light = light;
+        let (_, c) = decide(&mut mind_with_water((60, 20)), &obs);
+        assert_eq!(c.rule, Rule::V1GoToWater, "{c:?}");
+        let Some(Drive::Homeostatic { value, .. }) = c.drive else { panic!("{c:?}") };
+        value
+    };
+    let (day, dark) = (value(700), value(100));
+    // 40 ticks at 120 du (12 % of the fatigue scale squared, over the
+    // 120-tick horizon): about 5 points.
+    assert!(day - dark >= 4, "{day} {dark}");
+}

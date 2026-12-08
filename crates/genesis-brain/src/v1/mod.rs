@@ -140,9 +140,6 @@ struct Model {
     /// these options actually relieve, learned as drinking is.
     warm: i64,
     cool: i64,
-    /// The hunger a meal took away (one run of bites), on average: what a
-    /// patch it finds is worth; 0 until its first meal.
-    meal: i64,
     /// Steps it took by day and in the dark, and the pain that set in on
     /// them (the drive of each new pain at its onset, summed): what a step
     /// risks, learned with the light as a feature of the state
@@ -150,6 +147,10 @@ struct Model {
     /// through falls, a cost the world already has and the agent learns).
     steps: [u32; 2],
     hurt: [i64; 2],
+    /// The hunger a patch could take away when it came to eat there (its
+    /// units at their bite, all of it), on average: what a search finds,
+    /// learned from what it found; 0 until it first eats.
+    found: i64,
 }
 
 impl Model {
@@ -165,9 +166,9 @@ impl Model {
             sleep: n.prior_sleep,
             warm: n.thermal_relief * 1000 / n.thermal_time.max(1),
             cool: n.thermal_relief * 1000 / n.thermal_time.max(1),
-            meal: 0,
             steps: [0; 2],
             hurt: [0; 2],
+            found: 0,
         }
     }
 
@@ -214,13 +215,16 @@ struct MindV1 {
     /// What it reckons has accrued of thirst, hunger and energy spent
     /// since their senses reached the top (see [`beyond_the_top`]).
     excess: [i64; 3],
-    /// The hunger the meal under way has taken away so far, and the tick
-    /// of its last bite.
-    eaten: i64,
-    last_bite: Tick,
     /// The places it would look for water and for food, as worked out
     /// lately (see [`MindV1::search_target`]).
     sought: [Option<Sought>; 2],
+    /// What a tick awake in the dark costs now (see
+    /// [`MindV1::awake_in_the_dark`]); set while its options are valued,
+    /// zero between decisions.
+    #[serde(skip)]
+    awake: i64,
+    /// The patch it last came to eat at (see [`Model::found`]).
+    patch: Option<(i32, i32)>,
 }
 
 /// A place to look for water or food, worked out at `tick` in the region
@@ -315,14 +319,14 @@ impl MindV1 {
             drive: 0,
             reward: 0,
             excess: [0; 3],
-            eaten: 0,
-            last_bite: 0,
             sought: [None; 2],
+            awake: 0,
+            patch: None,
         }
     }
 
     /// Learns the body's rates from the change since the last decision.
-    fn learn(&mut self, now: &Levels, asleep: bool, tick: Tick, meal_gap: Tick, n: &V1Numbers) {
+    fn learn(&mut self, now: &Levels, asleep: bool, n: &V1Numbers) {
         let Some((before, did, was_asleep, step)) = self.last else { return };
         let s = n.learn_shift;
         let avg = |v: &mut i64, sample: i64| *v += (sample - *v) >> s;
@@ -339,21 +343,6 @@ impl MindV1 {
         }
         if did != Did::Eat && now[h] >= before[h] && now[h] < FULL {
             avg(&mut m.hunger_drift, now[h] - before[h]);
-        }
-        // A meal is the bites with less than v0's meal gap between them
-        // (`brain.meal_gap`: from cell to cell of a patch); when it ends,
-        // what it took away is what a meal is worth.
-        if self.eaten > 0 && tick.saturating_sub(self.last_bite) > meal_gap {
-            if m.meal == 0 {
-                m.meal = self.eaten;
-            } else {
-                avg(&mut m.meal, self.eaten);
-            }
-            self.eaten = 0;
-        }
-        if did == Did::Eat {
-            self.eaten += (before[h] - now[h] + m.hunger_drift).max(0);
-            self.last_bite = tick;
         }
         // A step, and any pain that set in on it.
         let k = match step {
@@ -452,14 +441,32 @@ impl MindV1 {
     /// when none does.
     fn meanwhile(&self, l: &Levels, need: Option<Need>, ticks: i64, n: &V1Numbers) -> i64 {
         let drift = self.model.drift();
-        [Need::Thirst, Need::Hunger, Need::Fatigue]
+        let grow: i64 = [Need::Thirst, Need::Hunger, Need::Fatigue]
             .into_iter()
             .filter(|j| Some(*j) != need)
             .map(|j| {
                 let (x, w) = (l[idx(j)], n.weight[idx(j)]);
                 term(w, x + drift[idx(j)].max(0) * ticks.max(0), n.exponent) - term(w, x, n.exponent)
             })
-            .sum()
+            .sum();
+        grow + self.awake * ticks.max(0)
+    }
+
+    /// The circadian part of sleep pressure (Borbély 1982; Daan, Beersma &
+    /// Borbély 1984): in the dark the body wants to sleep whatever its
+    /// energy, because darkness releases melatonin and light suppresses it
+    /// (Lewy et al. 1980). It is an interoceptive signal of
+    /// `brain.v1.dark_sleepiness` of the fatigue scale, felt while awake
+    /// in the dark and gone asleep; a tick of it weighs its drive over the
+    /// discount horizon, as pain does ([`MindV1::illness`]). Every option
+    /// that keeps it awake at night is charged it for its ticks; sleeping
+    /// and the night's routine are not.
+    fn awake_in_the_dark(night: bool, n: &V1Numbers) -> i64 {
+        if !night {
+            return 0;
+        }
+        let w = n.weight[idx(Need::Fatigue)];
+        term(w, n.dark_sleepiness * 1000, n.exponent) / n.discount_half.max(1)
     }
 
     /// The value of looking for what serves `need`: the hope of finding it
@@ -583,6 +590,7 @@ impl MindV1 {
         };
         let night = obs.light < NIGHT;
         let step = self.step_cost(l, night, n);
+        self.awake = Self::awake_in_the_dark(night, n);
         let m = &self.v0;
         let tick = obs.tick;
 
@@ -671,14 +679,17 @@ impl MindV1 {
         {
             let rest = patches.get(&here).map_or(0, |p| p.units - p.at_units);
             let units = i64::from(c.food) + rest.max(0);
-            let v = self.walk_and_consume(l, 0, 0, Need::Hunger, i64::from(m.taste(c.species)), units, step, n);
+            let bite = i64::from(m.taste(c.species));
+            let v = self.walk_and_consume(l, 0, 0, Need::Hunger, bite, units, step, n);
             push(Opt::EatHere, None, v, Need::Hunger);
             eating = v > i64::MIN;
+            // Come to a patch: what it holds is what finding one is worth.
+            if self.patch != Some(here) {
+                self.patch = Some(here);
+                let f = &mut self.model.found;
+                *f = if *f == 0 { units * bite } else { *f + ((units * bite - *f) >> n.learn_shift) };
+            }
         }
-        // A patch it would find: as large as the meals it has had, on
-        // average (what it remembers of places is what it left there).
-        let prior = i64::from(self.v0.n.taste_prior).max(1);
-        let meal = if self.model.meal > 0 { self.model.meal / prior } else { n.search_meal }.max(1);
         let mut best: Option<((i32, i32), i64)> = None;
         for (key, p) in &patches {
             if p.steps == 0 || p.units == 0 || (eating && *key == here) {
@@ -693,6 +704,14 @@ impl MindV1 {
         if let Some((k, v)) = best {
             push(Opt::GoToFood, Some(k), v, Need::Hunger);
         }
+        // A patch it would find: as much as the patches it came to eat at
+        // held, on average ([`Model::found`]); before its first meal the
+        // prior (`brain.v1.search_meal` units at v0's taste prior). It eats
+        // of it as much as its hunger makes worth while ([`consume`]).
+        // Not the meals it had: satiety cuts a meal short. Not the patches
+        // it remembers: what it remembers of a place is what it left there.
+        let bite = i64::from(self.v0.n.taste_prior).max(1);
+        let meal = if self.model.found > 0 { self.model.found / bite } else { n.search_meal }.max(1);
 
         // Water: no known place it can get to. Food: always an option
         // beside the patches it knows (food runs out where it was seen,
@@ -717,7 +736,6 @@ impl MindV1 {
                 push(Opt::SearchWater, at, v, Need::Thirst);
             }
         }
-        let bite = i64::from(self.v0.n.taste_prior);
         if at_best(Need::Hunger, bite, meal) {
             let at = self.search_target(obs, false);
             let (steps, ticks) = at.map_or((0, 0), |t| way(&self.v0, obs, t));
@@ -771,6 +789,7 @@ impl MindV1 {
             push(Opt::Rest, None, 0, rest_need);
             push(Opt::Social, None, n.company - Self::illness(l, n), rest_need);
         }
+        self.awake = 0;
         out
     }
 
@@ -864,7 +883,7 @@ impl MindV1 {
         m.lame = false;
         // What the senses say (it learns from that), and what it reckons.
         let sensed = interocept(obs, n);
-        self.learn(&sensed, obs.asleep, obs.tick, v0n.meal_gap, n);
+        self.learn(&sensed, obs.asleep, n);
         let mut l = sensed;
         beyond_the_top(&mut l, &mut self.excess, &self.model.drift(), obs.asleep);
         let d = drive::drive(&l, n);
