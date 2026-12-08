@@ -127,9 +127,29 @@ struct Model {
     hunger_drift: i64,
     /// Energy spent per tick awake.
     fatigue_drift: i64,
+    /// Energy spent per tick awake standing still, and on a tick it took a
+    /// step: the difference is what a step costs the body.
+    still: i64,
+    walking: i64,
     drink: i64,
     snow: i64,
     sleep: i64,
+    /// Share of the cold deviation that a tick of warming up (moving
+    /// about, keeping close to the others) took away, and of the heat
+    /// deviation that a tick of seeking the cool did, in millionths: what
+    /// these options actually relieve, learned as drinking is.
+    warm: i64,
+    cool: i64,
+    /// The hunger a meal took away (one run of bites), on average: what a
+    /// patch it finds is worth; 0 until its first meal.
+    meal: i64,
+    /// Steps it took by day and in the dark, and the pain that set in on
+    /// them (the drive of each new pain at its onset, summed): what a step
+    /// risks, learned with the light as a feature of the state
+    /// (`docs/design/mind-v1.md`, 6.1: travelling in the dark is costly
+    /// through falls, a cost the world already has and the agent learns).
+    steps: [u32; 2],
+    hurt: [i64; 2],
 }
 
 impl Model {
@@ -138,9 +158,16 @@ impl Model {
             thirst_drift: n.prior_thirst_drift,
             hunger_drift: n.prior_hunger_drift,
             fatigue_drift: 0,
+            still: 0,
+            walking: 0,
             drink: n.prior_drink,
             snow: n.prior_snow,
             sleep: n.prior_sleep,
+            warm: n.thermal_relief * 1000 / n.thermal_time.max(1),
+            cool: n.thermal_relief * 1000 / n.thermal_time.max(1),
+            meal: 0,
+            steps: [0; 2],
+            hurt: [0; 2],
         }
     }
 
@@ -161,6 +188,16 @@ enum Did {
     Eat,
     Sleep,
     Other,
+    Warm,
+    Cool,
+}
+
+/// Whether it stepped at the last decision, and in what light.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Step {
+    None,
+    Day,
+    Dark,
 }
 
 /// One agent's mind: brain v0's memory and motor, and the drive.
@@ -170,13 +207,17 @@ struct MindV1 {
     model: Model,
     current: Option<Current>,
     /// The body at the decision before, and what it did then.
-    last: Option<(Levels, Did, bool)>,
+    last: Option<(Levels, Did, bool, Step)>,
     /// The drive now, and the reward of the last tick (its reduction).
     drive: i64,
     reward: i64,
     /// What it reckons has accrued of thirst, hunger and energy spent
     /// since their senses reached the top (see [`beyond_the_top`]).
     excess: [i64; 3],
+    /// The hunger the meal under way has taken away so far, and the tick
+    /// of its last bite.
+    eaten: i64,
+    last_bite: Tick,
     /// The places it would look for water and for food, as worked out
     /// lately (see [`MindV1::search_target`]).
     sought: [Option<Sought>; 2],
@@ -274,13 +315,15 @@ impl MindV1 {
             drive: 0,
             reward: 0,
             excess: [0; 3],
+            eaten: 0,
+            last_bite: 0,
             sought: [None; 2],
         }
     }
 
     /// Learns the body's rates from the change since the last decision.
-    fn learn(&mut self, now: &Levels, asleep: bool, n: &V1Numbers) {
-        let Some((before, did, was_asleep)) = self.last else { return };
+    fn learn(&mut self, now: &Levels, asleep: bool, tick: Tick, meal_gap: Tick, n: &V1Numbers) {
+        let Some((before, did, was_asleep, step)) = self.last else { return };
         let s = n.learn_shift;
         let avg = |v: &mut i64, sample: i64| *v += (sample - *v) >> s;
         let (t, h, f) = (idx(Need::Thirst), idx(Need::Hunger), idx(Need::Fatigue));
@@ -297,6 +340,35 @@ impl MindV1 {
         if did != Did::Eat && now[h] >= before[h] && now[h] < FULL {
             avg(&mut m.hunger_drift, now[h] - before[h]);
         }
+        // A meal is the bites with less than v0's meal gap between them
+        // (`brain.meal_gap`: from cell to cell of a patch); when it ends,
+        // what it took away is what a meal is worth.
+        if self.eaten > 0 && tick.saturating_sub(self.last_bite) > meal_gap {
+            if m.meal == 0 {
+                m.meal = self.eaten;
+            } else {
+                avg(&mut m.meal, self.eaten);
+            }
+            self.eaten = 0;
+        }
+        if did == Did::Eat {
+            self.eaten += (before[h] - now[h] + m.hunger_drift).max(0);
+            self.last_bite = tick;
+        }
+        // A step, and any pain that set in on it.
+        let k = match step {
+            Step::None => None,
+            Step::Day => Some(0),
+            Step::Dark => Some(1),
+        };
+        if let Some(k) = k {
+            m.steps[k] = m.steps[k].saturating_add(1);
+            let p = idx(Need::Pain);
+            if now[p] > before[p] {
+                let w = n.weight[p];
+                m.hurt[k] += term(w, now[p], n.exponent) - term(w, before[p], n.exponent);
+            }
+        }
         // Sleep that went on (not a collapse it was woken from).
         if was_asleep && asleep && did == Did::Sleep {
             if now[f] > 0 {
@@ -304,22 +376,120 @@ impl MindV1 {
             }
         } else if !was_asleep && !asleep && now[f] >= before[f] && now[f] < FULL {
             avg(&mut m.fatigue_drift, now[f] - before[f]);
+            avg(if step == Step::None { &mut m.still } else { &mut m.walking }, now[f] - before[f]);
+        }
+        // What warming up or seeking the cool took away of the deviation it
+        // served, as a share of it (none if it grew).
+        let share = |need: Need| {
+            let (b, a) = (before[idx(need)], now[idx(need)]);
+            ((b - a).max(0) * 1_000_000 / b.max(1)).min(1_000_000)
+        };
+        match did {
+            Did::Warm if before[idx(Need::Cold)] > 0 => avg(&mut m.warm, share(Need::Cold)),
+            Did::Cool if before[idx(Need::Heat)] > 0 => avg(&mut m.cool, share(Need::Heat)),
+            _ => {}
         }
     }
 
-    /// The cost of `steps` steps for a body in this state.
-    fn effort(steps: i64, l: &Levels, n: &V1Numbers) -> i64 {
-        steps * (n.effort_step + Self::illness(l, n))
+    /// The cost of a step for a body in this state, by day or in the dark
+    /// (`dark`): its effort, the pain and malaise it evokes
+    /// ([`MindV1::illness`]), and the pain it learned a step risks in that
+    /// light (the drive of the pain that set in on its steps, per step: an
+    /// injury hurts for days, longer than the discount horizon, so its
+    /// drive counts whole).
+    fn step_cost(&self, l: &Levels, dark: bool, n: &V1Numbers) -> i64 {
+        let k = usize::from(dark);
+        // The energy a step spends, at the drive of the fatigue it adds to
+        // (as a relief is valued, [`MindV1::ahead`]: at the level fatigue
+        // reaches over the discount horizon; it is not given back until it
+        // sleeps).
+        let f = (l[idx(Need::Fatigue)] + self.model.fatigue_drift.max(0) * n.discount_half).min(MOST);
+        let spent = (self.model.walking - self.model.still).max(0);
+        let w = n.weight[idx(Need::Fatigue)];
+        let effort = term(w, f + spent, n.exponent) - term(w, f, n.exponent);
+        let risk = self.model.hurt[k] / i64::from(self.model.steps[k].max(1));
+        effort + Self::illness(l, n) + risk
     }
 
-    /// What pain and malaise add to the cost of moving.
+    /// What a tick of moving costs a body in pain or unwell: the pain and
+    /// the malaise are felt again with the effort (movement-evoked pain,
+    /// Corbett et al. 2019; the recuperative role of pain, Wall 1979;
+    /// sickness behaviour, Hart 1988), so a tick of moving adds their drive
+    /// for one tick. In the discounted homeostatic value one tick of a
+    /// drive `D` weighs `(1 − γ)·D`, with `1 − γ` one over the discount
+    /// horizon (Keramati & Gutkin 2014; `brain.v1.discount_half`).
     fn illness(l: &Levels, n: &V1Numbers) -> i64 {
-        let ill = (l[idx(Need::Pain)] + l[idx(Need::Malaise)]) / 1000;
-        n.illness_cost * ill.min(1000) / 1000
+        let felt = |need: Need| term(n.weight[idx(need)], l[idx(need)], n.exponent);
+        (felt(Need::Pain) + felt(Need::Malaise)) / n.discount_half.max(1)
+    }
+
+    /// How much more a relief of `need` taken now is worth than its first
+    /// drive reduction: left alone, the deficit would go on growing over
+    /// the meal and the discount horizon, and with a convex drive the same
+    /// relief takes away more of a larger deficit (Keramati & Gutkin 2014:
+    /// the value of an outcome is the discounted sum of the drive
+    /// reductions it brings, not the first one alone). `relief` is what the
+    /// act takes away in `ticks` ticks, from the level `l` it starts at.
+    fn ahead(&self, l: &Levels, need: Need, relief: i64, ticks: i64, n: &V1Numbers) -> i64 {
+        self.ahead_until(l, need, relief, ticks + n.discount_half, n)
+    }
+
+    /// [`MindV1::ahead`] with the deficit grown for `horizon` ticks.
+    fn ahead_until(&self, l: &Levels, need: Need, relief: i64, horizon: i64, n: &V1Numbers) -> i64 {
+        let i = idx(need);
+        let (x, w) = (l[i], n.weight[i]);
+        let g = relief.clamp(0, x);
+        let later = (x + self.model.drift()[i].max(0) * horizon.max(0)).min(MOST);
+        let worth = |x: i64| term(w, x, n.exponent) - term(w, x - g, n.exponent);
+        (worth(later) - worth(x)).max(0)
+    }
+
+    /// What the needs other than `need` grow by in `ticks` ticks it spends
+    /// on something else, in drive: the cost of the time an option takes
+    /// (the cost of not acting on them meanwhile; Keramati & Gutkin 2014:
+    /// the drift is a negative reward every option acts against). It grows
+    /// with the deviations, so time is dear when needs press and cheap
+    /// when none does.
+    fn meanwhile(&self, l: &Levels, need: Option<Need>, ticks: i64, n: &V1Numbers) -> i64 {
+        let drift = self.model.drift();
+        [Need::Thirst, Need::Hunger, Need::Fatigue]
+            .into_iter()
+            .filter(|j| Some(*j) != need)
+            .map(|j| {
+                let (x, w) = (l[idx(j)], n.weight[idx(j)]);
+                term(w, x + drift[idx(j)].max(0) * ticks.max(0), n.exponent) - term(w, x, n.exponent)
+            })
+            .sum()
+    }
+
+    /// The value of looking for what serves `need`: the hope of finding it
+    /// times what finding it after the walk is worth (`found`, as
+    /// [`MindV1::walk_and_consume`] values it), less the walk, whose steps
+    /// and time are spent whether it finds it or not.
+    #[allow(clippy::too_many_arguments)]
+    fn search_value(
+        &self,
+        l: &Levels,
+        need: Need,
+        found: i64,
+        steps: i64,
+        ticks: i64,
+        step: i64,
+        n: &V1Numbers,
+    ) -> i64 {
+        if found == i64::MIN {
+            return found;
+        }
+        let time = self.meanwhile(l, Some(need), ticks, n);
+        (found + time).max(0) * n.search_hope / 1000 - steps * step - time
     }
 
     /// The value of walking `steps` (in `ticks`) and then consuming:
-    /// `need` lowered by `per_tick` for at most `most` ticks.
+    /// `need` lowered by `per_tick` for at most `most` ticks. The relief
+    /// (with its worth ahead, [`MindV1::ahead`]) is discounted for the time
+    /// until it comes, the walk and half the meal; the effort of the way is
+    /// paid now; the time costs what the other needs grow meanwhile (on the
+    /// way here, during the meal in [`consume`]).
     #[allow(clippy::too_many_arguments)]
     fn walk_and_consume(
         &self,
@@ -329,6 +499,7 @@ impl MindV1 {
         need: Need,
         per_tick: i64,
         most: i64,
+        step: i64,
         n: &V1Numbers,
     ) -> i64 {
         if !self.can_walk(l, ticks) {
@@ -340,7 +511,8 @@ impl MindV1 {
         if eat == 0 {
             return i64::MIN;
         }
-        discount(gain, ticks, n) - Self::effort(steps, l, n) - n.time_cost * (ticks + eat)
+        let ahead = self.ahead(&arrive, need, per_tick.max(1) * eat, eat, n);
+        discount(gain + ahead, ticks + eat / 2, n) - steps * step - self.meanwhile(l, Some(need), ticks, n)
     }
 
     /// Whether the energy left lasts a walk of `ticks` ticks at the rate it
@@ -350,33 +522,45 @@ impl MindV1 {
         ticks == 0 || FULL - l[idx(Need::Fatigue)] > ticks * self.model.fatigue_drift.max(1)
     }
 
-    /// The value of a thermal option: it expects the deviation of `need`
-    /// to fall by the thermal relief within the thermal time, after a walk.
-    fn thermal(&self, l: &Levels, need: Need, steps: i64, ticks: i64, n: &V1Numbers) -> i64 {
+    /// The value of a thermal option after a walk: the share of the
+    /// deviation of `need` it learned such an option takes away a tick
+    /// ([`Model::warm`], [`Model::cool`]), over the thermal time. Warming up
+    /// is done by moving about: each of those ticks is a tick of moving.
+    #[allow(clippy::too_many_arguments)]
+    fn thermal(&self, l: &Levels, need: Need, steps: i64, ticks: i64, step: i64, n: &V1Numbers) -> i64 {
         let x = l[idx(need)];
         // Getting warm or cool takes moving about, even in place.
         if x == 0 || !self.can_walk(l, ticks.max(1)) {
             return i64::MIN;
         }
+        let (rate, moving) = if need == Need::Cold { (self.model.warm, n.thermal_time) } else { (self.model.cool, 0) };
+        let share = (rate.max(0) * n.thermal_time).min(1_000_000);
         let w = n.weight[idx(need)];
-        let gain = term(w, x, n.exponent) - term(w, x - x * n.thermal_relief / 1000, n.exponent);
-        discount(gain, ticks, n) - Self::effort(steps, l, n) - n.time_cost * n.thermal_time
-    }
-
-    /// What waiting costs: the growth of the drive over the discount
-    /// horizon, at the rates it learned.
-    fn wait_cost(&self, l: &Levels, n: &V1Numbers) -> i64 {
-        let later = drifted(l, &self.model.drift(), n.discount_half);
-        (drive::drive(&later, n) - drive::drive(l, n)).max(0)
+        let gain = term(w, x, n.exponent) - term(w, x - x * share / 1_000_000, n.exponent);
+        discount(gain, ticks + n.thermal_time / 2, n)
+            - steps * step
+            - moving * Self::illness(l, n)
+            - self.meanwhile(l, None, ticks + n.thermal_time, n)
     }
 
     /// The value of sleeping from now on (`onset`: it lies down first).
-    fn sleep_value(&self, l: &Levels, onset: bool, n: &V1Numbers) -> i64 {
+    /// By day, `night` is the ticks until the nightfall it remembers: it
+    /// will sleep then whatever it does now, so the rest a nap gives lasts
+    /// only until then (the model of its day; a gap lasting `T` ticks is
+    /// worth `T / (H + T)` of a lasting one under the discount `H`), and
+    /// fatigue grows ahead only until then.
+    fn sleep_value(&self, l: &Levels, onset: bool, night: Option<i64>, n: &V1Numbers) -> i64 {
         let (gain, ticks) = consume(l, Need::Fatigue, self.model.sleep, FULL, &self.model.drift(), n);
         if ticks == 0 {
             return i64::MIN;
         }
-        gain - n.time_cost * (ticks + if onset { n.sleep_onset } else { 0 })
+        let rest = self.model.sleep.max(1) * ticks;
+        let h = n.discount_half.max(1);
+        let (ahead, lasts) = match night {
+            Some(t) => (self.ahead_until(l, Need::Fatigue, rest, (ticks + h).min(t), n), (t, h + t)),
+            None => (self.ahead(l, Need::Fatigue, rest, ticks, n), (1, 1)),
+        };
+        discount((gain + ahead) * lasts.0 / lasts.1, ticks / 2 + if onset { n.sleep_onset } else { 0 }, n)
     }
 
     /// Every option it can take now, valued. Options not worth anything
@@ -398,6 +582,7 @@ impl MindV1 {
             }
         };
         let night = obs.light < NIGHT;
+        let step = self.step_cost(l, night, n);
         let m = &self.v0;
         let tick = obs.tick;
 
@@ -406,10 +591,10 @@ impl MindV1 {
             let water = view.water_near();
             let bad = m.bad_water_at((obs.x, obs.y), 0, tick);
             if water {
-                let v = self.walk_and_consume(l, 0, 0, Need::Thirst, self.model.drink, FULL, n);
+                let v = self.walk_and_consume(l, 0, 0, Need::Thirst, self.model.drink, FULL, step, n);
                 push(Opt::DrinkHere, None, v.saturating_sub(if bad { n.bad_water_cost } else { 0 }), Need::Thirst);
             } else if view.at(0, 0).is_some_and(|c| c.snow) && m.water.is_empty() {
-                let v = self.walk_and_consume(l, 0, 0, Need::Thirst, self.model.snow, FULL, n);
+                let v = self.walk_and_consume(l, 0, 0, Need::Thirst, self.model.snow, FULL, step, n);
                 push(Opt::DrinkHere, None, v, Need::Thirst);
             }
         }
@@ -421,7 +606,7 @@ impl MindV1 {
             if steps <= 1 || m.shuns(*k, tick) {
                 continue;
             }
-            let mut v = self.walk_and_consume(l, steps, ticks, Need::Thirst, self.model.drink, FULL, n);
+            let mut v = self.walk_and_consume(l, steps, ticks, Need::Thirst, self.model.drink, FULL, step, n);
             if v == i64::MIN {
                 continue;
             }
@@ -486,24 +671,21 @@ impl MindV1 {
         {
             let rest = patches.get(&here).map_or(0, |p| p.units - p.at_units);
             let units = i64::from(c.food) + rest.max(0);
-            let v = self.walk_and_consume(l, 0, 0, Need::Hunger, i64::from(m.taste(c.species)), units, n);
+            let v = self.walk_and_consume(l, 0, 0, Need::Hunger, i64::from(m.taste(c.species)), units, step, n);
             push(Opt::EatHere, None, v, Need::Hunger);
             eating = v > i64::MIN;
         }
-        // A patch it would find: as large as those it knows, on average.
-        let meal = if patches.is_empty() {
-            n.search_meal
-        } else {
-            patches.values().map(|p| p.units).sum::<i64>() / patches.len() as i64
-        }
-        .max(1);
+        // A patch it would find: as large as the meals it has had, on
+        // average (what it remembers of places is what it left there).
+        let prior = i64::from(self.v0.n.taste_prior).max(1);
+        let meal = if self.model.meal > 0 { self.model.meal / prior } else { n.search_meal }.max(1);
         let mut best: Option<((i32, i32), i64)> = None;
         for (key, p) in &patches {
             if p.steps == 0 || p.units == 0 || (eating && *key == here) {
                 continue;
             }
             let bite = p.relief / p.units;
-            let v = self.walk_and_consume(l, p.steps, p.ticks, Need::Hunger, bite, p.units, n);
+            let v = self.walk_and_consume(l, p.steps, p.ticks, Need::Hunger, bite, p.units, step, n);
             if v > i64::MIN && best.is_none_or(|(_, b)| v > b) {
                 best = Some((p.at, v));
             }
@@ -512,12 +694,14 @@ impl MindV1 {
             push(Opt::GoToFood, Some(k), v, Need::Hunger);
         }
 
-        // Water: no known place it can get to; food: none worth the way
-        // (food runs out where it was seen, water seldom). Look where it
-        // has not been lately, within a day's walk of its camp, if the hope
-        // of finding it, times what it would be worth, pays for the walk.
+        // Water: no known place it can get to. Food: always an option
+        // beside the patches it knows (food runs out where it was seen,
+        // water seldom; what it remembers of a patch is what it left
+        // there), valued against them. Look where it has not been lately,
+        // within a day's walk of its camp, if the hope of finding it, times
+        // what it would be worth, pays for the walk.
         let hope = |v: i64| if v == i64::MIN { v } else { v.max(0) * n.search_hope / 1000 };
-        let (water_known, food_known) = (known[0].get(), known[1].get());
+        let water_known = known[0].get();
         // What finding it could be worth at most: the meal a horizon from
         // now, neither discounted nor walked to. Where the hope of that
         // does not pay, the place to look in is not worked out at all.
@@ -527,39 +711,42 @@ impl MindV1 {
         if water_known == i64::MIN && at_best(Need::Thirst, drink, FULL) {
             let at = self.search_target(obs, true);
             let (steps, ticks) = at.map_or((0, 0), |t| way(&self.v0, obs, t));
-            let gain = self.walk_and_consume(l, 0, ticks, Need::Thirst, self.model.drink, FULL, n);
-            let v = hope(gain.saturating_add(n.time_cost * ticks));
-            let v = if v == i64::MIN { v } else { v - Self::effort(steps, l, n) - n.time_cost * ticks };
+            let gain = self.walk_and_consume(l, 0, ticks, Need::Thirst, self.model.drink, FULL, step, n);
+            let v = self.search_value(l, Need::Thirst, gain, steps, ticks, step, n);
             if v > 0 && self.can_walk(l, ticks) {
                 push(Opt::SearchWater, at, v, Need::Thirst);
             }
         }
         let bite = i64::from(self.v0.n.taste_prior);
-        if food_known <= 0 && at_best(Need::Hunger, bite, meal) {
+        if at_best(Need::Hunger, bite, meal) {
             let at = self.search_target(obs, false);
             let (steps, ticks) = at.map_or((0, 0), |t| way(&self.v0, obs, t));
-            let gain = self.walk_and_consume(l, 0, ticks, Need::Hunger, bite, meal, n);
-            let v = hope(gain.saturating_add(n.time_cost * ticks));
-            let v = if v == i64::MIN { v } else { v - Self::effort(steps, l, n) - n.time_cost * ticks };
+            let gain = self.walk_and_consume(l, 0, ticks, Need::Hunger, bite, meal, step, n);
+            let v = self.search_value(l, Need::Hunger, gain, steps, ticks, step, n);
             if v > 0 && self.can_walk(l, ticks) {
                 push(Opt::SearchFood, at, v, Need::Hunger);
             }
         }
 
         // Sleep. At night the night routine (v0's) is how it lies down;
-        // asleep at night the dark keeps it asleep as in v0.
+        // asleep at night the dark keeps it asleep as in v0. By day, the
+        // night it remembers is when it will sleep anyway.
         let rest_need = drive::dominant(l, n);
+        let till_night = self.v0.dusk().map(|d| {
+            let now = (obs.tick % genesis_core::TICKS_PER_DAY) as i64;
+            (i64::from(d) - now).rem_euclid(genesis_core::TICKS_PER_DAY as i64)
+        });
         match (obs.asleep, night) {
-            (true, true) => push(Opt::KeepSleeping, None, self.sleep_value(l, false, n).max(0), Need::Fatigue),
-            (true, false) => push(Opt::KeepSleeping, None, self.sleep_value(l, false, n), Need::Fatigue),
-            (false, true) => push(Opt::Night, None, self.sleep_value(l, true, n).max(0), Need::Fatigue),
-            (false, false) => push(Opt::Sleep, None, self.sleep_value(l, true, n), Need::Fatigue),
+            (true, true) => push(Opt::KeepSleeping, None, self.sleep_value(l, false, None, n).max(0), Need::Fatigue),
+            (true, false) => push(Opt::KeepSleeping, None, self.sleep_value(l, false, till_night, n), Need::Fatigue),
+            (false, true) => push(Opt::Night, None, self.sleep_value(l, true, None, n).max(0), Need::Fatigue),
+            (false, false) => push(Opt::Sleep, None, self.sleep_value(l, true, till_night, n), Need::Fatigue),
         }
 
         // Heat and cold.
         if l[idx(Need::Heat)] > 0 {
             let (steps, ticks) = self.cool_place(obs, view, n).map_or((0, 0), |t| way(&self.v0, obs, t));
-            push(Opt::SeekCool, None, self.thermal(l, Need::Heat, steps, ticks, n), Need::Heat);
+            push(Opt::SeekCool, None, self.thermal(l, Need::Heat, steps, ticks, step, n), Need::Heat);
         }
         // At night the night routine (v0's: lying down beside the others)
         // is how it gets warm; waking to walk about would cost more.
@@ -571,18 +758,18 @@ impl MindV1 {
                 .map(|p| way(&self.v0, obs, p))
                 .min()
                 .map_or((0, 0), |(s, t)| ((s - 1).max(0), (t - 1).max(0)));
-            push(Opt::WarmUp, None, self.thermal(l, Need::Cold, steps, ticks, n), Need::Cold);
+            push(Opt::WarmUp, None, self.thermal(l, Need::Cold, steps, ticks, step, n), Need::Cold);
         }
 
         // The baseline by day: rest, or keep with the others (asleep, they
         // mean waking up). At night the night routine is the baseline.
-        // Waiting costs what the needs grow meanwhile: the drive's growth
-        // over the discount horizon (Keramati & Gutkin: the drift is a
-        // negative reward the other options act against).
+        // Resting changes nothing: it is the zero every other option is
+        // valued against (what the needs grow meanwhile they grow under
+        // every option; an option is worth the relief it brings sooner).
+        // Company is worth a little, less the moving about it takes.
         if !night {
-            let wait = self.wait_cost(l, n);
-            push(Opt::Rest, None, -wait, rest_need);
-            push(Opt::Social, None, n.company - Self::illness(l, n) - wait, rest_need);
+            push(Opt::Rest, None, 0, rest_need);
+            push(Opt::Social, None, n.company - Self::illness(l, n), rest_need);
         }
         out
     }
@@ -677,7 +864,7 @@ impl MindV1 {
         m.lame = false;
         // What the senses say (it learns from that), and what it reckons.
         let sensed = interocept(obs, n);
-        self.learn(&sensed, obs.asleep, n);
+        self.learn(&sensed, obs.asleep, obs.tick, v0n.meal_gap, n);
         let mut l = sensed;
         beyond_the_top(&mut l, &mut self.excess, &self.model.drift(), obs.asleep);
         let d = drive::drive(&l, n);
@@ -685,7 +872,12 @@ impl MindV1 {
         self.drive = d;
         let (action, cause, did) = self.act(obs, &view, rng, air, &l, n);
         self.v0.note_tried(action);
-        self.last = Some((sensed, did, obs.asleep));
+        let step = match action {
+            Action::Move(_) if obs.light < NIGHT => Step::Dark,
+            Action::Move(_) => Step::Day,
+            _ => Step::None,
+        };
+        self.last = Some((sensed, did, obs.asleep, step));
         self.v0.cause = Cause::default();
         (action, cause)
     }
@@ -810,7 +1002,8 @@ impl MindV1 {
         // did as the motor of company and the night), the drive, and the
         // runner-up.
         let legacy_motor = matches!(chosen.opt, Opt::Social | Opt::Night) && cause.rule != Rule::Unknown;
-        if !legacy_motor && cause.rule != Rule::GiveUpTarget {
+        // Waking keeps its own rule: the option is taken up the next tick.
+        if !legacy_motor && !matches!(cause.rule, Rule::GiveUpTarget | Rule::V1Wake) {
             cause.rule = chosen.opt.rule();
         }
         if cause.rule == Rule::GiveUpTarget {
@@ -887,18 +1080,16 @@ impl MindV1 {
             Opt::Sleep => (m.fall_asleep(obs), Did::Sleep),
             Opt::KeepSleeping => (Action::Sleep, Did::Sleep),
             Opt::SeekCool => match self.cool_place(obs, view, n) {
-                Some(t) if t != (obs.x, obs.y) => {
-                    (self.v0.step_towards(obs, view, t, rng, true, Why::Cool), Did::Other)
-                }
-                _ => (Action::Rest, Did::Other),
+                Some(t) if t != (obs.x, obs.y) => (self.v0.step_towards(obs, view, t, rng, true, Why::Cool), Did::Cool),
+                _ => (Action::Rest, Did::Cool),
             },
             Opt::WarmUp => {
                 if view.at(0, 0).is_some_and(|c| c.water)
                     && let Some(d) = Dir::ALL.into_iter().find(|d| view.dry(*d))
                 {
-                    return (Action::Move(d), Did::Other);
+                    return (Action::Move(d), Did::Warm);
                 }
-                (m.idle_social(obs, view, rng, true, false), Did::Other)
+                (m.idle_social(obs, view, rng, true, false), Did::Warm)
             }
             Opt::Rest => (Action::Rest, Did::Other),
             Opt::Social => {

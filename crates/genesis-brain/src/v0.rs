@@ -996,6 +996,12 @@ fn forget_oldest(map: &mut BTreeMap<(i32, i32), Tick>, limit: usize) {
 }
 
 impl Mind {
+    /// The minute of the day at which it last saw night fall (mind v1
+    /// reckons with the night by it).
+    pub(crate) fn dusk(&self) -> Option<u16> {
+        self.dusk
+    }
+
     /// The camp as the observer sees it.
     pub(crate) fn camp_memory(&self) -> Option<CampMemory> {
         self.camp.map(|c| CampMemory {

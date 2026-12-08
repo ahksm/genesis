@@ -170,12 +170,9 @@ fn mind_with_water(at: (i32, i32)) -> MindV1 {
 }
 
 #[test]
-fn far_water_is_walked_to_only_when_thirst_is_large_near_water_sooner() {
-    // Water 40 cells away: not worth the walk at 15 % thirst, worth it at 45 %.
+fn known_water_is_walked_to_when_thirsty_near_or_far() {
+    // Water 40 cells away at 45 % thirst: worth the walk.
     let mut obs = view_obs();
-    obs.thirst = 150_000;
-    let (a, c) = decide(&mut mind_with_water((60, 20)), &obs);
-    assert!(!matches!(a, Action::Move(_)) || c.rule != Rule::V1GoToWater, "{a:?} {c:?}");
     obs.thirst = 450_000;
     let (a, c) = decide(&mut mind_with_water((60, 20)), &obs);
     assert_eq!((a, c.rule), (Action::Move(Dir::E), Rule::V1GoToWater), "{c:?}");
@@ -185,9 +182,7 @@ fn far_water_is_walked_to_only_when_thirst_is_large_near_water_sooner() {
     assert_eq!((a, c.rule), (Action::Move(Dir::E), Rule::V1GoToWater), "{c:?}");
     let Some(Drive::Homeostatic { need, deviation, value, margin }) = c.drive else { panic!("{c:?}") };
     assert_eq!((need, deviation), (Need::Thirst, 150));
-    // The runner-up (company) costs the growth of the needs meanwhile.
     assert!(value > 0 && margin > 0, "{c:?}");
-    assert_eq!(c.instead, Some(Rule::V1Social));
     assert_eq!(c.target.map(|t| (t.x, t.y)), Some((26, 20)));
 }
 
@@ -277,17 +272,35 @@ fn a_tired_agent_naps_by_day_and_wakes_rested() {
 #[test]
 fn pain_and_malaise_make_moving_about_not_worth_it() {
     let mut obs = view_obs();
-    let (_, c) = decide(&mut MindV1::new(&V1Numbers::default()), &obs);
-    assert!(c.rule.legacy_in_v1(), "well, it keeps with the others: {c:?}");
-    // Unwell, it does not walk about: walking costs more than company
-    // gives (illness_cost above company), or company is kept lying still.
+    let (a, c) = decide(&mut MindV1::new(&V1Numbers::default()), &obs);
+    assert!(matches!(a, Action::Move(_)), "well, it moves about: {c:?}");
+    // Unwell, it does not walk about: the malaise felt with each tick of
+    // moving costs more than company gives.
     obs.malaise = 700;
     let (a, c) = decide(&mut MindV1::new(&V1Numbers::default()), &obs);
     assert_eq!(a, Action::Rest, "{c:?}");
-    let strict = V1Numbers { illness_cost: 4000, ..V1Numbers::default() };
-    let mut rng = stream(1, 0, Subsystem::Brain, obs.agent.0, obs.tick);
-    let (a, c) = MindV1::new(&strict).decide(&obs, &mut rng, &BrainNumbers::default(), &strict);
-    assert_eq!((a, c.rule), (Action::Rest, Rule::V1Rest), "{c:?}");
+    // In pain it keeps still too.
+    obs.malaise = 0;
+    obs.pain = 800;
+    let (a, c) = decide(&mut MindV1::new(&V1Numbers::default()), &obs);
+    assert_eq!(a, Action::Rest, "{c:?}");
+}
+
+#[test]
+fn a_wounded_agent_does_not_walk_far_for_a_small_need() {
+    // Water 40 cells away at 25 % thirst: worth the walk when well, not
+    // with a wound that hurts at every step (movement-evoked pain).
+    let mut obs = view_obs();
+    obs.thirst = 250_000;
+    let (a, c) = decide(&mut mind_with_water((60, 20)), &obs);
+    assert_eq!((a, c.rule), (Action::Move(Dir::E), Rule::V1GoToWater), "{c:?}");
+    obs.pain = 800;
+    let (a, c) = decide(&mut mind_with_water((60, 20)), &obs);
+    assert_ne!(c.rule, Rule::V1GoToWater, "{a:?} {c:?}");
+    // Very thirsty, it goes all the same.
+    obs.thirst = 700_000;
+    let (a, c) = decide(&mut mind_with_water((60, 20)), &obs);
+    assert_eq!((a, c.rule), (Action::Move(Dir::E), Rule::V1GoToWater), "{c:?}");
 }
 
 #[test]
