@@ -243,8 +243,10 @@ changes:
 | `v1_startled` | a loud sound, or a cry from its young one, woke it (innate startle) |
 
 Values are integers in drive points; how an option is valued (predicted
-drive reduction, hyperbolic delay discount, effort, the cost of time, the
-cost of waiting) is in `crates/genesis-brain/src/v1/mod.rs`, the drive
+drive reduction and the deficit it saves from growing, hyperbolic delay
+discount, what the other needs grow meanwhile, the fatigue, pain and
+malaise a step costs and the injury it risks, the circadian sleep pressure
+of a tick awake in the dark; `design/mind-v1.md`, "Step 1 as built") is in `crates/genesis-brain/src/v1/mod.rs`, the drive
 itself in `v1/drive.rs`, every number in the registry (`brain.v1.*`,
 `genesis info` lists those a world changed).
 

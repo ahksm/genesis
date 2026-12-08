@@ -1546,6 +1546,62 @@ At the end of step 10 the innate package of section 4.3 is all that
 remains of situation-specific design, and `docs/living-world.md` lists
 it.
 
+### Step 1 as built: deviations (PR #85)
+
+What step 1 does differently from the text above, and why. Every number
+is in the registry (`brain.v1.*`).
+
+- **No flat cost of time or of a step.** The first version charged each
+  tick 1000 du and each step 500 du (`time_cost`, `effort_step`); a walk
+  cost the same whatever the body, and v1 founders starved. Options are
+  now valued as Keramati & Gutkin's discounted homeostatic reward:
+  - the relief counts the deficit that would have grown over the walk and
+    the discount horizon (*ahead*);
+  - the option pays what the other needs grow during its ticks
+    (*meanwhile*: the cost of not acting on them).
+
+  `time_cost` stays only as the stop rule of a meal, a drink or sleep
+  (marginal value).
+- **A step costs what it does to the body.** That is three things:
+  - the fatigue it adds, learned from standing against walking;
+  - the pain and malaise it brings back (movement-evoked pain, Corbett et
+    al. 2019; Wall 1979; sickness behaviour, Hart 1988), one tick of their
+    drive over the discount horizon. This replaces `illness_cost`;
+  - the pain onset per step it has learned, by day and in the dark.
+    This is the costly dark travel of 6.1, learned. It is too small to
+    stop night trips: one agent's few falls are rare events.
+- **Thermal relief and the search's find are learned.** Thermal relief is
+  learned from what warming up and seeking the cool took away. What a
+  search for food hopes to find is learned from the patches it came to eat
+  at. It is not learned from its meals, because satiety cuts a meal short.
+  `thermal_relief` and `search_meal` are only the priors.
+- **A nap by day is worth the rest until the nightfall it remembers**,
+  because it sleeps then anyway.
+- **Circadian sleep pressure** (6.1: "if that does not reproduce sleeping
+  at night, a circadian sleep pressure is added"). A tick awake in the
+  dark is felt as `brain.v1.dark_sleepiness` = 12 % of the fatigue scale.
+  The source for that size is the circadian modulation in the two-process
+  model (Daan, Beersma & Borbély 1984). Darkness releases melatonin and
+  light suppresses it (Lewy et al. 1980). The text puts the signal in the
+  body; step 1 computes it in the mind's interoception from the light
+  seen, so the world's rules and the golden hash do not change. Moving it
+  into the body is a core change with a rule version.
+- **Searching for food is always an option** next to the known patches,
+  not only when none is known (remembered patches are what it left
+  there).
+
+**Survival (lab, 6 seeds × 1 year; PR #85 has the tables).** v1 is still
+far below v0 on both presets. The traced causes are:
+
+1. **Night trips lead to falls, then infected wounds, then pain, then
+   starvation.**
+2. **Hungry agents keep company.** `v1_social` at 2 points beats food
+   options worth less, so v1 eats 220–275 thousand units of hunger a day
+   against the 333 thousand its body uses (v0 eats about 318 thousand).
+
+Both need decisions by the owner; see the PR. Section 9's rule stands:
+step 1 is not merged as v0's replacement until they are settled.
+
 ## 10. Decisions by the owner (2026-12-07)
 
 The first draft ended with six questions. The owner's answers, and what
@@ -1936,3 +1992,19 @@ Young, L. J., & Wang, Z. (2004). The neurobiology of pair bonding.
 Zajonc, R. B. (1968). Attitudinal effects of mere exposure. *Journal of
 Personality and Social Psychology*, 9(2, Pt. 2), 1–27.
 doi:10.1037/h0025848
+
+### Added with step 1 as built (not yet checked against the publisher)
+
+- Borbély, A. A. (1982). A two process model of sleep regulation. *Human
+  Neurobiology*, 1, 195–204.
+- Corbett, D. B., Simon, C. B., Manini, T. M., George, S. Z., Riley, J. L.,
+  & Fillingim, R. B. (2019). Movement-evoked pain: transforming the way we
+  understand and measure pain. *Pain*, 160(4), 757–761.
+- Daan, S., Beersma, D. G. M., & Borbély, A. A. (1984). Timing of human
+  sleep: recovery process gated by a circadian pacemaker. *American Journal
+  of Physiology*, 246, R161–R183.
+- Hart, B. L. (1988). Biological basis of the behavior of sick animals.
+  *Neuroscience & Biobehavioral Reviews*, 12(2), 123–137.
+- Lewy, A. J., Wehr, T. A., Goodwin, F. K., Newsome, D. A., & Markey, S. P.
+  (1980). Light suppresses melatonin secretion in humans. *Science*, 210,
+  1267–1269.
