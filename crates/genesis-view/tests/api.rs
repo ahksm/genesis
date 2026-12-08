@@ -2794,3 +2794,32 @@ async fn why_an_agent_did_what_it_did_and_its_dossier() {
     assert_eq!(logged, edge_ticks);
     assert!(verify(&root).unwrap().ok());
 }
+
+/// The band's founders: the dossier names the kin they came with, and
+/// what it cannot know of their past.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_band_founder_dossier_shows_its_kin() {
+    use genesis_core::Preset;
+    let config = genesis_pack::mvp(5).with_preset(Preset::Band);
+    let (world, _) = genesis_core::World::genesis(config.clone()).unwrap();
+    let s = world.state();
+    // A founder with both parents in the band.
+    let (child, life) = s.life.iter().find(|(_, l)| l.mother.is_some() && l.father.is_some()).unwrap();
+    let (mother, father) = (life.mother.unwrap().0, life.father.unwrap().0);
+    let lone = s.life.iter().find(|(_, l)| l.mother.is_none()).map(|(id, _)| id.0).unwrap();
+    let w = start_config(config, Profile::personal(), IdleBrain, Pace::Max, Some(10));
+    let path = format!("/v1/agents/{}/dossier", child.0);
+    let d = w.wait_for("the founder's dossier", |v| v["mother"]["agent"].as_u64() == Some(mother), &path).await;
+    assert_eq!(d["origin"], "founder");
+    assert_eq!(d["father"]["agent"].as_u64(), Some(father));
+    assert!(d["born_tick"].as_i64().unwrap() < 0);
+    let (_, m) = w.get(&format!("/v1/agents/{mother}/dossier")).await;
+    assert!(m["children"].as_array().unwrap().iter().any(|c| c["agent"].as_u64() == Some(child.0)), "{m}");
+    let partner = m["partners"].as_array().unwrap().iter().find(|p| p["agent"].as_u64() == Some(father)).unwrap();
+    assert!(partner["children"].as_u64().unwrap() >= 1 && partner["mated"] == 0, "{partner}");
+    let (_, l) = w.get(&format!("/v1/agents/{lone}/dossier")).await;
+    let untracked: Vec<&str> =
+        l["untracked"].as_array().unwrap().iter().map(|u| u["field"].as_str().unwrap()).collect();
+    assert!(untracked.contains(&"mother") && untracked.contains(&"partners"), "{untracked:?}");
+    w.finish();
+}
