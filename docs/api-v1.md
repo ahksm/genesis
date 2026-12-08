@@ -681,7 +681,9 @@ event.
   `mate` (chooses a partner), `nurse` (breastfeeds), `feed` (gives a child
   food), `carry` (picks up a child), `put_down` (puts it down); matter:
   `pick` (takes a piece of stone or wood into a hand), `drop` (lets it
-  fall), `strike` (hits a piece with the one in a hand). Until the
+  fall), `strike` (hits a piece with the one in a hand), `cut` (cuts a
+  piece with the edge of the one in a hand), `break` (bends a stick over
+  the knee). Until the
   first tick after the program starts: `sleep` for those asleep and `idle`
   for the rest.
 - `health_max` is the largest health the body can have now: 1,000,000 in
@@ -771,7 +773,9 @@ matter: `picked` (took a piece into a hand, from the ground or new from a
 stock of the patch), `dropped` (let a piece fall; also when the holder died);
 both have `importance` 0; `struck` (hit a piece with another: "agent A3
 struck piece 812 with piece 790: piece 815 came off"; `importance` 1 when a
-flake came off, else 0);
+flake came off, else 0); `cut_through` (cut a piece through: "agent A3 cut
+through piece 812 with piece 790: piece 815 fell off") and `broke` (broke a
+stick over the knee), both with `importance` 1;
 land: `chunk_discovered` (an agent was the first to see something in a new
 square: "agent A3 was the first to see new places: 6.5 km east, 900 m
 north of the start"; the place is the middle of the square; such an event

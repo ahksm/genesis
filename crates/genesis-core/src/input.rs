@@ -101,9 +101,21 @@ pub enum Action {
         target: StrikeTarget,
         blow: crate::knap::Blow,
     },
+    /// Draw the sharpest edge of the piece in `hand` across a piece held in
+    /// the other hand or lying on one's patch, at `at_permille` of its
+    /// length; a groove deepens each tick until the piece parts
+    /// (`crate::work`).
+    Cut {
+        hand: Hand,
+        target: StrikeTarget,
+        at_permille: u16,
+    },
+    /// Bend the stick in `hand` over the knee with both hands (the other
+    /// hand must be free); it breaks in the middle if it is weak enough.
+    Break(Hand),
 }
 
-/// What [`Action::Strike`] hits.
+/// What [`Action::Strike`] hits or [`Action::Cut`] cuts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StrikeTarget {
     /// The piece in the other hand.

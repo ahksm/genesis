@@ -61,6 +61,9 @@ pub enum Subsystem {
     /// Blows of stone on stone: the aiming error and the new edges, keyed
     /// by the striker; the tick selects the stream.
     Knap = 18,
+    /// Cutting: whether a tick of cutting blunts the edge, keyed by the
+    /// cutter; the tick selects the stream.
+    Work = 19,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }

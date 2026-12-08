@@ -3,7 +3,7 @@
 /** cold — тело остыло, heat — перегрелось. */
 export type Need = 'hunger' | 'thirst' | 'energy' | 'cold' | 'heat';
 /** rest — лежит, не засыпая; mate — выбирает пару, nurse — кормит грудью, feed — даёт ребёнку еду, carry и put_down — берёт ребёнка на руки и опускает; pick и drop — берёт в руку кусок камня или дерева и бросает. */
-export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest' | 'mate' | 'nurse' | 'feed' | 'carry' | 'put_down' | 'pick' | 'drop' | 'strike';
+export type AgentAction = 'idle' | 'move' | 'eat' | 'drink' | 'sleep' | 'rest' | 'mate' | 'nurse' | 'feed' | 'carry' | 'put_down' | 'pick' | 'drop' | 'strike' | 'cut' | 'break';
 export type SeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
 export type WeatherKind = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow' | 'fog' | 'heat';
 /** fruiting — урожай за сезон, vegetative — отрастает, none — еды не даёт. */
@@ -307,7 +307,10 @@ export type EventKind =
   | 'picked'
   | 'dropped'
   /** A piece was struck with another (importance 1 when a flake came off). */
-  | 'struck';
+  | 'struck'
+  /** A piece was cut through; a stick was broken over the knee (importance 1). */
+  | 'cut_through'
+  | 'broke';
 
 export interface WorldEvent {
   id: number;

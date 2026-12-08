@@ -32,10 +32,13 @@ use serde::{Deserialize, Serialize};
 /// what agents hold and the matter of touched patches; `Pick` and `Drop`
 /// actions; `Picked` and `Dropped` events. Worlds of format 6 and 7 do not
 /// open: their catalog and state have none of these.
-pub const FORMAT_VERSION: u32 = 8;
+/// 9: a piece keeps the depth of a groove cut across it (`Cut`); `Strike`,
+/// `Cut` and `Break` actions; `Struck`, `CutThrough` and `Broke` events.
+/// Worlds of format 8 do not open: their pieces have no groove.
+pub const FORMAT_VERSION: u32 = 9;
 
 /// The oldest format this version opens.
-pub const MIN_FORMAT_VERSION: u32 = 8;
+pub const MIN_FORMAT_VERSION: u32 = 9;
 
 /// The first format whose input log may hold [`WalRecord::Explained`].
 pub const EXPLAINED_FORMAT: u32 = 7;

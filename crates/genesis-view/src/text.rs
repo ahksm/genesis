@@ -524,6 +524,12 @@ pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>, start: Pos) ->
             Some(f) => format!("{who} struck piece {target} with piece {hammer}: piece {f} came off"),
             None => format!("{who} struck piece {target} with piece {hammer}"),
         },
+        EventKind::CutThrough { tool, target, part } => {
+            format!("{who} cut through piece {target} with piece {tool}: piece {part} fell off")
+        }
+        EventKind::Broke { piece, part } => {
+            format!("{who} broke piece {piece} over the knee: the other half is piece {part}")
+        }
         EventKind::CommandApplied { command_id, cells } => {
             if *cells > 0 {
                 format!("command #{command_id} applied, cells: {cells}")
@@ -591,6 +597,8 @@ pub fn event_kind(kind: &EventKind) -> &'static str {
         EventKind::Picked { .. } => "picked",
         EventKind::Dropped { .. } => "dropped",
         EventKind::Struck { .. } => "struck",
+        EventKind::CutThrough { .. } => "cut_through",
+        EventKind::Broke { .. } => "broke",
     }
 }
 

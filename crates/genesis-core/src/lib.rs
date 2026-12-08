@@ -46,6 +46,7 @@ pub mod stats;
 pub mod systems;
 pub mod terrain;
 pub mod time;
+pub mod work;
 pub mod world;
 
 pub use catalog::{
@@ -117,4 +118,7 @@ pub use world::{
 /// 10: striking stone (#36): `Strike` with a held piece on a piece in the
 /// other hand or on the ground; flakes by platform angle and depth
 /// (`knap`), blow energy against fracture energy.
-pub const RULES_VERSION: u32 = 10;
+/// 11: cutting and breaking (#36): `Cut` deepens a groove by the sharpest
+/// edge until the piece parts, `Break` bends a stick over the knee against
+/// its modulus of rupture (`work`); pieces keep a groove depth.
+pub const RULES_VERSION: u32 = 11;

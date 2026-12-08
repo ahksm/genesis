@@ -31,6 +31,7 @@ use crate::reproduction::{self, Reproduction, founder_draw};
 use crate::rng::{Subsystem, below, chance, stream};
 use crate::terrain::{Patch, step_drop};
 use crate::time::{TICKS_PER_DAY, Tick, is_segment_end};
+use crate::work;
 use crate::world::{
     Activity, Body, DeadAgent, Discovery, Life, MAX_AGENTS, MAX_CELL_FOOD, MAX_FOOD_RADIUS, Pos, RELIEF_MARGIN,
     WorldState, sight_now,
@@ -535,6 +536,7 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 9: `Cut` and `Break` (`crate::work`).
         // 8: `Strike` with a held piece; flakes fall to the ground.
         // 7: mating needs a body past puberty, conception follows the
         // ovarian cycle (`crate::endocrine`), suckling counts toward the
@@ -548,7 +550,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        8
+        9
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -731,8 +733,125 @@ fn act(
         Action::Strike { hand, target, blow } => {
             strike(w, id, pos, hand, target, blow, ev);
         }
+        Action::Cut { hand, target, at_permille } => {
+            cut(w, id, pos, hand, target, at_permille, ev);
+        }
+        Action::Break(hand) => {
+            break_stick(w, id, hand, ev);
+        }
     }
     done
+}
+
+fn other(hand: Hand) -> Hand {
+    if hand == Hand::Left { Hand::Right } else { Hand::Left }
+}
+
+/// The piece in `hand` and the one it works on: the piece in the other
+/// hand, or one lying on the agent's own patch.
+fn tool_and_target(
+    w: &WorldMut<'_>,
+    id: EntityId,
+    pos: Pos,
+    hand: Hand,
+    target: StrikeTarget,
+) -> Option<(EntityId, EntityId)> {
+    let hands = w.state.hands.get(id).copied()?;
+    let tool = hands.get(hand)?;
+    let piece = match target {
+        StrikeTarget::OtherHand => hands.get(other(hand))?,
+        StrikeTarget::Ground(piece) => {
+            let on_ground = w.state.pieces.get(piece).is_some_and(|p| p.at == Where::Ground { x: pos.x, y: pos.y });
+            if !on_ground {
+                return None;
+            }
+            piece
+        }
+    };
+    Some((tool, piece))
+}
+
+/// Puts a new piece on the ground of a patch.
+fn lay(s: &mut WorldState, pos: Pos, mut piece: matter::Piece) -> EntityId {
+    let pid = EntityId(s.next_entity);
+    s.next_entity += 1;
+    piece.at = Where::Ground { x: pos.x, y: pos.y };
+    s.pieces.insert(pid, piece);
+    let m = s.matter.entry((pos.x, pos.y)).or_default();
+    m.pieces.push(pid);
+    m.pieces.sort_unstable();
+    pid
+}
+
+/// `Cut`: the sharpest edge of the piece in `hand` deepens a groove across
+/// the target at `at_permille` of its length; when the groove is through,
+/// the part beyond it falls to the ground (`crate::work`).
+fn cut(
+    w: &mut WorldMut<'_>,
+    id: EntityId,
+    pos: Pos,
+    hand: Hand,
+    target: StrikeTarget,
+    at_permille: u16,
+    ev: &mut Events<'_>,
+) {
+    let t = w.state.tick;
+    let Some((tool, piece)) = tool_and_target(w, id, pos, hand, target) else { return };
+    let cfg = w.env.config;
+    let n = w.numbers.work;
+    let (Some(tp), Some(target_p)) = (w.state.pieces.get(tool), w.state.pieces.get(piece)) else { return };
+    let Some(edge) = work::sharpest(tp) else { return };
+    if !work::cuttable(&cfg.catalog.substances[usize::from(target_p.substance)]) {
+        return;
+    }
+    let rate = work::cut_rate_um(&edge, &n);
+    if rate == 0 {
+        return;
+    }
+    // Use blunts the edge now and then.
+    let mut r = stream(cfg.seed, cfg.rng_salt, Subsystem::Work, id.0, t);
+    if chance(&mut r, n.wear_permille)
+        && let Some(tp) = w.state.pieces.get_mut(tool)
+        && let Some(e) = tp.edges.iter_mut().find(|e| **e == edge)
+    {
+        e.radius_um = e.radius_um.saturating_add(1);
+    }
+    let Some(target_p) = w.state.pieces.get_mut(piece) else { return };
+    target_p.groove_um = target_p.groove_um.saturating_add(rate);
+    if target_p.groove_um < work::through_um(target_p) {
+        return;
+    }
+    let (kept, off) = work::split(target_p, u32::from(at_permille));
+    *target_p = kept;
+    let part = lay(w.state, pos, off);
+    ev.emit(Some(id), EventKind::CutThrough { tool, target: piece, part }, None);
+}
+
+/// `Break`: both hands bend the stick in `hand` over the knee; if it
+/// breaks, the other half goes into the other hand (`crate::work`).
+fn break_stick(w: &mut WorldMut<'_>, id: EntityId, hand: Hand, ev: &mut Events<'_>) {
+    let t = w.state.tick;
+    let Some(hands) = w.state.hands.get(id).copied() else { return };
+    let Some(piece) = hands.get(hand) else { return };
+    let carrying = w.state.reproduction.get(id).is_some_and(|r| r.carrying.is_some());
+    if hands.get(other(hand)).is_some() || (carrying && other(hand) == Hand::Left) {
+        return;
+    }
+    let cfg = w.env.config;
+    let n = w.numbers.work;
+    let size = w.state.life.get(id).map_or(1000, |l| cfg.catalog.life.size(l.age(t)));
+    let force = (u64::from(n.break_force_n) * u64::from(size) / 1000) as u32;
+    let Some(p) = w.state.pieces.get(piece) else { return };
+    if work::bend(p, &cfg.catalog.substances, force, n.break_span_mm) != work::Bend::Breaks {
+        return;
+    }
+    let (kept, half) = work::split(p, 500);
+    w.state.pieces.insert(piece, kept);
+    let pid = EntityId(w.state.next_entity);
+    w.state.next_entity += 1;
+    w.state.pieces.insert(pid, half);
+    hold(w.state, id, other(hand), pid);
+    ev.emit(Some(id), EventKind::Broke { piece, part: pid }, None);
 }
 
 /// `Strike`: the piece in `hand` hits a piece held in the other hand or

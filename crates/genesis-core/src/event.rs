@@ -126,6 +126,19 @@ pub enum EventKind {
         target: EntityId,
         flake: Option<EntityId>,
     },
+    /// Cut a piece through with the edge of another; `part` is the new
+    /// piece cut off (it falls to the ground of the patch).
+    CutThrough {
+        tool: EntityId,
+        target: EntityId,
+        part: EntityId,
+    },
+    /// Broke a stick over the knee; `part` is the other half, now in the
+    /// other hand.
+    Broke {
+        piece: EntityId,
+        part: EntityId,
+    },
 }
 
 impl EventKind {
@@ -152,7 +165,7 @@ impl EventKind {
             | EventKind::BecameAdult
             | EventKind::ChunkDiscovered { .. } => 1,
             EventKind::Picked { .. } | EventKind::Dropped { .. } | EventKind::Struck { flake: None, .. } => 0,
-            EventKind::Struck { flake: Some(_), .. } => 1,
+            EventKind::Struck { flake: Some(_), .. } | EventKind::CutThrough { .. } | EventKind::Broke { .. } => 1,
             EventKind::Miscarried => 2,
             EventKind::Born { .. } => 3,
         }

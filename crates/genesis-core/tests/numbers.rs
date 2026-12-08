@@ -24,6 +24,14 @@ fn defaults_are_the_rules_of_today() {
                 error_deg: 10,
                 error_pd_permille: 300,
             },
+            work: genesis_core::work::WorkNumbers {
+                cut_um_per_tick: 1000,
+                sharp_um: 5,
+                angle_limit_deg: 70,
+                wear_permille: 100,
+                break_force_n: 600,
+                break_span_mm: 500,
+            },
         }
     );
     let e = Physiology::default().endocrine;
