@@ -297,6 +297,7 @@ mod tests {
             wet: 0,
             light: 1000,
             asleep: false,
+            hormones: Default::default(),
             hands: [None, None],
             pieces_here: Vec::new(),
             stocks_here: Vec::new(),
