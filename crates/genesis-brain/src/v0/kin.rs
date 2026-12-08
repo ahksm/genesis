@@ -23,6 +23,11 @@ use serde::{Deserialize, Serialize};
 /// it looks for a partner. A mating empties it.
 pub(super) const URGE_SEEK: u16 = 480;
 const URGE_MAX: u16 = 1440;
+/// Courting needs a body whose hormones allow sexual interest
+/// (`Observation::hormones.libido`, ‰): a body before puberty, a woman in
+/// her luteal days or in lactational amenorrhoea, or after menopause, is
+/// below it (see `docs/body-reproduction.md`, «The brain»).
+pub(super) const LIBIDO_MIN: u16 = 300;
 /// Choosing `Mate` toward one partner goes on this long; unanswered, that
 /// partner is not courted again for [`COURT_PAUSE`].
 const COURT_TICKS: Tick = 20;
@@ -731,7 +736,7 @@ impl Mind {
     /// sight.
     pub(super) fn court(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
         let t = obs.tick;
-        if self.urge < URGE_SEEK || !adult(obs.life_stage) || obs.pregnant {
+        if self.urge < URGE_SEEK || !adult(obs.life_stage) || obs.pregnant || obs.hormones.libido < LIBIDO_MIN {
             self.courting = None;
             return None;
         }

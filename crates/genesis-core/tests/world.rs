@@ -628,13 +628,14 @@ fn the_rule_systems_are_listed_in_order() {
     assert_eq!(
         system_list(),
         [
-            ("genesis.commands", 3),
+            ("genesis.commands", 4),
             ("genesis.climate", 1),
-            ("genesis.actions", 6),
+            ("genesis.actions", 7),
             ("genesis.thermo", 4),
             ("genesis.metabolism", 5),
             ("genesis.health", 3),
-            ("genesis.lifecycle", 2),
+            ("genesis.lifecycle", 3),
+            ("genesis.endocrine", 1),
             ("genesis.flora", 2),
             ("genesis.chunks", 1)
         ]

@@ -55,6 +55,9 @@ pub enum Subsystem {
     /// Pieces taken from the stocks of a patch: one key per patch and
     /// stock, the count taken selects the stream.
     Matter = 16,
+    /// Hormones: the length of each ovarian cycle and whether it is
+    /// ovulatory (keyed by agent); the tick selects the stream.
+    Endocrine = 17,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }

@@ -8,10 +8,11 @@
 //! (the female for conception) and the tick, so the order in which agents
 //! are visited never changes an outcome.
 
+use crate::endocrine::{self, Endocrine};
 use crate::event::{DeathCause, EventKind};
 use crate::health::{Health, frailty};
 use crate::ids::{EntityId, EventId};
-use crate::life::{Genome, LifeHistory, Sex};
+use crate::life::{GeneEffect, Genome, LifeHistory, Sex};
 use crate::params::{NEED_MAX, WorldConfig};
 use crate::rng::{Stream, Subsystem, below, between, chance, chance_ppm, stream};
 use crate::systems::{Events, WorldMut, kill};
@@ -83,6 +84,8 @@ pub struct Reproduction {
     pub fed: Option<(Tick, EntityId, u16)>,
     /// The `Weaned` event happened.
     pub weaned: bool,
+    /// Hormones: puberty, the cycle, suckling, levels (`crate::endocrine`).
+    pub endocrine: Endocrine,
 }
 
 impl Reproduction {
@@ -92,9 +95,10 @@ impl Reproduction {
 
     /// Of an agent that did not come from a birth (a founder, or one the
     /// operator adds) at the given age in ticks: past the solid-food age
-    /// it is weaned already, with no `Weaned` event.
-    pub fn arrived(life: &LifeHistory, age: u64) -> Self {
-        Self { weaned: age >= u64::from(life.solid_food_days) * TICKS_PER_DAY, ..Self::default() }
+    /// it is weaned already, with no `Weaned` event; its hormones are
+    /// those of its age ([`crate::endocrine::arrived`]).
+    pub fn arrived(life: &LifeHistory, age: u64, endocrine: Endocrine) -> Self {
+        Self { weaned: age >= u64::from(life.solid_food_days) * TICKS_PER_DAY, endocrine, ..Self::default() }
     }
 }
 
@@ -116,11 +120,12 @@ pub(crate) fn can_mate(w: &WorldMut<'_>, id: EntityId, partner: EntityId) -> boo
     let (Some(pa), Some(pb)) = (s.pos.get(id), s.pos.get(partner)) else { return false };
     let (Some(ra), Some(rb)) = (s.reproduction.get(id), s.reproduction.get(partner)) else { return false };
     let rested = |r: &Reproduction| r.last_mated.is_none_or(|m| t >= m + u64::from(life.mate_rest));
-    let adult = life.stages.adult_ticks();
+    // The body decides when one can mate: after menarche or spermarche.
+    let n = &w.env.config.physiology.endocrine;
     id != partner
         && a.sex != b.sex
-        && a.age(t) >= adult
-        && b.age(t) >= adult
+        && ra.endocrine.mature(a.sex, n)
+        && rb.endocrine.mature(b.sex, n)
         && awake(s, id)
         && awake(s, partner)
         && ra.carried_by.is_none()
@@ -174,52 +179,20 @@ fn can_mate_pair(w: &WorldMut<'_>, a: EntityId, b: EntityId) -> bool {
     different && dist(*pa, *pb) <= w.numbers.near_radius && awake(s, a) && awake(s, b)
 }
 
-/// Chance of conception for one mating, ppm.
-pub fn conception_ppm(
-    life: &LifeHistory,
-    t: Tick,
-    (female, fbody, fhealth): (&Life, &Body, &Health),
-    (male, mbody, mhealth): (&Life, &Body, &Health),
-) -> u64 {
-    let mut p = u64::from(life.conception) * 1000;
-    p = p * u64::from(life.fertility(Sex::Female, female.age(t))) / 1000;
-    p = p * u64::from(life.fertility(Sex::Male, male.age(t))) / 1000;
-    if fbody.hunger > life.conception_hunger {
-        p = p * u64::from(life.conception_hungry_factor) / 1000;
-    }
-    if fbody.health < life.conception_health || mbody.health < life.conception_health {
-        p = p * u64::from(life.conception_weak_factor) / 1000;
-    }
-    for h in [fhealth, mhealth] {
-        if h.is_sick() {
-            p = p * u64::from(life.conception_sick_factor) / 1000;
-        }
-    }
-    let fert = female.genome.effect(life, crate::life::GeneEffect::Fertility)
-        + male.genome.effect(life, crate::life::GeneEffect::Fertility);
-    (p as i64 * (1000 + i64::from(fert) / 2).max(0) / 1000) as u64
-}
-
-/// No conception while the youngest child is young and still nursed.
-pub fn lactation_infertile(life: &LifeHistory, r: &Reproduction, t: Tick) -> bool {
-    let young = r.last_birth.is_some_and(|b| t < b + u64::from(life.lactation_infertile_days) * TICKS_PER_DAY);
-    let nursing = r.lactation.is_some_and(|l| t < l.last_nursed + TICKS_PER_DAY);
-    young && nursing
-}
-
 fn conceive(w: &mut WorldMut<'_>, female: EntityId, male: EntityId, mated: EventId, ev: &mut Events<'_>) {
     let t = w.state.tick;
     let c = w.env.config;
     let life = &c.catalog.life;
     let s = &*w.state;
     let (Some(fl), Some(ml)) = (s.life.get(female), s.life.get(male)) else { return };
-    let (Some(fb), Some(mb)) = (s.body.get(female), s.body.get(male)) else { return };
-    let (Some(fh), Some(mh)) = (s.health.get(female), s.health.get(male)) else { return };
-    let Some(fr) = s.reproduction.get(female) else { return };
-    if fr.pregnancy.is_some() || lactation_infertile(life, fr, t) {
+    let (Some(fr), Some(mr)) = (s.reproduction.get(female), s.reproduction.get(male)) else { return };
+    if fr.pregnancy.is_some() {
         return;
     }
-    let p = conception_ppm(life, t, (fl, fb, fh), (ml, mb, mh));
+    // Only on a fertile day of an ovulatory cycle (`crate::endocrine`).
+    let p = endocrine::conception_ppm(&fr.endocrine, fl.age(t), &mr.endocrine, &c.physiology.endocrine);
+    let fert = fl.genome.effect(life, GeneEffect::Fertility) + ml.genome.effect(life, GeneEffect::Fertility);
+    let p = (p as i64 * (1000 + i64::from(fert) / 2).max(0) / 1000) as u64;
     let mut r = rng(c, female, KEY_CONCEIVE, t);
     if !chance_ppm(&mut r, p.min(1_000_000) as u32) {
         return;
@@ -263,17 +236,24 @@ pub(crate) fn nurse(w: &mut WorldMut<'_>, id: EntityId, child: EntityId) -> bool
     let share = u64::from(life.milk_share(age));
     let food = share * u64::from(life.milk_yield(hunger)) / 1000;
     let water = share * u64::from(life.milk_yield(thirst)) / 1000;
+    let mut drunk = 0;
     if let Some(b) = w.state.body.get_mut(child) {
+        let before = b.hunger;
         b.hunger = b.hunger.saturating_sub((u64::from(life.nurse_hunger) * food / 1000) as u32);
         b.thirst = b.thirst.saturating_sub((u64::from(life.nurse_thirst) * water / 1000) as u32);
+        drunk = u64::from(before - b.hunger);
     }
     if let Some(rc) = w.state.reproduction.get_mut(child) {
         rc.nursed = Some((t, id));
     }
+    // The food the child took from her milk, against what it needs in a day.
+    let daily_need =
+        u64::from(w.env.config.physiology.hunger_per_tick) * TICKS_PER_DAY * u64::from(life.size(age)) / 1000;
     if let Some(r) = w.state.reproduction.get_mut(id) {
         if let Some(l) = &mut r.lactation {
             l.last_nursed = t;
         }
+        endocrine::suckled(r, drunk, daily_need);
         if let Err(i) = r.nursing.binary_search(&child) {
             r.nursing.insert(i, child);
         }
@@ -527,7 +507,8 @@ fn deliver(w: &mut WorldMut<'_>, mother: EntityId, p: Pregnancy, ev: &mut Events
         s.life.insert(id, child);
         s.activity.insert(id, Activity::Awake);
         s.health.insert(id, Health::default());
-        s.reproduction.insert(id, Reproduction::default());
+        s.reproduction
+            .insert(id, Reproduction { endocrine: endocrine::newborn(&c.physiology.endocrine), ..Default::default() });
         let e = ev.emit(Some(id), EventKind::Born { mother, father: p.father, twin: n == 2, sex }, Some(p.event));
         first_event.get_or_insert(e);
         let counts = &mut s.day_counts;

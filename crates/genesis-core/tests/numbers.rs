@@ -14,6 +14,8 @@ fn defaults_are_the_rules_of_today() {
         RuleNumbers::default(),
         RuleNumbers { hunger_per_step: 0, gather_permille: 1000, near_radius: 1, hand_max_g: 3000 }
     );
+    let e = Physiology::default().endocrine;
+    assert_eq!((e.balance_days, e.follicular_days, e.menopause_years), (60, 17, 50));
 }
 
 #[test]
