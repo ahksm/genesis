@@ -466,6 +466,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "genesis-nn"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "postcard",
+ "rand_chacha",
+ "serde",
+]
+
+[[package]]
 name = "genesis-pack"
 version = "0.1.0"
 dependencies = [
