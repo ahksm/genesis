@@ -66,11 +66,11 @@ pub const OWN: &[NumberDef] = &[
     ),
     def(
         "brain.v1.dark_sleepiness",
-        120,
+        100,
         0,
         1000,
         "‰ of the fatigue scale",
-        "circadian sleep pressure felt while awake in the dark (two-process model: the circadian modulation is about a tenth of the homeostatic range, Daan, Beersma & Borbély 1984)",
+        "amplitude of the circadian process: the felt sleep pressure is raised by this much in the dark and lowered by as much in daylight (two-process model, a = 0.10 of the homeostatic range: Daan, Beersma & Borbély 1984, as parametrised by Skeldon, Dijk & Derks 2014; wake promoted by day: Edgar, Dement & Fuller 1993)",
     ),
     def(
         "brain.v1.sleep_onset",

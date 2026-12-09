@@ -76,7 +76,7 @@ fn every_decision_of_mind_v1_has_a_cause_that_names_its_drive() {
             // value and the runner-up; only innate and legacy behaviour
             // (v0's rules) may go without.
             match c.drive {
-                Some(Drive::Homeostatic { deviation, value, margin, .. }) => {
+                Some(Drive::Valued { deviation, value, margin, .. }) => {
                     // Beyond 1000 ‰: past the top of the sense (see `drive::MOST`).
                     assert!(deviation <= 2000);
                     assert!(margin >= 0, "the chosen option is worth the most when chosen: {c:?}");
@@ -160,7 +160,7 @@ fn view_obs() -> Observation {
 
 fn decide(mind: &mut MindV1, obs: &Observation) -> (Action, Cause) {
     let mut rng = stream(1, 0, Subsystem::Brain, obs.agent.0, obs.tick);
-    mind.decide(obs, &mut rng, &BrainNumbers::default(), &V1Numbers::default())
+    mind.decide(obs, &mut rng, (1, 0), &BrainNumbers::default(), &V1Numbers::default())
 }
 
 fn mind_with_water(at: (i32, i32)) -> MindV1 {
@@ -180,7 +180,7 @@ fn known_water_is_walked_to_when_thirsty_near_or_far() {
     obs.thirst = 150_000;
     let (a, c) = decide(&mut mind_with_water((26, 20)), &obs);
     assert_eq!((a, c.rule), (Action::Move(Dir::E), Rule::V1GoToWater), "{c:?}");
-    let Some(Drive::Homeostatic { need, deviation, value, margin }) = c.drive else { panic!("{c:?}") };
+    let Some(Drive::Valued { need, deviation, value, margin, .. }) = c.drive else { panic!("{c:?}") };
     assert_eq!((need, deviation), (Need::Thirst, 150));
     assert!(value > 0 && margin > 0, "{c:?}");
     assert_eq!(c.target.map(|t| (t.x, t.y)), Some((26, 20)));
@@ -251,7 +251,8 @@ fn a_tired_agent_naps_by_day_and_wakes_rested() {
     let mut mind = MindV1::new(&V1Numbers::default());
     let (a, c) = decide(&mut mind, &obs);
     assert_eq!((a, c.rule), (Action::Sleep, Rule::V1Sleep), "{c:?}");
-    let Some(Drive::Homeostatic { need: Need::Fatigue, deviation: 700, .. }) = c.drive else { panic!("{c:?}") };
+    // 70 % spent, felt 10 % less by day (the circadian process).
+    let Some(Drive::Valued { need: Need::Fatigue, deviation: 600, .. }) = c.drive else { panic!("{c:?}") };
     // Asleep and still tired: it sleeps on; rested: it wakes.
     obs.asleep = true;
     obs.cells.clear();
@@ -312,7 +313,7 @@ fn heat_sends_it_to_the_shade() {
     shade.shade = true;
     let (a, c) = decide(&mut MindV1::new(&V1Numbers::default()), &obs);
     assert_eq!((a, c.rule), (Action::Move(Dir::E), Rule::V1SeekCool), "{c:?}");
-    let Some(Drive::Homeostatic { need: Need::Heat, .. }) = c.drive else { panic!("{c:?}") };
+    let Some(Drive::Valued { need: Need::Heat, .. }) = c.drive else { panic!("{c:?}") };
 }
 
 #[test]
@@ -334,20 +335,18 @@ fn the_numbers_of_mind_v1_are_in_its_registry_and_checked() {
 }
 
 #[test]
-fn in_the_dark_a_walk_is_worth_less_by_the_ticks_awake() {
-    // Water 40 cells away at 25 % thirst: in the dark every tick awake is
-    // felt (circadian sleep pressure), so the same walk is worth less.
-    let value = |light: u16| {
+fn the_circadian_process_keeps_it_awake_by_day_and_lets_it_sleep_in_the_dark() {
+    // A quarter of its energy spent: by day it stays up; in the dark the
+    // same body is felt sleepier, and it settles for the night.
+    let decide_in = |light: u16| {
         let mut obs = view_obs();
-        obs.thirst = 250_000;
+        obs.energy = 650_000;
         obs.light = light;
-        let (_, c) = decide(&mut mind_with_water((60, 20)), &obs);
-        assert_eq!(c.rule, Rule::V1GoToWater, "{c:?}");
-        let Some(Drive::Homeostatic { value, .. }) = c.drive else { panic!("{c:?}") };
-        value
+        decide(&mut MindV1::new(&V1Numbers::default()), &obs)
     };
-    let (day, dark) = (value(700), value(100));
-    // 40 ticks at 120 du (12 % of the fatigue scale squared, over the
-    // 120-tick horizon): about 5 points.
-    assert!(day - dark >= 4, "{day} {dark}");
+    let (a, c) = decide_in(700);
+    assert!(!matches!(c.rule, Rule::V1Sleep | Rule::V1Night) && a != Action::Sleep, "{c:?}");
+    let (_, c) = decide_in(100);
+    assert!(matches!(c.rule, Rule::V1Night | Rule::V1Sleep | Rule::SleepHere) || c.rule.legacy_in_v1(), "{c:?}");
+    let Some(Drive::Valued { need: Need::Fatigue, deviation: 450, .. }) = c.drive else { panic!("{c:?}") };
 }

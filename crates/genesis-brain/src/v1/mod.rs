@@ -26,10 +26,12 @@
 //! v0's motor), so the mind is deterministic and resumes exactly.
 
 pub mod drive;
+pub mod learn;
+pub mod memory;
 pub mod numbers;
 
 use crate::v0::{BrainNumbers, FoodPlace, Mind, View, Why};
-use crate::{Brain, BrainError, BrainInfo, Cause, Drive, MemorySummary, Need, Rule};
+use crate::{Brain, BrainError, BrainInfo, Cause, Controller, Drive, MemorySummary, Need, Recall, Rule};
 use drive::{FULL, Levels, MOST, beyond_the_top, consume, discount, drifted, idx, interocept, term};
 use genesis_core::numbers::{NumberDef, Override};
 use genesis_core::rng::{Stream, Subsystem, stream};
@@ -42,7 +44,9 @@ const NAME: &str = "genesis.brain.v1.homeostatic";
 /// 1: step 1 of the design (options, commitment, homeostatic drive,
 /// model-based valuation over v0's memory, v0's motor; care, the night's
 /// camp and company handed to v0's code).
-const VERSION: u32 = 1;
+/// 2: steps 2 and 3 (values learned from what options brought, arbitration
+/// and exploration by uncertainty; episodic memory, fear).
+const VERSION: u32 = 2;
 
 /// Light below which it is night (as in brain v0, whose night routine
 /// mind v1 keeps for now).
@@ -69,6 +73,23 @@ pub enum Opt {
 }
 
 impl Opt {
+    /// Every option, in stored order.
+    pub const ALL: [Opt; 13] = [
+        Opt::DrinkHere,
+        Opt::EatHere,
+        Opt::GoToWater,
+        Opt::GoToFood,
+        Opt::SearchWater,
+        Opt::SearchFood,
+        Opt::Sleep,
+        Opt::KeepSleeping,
+        Opt::SeekCool,
+        Opt::WarmUp,
+        Opt::Rest,
+        Opt::Social,
+        Opt::Night,
+    ];
+
     /// The rule that names the option in the cause record.
     pub fn rule(self) -> Rule {
         match self {
@@ -100,10 +121,19 @@ impl Opt {
 pub struct Valued {
     pub opt: Opt,
     pub target: Option<(i32, i32)>,
-    /// Drive units.
+    /// Drive units: the value it is chosen by (the controller's, less
+    /// fear, with the exploration term).
     pub value: i64,
     /// The variable it serves most.
     pub need: Need,
+    /// The model-based value (drive units).
+    pub model: i64,
+    /// Which controller's value it took.
+    pub by: Controller,
+    /// The exploration term and the fear term in `value` (drive units).
+    pub explore: i64,
+    pub fear: i64,
+    pub recall: Recall,
 }
 
 /// The option under way.
@@ -218,13 +248,17 @@ struct MindV1 {
     /// The places it would look for water and for food, as worked out
     /// lately (see [`MindV1::search_target`]).
     sought: [Option<Sought>; 2],
-    /// What a tick awake in the dark costs now (see
-    /// [`MindV1::awake_in_the_dark`]); set while its options are valued,
-    /// zero between decisions.
-    #[serde(skip)]
-    awake: i64,
     /// The patch it last came to eat at (see [`Model::found`]).
     patch: Option<(i32, i32)>,
+    /// The values it learned of its options ([`learn`]).
+    values: learn::Values,
+    /// Its episodes, places and fear ([`memory`]).
+    memory: memory::Memory,
+    /// The exploration samples of the current discount horizon, and that
+    /// horizon's number.
+    explore: Option<(u64, [i16; learn::KINDS])>,
+    /// The coarse state of this decision (see [`learn::coarse`]).
+    state: u16,
 }
 
 /// A place to look for water or food, worked out at `tick` in the region
@@ -241,6 +275,9 @@ struct Sought {
 /// the day; working it out every tick for every agent cost a third of the
 /// speed).
 const SOUGHT_FOR: Tick = 60;
+
+/// Keys the stream of exploration samples apart from the motor's.
+const EXPLORE_SALT: u64 = 0x6578_706c_6f72_6521;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BrainV1 {
@@ -320,8 +357,11 @@ impl MindV1 {
             reward: 0,
             excess: [0; 3],
             sought: [None; 2],
-            awake: 0,
             patch: None,
+            values: learn::Values::default(),
+            memory: memory::Memory::default(),
+            explore: None,
+            state: 0,
         }
     }
 
@@ -449,24 +489,7 @@ impl MindV1 {
                 term(w, x + drift[idx(j)].max(0) * ticks.max(0), n.exponent) - term(w, x, n.exponent)
             })
             .sum();
-        grow + self.awake * ticks.max(0)
-    }
-
-    /// The circadian part of sleep pressure (Borbély 1982; Daan, Beersma &
-    /// Borbély 1984): in the dark the body wants to sleep whatever its
-    /// energy, because darkness releases melatonin and light suppresses it
-    /// (Lewy et al. 1980). It is an interoceptive signal of
-    /// `brain.v1.dark_sleepiness` of the fatigue scale, felt while awake
-    /// in the dark and gone asleep; a tick of it weighs its drive over the
-    /// discount horizon, as pain does ([`MindV1::illness`]). Every option
-    /// that keeps it awake at night is charged it for its ticks; sleeping
-    /// and the night's routine are not.
-    fn awake_in_the_dark(night: bool, n: &V1Numbers) -> i64 {
-        if !night {
-            return 0;
-        }
-        let w = n.weight[idx(Need::Fatigue)];
-        term(w, n.dark_sleepiness * 1000, n.exponent) / n.discount_half.max(1)
+        grow
     }
 
     /// The value of looking for what serves `need`: the hope of finding it
@@ -580,7 +603,17 @@ impl MindV1 {
         let known = [std::cell::Cell::new(i64::MIN), std::cell::Cell::new(i64::MIN)];
         let mut push = |opt: Opt, target: Option<(i32, i32)>, value: i64, need: Need| {
             if value > i64::MIN {
-                out.push(Valued { opt, target, value, need });
+                out.push(Valued {
+                    opt,
+                    target,
+                    value,
+                    need,
+                    model: value,
+                    by: Controller::Model,
+                    explore: 0,
+                    fear: 0,
+                    recall: Recall::None,
+                });
                 if matches!(opt, Opt::DrinkHere | Opt::GoToWater) {
                     known[0].set(known[0].get().max(value));
                 } else if matches!(opt, Opt::EatHere | Opt::GoToFood) {
@@ -590,7 +623,6 @@ impl MindV1 {
         };
         let night = obs.light < NIGHT;
         let step = self.step_cost(l, night, n);
-        self.awake = Self::awake_in_the_dark(night, n);
         let m = &self.v0;
         let tick = obs.tick;
 
@@ -732,7 +764,7 @@ impl MindV1 {
             let (steps, ticks) = at.map_or((0, 0), |t| way(&self.v0, obs, t));
             let gain = self.walk_and_consume(l, 0, ticks, Need::Thirst, self.model.drink, FULL, step, n);
             let v = self.search_value(l, Need::Thirst, gain, steps, ticks, step, n);
-            if v > 0 && self.can_walk(l, ticks) {
+            if self.can_walk(l, ticks) {
                 push(Opt::SearchWater, at, v, Need::Thirst);
             }
         }
@@ -741,7 +773,7 @@ impl MindV1 {
             let (steps, ticks) = at.map_or((0, 0), |t| way(&self.v0, obs, t));
             let gain = self.walk_and_consume(l, 0, ticks, Need::Hunger, bite, meal, step, n);
             let v = self.search_value(l, Need::Hunger, gain, steps, ticks, step, n);
-            if v > 0 && self.can_walk(l, ticks) {
+            if self.can_walk(l, ticks) {
                 push(Opt::SearchFood, at, v, Need::Hunger);
             }
         }
@@ -757,14 +789,28 @@ impl MindV1 {
         match (obs.asleep, night) {
             (true, true) => push(Opt::KeepSleeping, None, self.sleep_value(l, false, None, n).max(0), Need::Fatigue),
             (true, false) => push(Opt::KeepSleeping, None, self.sleep_value(l, false, till_night, n), Need::Fatigue),
-            (false, true) => push(Opt::Night, None, self.sleep_value(l, true, None, n).max(0), Need::Fatigue),
+            // The night's routine walks to the camp or a roost first: that
+            // walk, in the dark, is paid; lying down here is the other way.
+            (false, true) => {
+                let sleep = self.sleep_value(l, true, None, n).max(0);
+                match self.v0.night_goal(obs) {
+                    Some(t) => {
+                        let (steps, ticks) = way(&self.v0, obs, t);
+                        let walk = steps * step + self.meanwhile(l, Some(Need::Fatigue), ticks, n);
+                        push(Opt::Night, Some(t), discount(sleep, ticks, n) - walk, Need::Fatigue);
+                        push(Opt::Sleep, None, sleep, Need::Fatigue);
+                    }
+                    None => push(Opt::Night, None, sleep, Need::Fatigue),
+                }
+            }
             (false, false) => push(Opt::Sleep, None, self.sleep_value(l, true, till_night, n), Need::Fatigue),
         }
 
         // Heat and cold.
         if l[idx(Need::Heat)] > 0 {
-            let (steps, ticks) = self.cool_place(obs, view, n).map_or((0, 0), |t| way(&self.v0, obs, t));
-            push(Opt::SeekCool, None, self.thermal(l, Need::Heat, steps, ticks, step, n), Need::Heat);
+            let at = self.cool_place(obs, view, n);
+            let (steps, ticks) = at.map_or((0, 0), |t| way(&self.v0, obs, t));
+            push(Opt::SeekCool, at, self.thermal(l, Need::Heat, steps, ticks, step, n), Need::Heat);
         }
         // At night the night routine (v0's: lying down beside the others)
         // is how it gets warm; waking to walk about would cost more.
@@ -789,8 +835,64 @@ impl MindV1 {
             push(Opt::Rest, None, 0, rest_need);
             push(Opt::Social, None, n.company - Self::illness(l, n), rest_need);
         }
-        self.awake = 0;
+        self.arbitrate(&mut out, obs, l, n);
         out
+    }
+
+    /// Each option's value from the controller more certain of it, and the
+    /// exploration term within that uncertainty ([`learn`]).
+    fn arbitrate(&mut self, out: &mut [Valued], obs: &Observation, l: &Levels, n: &V1Numbers) {
+        let dominant = drive::dominant(l, n);
+        let night = obs.light < NIGHT;
+        // Fear (6.3): of each step in the dark, and of a place where it was
+        // hurt; felt now as the fear of a step it might take.
+        let (dark, dark_recall) = if night { self.memory.dark_fear(obs.tick) } else { (0, Recall::None) };
+        let felt = if dark == 0 {
+            0
+        } else if dark < self.step_cost(l, night, n) {
+            1
+        } else {
+            2
+        };
+        self.state = learn::coarse(dominant, l[idx(dominant)], night, !obs.others.is_empty(), felt);
+        let draws = self.explore.map_or([0; learn::KINDS], |e| e.1);
+        let curious = i64::from(obs.temperament.curiosity);
+        let fearful = i64::from(obs.temperament.fearfulness);
+        let alone = obs.others.is_empty();
+        for o in out.iter_mut() {
+            let stake = term(n.weight[idx(o.need)], l[idx(o.need)], n.exponent);
+            let a = self.values.arbitrate(self.state, o.opt, o.model, stake);
+            let v = a.value;
+            o.by = a.by;
+            // Exploration: a sample within the uncertainty, and curiosity:
+            // the learning progress, or the novelty, of the option here, by
+            // the curiosity gene (6.5).
+            // Only exploring (looking where it has not been lately) earns it
+            // (6.5: the bonus of `Explore(region)`).
+            let explores = matches!(o.opt, Opt::SearchFood | Opt::SearchWater);
+            o.explore = i64::from(draws[o.opt as usize]) * a.uncertainty / 1000;
+            if explores {
+                o.explore += a.progress.max(a.novelty) * curious / 1000;
+                // Neophobia (6.5): the novelty alarms as much as it
+                // attracts, by the fearfulness gene, unless others are near
+                // (a secure base).
+                o.fear = if alone { a.novelty * fearful / 1000 } else { 0 };
+            }
+            if let Some(t) = o.target.filter(|t| *t != (obs.x, obs.y)) {
+                let steps = i64::from((t.0 - obs.x).abs().max((t.1 - obs.y).abs()));
+                let (place, there) = self.memory.place_fear(obs.tick, t);
+                let walk = steps * dark;
+                o.fear += walk + place;
+                o.recall = if place > walk {
+                    there
+                } else if walk > 0 {
+                    dark_recall
+                } else {
+                    Recall::None
+                };
+            }
+            o.value = v.saturating_add(o.explore).saturating_sub(o.fear);
+        }
     }
 
     /// A place to look for water (`water`) or food: v0's choice of an
@@ -864,13 +966,30 @@ impl MindV1 {
             opt: best.opt,
             target: best.target,
             since: tick,
-            drive: Drive::Homeostatic { need: best.need, deviation, value: points(best.value), margin: points(margin) },
+            drive: Drive::Valued {
+                need: best.need,
+                deviation,
+                value: points(best.value),
+                margin: points(margin),
+                by: best.by,
+                explore: points(best.explore),
+                fear: points(best.fear),
+                recall: best.recall,
+            },
             instead: runner.map_or(Rule::Unknown, |r| r.opt.rule()),
         });
+        self.values.chose(self.state, best.opt, best.model, n);
         best
     }
 
-    fn decide(&mut self, obs: &Observation, rng: &mut Stream, v0n: &BrainNumbers, n: &V1Numbers) -> (Action, Cause) {
+    fn decide(
+        &mut self,
+        obs: &Observation,
+        rng: &mut Stream,
+        keys: (u64, u64),
+        v0n: &BrainNumbers,
+        n: &V1Numbers,
+    ) -> (Action, Cause) {
         let m = &mut self.v0;
         m.n = *v0n;
         m.cause = Cause::default();
@@ -884,11 +1003,38 @@ impl MindV1 {
         // What the senses say (it learns from that), and what it reckons.
         let sensed = interocept(obs, n);
         self.learn(&sensed, obs.asleep, n);
+        // Pain that set in is a hurt: an episode (6.4).
+        let (stepped, harm) = match self.last {
+            Some((before, _, _, step)) => {
+                let p = idx(Need::Pain);
+                (step, memory::hurt(before[p], sensed[p], n.weight[p], n.exponent))
+            }
+            None => (Step::None, 0),
+        };
+        self.memory.tick(
+            obs.tick,
+            (obs.x, obs.y),
+            stepped == Step::Dark,
+            stepped != Step::None,
+            obs.light < NIGHT,
+            harm,
+        );
+        if obs.asleep {
+            self.memory.consolidate();
+        }
         let mut l = sensed;
         beyond_the_top(&mut l, &mut self.excess, &self.model.drift(), obs.asleep);
+        drive::circadian(&mut l, obs.light < NIGHT, n);
         let d = drive::drive(&l, n);
         self.reward = self.drive - d;
         self.drive = d;
+        self.values.tick(&l, &self.model.drift(), n);
+        // The exploration of this discount horizon.
+        let epoch = obs.tick / n.discount_half.max(1) as u64;
+        if self.explore.is_none_or(|e| e.0 != epoch) {
+            let mut r = stream(keys.0, keys.1 ^ EXPLORE_SALT, Subsystem::Brain, obs.agent.0, epoch);
+            self.explore = Some((epoch, learn::draws(&mut r)));
+        }
         let (action, cause, did) = self.act(obs, &view, rng, air, &l, n);
         self.v0.note_tried(action);
         let step = match action {
@@ -1168,7 +1314,7 @@ impl Brain for BrainV1 {
             .map(|obs| {
                 let mut rng = stream(self.seed, self.salt, Subsystem::Brain, obs.agent.0, tick);
                 let mind = self.minds.entry(obs.agent).or_insert_with(|| MindV1::new(&n));
-                let (action, cause) = mind.decide(obs, &mut rng, &v0n, &n);
+                let (action, cause) = mind.decide(obs, &mut rng, (self.seed, self.salt), &v0n, &n);
                 causes.push(cause);
                 Decision { agent: obs.agent, action }
             })

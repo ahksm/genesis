@@ -174,6 +174,66 @@ pub enum Drive {
     /// the drive of one need at full deviation and full weight), as they
     /// were when the option was chosen.
     Homeostatic { need: Need, deviation: u16, value: i32, margin: i32 },
+    /// Mind v1 from its version 2 (steps 2 and 3 of the design): as
+    /// `Homeostatic`, and also which controller's value decided (`by`:
+    /// the model's prediction, or the value learned from what the option
+    /// brought before), the exploration term in the value (drive points:
+    /// a sample within the uncertainty of the estimate), the fear term
+    /// taken off it (drive points), and the memory that fear came from.
+    Valued {
+        need: Need,
+        deviation: u16,
+        value: i32,
+        margin: i32,
+        by: Controller,
+        explore: i32,
+        fear: i32,
+        recall: Recall,
+    },
+}
+
+/// Which controller's value decided a choice of mind v1
+/// (`docs/design/mind-v1.md`, 6.2). Only append.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Controller {
+    /// Model-based: predicted from the body model and the places it
+    /// remembers.
+    #[default]
+    Model,
+    /// Model-free: learned from what the option brought when it was
+    /// chosen in a like state before.
+    Learned,
+}
+
+impl Controller {
+    pub fn id(self) -> &'static str {
+        match self {
+            Controller::Model => "model",
+            Controller::Learned => "learned",
+        }
+    }
+}
+
+/// A remembered episode that changed a choice of mind v1 (6.4): its kind
+/// and how many days ago it happened. Only append.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Recall {
+    #[default]
+    None,
+    /// It was hurt walking in the dark.
+    HurtInTheDark { days: u16 },
+    /// It was hurt at or near the place the option leads to.
+    HurtThere { days: u16 },
+}
+
+impl Recall {
+    pub fn text(self) -> String {
+        match self {
+            Recall::None => String::new(),
+            Recall::HurtInTheDark { days } => format!("it was hurt walking in the dark {days} days ago"),
+            Recall::HurtThere { days } => format!("it was hurt there {days} days ago"),
+        }
+    }
 }
 
 /// A body variable mind v1 regulates (its drives, `docs/design/mind-v1.md`,
@@ -538,7 +598,7 @@ impl Drive {
             Drive::Malaise(_) => "malaise",
             Drive::Urge(_) => "urge",
             Drive::Dark(_) => "light",
-            Drive::Homeostatic { need, .. } => need.id(),
+            Drive::Homeostatic { need, .. } | Drive::Valued { need, .. } => need.id(),
         }
     }
 
@@ -555,7 +615,7 @@ impl Drive {
             | Drive::Dark(v) => i32::from(v),
             Drive::Cold(t) | Drive::Heat(t) => i32::from(t),
             Drive::Felt(t) => i32::from(t),
-            Drive::Homeostatic { deviation, .. } => i32::from(deviation / 10),
+            Drive::Homeostatic { deviation, .. } | Drive::Valued { deviation, .. } => i32::from(deviation / 10),
         }
     }
 
@@ -583,6 +643,24 @@ impl Drive {
                 need.id(),
                 deviation / 10
             ),
+            Drive::Valued { need, deviation, value, margin, by, explore, fear, recall } => {
+                let mut t = format!(
+                    "{} {}% off its set point; the option was worth {value} ({} value), {margin} more than the next best",
+                    need.id(),
+                    deviation / 10,
+                    by.id()
+                );
+                if explore != 0 {
+                    t.push_str(&format!("; {explore:+} of it exploration"));
+                }
+                if fear != 0 {
+                    t.push_str(&format!("; fear took {fear} off"));
+                }
+                if recall != Recall::None {
+                    t.push_str(&format!(" ({})", recall.text()));
+                }
+                t
+            }
         }
     }
 }

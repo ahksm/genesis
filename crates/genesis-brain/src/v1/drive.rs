@@ -73,6 +73,24 @@ pub fn beyond_the_top(l: &mut Levels, excess: &mut [i64; 3], drift: &Levels, asl
     }
 }
 
+/// The circadian process of the two-process model of sleep (Borbély 1982;
+/// Daan, Beersma & Borbély 1984): the sleep pressure felt is the
+/// homeostatic one (energy spent) shifted by a circadian signal of
+/// amplitude `brain.v1.dark_sleepiness`, a tenth of the homeostatic range
+/// in the model's parameters (Skeldon, Dijk & Derks 2014, after Daan et
+/// al. 1984). It is opponent: in the dark the felt pressure is raised
+/// (darkness releases melatonin, light suppresses it: Lewy et al. 1980), in
+/// daylight it is lowered, because the circadian pacemaker actively keeps
+/// a diurnal primate awake by day (Edgar, Dement & Fuller 1993: without it,
+/// wake comes in bouts of minutes and the animal naps through the day).
+/// The phase is read from the light seen, as the pacemaker is entrained by
+/// it.
+pub fn circadian(l: &mut Levels, dark: bool, n: &V1Numbers) {
+    let i = idx(Need::Fatigue);
+    let c = n.dark_sleepiness * 1000;
+    l[i] = if dark { (l[i] + c).min(MOST) } else { (l[i] - c).max(0) };
+}
+
 /// The drive of one variable with weight `w` (‰) at deviation `x`.
 pub fn term(w: i64, x: i64, exponent: u32) -> i64 {
     let x = x.clamp(0, MOST);

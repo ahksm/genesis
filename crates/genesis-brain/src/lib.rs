@@ -20,7 +20,7 @@ pub mod v0;
 pub mod v1;
 
 pub use any::{AnyBrain, Kind};
-pub use cause::{Cause, Drive, Need, Rule, Target, TargetFrom};
+pub use cause::{Cause, Controller, Drive, Need, Recall, Rule, Target, TargetFrom};
 
 use genesis_core::numbers::{NumberDef, Override};
 use genesis_core::{Decision, EntityId, Observation, Tick};

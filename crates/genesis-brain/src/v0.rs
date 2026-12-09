@@ -2416,6 +2416,27 @@ impl Mind {
     /// Night, once no need sends it off: to the camp, then beside the
     /// others (or home) to sleep. `heat`: a heating body goes to keep
     /// cool first (mind v1 weighs heat itself).
+    /// Where the night routine ([`Mind::night_settle`]) would walk before
+    /// it lies down, as far as it can tell now: its camp when it is away
+    /// from it within reach, else its roost. Pure (mind v1 values the walk
+    /// by it); it does not change what the routine does.
+    pub(crate) fn night_goal(&self, obs: &Observation) -> Option<(i32, i32)> {
+        if self.carer_in_sight(obs).is_some() {
+            return None;
+        }
+        if let Some((camp, reached)) = self.night_place(obs, CAMP_RADIUS) {
+            let d = chebyshev(camp.0, camp.1, obs.x, obs.y);
+            let sleeper = obs.others.iter().any(|o| o.asleep);
+            if d > reached && d <= NIGHT_RETURN && !sleeper && obs.energy >= ENERGY_NIGHT_GIVE_UP {
+                return Some(camp);
+            }
+        }
+        if !obs.others.is_empty() || obs.energy < ENERGY_NIGHT_GIVE_UP {
+            return None;
+        }
+        self.roost(obs).filter(|t| *t != (obs.x, obs.y))
+    }
+
     pub(crate) fn night_settle(
         &mut self,
         obs: &Observation,

@@ -29,7 +29,7 @@ fn a_world_runs_with_the_brain_it_was_made_with() {
     let (ok, stdout, stderr) = genesis(&["new", d, "--seed", "4", "--agents", "4", "--brain", "v1"]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("genesis.brain.v1.homeostatic"), "{stdout}");
-    assert!(info(&v1).contains("мозг genesis.brain.v1.homeostatic v1"));
+    assert!(info(&v1).contains("мозг genesis.brain.v1.homeostatic v2"));
     for _ in 0..2 {
         let (ok, _, stderr) = genesis(&["run", d, "--for", "3h", "--speed", "max", "--quiet"]);
         assert!(ok, "{stderr}");
