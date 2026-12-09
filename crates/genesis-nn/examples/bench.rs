@@ -5,7 +5,7 @@ use genesis_nn::{Activation, Mlp, ONE, Spec, Target, Trace, ratio};
 use std::time::Instant;
 
 fn main() {
-    for (inputs, hidden, outputs) in [(16u16, 32u16, 8u16), (32, 64, 16), (64, 128, 16)] {
+    for (inputs, hidden, outputs) in [(30u16, 16u16, 10u16), (16, 32, 8), (32, 64, 16), (64, 128, 16)] {
         let spec = Spec {
             inputs,
             hidden: vec![hidden],

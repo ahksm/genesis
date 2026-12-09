@@ -151,3 +151,16 @@ fn extreme_inputs_and_targets_do_not_overflow() {
     }
     assert_eq!(net.predict(&x).len(), 4);
 }
+
+#[test]
+fn update_is_train_with_one_target() {
+    let spec = xor_spec();
+    let mut a = Mlp::new(&spec, seed(5));
+    let mut b = a.clone();
+    let mut t = Trace::default();
+    for (x, y) in XOR {
+        a.update(&x, 0, y, 4, &mut t);
+        b.train(&x, &[Target { output: 0, value: y }], ONE >> 4, &mut t);
+    }
+    assert_eq!(a, b);
+}

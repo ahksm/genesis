@@ -316,6 +316,15 @@ impl Mlp {
         loss
     }
 
+    /// One temporal-difference style update of a single output: moves
+    /// output `output` toward `target` with learning rate 2^-`rate_shift`.
+    /// A shorthand for [`Mlp::train`] with one target, for minds that keep
+    /// one value per option. Returns the squared error before the step.
+    pub fn update(&mut self, x: &[Fx], output: u16, target: Fx, rate_shift: u8, trace: &mut Trace) -> i64 {
+        let rate = ONE >> u32::from(rate_shift).min(FRAC);
+        self.train(x, &[Target { output, value: target }], rate, trace)
+    }
+
     /// How much each input pushed output `output` at `x`: gradient × input
     /// (Shrikumar et al. 2016; Ancona et al. 2018). For a network without
     /// hidden layers the terms sum to the output minus its bias. Used to

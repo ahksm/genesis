@@ -45,10 +45,11 @@ outputs (a temporal-difference target is one output and one target), weights
 drawn from a seed, gradient × input attribution, BLAKE3 fingerprint, serde.
 No floating point, hash maps, clocks or I/O (`tests/purity.rs`).
 
-Speed on the 4-core work machine, release build (`--example bench`):
+Speed on the 4-core work machine, release build (`--example bench`; the first row comes from a later run, and timings vary between runs by up to about 2x):
 
 | Shape | Parameters | Forward | Train step |
 | --- | --- | --- | --- |
+| 30-16-10 (mind v1's option values) | 666 | 0.3 µs | 0.7 µs |
 | 16-32-8 | 808 | 0.6 µs | 1.7 µs |
 | 32-64-16 | 3 152 | 1.4 µs | 3.9 µs |
 | 64-128-16 | 10 384 | 5.4 µs | 13.9 µs |
