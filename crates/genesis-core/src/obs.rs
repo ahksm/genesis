@@ -1,6 +1,7 @@
 //! What an agent perceives. Observations are built from the state and
 //! given to the brain; the brain never reads the state directly.
 
+use crate::act::ActObs;
 use crate::ids::EntityId;
 use crate::life::Sex;
 use crate::lifecycle::LifeStage;
@@ -286,4 +287,7 @@ pub struct AgentObs {
     /// A young one at the breast: nursed in the last tick (by whom is not
     /// shown; the one nursing it is beside it).
     pub nursed: bool,
+    /// What it did with matter in the last tick, seen up close (on the
+    /// watcher's own patch, awake): `crate::act`.
+    pub act: Option<ActObs>,
 }

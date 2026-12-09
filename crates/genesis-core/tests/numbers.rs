@@ -32,6 +32,12 @@ fn defaults_are_the_rules_of_today() {
                 break_force_n: 600,
                 break_span_mm: 500,
             },
+            act: genesis_core::act::ActNumbers {
+                see_error_deg: 15,
+                see_error_pd_permille: 500,
+                skill_floor_permille: 300,
+                skill_half_blows: 200,
+            },
         }
     );
     let e = Physiology::default().endocrine;

@@ -579,6 +579,9 @@ with mind v1 steps 1–4.
   the mind calls `chose(obs, option)` for the option it takes and
   `observe(obs, prev_action, now)` each tick; `summary()` feeds the
   dossier. Tables only; genesis-nn may replace a table later.
+- Second part (rules v13): handling acts and blows struck are kept in the
+  core (`act.rs`), others' acts are seen up close in `AgentObs.act`, the
+  module imitates seen aims, and practice narrows the aiming error.
 
 ## 20. Questions to the owner and his decisions
 
@@ -621,6 +624,9 @@ The owner accepted all four proposals below on 7 December 2026.
   experiments into the mechanics of lithic production. *Journal of
   Archaeological Method and Theory* 30.
   https://doi.org/10.1007/s10816-022-09586-2
+- Mazur, J. E., & Hastie, R. (1978). Learning as accumulation: a
+  reexamination of the learning curve. *Psychological Bulletin*
+  85(6):1256–1274. https://doi.org/10.1037/0033-2909.85.6.1256
 - Morgan, T. J. H., Uomini, N. T., Rendell, L. E., Chouinard-Thuly, L.,
   Street, S. E., Lewis, H. M., Cross, C. P., Evans, C., Kearney, R., de la
   Torre, I., Whiten, A., & Laland, K. N. (2015). Experimental evidence for
