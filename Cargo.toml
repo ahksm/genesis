@@ -5,6 +5,7 @@ members = [
     "crates/genesis-pack",
     "crates/genesis-access",
     "crates/genesis-brain",
+    "crates/genesis-nn",
     "crates/genesis-log",
     "crates/genesis-runtime",
     "crates/genesis-view",
@@ -24,6 +25,7 @@ genesis-core = { path = "crates/genesis-core" }
 genesis-pack = { path = "crates/genesis-pack" }
 genesis-access = { path = "crates/genesis-access" }
 genesis-brain = { path = "crates/genesis-brain" }
+genesis-nn = { path = "crates/genesis-nn" }
 genesis-log = { path = "crates/genesis-log" }
 genesis-runtime = { path = "crates/genesis-runtime" }
 genesis-view = { path = "crates/genesis-view" }
