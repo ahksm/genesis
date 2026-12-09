@@ -88,6 +88,9 @@ const ACTIONS: Record<string, string> = {
   pick: 'picks up a stone or a stick',
   drop: 'drops what it holds',
   strike: 'strikes one stone with another',
+  cut: 'cuts with an edge',
+  break: 'breaks a stick over the knee',
+  place: 'places a piece on the site',
 };
 
 /** Шкала ощущаемой температуры на карточке, десятые °C. */

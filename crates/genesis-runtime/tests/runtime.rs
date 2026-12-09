@@ -512,7 +512,7 @@ fn a_world_with_old_rules_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 10 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 12 }), "{err}");
     assert!(
         err.to_string().starts_with("мир создан старой версией правил (v3); создайте новый мир командой genesis new"),
         "{err}"
@@ -535,7 +535,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     enum Record {
         Header(HeaderStart),
     }
-    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (8, 10));
+    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (10, 12));
     let dir = tempfile::tempdir().unwrap();
     let header = Record::Header(HeaderStart { format_version: 5, rules_version: 4, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
@@ -543,11 +543,11 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 10 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 12 }), "{err}");
     assert_eq!(
         err.to_string(),
         "мир создан старой версией правил (v4); создайте новый мир командой genesis new (эта версия программы \
-         считает по правилам v10)"
+         считает по правилам v12)"
     );
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { found: 4, .. })));
     assert!(matches!(inspect(dir.path()).err(), Some(RuntimeError::OldRules { found: 4, .. })));
@@ -563,7 +563,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     rt.close().unwrap();
     let snap = dir.path().join("snapshots").join(format!("snap-{:012}.bin", TICKS_PER_DAY));
     rewrite_frames(&snap, genesis_runtime::records::SNAPSHOT_MAGIC, |_, mut frame| {
-        assert_eq!(frame[0], 8, "a snapshot begins with its format version");
+        assert_eq!(frame[0], 10, "a snapshot begins with its format version");
         frame[0] = 5;
         frame
     });
@@ -907,7 +907,20 @@ fn golden_hash_is_stable_across_machines() {
 // 15fe45a537e164ac9051bd5e33b095e1d4950bb12976185e868b8b8d10740071.
 // (rules v10 after merging main: the value of this branch before was
 // e8e07320503dc19ba036e272c206925b0f17e0948f1327920157f36b797bb738.)
-const GOLDEN_DAY_ONE: &str = "9355f482ef896cdb5355cade9669ff9457396e874fa8d78e135b42f9fce68a80";
+//
+// Changed on purpose by cutting and breaking (#36: rules v11, actions v9,
+// format 9): pieces keep a groove depth, and acacia wood gained its
+// modulus of rupture and Young's modulus (Acacia nilotica, Mahmood et al.
+// 2016) in the hashed catalog. Brain v0 never cuts or breaks. The value
+// before was
+// 9355f482ef896cdb5355cade9669ff9457396e874fa8d78e135b42f9fce68a80.
+//
+// Changed on purpose by building sites (#36: rules v12, actions v10,
+// thermo v5, format 10): the versions are part of the hashed world, and
+// patch matter keeps placed pieces. Nothing is placed under brain v0, and
+// felt temperature without a site is computed as before. The value before
+// was 1670abececfe39efba7a7dac953fa4e0f48ac64e15f1f98ce1ed24f14d48518b.
+const GOLDEN_DAY_ONE: &str = "5a9a2498cb39066b847350576a8ed173813d9cc157150ab929e5e36545d9871e";
 
 /// Runs `rt` to `tick`, keeping what it decided and why at every tick.
 fn run_keeping_causes(
@@ -981,9 +994,9 @@ fn the_decision_log_gives_back_every_cause_after_a_restart_and_a_replay() {
 }
 
 #[test]
-fn a_world_of_format_7_is_refused_with_a_clear_message() {
-    // Format 8 (matter) changed the catalog and the state: a world written
-    // by rules v7 in format 7 cannot be read, and is told so.
+fn a_world_of_format_9_is_refused_with_a_clear_message() {
+    // Format 10 (sites) changed where pieces can be: a world written by
+    // rules v11 in format 9 cannot be read, and is told so.
     #[derive(serde::Serialize)]
     struct HeaderStart {
         format_version: u32,
@@ -995,10 +1008,10 @@ fn a_world_of_format_7_is_refused_with_a_clear_message() {
         Header(HeaderStart),
     }
     let dir = tempfile::tempdir().unwrap();
-    let header = Record::Header(HeaderStart { format_version: 7, rules_version: 7, rest: vec![1, 2, 3] });
+    let header = Record::Header(HeaderStart { format_version: 9, rules_version: 11, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
     bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 7, expected: 10 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 11, expected: 12 }), "{err}");
 }

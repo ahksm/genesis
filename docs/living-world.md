@@ -1236,6 +1236,85 @@ termination class, if a termination is off its angle band, if a flake comes
 off at 90°, or if a heavier hammer needs a harder swing. Haematite is not
 struck: its Young's modulus and toughness are not in the table.
 
+### Cutting and breaking
+
+Rules v11, format 9 (#36, design sections 8.2–8.3; `crates/genesis-core/src/work.rs`).
+Brain v0 does neither.
+
+- **`Cut { hand, target, at_permille }`** draws the sharpest edge of the
+  piece in `hand` (smallest radius, then smallest angle) across a piece of
+  wood, plant or animal matter held in the other hand or lying on one's
+  patch. Each minute deepens a groove across it; when the groove is as deep
+  as the piece is thick, the piece parts at `at_permille` of its length and
+  the part beyond falls to the ground (event `cut_through`). A natural
+  pebble or stick has no edge and cuts nothing: an edge has to be made first
+  (by `Strike`). **Sourced:** up to an edge angle of about 70° the angle
+  barely changes cutting time, above it cutting gets sharply worse (Key,
+  Proffitt, Stefani & Lycett 2016: 500 handaxes, cutting time on cardboard,
+  rope and neoprene; no slope reported). **Assumed:** 1 mm of groove a
+  minute with a sharp edge (radius ≤ 5 µm), slower in proportion to a larger
+  radius, a linear fall from 70° to nothing at 90°, and a 100 ‰ chance a
+  minute that the edge blunts by 1 µm.
+- **`Break(hand)`** bends the stick in `hand` over the knee with both hands
+  (the other hand must be free). It breaks in the middle when the hands'
+  moment F · span / 4 reaches the modulus of rupture times π d³ / 32; the
+  other half goes into the other hand (event `broke`). **Sourced:** the
+  modulus of rupture of dry acacia wood, 118–125 MPa (Acacia nilotica,
+  air-dry: Mahmood, Awan & Chughtai 2016). **Assumed:** 600 N of an adult's
+  hands (scaled by body size) over at most 500 mm. An adult then breaks dry
+  acacia up to 18 mm thick.
+- **Binding** waits until fibre, sinew or hide can be had (no stock gives
+  them yet) and its strengths have sources.
+
+**Bench.** `genesis lab wood` tabulates minutes to cut a 30 mm stick by
+edge angle and radius and the thickest stick broken by force. It fails if
+cutting time changes with the angle below the limit, if a more obtuse or a
+blunter edge cuts faster, if a 90° edge cuts, if more force breaks less, or
+if a shorter stick is easier to break.
+
+### Building sites and shelter
+
+Rules v12, format 10 (#36, design section 9; `crates/genesis-core/src/site.rs`).
+Brain v0 builds nothing.
+
+- **The site.** Each patch has a lattice of 32 × 32 cells of 0.25 m across
+  (8 × 8 m) and 16 levels up (4 m). `Place { hand, a, b }` lays the held
+  piece along the segment from spot `a` to spot `b`; its longest side must
+  match the segment's length within one cell. Placed pieces are seen by
+  everyone on the patch with their ends.
+- **Support (coarse).** A placed piece stays if both ends rest: on the
+  ground, or in a cell that another standing piece touches and that runs
+  across it (their horizontal directions are not parallel). So a pole
+  leaning on a beam stays, poles meeting from different sides hold each
+  other (a cone), parallel sticks leaning on each other fall. A piece with
+  an end on nothing falls to the ground (event `placed` with `stayed`
+  false). Taking a placed piece down (`Pick`) lets fall whatever rested only
+  on it (events `fell`). **Not yet:** sliding by friction angle, posts dug
+  into the ground, breaking when falling, decay.
+- **Cover.** A piece covers the cells it passes through by its thickness
+  over 250 mm (coverings add up to a full cell). A floor cell is sheltered
+  when at least half of the sky above 0.75 m is covered; its walls are the
+  coverage met at 0.5 m in eight directions. A site's roof and wall cover
+  are the means over its sheltered cells, and it holds one sleeper per
+  0.5 m² of them (assumed). Agents who rest or sleep on the patch take the
+  places in id order.
+- **Felt temperature.** For those inside, the rain term and the wetting by
+  rain are scaled by the open sky (one minus the roof cover) and the storm
+  wind term by one minus the wall cover. Shelter does not warm by itself:
+  in a full-scale wigwam replica the inside had 0.4 m/s of wind at 10.1 m/s
+  outside and stayed slightly colder than outside without a fire (Fowler et
+  al. 2023). Warmth inside comes from neighbours (huddling) and, later,
+  fire.
+
+**Bench.** `genesis lab shelter` builds a lean-to (sticks leaning on a
+ridge held by two crossed pairs of poles) and a cone of poles with more and
+more pieces, and prints the sheltered floor, sleepers, roof and wall cover.
+It fails if an empty site shelters, if more sticks shelter less, or if the
+lean-to stands without its ridge. Bare sticks reach walls of about half:
+wind inside is about half of outside, against 0.04 in the covered wigwam.
+Shelter of that kind needs a covering (grass, leaves, hide) that no stock
+gives yet.
+
 ## Правила мира и их порядок
 
 Каждый такт ядро выполняет системы правил по порядку. Список и версии
@@ -1357,6 +1436,12 @@ genesis new worlds/near0 --seed 7 --set world.near_radius=0 --set body.hunger_pe
 | `body.strike_error_deg` | 10 | 0–45 | degrees | largest error of the platform angle a blow lands at (assumed) | «Striking stone» |
 | `body.strike_error_pd_permille` | 300 | 0–900 | ‰ of the aimed depth | largest error of the platform depth (assumed) | «Striking stone» |
 | `matter.flake_k_milli` | 5 000 | 1–1 000 000 | k × 1000 | k in V = k·PT³·tan(EPA) (assumed) | «Striking stone» |
+| `matter.cut_um_per_tick` | 1 000 | 0–100 000 | µm a minute | groove depth a minute of cutting adds with a sharp edge (assumed) | «Cutting and breaking» |
+| `matter.sharp_um` | 5 | 1–1 000 | µm | edges at or below this radius cut at the full rate (assumed) | «Cutting and breaking» |
+| `matter.cut_angle_limit_deg` | 70 | 1–89 | degrees | edge angle up to which the angle does not slow cutting (Key et al. 2016) | «Cutting and breaking» |
+| `matter.edge_wear_permille` | 100 | 0–1 000 | ‰ of minutes | chance a minute of cutting blunts the edge by 1 µm (assumed) | «Cutting and breaking» |
+| `body.break_force_n` | 600 | 0–10 000 | N, for an adult (scaled by body size) | force of both hands bending a stick (assumed) | «Cutting and breaking» |
+| `body.break_span_mm` | 500 | 1–3 000 | mm | longest span between the hands (assumed) | «Cutting and breaking» |
 | `matter.fracture_factor` | 100 | 1–1 000 000 | × fracture energy | blow energy needed per unit fracture energy of the new surface (assumed) | «Striking stone» |
 | `brain.meal_gap` | 60 | 1–1 440 | такты | укусы одного вида дальше друг от друга — разные приёмы пищи | «Врождённое у агентов», отвращение к еде |
 | `brain.food_blame` | 720 (12 ч) | 1–10 080 | такты | пища, съеденная за столько до тошноты, считается виноватой | там же |

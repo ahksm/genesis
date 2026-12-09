@@ -296,6 +296,20 @@ enum LabCommand {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// Shelter bench: sheltered floor, sleepers, roof and wall cover of a lean-to and a cone of poles; exits
+    /// with an error if a check fails
+    Shelter {
+        /// Write the report to this file as well
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// Wood bench: cutting time by edge angle and radius, the thickest stick broken over the knee; exits
+    /// with an error if a check fails
+    Wood {
+        /// Write the report to this file as well
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -395,6 +409,8 @@ fn real_main() -> Result<()> {
             lab_run(&file, out.as_deref(), jobs, check_replay)
         }
         Command::Lab { command: LabCommand::Knap { blows, out } } => lab_knap(blows, out.as_deref()),
+        Command::Lab { command: LabCommand::Wood { out } } => lab_wood(out.as_deref()),
+        Command::Lab { command: LabCommand::Shelter { out } } => lab_shelter(out.as_deref()),
         Command::Verify { dir, pack } => check(&dir, pack.as_deref()),
         Command::Info { dir, pack } => info(&dir, pack.as_deref()),
         Command::Events { dir, last, all } => events(&dir, last, all),
@@ -1257,6 +1273,33 @@ fn lab_knap(blows: u32, out: Option<&Path>) -> Result<()> {
     }
     if !genesis_lab::knap::passed(&report) {
         bail!("knapping bench: a check failed");
+    }
+    Ok(())
+}
+
+/// `genesis lab wood`: prints the wood bench and fails if a check fails.
+fn lab_wood(out: Option<&Path>) -> Result<()> {
+    let catalog = genesis_pack::try_base()?;
+    let report = genesis_lab::wood::report(&catalog.substances, &genesis_core::RuleNumbers::default());
+    print!("{report}");
+    if let Some(path) = out {
+        std::fs::write(path, &report).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    if !genesis_lab::wood::passed(&report) {
+        bail!("wood bench: a check failed");
+    }
+    Ok(())
+}
+
+/// `genesis lab shelter`: prints the shelter bench and fails if a check fails.
+fn lab_shelter(out: Option<&Path>) -> Result<()> {
+    let report = genesis_lab::shelter::report();
+    print!("{report}");
+    if let Some(path) = out {
+        std::fs::write(path, &report).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    if !genesis_lab::shelter::passed(&report) {
+        bail!("shelter bench: a check failed");
     }
     Ok(())
 }

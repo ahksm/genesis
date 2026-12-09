@@ -29,8 +29,10 @@ use crate::numbers::RuleNumbers;
 use crate::params::{CORE_NORMAL, NEED_MAX, WorldConfig};
 use crate::reproduction::{self, Reproduction, founder_draw};
 use crate::rng::{Subsystem, below, chance, stream};
+use crate::site;
 use crate::terrain::{Patch, step_drop};
 use crate::time::{TICKS_PER_DAY, Tick, is_segment_end};
+use crate::work;
 use crate::world::{
     Activity, Body, DeadAgent, Discovery, Life, MAX_AGENTS, MAX_CELL_FOOD, MAX_FOOD_RADIUS, Pos, RELIEF_MARGIN,
     WorldState, sight_now,
@@ -535,6 +537,9 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 10: `Place` on a site; `Pick` takes placed pieces down, and what
+        // rested on them falls (`crate::site`).
+        // 9: `Cut` and `Break` (`crate::work`).
         // 8: `Strike` with a held piece; flakes fall to the ground.
         // 7: mating needs a body past puberty, conception follows the
         // ovarian cycle (`crate::endocrine`), suckling counts toward the
@@ -548,7 +553,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        8
+        10
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -731,8 +736,194 @@ fn act(
         Action::Strike { hand, target, blow } => {
             strike(w, id, pos, hand, target, blow, ev);
         }
+        Action::Cut { hand, target, at_permille } => {
+            cut(w, id, pos, hand, target, at_permille, ev);
+        }
+        Action::Break(hand) => {
+            break_stick(w, id, hand, ev);
+        }
+        Action::Place { hand, a, b } => {
+            place(w.state, id, pos, hand, a, b, ev);
+        }
     }
     done
+}
+
+fn other(hand: Hand) -> Hand {
+    if hand == Hand::Left { Hand::Right } else { Hand::Left }
+}
+
+/// The piece in `hand` and the one it works on: the piece in the other
+/// hand, or one lying on the agent's own patch.
+fn tool_and_target(
+    w: &WorldMut<'_>,
+    id: EntityId,
+    pos: Pos,
+    hand: Hand,
+    target: StrikeTarget,
+) -> Option<(EntityId, EntityId)> {
+    let hands = w.state.hands.get(id).copied()?;
+    let tool = hands.get(hand)?;
+    let piece = match target {
+        StrikeTarget::OtherHand => hands.get(other(hand))?,
+        StrikeTarget::Ground(piece) => {
+            let on_ground = w.state.pieces.get(piece).is_some_and(|p| p.at == Where::Ground { x: pos.x, y: pos.y });
+            if !on_ground {
+                return None;
+            }
+            piece
+        }
+    };
+    Some((tool, piece))
+}
+
+/// Puts a new piece on the ground of a patch.
+fn lay(s: &mut WorldState, pos: Pos, mut piece: matter::Piece) -> EntityId {
+    let pid = EntityId(s.next_entity);
+    s.next_entity += 1;
+    piece.at = Where::Ground { x: pos.x, y: pos.y };
+    s.pieces.insert(pid, piece);
+    let m = s.matter.entry((pos.x, pos.y)).or_default();
+    m.pieces.push(pid);
+    m.pieces.sort_unstable();
+    pid
+}
+
+/// `Cut`: the sharpest edge of the piece in `hand` deepens a groove across
+/// the target at `at_permille` of its length; when the groove is through,
+/// the part beyond it falls to the ground (`crate::work`).
+fn cut(
+    w: &mut WorldMut<'_>,
+    id: EntityId,
+    pos: Pos,
+    hand: Hand,
+    target: StrikeTarget,
+    at_permille: u16,
+    ev: &mut Events<'_>,
+) {
+    let t = w.state.tick;
+    let Some((tool, piece)) = tool_and_target(w, id, pos, hand, target) else { return };
+    let cfg = w.env.config;
+    let n = w.numbers.work;
+    let (Some(tp), Some(target_p)) = (w.state.pieces.get(tool), w.state.pieces.get(piece)) else { return };
+    let Some(edge) = work::sharpest(tp) else { return };
+    if !work::cuttable(&cfg.catalog.substances[usize::from(target_p.substance)]) {
+        return;
+    }
+    let rate = work::cut_rate_um(&edge, &n);
+    if rate == 0 {
+        return;
+    }
+    // Use blunts the edge now and then.
+    let mut r = stream(cfg.seed, cfg.rng_salt, Subsystem::Work, id.0, t);
+    if chance(&mut r, n.wear_permille)
+        && let Some(tp) = w.state.pieces.get_mut(tool)
+        && let Some(e) = tp.edges.iter_mut().find(|e| **e == edge)
+    {
+        e.radius_um = e.radius_um.saturating_add(1);
+    }
+    let Some(target_p) = w.state.pieces.get_mut(piece) else { return };
+    target_p.groove_um = target_p.groove_um.saturating_add(rate);
+    if target_p.groove_um < work::through_um(target_p) {
+        return;
+    }
+    let (kept, off) = work::split(target_p, u32::from(at_permille));
+    *target_p = kept;
+    let part = lay(w.state, pos, off);
+    ev.emit(Some(id), EventKind::CutThrough { tool, target: piece, part }, None);
+}
+
+/// `Break`: both hands bend the stick in `hand` over the knee; if it
+/// breaks, the other half goes into the other hand (`crate::work`).
+fn break_stick(w: &mut WorldMut<'_>, id: EntityId, hand: Hand, ev: &mut Events<'_>) {
+    let t = w.state.tick;
+    let Some(hands) = w.state.hands.get(id).copied() else { return };
+    let Some(piece) = hands.get(hand) else { return };
+    let carrying = w.state.reproduction.get(id).is_some_and(|r| r.carrying.is_some());
+    if hands.get(other(hand)).is_some() || (carrying && other(hand) == Hand::Left) {
+        return;
+    }
+    let cfg = w.env.config;
+    let n = w.numbers.work;
+    let size = w.state.life.get(id).map_or(1000, |l| cfg.catalog.life.size(l.age(t)));
+    let force = (u64::from(n.break_force_n) * u64::from(size) / 1000) as u32;
+    let Some(p) = w.state.pieces.get(piece) else { return };
+    if work::bend(p, &cfg.catalog.substances, force, n.break_span_mm) != work::Bend::Breaks {
+        return;
+    }
+    let (kept, half) = work::split(p, 500);
+    w.state.pieces.insert(piece, kept);
+    let pid = EntityId(w.state.next_entity);
+    w.state.next_entity += 1;
+    w.state.pieces.insert(pid, half);
+    hold(w.state, id, other(hand), pid);
+    ev.emit(Some(id), EventKind::Broke { piece, part: pid }, None);
+}
+
+/// The placed pieces of a patch as the site sees them.
+pub(crate) fn placed_on(s: &WorldState, key: (i32, i32)) -> Vec<site::Placed> {
+    let Some(m) = s.matter.get(&key) else { return Vec::new() };
+    m.placed
+        .iter()
+        .filter_map(|id| {
+            let p = s.pieces.get(*id)?;
+            match p.at {
+                Where::Placed { a, b, .. } => Some(site::Placed::of(*id, p, a, b)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Placed pieces of the patch that lost their support fall to its ground.
+fn settle(s: &mut WorldState, pos: Pos, ev: &mut Events<'_>) {
+    let key = (pos.x, pos.y);
+    for piece in site::unsupported(&placed_on(s, key)) {
+        if let Some(p) = s.pieces.get_mut(piece) {
+            p.at = Where::Ground { x: pos.x, y: pos.y };
+        }
+        let m = s.matter.entry(key).or_default();
+        m.placed.retain(|q| *q != piece);
+        m.pieces.push(piece);
+        m.pieces.sort_unstable();
+        ev.emit(None, EventKind::Fell { piece }, None);
+    }
+}
+
+/// `Place`: the piece in `hand` goes onto the site lattice of the patch
+/// from spot `a` to spot `b`, if it fits the segment; it stays if both
+/// ends rest on something, or falls to the ground.
+fn place(s: &mut WorldState, id: EntityId, pos: Pos, hand: Hand, a: site::Spot, b: site::Spot, ev: &mut Events<'_>) {
+    let Some(mut hands) = s.hands.get(id).copied() else { return };
+    let Some(piece) = hands.get(hand) else { return };
+    if !s.pieces.get(piece).is_some_and(|p| site::fits(p, a, b)) {
+        return;
+    }
+    hands.set(hand, None);
+    if hands.is_empty() {
+        s.hands.remove(id);
+    } else {
+        s.hands.insert(id, hands);
+    }
+    let key = (pos.x, pos.y);
+    if let Some(p) = s.pieces.get_mut(piece) {
+        p.at = Where::Placed { x: pos.x, y: pos.y, a, b };
+    }
+    let m = s.matter.entry(key).or_default();
+    m.placed.push(piece);
+    m.placed.sort_unstable();
+    let falls = site::unsupported(&placed_on(s, key));
+    let stayed = !falls.contains(&piece);
+    if !stayed {
+        if let Some(p) = s.pieces.get_mut(piece) {
+            p.at = Where::Ground { x: pos.x, y: pos.y };
+        }
+        let m = s.matter.entry(key).or_default();
+        m.placed.retain(|q| *q != piece);
+        m.pieces.push(piece);
+        m.pieces.sort_unstable();
+    }
+    ev.emit(Some(id), EventKind::Placed { piece, stayed }, None);
 }
 
 /// `Strike`: the piece in `hand` hits a piece held in the other hand or
@@ -819,17 +1010,23 @@ fn pick(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, target: PickTarget, ev: &m
     match target {
         PickTarget::Piece(piece) => {
             let Some(p) = w.state.pieces.get(piece) else { return };
-            if p.at != (Where::Ground { x: pos.x, y: pos.y }) || u64::from(p.mass_g) > max_g {
+            let placed = matches!(p.at, Where::Placed { x, y, .. } if (x, y) == key);
+            if (p.at != (Where::Ground { x: pos.x, y: pos.y }) && !placed) || u64::from(p.mass_g) > max_g {
                 return;
             }
             if let Some(m) = w.state.matter.get_mut(&key) {
                 m.pieces.retain(|q| *q != piece);
-                if m.is_empty() {
-                    w.state.matter.remove(&key);
-                }
+                m.placed.retain(|q| *q != piece);
             }
             hold(w.state, id, hand, piece);
             ev.emit(Some(id), EventKind::Picked { piece, stock: None }, None);
+            if placed {
+                // What rested on it may fall now.
+                settle(w.state, pos, ev);
+            }
+            if w.state.matter.get(&key).is_some_and(|m| m.is_empty()) {
+                w.state.matter.remove(&key);
+            }
         }
         PickTarget::Stock(stock) => {
             let catalog = &w.env.config.catalog;
@@ -980,10 +1177,12 @@ impl RuleSystem for Thermo {
         "genesis.thermo"
     }
     fn version(&self) -> u32 {
+        // 5: shelter: rain, wind and wetting scaled by the roof and wall
+        // cover of a site for those who rest or sleep in it (`crate::site`).
         // 4: the body notes whether it moved (sight sees motion).
         // 3: the cold tolerance gene shifts the comfort band.
         // 2: the fever set point.
-        4
+        5
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
         let phys = &w.env.config.physiology;
@@ -994,9 +1193,31 @@ impl RuleSystem for Thermo {
             *per_cell.entry((p.x, p.y)).or_default() += 1;
         }
         let ids: Vec<EntityId> = w.state.body.ids().collect();
+        // Sites with room left, by patch: those who rest or sleep there
+        // take the places in id order.
+        let mut sites: BTreeMap<(i32, i32), (site::Cover, u32)> = BTreeMap::new();
+        for (key, m) in &w.state.matter {
+            if !m.placed.is_empty() {
+                let c = site::cover(&placed_on(w.state, *key));
+                if c.sleepers > 0 {
+                    sites.insert(*key, (c, c.sleepers));
+                }
+            }
+        }
         for id in ids {
             let Some(pos) = w.state.pos.get(id).copied() else { continue };
             let act = w.scratch.act(id);
+            let lying = act.rested || matches!(w.state.activity.get(id), Some(Activity::Asleep { .. }));
+            let mut sheltered = site::Cover::default();
+            if lying
+                && let Some((c, left)) = sites.get_mut(&(pos.x, pos.y))
+                && *left > 0
+            {
+                *left -= 1;
+                sheltered = *c;
+            }
+            let open_sky = 1000 - sheltered.roof_permille.min(1000) as i32;
+            let open_wind = 1000 - sheltered.wall_permille.min(1000) as i32;
             let here = w.ground.patch(pos);
             let air = w.env.air_at(&now, &here);
             let mut neighbours = -1; // not oneself
@@ -1015,17 +1236,17 @@ impl RuleSystem for Thermo {
             let Some(body) = w.state.body.get_mut(id) else { continue };
 
             let mut felt = air;
-            let soaked = wading || now.raining;
             if wading {
                 felt -= i32::from(phys.felt_wading);
             }
             if now.raining {
-                felt -= i32::from(phys.felt_rain);
+                // Rain through the roof, or what one is still wet from.
+                felt -= i32::from(phys.felt_rain) * open_sky.max(i32::from(body.wet)) / 1000;
             } else if !wading {
                 felt -= i32::from(phys.felt_rain) * i32::from(body.wet) / 1000;
             }
             if now.storm {
-                felt -= i32::from(phys.felt_wind);
+                felt -= i32::from(phys.felt_wind) * open_wind / 1000;
             }
             if shade > 0 && now.light >= SHADE_LIGHT && air >= SHADE_AIR {
                 felt -= i32::from(shade);
@@ -1039,8 +1260,14 @@ impl RuleSystem for Thermo {
                 felt -= i32::from(phys.felt_snow_chill);
             }
             body.felt = felt.clamp(-1000, 1000) as i16;
-            body.wet =
-                if soaked { 1000 } else { body.wet.saturating_sub(phys.dry_per_tick + (air.max(0) / 30) as u16) };
+            let dried = body.wet.saturating_sub(phys.dry_per_tick + (air.max(0) / 30) as u16);
+            body.wet = if wading {
+                1000
+            } else if now.raining {
+                dried.max(open_sky as u16)
+            } else {
+                dried
+            };
 
             let critical = phys.critical_level;
             let (low, high) = (i32::from(phys.comfort_low) - tolerance, i32::from(phys.comfort_high) - tolerance);

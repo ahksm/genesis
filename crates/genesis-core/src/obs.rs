@@ -96,6 +96,9 @@ pub struct Observation {
     /// piece a `Pick` from a stock brings is not known before. Empty while
     /// asleep.
     pub stocks_here: Vec<u16>,
+    /// Pieces placed on the site lattice of its own patch, with their ends
+    /// (`crate::site`). Empty while asleep.
+    pub placed_here: Vec<(PieceObs, crate::site::Spot, crate::site::Spot)>,
 }
 
 /// A piece as seen and handled. The substance index stands for what the

@@ -124,7 +124,12 @@ fn action_index(asleep: bool, a: Action) -> usize {
         Action::Drink => 5,
         Action::Mate(_) => 6,
         Action::Nurse(_) | Action::Feed(_) | Action::Carry(_) | Action::PutDown => 7,
-        Action::Pick(_) | Action::Drop(_) | Action::Strike { .. } => 8,
+        Action::Pick(_)
+        | Action::Drop(_)
+        | Action::Strike { .. }
+        | Action::Cut { .. }
+        | Action::Break(_)
+        | Action::Place { .. } => 8,
     }
 }
 

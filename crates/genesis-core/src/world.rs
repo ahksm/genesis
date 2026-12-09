@@ -1683,6 +1683,7 @@ impl World {
             hands: self.held_obs(id),
             pieces_here: if asleep { Vec::new() } else { self.pieces_obs(pos) },
             stocks_here: if asleep { Vec::new() } else { self.stocks_obs(pos) },
+            placed_here: if asleep { Vec::new() } else { self.placed_obs(pos) },
         })
     }
 
@@ -1701,6 +1702,22 @@ impl World {
             .iter()
             .take(PIECES_SEEN)
             .filter_map(|p| self.state.pieces.get(*p).map(|q| PieceObs::of(*p, q)))
+            .collect()
+    }
+
+    /// Pieces placed on the site of the agent's patch (up to `PIECES_SEEN`).
+    fn placed_obs(&self, pos: Pos) -> Vec<(PieceObs, crate::site::Spot, crate::site::Spot)> {
+        let Some(m) = self.state.matter.get(&(pos.x, pos.y)) else { return Vec::new() };
+        m.placed
+            .iter()
+            .take(PIECES_SEEN)
+            .filter_map(|id| {
+                let p = self.state.pieces.get(*id)?;
+                match p.at {
+                    crate::matter::Where::Placed { a, b, .. } => Some((PieceObs::of(*id, p), a, b)),
+                    _ => None,
+                }
+            })
             .collect()
     }
 

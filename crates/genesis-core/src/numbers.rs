@@ -107,6 +107,7 @@ pub fn normalize(defs: &[NumberDef], overrides: &[Override]) -> Result<Vec<Overr
 const LIVING_WORLD_SCALE: &str = "docs/living-world.md, «Числа правил в метрах»";
 const LIVING_WORLD_G: &str = "docs/living-world.md, «Известные несоответствия (G1–G3)»";
 const KNAP: &str = "docs/design/material-culture.md, section 8.1 (assumed until fitted)";
+const WORK: &str = "docs/design/material-culture.md, sections 8.2–8.3 (assumed until fitted)";
 const MATERIAL_CULTURE: &str = "docs/design/material-culture.md, section 7 (assumed until sourced)";
 
 const BODY_REPRODUCTION: &str = "docs/body-reproduction.md";
@@ -275,6 +276,60 @@ pub const WORLD_NUMBERS: &[NumberDef] = &[
         about: "how much of a blow is lost before a flake comes off",
         source: KNAP,
     },
+    NumberDef {
+        name: "matter.cut_um_per_tick",
+        default: 1000,
+        min: 0,
+        max: 100000,
+        unit: "µm per tick (minute)",
+        about: "groove depth one minute of cutting adds with a sharp edge",
+        source: WORK,
+    },
+    NumberDef {
+        name: "matter.sharp_um",
+        default: 5,
+        min: 1,
+        max: 1000,
+        unit: "µm of edge radius",
+        about: "edges at or below it cut at the full rate; blunter ones slower in proportion",
+        source: WORK,
+    },
+    NumberDef {
+        name: "matter.cut_angle_limit_deg",
+        default: 70,
+        min: 1,
+        max: 89,
+        unit: "degrees",
+        about: "edge angle up to which the angle does not slow cutting (about 70°: Key et al. 2016)",
+        source: WORK,
+    },
+    NumberDef {
+        name: "matter.edge_wear_permille",
+        default: 100,
+        min: 0,
+        max: 1000,
+        unit: "‰ of cutting ticks",
+        about: "chance that a minute of cutting blunts the edge by 1 µm",
+        source: WORK,
+    },
+    NumberDef {
+        name: "body.break_force_n",
+        default: 600,
+        min: 0,
+        max: 10000,
+        unit: "N, for an adult (scaled by body size)",
+        about: "force of both hands bending a stick over the knee",
+        source: WORK,
+    },
+    NumberDef {
+        name: "body.break_span_mm",
+        default: 500,
+        min: 1,
+        max: 3000,
+        unit: "mm",
+        about: "longest span between the hands when bending a stick",
+        source: WORK,
+    },
 ];
 
 /// Core numbers that are not part of the config.
@@ -292,6 +347,9 @@ pub struct RuleNumbers {
     /// Numbers of striking stone (`body.swing_mm_s`, `body.strike_error_*`,
     /// `matter.*`).
     pub knap: crate::knap::KnapNumbers,
+    /// Numbers of cutting and breaking (`matter.cut_*`, `matter.sharp_um`,
+    /// `matter.edge_wear_permille`, `body.break_*`).
+    pub work: crate::work::WorkNumbers,
 }
 
 impl Default for RuleNumbers {
@@ -308,6 +366,14 @@ impl Default for RuleNumbers {
                 swing_mm_s: d("body.swing_mm_s") as u32,
                 error_deg: d("body.strike_error_deg") as u32,
                 error_pd_permille: d("body.strike_error_pd_permille") as u32,
+            },
+            work: crate::work::WorkNumbers {
+                cut_um_per_tick: d("matter.cut_um_per_tick") as u32,
+                sharp_um: d("matter.sharp_um") as u32,
+                angle_limit_deg: d("matter.cut_angle_limit_deg") as u32,
+                wear_permille: d("matter.edge_wear_permille") as u32,
+                break_force_n: d("body.break_force_n") as u32,
+                break_span_mm: d("body.break_span_mm") as u32,
             },
         }
     }
@@ -335,6 +401,12 @@ pub fn apply_world(overrides: &[Override], config: &mut WorldConfig) -> Result<R
             "body.strike_error_pd_permille" => n.knap.error_pd_permille = v as u32,
             "matter.flake_k_milli" => n.knap.flake_k_milli = v as u32,
             "matter.fracture_factor" => n.knap.fracture_factor = v as u32,
+            "matter.cut_um_per_tick" => n.work.cut_um_per_tick = v as u32,
+            "matter.sharp_um" => n.work.sharp_um = v as u32,
+            "matter.cut_angle_limit_deg" => n.work.angle_limit_deg = v as u32,
+            "matter.edge_wear_permille" => n.work.wear_permille = v as u32,
+            "body.break_force_n" => n.work.break_force_n = v as u32,
+            "body.break_span_mm" => n.work.break_span_mm = v as u32,
             name if config.physiology.endocrine.set(name, v as u32) => {}
             _ => return Err(unknown(&o.name)),
         }
@@ -356,6 +428,12 @@ pub fn world_values(config: &WorldConfig, n: &RuleNumbers) -> Vec<(&'static str,
         ("body.strike_error_pd_permille", i64::from(n.knap.error_pd_permille)),
         ("matter.flake_k_milli", i64::from(n.knap.flake_k_milli)),
         ("matter.fracture_factor", i64::from(n.knap.fracture_factor)),
+        ("matter.cut_um_per_tick", i64::from(n.work.cut_um_per_tick)),
+        ("matter.sharp_um", i64::from(n.work.sharp_um)),
+        ("matter.cut_angle_limit_deg", i64::from(n.work.angle_limit_deg)),
+        ("matter.edge_wear_permille", i64::from(n.work.wear_permille)),
+        ("body.break_force_n", i64::from(n.work.break_force_n)),
+        ("body.break_span_mm", i64::from(n.work.break_span_mm)),
     ];
     v.extend(config.physiology.endocrine.values());
     v

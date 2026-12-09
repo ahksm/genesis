@@ -518,6 +518,7 @@ write down the last link of the chain somewhere (it is shown by `info` and
 | `genesis-pack` | Built-in data pack `packs/base` (plant species, climates): reading and validation; ground packs on disk (`docs/pack-format.md`) |
 | `genesis-access` | Publication profiles, canonical JSON and the single access check `authorize` |
 | `genesis-brain` | Brain interface and brain v0 |
+| `genesis-nn` | Small learned networks for agent minds: integer fixed point, online learning, attribution; bit-for-bit repeatable |
 | `genesis-log` | Checksummed logs, hash chain, atomic file writes |
 | `genesis-runtime` | Shell: running, logs, snapshots, recovery, verification |
 | `genesis-view` | Local API v1 server and the embedded page with the map |

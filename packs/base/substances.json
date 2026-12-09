@@ -15,6 +15,7 @@
     "heap2009": "Heap, M. J., Vinciguerra, S., & Meredith, P. G. (2009). The evolution of elastic moduli with increasing crack damage during cyclic stressing of a basalt from Mt. Etna volcano. Tectonophysics 471: 153-160 (Introduction: earlier Mt. Etna models assumed a Young's modulus of 50-100 GPa; Etna basalt density 2700 kg/m3)",
     "husien2010": "Husien, M. S. (2010). Fracture behavior and mechanical characterization of obsidian: naturally occurring glass. MSc thesis, Oklahoma State University (Tables 3.1, 3.3, 3.4, 3.8: black, pink and red tiger obsidian; bulk density, Young's modulus by pulse-echo and nano-indentation, K_IC by SEVNB). https://www.deschutesmeridian.com/IAOS/pdf/husien_2004.pdf",
     "iwasa1981": "Iwasa, M., & Ueno, T. (1981). Fracture toughness of quartz and sapphire single crystals at room temperature. Zairyo 30(337): 1001-1004; as listed by NIST, Fracture Toughness / Fracture Energy Data for Ceramics, SiO2 (K_IC 0.85-1.15 MPa m^1/2 by plane). https://srdata.nist.gov/CeramicDataPortal/Tough/Ftgsio",
+    "mahmood2016": "Mahmood, A., Awan, A. R., & Chughtai, M. I. (2016). Pakistan Journal of Botany 48(5): 1813-1818, wood properties of Acacia nilotica (Table 4, air-dry at 12 % moisture, 12 logs: MOR 1240 ± 35.5 kg/cm2, MOE 86977 ± 7738 kg/cm2; green: MOR 815, MOE 48615 kg/cm2). https://www.pakbs.org/pjbot/PDFs/48(5)/07.pdf",
     "makeitfrom_quartz": "MakeItFrom.com, Crystalline Alpha Quartz (optical material): elastic (Young's) modulus 91 GPa (one value; single crystals vary with direction). https://www.makeitfrom.com/material-properties/Crystalline-Alpha-Quartz-Optical-Material"
   },
   "substances": [
@@ -183,7 +184,9 @@
       "fracture": "splitting",
       "colour": "#7a5532",
       "props": {
-        "density": { "value": [655, 880], "src": "fao_acacia", "analogue": "A. sieberiana, A. karroo, A. xanthophloea" }
+        "density": { "value": [655, 880], "src": "fao_acacia", "analogue": "A. sieberiana, A. karroo, A. xanthophloea" },
+        "elastic_modulus": { "value": [7770, 9290], "src": "mahmood2016", "analogue": "Acacia nilotica, air-dry (12 % moisture), MOE mean ± s.d." },
+        "flexural_strength": { "value": [118100, 125100], "src": "mahmood2016", "analogue": "Acacia nilotica, air-dry (12 % moisture), MOR mean ± s.d." }
       }
     },
     {
