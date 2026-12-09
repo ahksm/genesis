@@ -1305,9 +1305,11 @@ impl World {
         out
     }
 
-    /// What one agent at `pos` with `ear` hears of `sounds`, loudest first,
-    /// and the makers of the cries it caught (for the core only: a sleeper
-    /// knows the crying child beside it).
+    /// What one agent at `pos` with `ear` hears of `sounds`, loudest first
+    /// (voices after the other sounds, loudest first), and the makers of
+    /// the cries and the voices it caught (for the core only: a sleeper
+    /// knows the crying child beside it; a moan tells its maker when the
+    /// maker is seen).
     fn hear(
         &self,
         id: EntityId,
@@ -1323,7 +1325,9 @@ impl World {
             None => air_noise,
         };
         // (true bearing, margin over the need, kind heard, level)
-        let mut caught: Vec<(Option<u16>, Db10, SoundKind, Db10)> = Vec::new();
+        type Caught = (Option<u16>, Db10, SoundKind, Db10);
+        let mut caught: Vec<Caught> = Vec::new();
+        let mut voices: Vec<Caught> = Vec::new();
         let mut criers = Vec::new();
         if let Some((p, level)) = water {
             let need = ear.need(Band::Hz500, SoundKind::Water, air_noise);
@@ -1347,26 +1351,37 @@ impl World {
             if level < need {
                 continue;
             }
-            if matches!(*kind, SoundKind::CryLike | SoundKind::Voice) {
+            if *kind == SoundKind::CryLike {
                 criers.push(src.emitter);
             }
             let b = crate::signal::math::bearing(src.pos.x - pos.x, src.pos.y - pos.y);
             // Woken or not, it is told apart as an awake ear would.
             let heard_as = hearing::kind_heard(*kind, level, ear.awake_need(src.band, noise));
+            if *kind == SoundKind::Voice {
+                // A voice (a moan, rules v13) is attended to apart from the
+                // other sounds: listed after them, so that it changes
+                // nothing else that is heard (`harm.rs`).
+                if heard_as == SoundKind::Voice {
+                    criers.push(src.emitter);
+                }
+                voices.push((b, level - need, heard_as, level));
+                continue;
+            }
             caught.push((b, level - need, heard_as, level));
         }
-        caught.sort_by(|a, b| b.3.cmp(&a.3).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
+        let order = |a: &Caught, b: &Caught| b.3.cmp(&a.3).then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0));
+        caught.sort_by(order);
         caught.truncate(hearing::HEARD_MAX);
+        voices.sort_by(order);
+        voices.truncate(hearing::HEARD_MAX);
         let (seed, salt) = (self.config.seed, self.config.rng_salt);
-        let heard = caught
-            .into_iter()
-            .enumerate()
-            .map(|(nth, (b, margin, kind, level))| HeardObs {
-                kind,
-                level,
-                bearing: b.map(|b| hearing::blur(seed, salt, id.0, self.state.tick, nth as u32, b, margin)),
-            })
-            .collect();
+        let blur = |nth: usize, (b, margin, kind, level): Caught| HeardObs {
+            kind,
+            level,
+            bearing: b.map(|b| hearing::blur(seed, salt, id.0, self.state.tick, nth as u32, b, margin)),
+        };
+        let mut heard: Vec<HeardObs> = caught.into_iter().enumerate().map(|(nth, c)| blur(nth, c)).collect();
+        heard.extend(voices.into_iter().enumerate().map(|(nth, c)| blur(hearing::HEARD_MAX + nth, c)));
         (heard, criers)
     }
 

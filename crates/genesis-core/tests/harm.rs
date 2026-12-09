@@ -64,7 +64,12 @@ fn a_fall_a_wound_and_a_moan_are_seen_and_heard_close_by() {
     assert!(o.harm.hurt > 0, "the fall of the last tick is seen");
     assert!(o.harm.wound > 500, "the wound is seen on the same patch");
     assert!(o.harm.moaning, "pain at 60 % moans, and the moan is heard from one seen");
-    assert!(w.observe(b).unwrap().heard.iter().any(|h| h.kind == SoundKind::Voice));
+    let heard = w.observe(b).unwrap().heard;
+    assert!(heard.iter().any(|h| h.kind == SoundKind::Voice));
+    // A voice is listed after every other sound: it changes nothing else
+    // that is heard (nor the bearing errors drawn by their place).
+    let first_voice = heard.iter().position(|h| h.kind == SoundKind::Voice).unwrap();
+    assert!(heard[first_voice..].iter().all(|h| h.kind == SoundKind::Voice));
     assert_eq!(o.harm.limp, 0, "standing: no limp");
     // It walks: the limp is seen, and the fall is no longer new.
     let mut w = w;

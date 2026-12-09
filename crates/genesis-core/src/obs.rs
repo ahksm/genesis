@@ -81,7 +81,8 @@ pub struct Observation {
     /// its top shows over the ground between, a fire's light in the dark.
     pub far: Vec<FarObs>,
     /// Sounds heard this tick, loudest first (at most
-    /// [`crate::hearing::HEARD_MAX`]): a coarse kind, the level at the ear
+    /// [`crate::hearing::HEARD_MAX`]; from rules v13 voices, a moan, are
+    /// listed after them, at most as many again): a coarse kind, the level at the ear
     /// and a bearing with the ear's error. Never who made it: a sound
     /// tells its maker only when the maker is also seen. Asleep, only
     /// what is loud enough to wake (see `docs/living-world.md`, «Слух»).
