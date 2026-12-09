@@ -99,6 +99,9 @@ pub struct Observation {
     /// Pieces placed on the site lattice of its own patch, with their ends
     /// (`crate::site`). Empty while asleep.
     pub placed_here: Vec<(PieceObs, crate::site::Spot, crate::site::Spot)>,
+    /// Those seen to die in the last tick (rules v13): in sight as a
+    /// lying body would be. Empty while asleep.
+    pub deaths_seen: Vec<DeathSeen>,
 }
 
 /// A piece as seen and handled. The substance index stands for what the
@@ -283,4 +286,46 @@ pub struct AgentObs {
     /// A young one at the breast: nursed in the last tick (by whom is not
     /// shown; the one nursing it is beside it).
     pub nursed: bool,
+    /// What can be seen of the body's harm (rules v13), each only as far
+    /// as a human eye or ear makes it out (`crate::harm`):
+    pub harm: HarmSeen,
+}
+
+/// What others see and hear of an agent's harm, at the distance they are
+/// from it (`crate::harm`). Zero where it cannot be made out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarmSeen {
+    /// It took a step in the last tick (motion is seen farther than a
+    /// still body: `crate::sight`).
+    pub moving: bool,
+    /// A limp: the gait of a body walking on a wound, graded by the
+    /// wound's severity now, ‰. Seen while it walks, as far as a person's
+    /// action can be recognised.
+    pub limp: u16,
+    /// Lying (asleep or resting) and not walking.
+    pub lying: bool,
+    /// The wound itself, severity now ‰: seen only close (as food items
+    /// are: its own patch and the eight beside).
+    pub wound: u16,
+    /// Signs of illness close by (a flushed face, vomiting, shivering):
+    /// the worst illness's severity, ‰, from the level at which it shows.
+    pub ill: u16,
+    /// Its moaning is heard (pain at the moaning level) and it is seen:
+    /// a sound tells its maker only when the maker is also seen.
+    pub moaning: bool,
+    /// It was hurt in the last tick (a fall): the severity of the new
+    /// injury, ‰. A fall is a gross movement, seen wherever it is seen.
+    pub hurt: u16,
+    /// It was given a bite in the last tick (seen close).
+    pub fed: bool,
+    /// It ate in the last tick (seen close).
+    pub ate: bool,
+}
+
+/// Someone seen to die in the last tick, where it fell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeathSeen {
+    pub id: EntityId,
+    pub dx: i8,
+    pub dy: i8,
 }

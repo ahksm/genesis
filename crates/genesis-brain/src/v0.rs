@@ -3243,6 +3243,7 @@ mod tests {
             pieces_here: Vec::new(),
             stocks_here: Vec::new(),
             placed_here: Vec::new(),
+            deaths_seen: Vec::new(),
         }
     }
 
@@ -3306,6 +3307,7 @@ mod tests {
             distress: false,
             pregnant_visible: false,
             nursed: false,
+            harm: Default::default(),
         });
         // It sets off at once or after a short pause.
         let first = (0..5).map(|_| mind.decide(&obs, &mut rng)).find(|a| *a != Action::Rest);
@@ -3396,6 +3398,7 @@ mod tests {
                         distress: false,
                         pregnant_visible: false,
                         nursed: false,
+                        harm: Default::default(),
                     });
                 }
             }
@@ -3697,6 +3700,7 @@ mod tests {
                 distress: false,
                 pregnant_visible: false,
                 nursed: false,
+                harm: Default::default(),
             },
             AgentObs {
                 id: EntityId(3),
@@ -3710,6 +3714,7 @@ mod tests {
                 distress: false,
                 pregnant_visible: false,
                 nursed: false,
+                harm: Default::default(),
             },
         ];
         let night = Observation {
@@ -3787,6 +3792,7 @@ mod tests {
             distress: false,
             pregnant_visible: false,
             nursed: false,
+            harm: Default::default(),
         };
         let well = Observation { others: vec![other], ..view_obs() };
         let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
@@ -3812,6 +3818,7 @@ mod tests {
             distress: false,
             pregnant_visible: false,
             nursed: false,
+            harm: Default::default(),
         };
         let steps_away = |visibly_ill: bool| {
             let mut mind = Mind::default();
@@ -3949,6 +3956,7 @@ mod tests {
             distress: false,
             pregnant_visible: false,
             nursed: false,
+            harm: Default::default(),
         }
     }
 

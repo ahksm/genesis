@@ -83,6 +83,9 @@ pub struct Act {
     pub drop: u16,
     /// Species and units of a plant eaten in this tick.
     pub ate: Option<(u16, u16)>,
+    /// It took a bite in this tick (of a plant or of operator food, by
+    /// itself or given).
+    pub bit: bool,
     /// Drank from stagnant water.
     pub drank_stagnant: bool,
     /// The step failed (illness or injury).
@@ -537,6 +540,8 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 11: `Feed` reaches anyone beside past the age of solid food (not
+        // only a child under the feeding age).
         // 10: `Place` on a site; `Pick` takes placed pieces down, and what
         // rested on them falls (`crate::site`).
         // 9: `Cut` and `Break` (`crate::work`).
@@ -553,7 +558,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        10
+        11
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -562,7 +567,7 @@ impl RuleSystem for Actions {
         }
         let ids: Vec<EntityId> = w.state.body.ids().collect();
         let mut mates = Vec::new();
-        let mut fed: BTreeMap<EntityId, (u16, u16)> = BTreeMap::new();
+        let mut fed: BTreeMap<EntityId, Option<(u16, u16)>> = BTreeMap::new();
         for id in ids {
             let action = chosen.get(&id).copied().unwrap_or(Action::Idle);
             let act = act(w, id, action, &mut fed, ev);
@@ -574,7 +579,8 @@ impl RuleSystem for Actions {
         // A bite given counts as eaten by the child (poisonous food too).
         for (child, ate) in fed {
             if let Some(a) = w.scratch.acts.get_mut(&child) {
-                a.ate = a.ate.or(Some(ate));
+                a.ate = a.ate.or(ate);
+                a.bit = true;
             }
         }
         reproduction::resolve_matings(w, &mates, ev);
@@ -586,7 +592,7 @@ fn act(
     w: &mut WorldMut<'_>,
     id: EntityId,
     action: Action,
-    fed: &mut BTreeMap<EntityId, (u16, u16)>,
+    fed: &mut BTreeMap<EntityId, Option<(u16, u16)>>,
     ev: &mut Events<'_>,
 ) -> Act {
     let t = w.state.tick;
@@ -667,7 +673,11 @@ fn act(
             done.drop = step_drop(here.elevation, there.elevation, there.rugged);
         }
         Action::Eat if !solid || carrier_eats_first(w, id) => {}
-        Action::Eat => done.ate = eat(w, id, id, pos, ev),
+        Action::Eat => {
+            let bite = eat(w, id, id, pos, ev);
+            done.bit = bite.is_some();
+            done.ate = bite.flatten();
+        }
         Action::Drink if !solid => {}
         Action::Drink => {
             // The agent drinks from the deepest water within reach.
@@ -718,7 +728,8 @@ fn act(
             if reproduction::can_feed(w, id, child)
                 && let Some(ate) = eat(w, id, child, pos, ev)
             {
-                fed.entry(child).or_insert(ate);
+                let e = fed.entry(child).or_insert(None);
+                *e = e.or(ate);
             }
         }
         Action::Carry(child) => {
@@ -1091,10 +1102,16 @@ fn carrier_eats_first(w: &WorldMut<'_>, id: EntityId) -> bool {
 }
 
 /// Takes one bite at `pos` for `eater` (the agent itself, or a child it
-/// feeds): operator food first, then the plant of the cell. Returns the
-/// plant species and units eaten (none for operator food). The draw of
-/// digging by hand is the taker's.
-fn eat(w: &mut WorldMut<'_>, id: EntityId, eater: EntityId, pos: Pos, ev: &mut Events<'_>) -> Option<(u16, u16)> {
+/// feeds): operator food first, then the plant of the cell. Returns
+/// `None` when no bite was taken, else the plant species and units eaten
+/// (none for operator food). The draw of digging by hand is the taker's.
+fn eat(
+    w: &mut WorldMut<'_>,
+    id: EntityId,
+    eater: EntityId,
+    pos: Pos,
+    ev: &mut Events<'_>,
+) -> Option<Option<(u16, u16)>> {
     let t = w.state.tick;
     let patch = w.ground.patch(pos);
     let mut rec = record(w.state, pos);
@@ -1165,7 +1182,7 @@ fn eat(w: &mut WorldMut<'_>, id: EntityId, eater: EntityId, pos: Pos, ev: &mut E
         r.fed = Some((t, id, species));
     }
     ev.emit(Some(eater), EventKind::Ate { units }, None);
-    (slot < catalog.plants.len()).then_some((slot as u16, units))
+    Some((slot < catalog.plants.len()).then_some((slot as u16, units)))
 }
 
 /// Body heat: what the skin feels, shivering and sweating, and the core
@@ -1177,12 +1194,13 @@ impl RuleSystem for Thermo {
         "genesis.thermo"
     }
     fn version(&self) -> u32 {
+        // 6: the body notes whether it ate and whether it lay (others see it).
         // 5: shelter: rain, wind and wetting scaled by the roof and wall
         // cover of a site for those who rest or sleep in it (`crate::site`).
         // 4: the body notes whether it moved (sight sees motion).
         // 3: the cold tolerance gene shifts the comfort band.
         // 2: the fever set point.
-        5
+        6
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
         let phys = &w.env.config.physiology;
@@ -1256,6 +1274,8 @@ impl RuleSystem for Thermo {
                 felt += i32::from(phys.felt_moving);
             }
             body.moved = act.moved;
+            body.ate = act.bit;
+            body.lying = lying;
             if act.chilled {
                 felt -= i32::from(phys.felt_snow_chill);
             }

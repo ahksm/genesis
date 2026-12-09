@@ -38,10 +38,13 @@ use serde::{Deserialize, Serialize};
 /// 10: pieces can be placed on a site (`Where::Placed`, `PatchMatter`
 /// keeps the placed ones), the observation sees them; `Place` action,
 /// `Placed` and `Fell` events. Worlds of format 9 do not open.
-pub const FORMAT_VERSION: u32 = 10;
+/// 11: rules v13 (harm seen by others): the body keeps whether it ate and
+/// whether it lay in the last tick; the observation carries the harm seen of others and the deaths seen.
+/// Worlds of format 10 do not open: their bodies have no such fields.
+pub const FORMAT_VERSION: u32 = 11;
 
 /// The oldest format this version opens.
-pub const MIN_FORMAT_VERSION: u32 = 10;
+pub const MIN_FORMAT_VERSION: u32 = 11;
 
 /// The first format whose input log may hold [`WalRecord::Explained`].
 pub const EXPLAINED_FORMAT: u32 = 7;

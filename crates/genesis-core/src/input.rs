@@ -80,8 +80,9 @@ pub enum Action {
     Mate(EntityId),
     /// A lactating female nurses an adjacent or carried child under 3.
     Nurse(EntityId),
-    /// Take one bite from the food on one's own cell and give it to an
-    /// adjacent (or carried) child of feeding age.
+    /// Take one bite from the food on one's own cell and give it to
+    /// someone beside (or a carried child) past the age of solid food:
+    /// a child, or a grown one who does not walk to the food (rules v13).
     Feed(EntityId),
     /// Pick up an adjacent child under 3 (one at a time).
     Carry(EntityId),

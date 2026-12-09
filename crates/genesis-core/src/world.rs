@@ -20,7 +20,8 @@ use crate::lifecycle::{LifeStage, draw_adult_age};
 use crate::matter::{Hands, PatchMatter, Piece};
 use crate::numbers::RuleNumbers;
 use crate::obs::{
-    AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, PieceObs, SoundKind, Temperament,
+    AgentObs, CellObs, DeathSeen, FarKind, FarObs, FedObs, HarmSeen, HeardObs, HormoneObs, Observation, PieceObs,
+    SoundKind, Temperament,
 };
 use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
 use crate::reproduction::{Lactation, Reproduction, founder_draw, max_health};
@@ -80,6 +81,10 @@ pub struct Body {
     pub critical: [Option<EventId>; Need::COUNT],
     /// It took a step in the last tick: others see the motion (`sight.rs`).
     pub moved: bool,
+    /// It ate (or was given a bite) in the last tick, and it lay (asleep or
+    /// resting): others close by see it (`harm.rs`).
+    pub ate: bool,
+    pub lying: bool,
 }
 
 impl Body {
@@ -95,6 +100,8 @@ impl Body {
             wet: 0,
             critical: [None; Need::COUNT],
             moved: false,
+            ate: false,
+            lying: false,
         }
     }
 
@@ -1236,6 +1243,13 @@ impl World {
         young && (b.hunger > lh.distress || b.thirst > lh.distress || b.level(Need::Cold) > lh.distress)
     }
 
+    /// A body in pain at the moaning level, awake (`harm::moans`).
+    fn moans(&self, id: EntityId) -> bool {
+        let asleep = matches!(self.state.activity.get(id), Some(Activity::Asleep { .. }));
+        let pain = self.state.health.get(id).map_or(0, |h| h.feeling(&self.config.catalog, self.state.tick).pain);
+        crate::harm::moans(pain, asleep)
+    }
+
     /// What one agent perceives now.
     pub fn observe(&self, id: EntityId) -> Option<Observation> {
         let seen = self.seen_agents();
@@ -1266,6 +1280,9 @@ impl World {
             if self.in_distress(id) {
                 let cry = SoundSource { emitter: id.0, pos: *p, level: hearing::CRY_LEVEL, band: Band::Hz1k };
                 out.push((cry, SoundKind::CryLike));
+            } else if self.moans(id) {
+                let moan = SoundSource { emitter: id.0, pos: *p, level: crate::harm::MOAN_LEVEL, band: Band::Hz500 };
+                out.push((moan, SoundKind::Voice));
             }
         }
         if self.now.storm {
@@ -1330,7 +1347,7 @@ impl World {
             if level < need {
                 continue;
             }
-            if *kind == SoundKind::CryLike {
+            if matches!(*kind, SoundKind::CryLike | SoundKind::Voice) {
                 criers.push(src.emitter);
             }
             let b = crate::signal::math::bearing(src.pos.x - pos.x, src.pos.y - pos.y);
@@ -1385,6 +1402,7 @@ impl World {
                         .and_then(|r| r.pregnancy.as_ref())
                         .is_some_and(|p| p.day(tick) >= visible_from),
                     nursed: or.and_then(|r| r.nursed).is_some_and(|(at, _)| at + 1 == tick),
+                    harm: self.harm_of(other),
                 };
                 // A carried child shows with its carrier: a standing adult,
                 // moving when the carrier moved.
@@ -1400,6 +1418,29 @@ impl World {
                 (*p, seen, look)
             })
             .collect()
+    }
+
+    /// All that can be perceived of an agent's harm from close by (the
+    /// observer masks what its distance hides: `harm.rs`). `moaning` is
+    /// set by the observer's ear.
+    fn harm_of(&self, id: EntityId) -> HarmSeen {
+        let tick = self.state.tick;
+        let h = self.state.health.get(id);
+        let b = self.state.body.get(id);
+        let wound = h.and_then(|h| h.injury).map_or(0, |i| i.severity_at(tick));
+        let moving = b.is_some_and(|b| b.moved);
+        let worst = h.map_or(0, Health::worst_severity);
+        HarmSeen {
+            moving,
+            limp: if moving { wound } else { 0 },
+            lying: b.is_some_and(|b| b.lying),
+            wound,
+            ill: if worst >= crate::health::VISIBLE_SEVERITY { worst } else { 0 },
+            moaning: false,
+            hurt: h.and_then(|h| h.injury).filter(|i| i.since + 1 == tick).map_or(0, |i| i.severity_at(tick).max(1)),
+            fed: self.state.reproduction.get(id).and_then(|r| r.fed).is_some_and(|(at, _, _)| at + 1 == tick),
+            ate: b.is_some_and(|b| b.ate),
+        }
     }
 
     /// What one patch shows now (offsets left at zero).
@@ -1623,7 +1664,40 @@ impl World {
             if !in_sight && !woke_by_cry {
                 continue;
             }
-            others.push(AgentObs { dx: dx as i8, dy: dy as i8, ..*o });
+            // What of its harm this distance shows (`harm.rs`).
+            let close = sight::beside(dx, dy);
+            let h = o.harm;
+            let harm = HarmSeen {
+                moving: h.moving,
+                limp: if sight::within(dx, dy, crate::harm::GAIT_RANGE_CM) || close { h.limp } else { 0 },
+                lying: h.lying,
+                wound: if close { h.wound } else { 0 },
+                ill: if close { h.ill } else { 0 },
+                moaning: !o.distress && criers.contains(&o.id.0),
+                hurt: h.hurt,
+                fed: close && h.fed,
+                ate: close && h.ate,
+            };
+            others.push(AgentObs { dx: dx as i8, dy: dy as i8, harm, ..*o });
+        }
+        // Those who died in the last tick, seen as a body lying.
+        let mut deaths_seen = Vec::new();
+        if !asleep {
+            for d in self.state.dead.iter().rev().take_while(|d| d.died + 1 == tick) {
+                let (dx, dy) = (d.pos.x - pos.x, d.pos.y - pos.y);
+                if dx.abs().max(dy.abs()) > r {
+                    continue;
+                }
+                let look = Look::of(lh.size(d.age), true, false);
+                let seen = sight::beside(dx, dy)
+                    || full
+                        && sight::within(dx, dy, look.range_cm)
+                        && sight::line_clear(&mut ground, (0, 0), eye, (dx, dy), look.top_dm);
+                if seen {
+                    deaths_seen.push(DeathSeen { id: d.id, dx: dx as i8, dy: dy as i8 });
+                }
+            }
+            deaths_seen.reverse();
         }
         let far = if asleep { Vec::new() } else { self.far_sight(pos, eye, r) };
         if full {
@@ -1684,6 +1758,7 @@ impl World {
             pieces_here: if asleep { Vec::new() } else { self.pieces_obs(pos) },
             stocks_here: if asleep { Vec::new() } else { self.stocks_obs(pos) },
             placed_here: if asleep { Vec::new() } else { self.placed_obs(pos) },
+            deaths_seen,
         })
     }
 

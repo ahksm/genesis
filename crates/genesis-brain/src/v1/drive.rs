@@ -320,6 +320,7 @@ mod tests {
             pieces_here: Vec::new(),
             stocks_here: Vec::new(),
             placed_here: Vec::new(),
+            deaths_seen: Vec::new(),
             malaise: 0,
             pain: 0,
             fever: false,
