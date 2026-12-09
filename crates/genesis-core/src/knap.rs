@@ -204,6 +204,7 @@ pub fn strike(
         edges: vec![edge(r, length_mm), edge(r, length_mm)],
         cortex_permille: 0,
         wear_permille: 0,
+        groove_um: 0,
         from_stock: None,
         at: core.at,
     };

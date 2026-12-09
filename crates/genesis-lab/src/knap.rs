@@ -36,6 +36,7 @@ fn core(substance: u16) -> Piece {
         edges: Vec::new(),
         cortex_permille: 1000,
         wear_permille: 0,
+        groove_um: 0,
         from_stock: None,
         at: Where::Ground { x: 0, y: 0 },
     }

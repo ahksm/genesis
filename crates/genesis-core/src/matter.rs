@@ -196,6 +196,8 @@ pub struct Piece {
     /// Share of the surface still the weathered natural skin, ‰.
     pub cortex_permille: u16,
     pub wear_permille: u16,
+    /// Depth of a groove cut across the piece, µm (`crate::work`).
+    pub groove_um: u32,
     /// The stock it was taken from (index in the catalog's stocks), if any.
     pub from_stock: Option<u16>,
     pub at: Where,
@@ -372,6 +374,7 @@ pub fn stock_piece(
         edges: Vec::new(),
         cortex_permille: 1000,
         wear_permille: 0,
+        groove_um: 0,
         from_stock: Some(stock_index),
         at: Where::Ground { x, y },
     }

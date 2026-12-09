@@ -1236,6 +1236,42 @@ termination class, if a termination is off its angle band, if a flake comes
 off at 90°, or if a heavier hammer needs a harder swing. Haematite is not
 struck: its Young's modulus and toughness are not in the table.
 
+### Cutting and breaking
+
+Rules v11, format 9 (#36, design sections 8.2–8.3; `crates/genesis-core/src/work.rs`).
+Brain v0 does neither.
+
+- **`Cut { hand, target, at_permille }`** draws the sharpest edge of the
+  piece in `hand` (smallest radius, then smallest angle) across a piece of
+  wood, plant or animal matter held in the other hand or lying on one's
+  patch. Each minute deepens a groove across it; when the groove is as deep
+  as the piece is thick, the piece parts at `at_permille` of its length and
+  the part beyond falls to the ground (event `cut_through`). A natural
+  pebble or stick has no edge and cuts nothing: an edge has to be made first
+  (by `Strike`). **Sourced:** up to an edge angle of about 70° the angle
+  barely changes cutting time, above it cutting gets sharply worse (Key,
+  Proffitt, Stefani & Lycett 2016: 500 handaxes, cutting time on cardboard,
+  rope and neoprene; no slope reported). **Assumed:** 1 mm of groove a
+  minute with a sharp edge (radius ≤ 5 µm), slower in proportion to a larger
+  radius, a linear fall from 70° to nothing at 90°, and a 100 ‰ chance a
+  minute that the edge blunts by 1 µm.
+- **`Break(hand)`** bends the stick in `hand` over the knee with both hands
+  (the other hand must be free). It breaks in the middle when the hands'
+  moment F · span / 4 reaches the modulus of rupture times π d³ / 32; the
+  other half goes into the other hand (event `broke`). **Sourced:** the
+  modulus of rupture of dry acacia wood, 118–125 MPa (Acacia nilotica,
+  air-dry: Mahmood, Awan & Chughtai 2016). **Assumed:** 600 N of an adult's
+  hands (scaled by body size) over at most 500 mm. An adult then breaks dry
+  acacia up to 18 mm thick.
+- **Binding** waits until fibre, sinew or hide can be had (no stock gives
+  them yet) and its strengths have sources.
+
+**Bench.** `genesis lab wood` tabulates minutes to cut a 30 mm stick by
+edge angle and radius and the thickest stick broken by force. It fails if
+cutting time changes with the angle below the limit, if a more obtuse or a
+blunter edge cuts faster, if a 90° edge cuts, if more force breaks less, or
+if a shorter stick is easier to break.
+
 ## Правила мира и их порядок
 
 Каждый такт ядро выполняет системы правил по порядку. Список и версии
@@ -1357,6 +1393,12 @@ genesis new worlds/near0 --seed 7 --set world.near_radius=0 --set body.hunger_pe
 | `body.strike_error_deg` | 10 | 0–45 | degrees | largest error of the platform angle a blow lands at (assumed) | «Striking stone» |
 | `body.strike_error_pd_permille` | 300 | 0–900 | ‰ of the aimed depth | largest error of the platform depth (assumed) | «Striking stone» |
 | `matter.flake_k_milli` | 5 000 | 1–1 000 000 | k × 1000 | k in V = k·PT³·tan(EPA) (assumed) | «Striking stone» |
+| `matter.cut_um_per_tick` | 1 000 | 0–100 000 | µm a minute | groove depth a minute of cutting adds with a sharp edge (assumed) | «Cutting and breaking» |
+| `matter.sharp_um` | 5 | 1–1 000 | µm | edges at or below this radius cut at the full rate (assumed) | «Cutting and breaking» |
+| `matter.cut_angle_limit_deg` | 70 | 1–89 | degrees | edge angle up to which the angle does not slow cutting (Key et al. 2016) | «Cutting and breaking» |
+| `matter.edge_wear_permille` | 100 | 0–1 000 | ‰ of minutes | chance a minute of cutting blunts the edge by 1 µm (assumed) | «Cutting and breaking» |
+| `body.break_force_n` | 600 | 0–10 000 | N, for an adult (scaled by body size) | force of both hands bending a stick (assumed) | «Cutting and breaking» |
+| `body.break_span_mm` | 500 | 1–3 000 | mm | longest span between the hands (assumed) | «Cutting and breaking» |
 | `matter.fracture_factor` | 100 | 1–1 000 000 | × fracture energy | blow energy needed per unit fracture energy of the new surface (assumed) | «Striking stone» |
 | `brain.meal_gap` | 60 | 1–1 440 | такты | укусы одного вида дальше друг от друга — разные приёмы пищи | «Врождённое у агентов», отвращение к еде |
 | `brain.food_blame` | 720 (12 ч) | 1–10 080 | такты | пища, съеденная за столько до тошноты, считается виноватой | там же |

@@ -169,6 +169,19 @@ pub fn action_words(a: Action) -> String {
             };
             format!("strikes {on} (aimed at {}°, {:.1} mm deep)", blow.epa_deg, f64::from(blow.pd_dmm) / 10.0)
         }
+        Action::Cut { target, at_permille, .. } => {
+            let on = match target {
+                genesis_core::StrikeTarget::OtherHand => "the piece in the other hand".to_string(),
+                genesis_core::StrikeTarget::Ground(p) => format!("piece {p} on the ground"),
+            };
+            format!("cuts {on} at {} % of its length", at_permille / 10)
+        }
+        Action::Break(h) => {
+            format!(
+                "bends what the {} hand holds over the knee",
+                if h == genesis_core::Hand::Left { "left" } else { "right" }
+            )
+        }
     }
 }
 
@@ -189,6 +202,8 @@ pub fn action_id(a: Action) -> &'static str {
         Action::Pick(_) => "pick",
         Action::Drop(_) => "drop",
         Action::Strike { .. } => "strike",
+        Action::Cut { .. } => "cut",
+        Action::Break(_) => "break",
     }
 }
 

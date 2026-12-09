@@ -7,12 +7,14 @@
 //! - [`calibrate`]: the numbers of the procedural ground
 //!   (`genesis bench --calibrate-terrain`);
 //! - [`experiment`]: variants × seeds → one table (`genesis lab run`);
-//! - [`knap`]: the knapping bench (`genesis lab knap`).
+//! - [`knap`]: the knapping bench (`genesis lab knap`);
+//! - [`wood`]: the cutting and breaking bench (`genesis lab wood`).
 
 pub mod audit;
 pub mod calibrate;
 pub mod experiment;
 pub mod knap;
+pub mod wood;
 
 use anyhow::{Result, bail};
 use genesis_core::{Preset, WorldConfig};
