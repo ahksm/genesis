@@ -1,0 +1,5110 @@
+{
+ "format": "genesis.earth-animals.v1",
+ "about": "Animals of the lower Omo world (docs/design/animals-v1.md). Made by tools/earth/animals_lower_omo.py from fauna.json.",
+ "capacity": {
+  "rain_mm": 349,
+  "rain_source": "climate lower_omo (packs/earth-lower-omo/climates.json: Lodwar and Lokitaung tables)",
+  "soil": "medium",
+  "law": "log10 Bt = 1.78 log10 P - 1.32 (kg/km² of large herbivores; Fritz & Duncan 1994, medium soils)",
+  "a": 1.78,
+  "b": 1.32,
+  "soil_note": "One class for the whole region until a rock map is read (research 03 question 7)."
+ },
+ "cells": [
+  {
+   "row": 67,
+   "col": 214,
+   "lat": 6.5483,
+   "lon": 34.5,
+   "west": 33.99999,
+   "east": 34.99999,
+   "south": 6.16777,
+   "north": 6.92916
+  },
+  {
+   "row": 67,
+   "col": 215,
+   "lat": 6.5483,
+   "lon": 35.5,
+   "west": 34.99999,
+   "east": 35.99999,
+   "south": 6.16777,
+   "north": 6.92916
+  },
+  {
+   "row": 67,
+   "col": 216,
+   "lat": 6.5483,
+   "lon": 36.5,
+   "west": 35.99999,
+   "east": 36.99999,
+   "south": 6.16777,
+   "north": 6.92916
+  },
+  {
+   "row": 67,
+   "col": 217,
+   "lat": 6.5483,
+   "lon": 37.5,
+   "west": 36.99999,
+   "east": 37.99999,
+   "south": 6.16777,
+   "north": 6.92916
+  },
+  {
+   "row": 68,
+   "col": 214,
+   "lat": 5.7875,
+   "lon": 34.5,
+   "west": 33.99999,
+   "east": 34.99999,
+   "south": 5.40745,
+   "north": 6.16777
+  },
+  {
+   "row": 68,
+   "col": 215,
+   "lat": 5.7875,
+   "lon": 35.5,
+   "west": 34.99999,
+   "east": 35.99999,
+   "south": 5.40745,
+   "north": 6.16777
+  },
+  {
+   "row": 68,
+   "col": 216,
+   "lat": 5.7875,
+   "lon": 36.5,
+   "west": 35.99999,
+   "east": 36.99999,
+   "south": 5.40745,
+   "north": 6.16777
+  },
+  {
+   "row": 68,
+   "col": 217,
+   "lat": 5.7875,
+   "lon": 37.5,
+   "west": 36.99999,
+   "east": 37.99999,
+   "south": 5.40745,
+   "north": 6.16777
+  },
+  {
+   "row": 69,
+   "col": 214,
+   "lat": 5.0276,
+   "lon": 34.5,
+   "west": 33.99999,
+   "east": 34.99999,
+   "south": 4.64805,
+   "north": 5.40745
+  },
+  {
+   "row": 69,
+   "col": 215,
+   "lat": 5.0276,
+   "lon": 35.5,
+   "west": 34.99999,
+   "east": 35.99999,
+   "south": 4.64805,
+   "north": 5.40745
+  },
+  {
+   "row": 69,
+   "col": 216,
+   "lat": 5.0276,
+   "lon": 36.5,
+   "west": 35.99999,
+   "east": 36.99999,
+   "south": 4.64805,
+   "north": 5.40745
+  },
+  {
+   "row": 69,
+   "col": 217,
+   "lat": 5.0276,
+   "lon": 37.5,
+   "west": 36.99999,
+   "east": 37.99999,
+   "south": 4.64805,
+   "north": 5.40745
+  },
+  {
+   "row": 70,
+   "col": 214,
+   "lat": 4.2687,
+   "lon": 34.5,
+   "west": 33.99999,
+   "east": 34.99999,
+   "south": 3.88946,
+   "north": 4.64805
+  },
+  {
+   "row": 70,
+   "col": 215,
+   "lat": 4.2687,
+   "lon": 35.5,
+   "west": 34.99999,
+   "east": 35.99999,
+   "south": 3.88946,
+   "north": 4.64805
+  },
+  {
+   "row": 70,
+   "col": 216,
+   "lat": 4.2687,
+   "lon": 36.5,
+   "west": 35.99999,
+   "east": 36.99999,
+   "south": 3.88946,
+   "north": 4.64805
+  },
+  {
+   "row": 70,
+   "col": 217,
+   "lat": 4.2687,
+   "lon": 37.5,
+   "west": 36.99999,
+   "east": 37.99999,
+   "south": 3.88946,
+   "north": 4.64805
+  }
+ ],
+ "species": [
+  {
+   "id": "loxodonta_africana",
+   "name": "African bush elephant",
+   "binomial": "Loxodonta africana",
+   "order": "Proboscidea",
+   "family": "Elephantidae",
+   "mass_kg": 4400.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "mixed",
+   "water": "dependent",
+   "habitat": {
+    "grass": 0.6,
+    "shrub": 1.0,
+    "tree": 1.0,
+    "wet": 0.6
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    20,
+    50
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    12
+   ],
+   "surveys": [
+    {
+     "km2": 0.17,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    },
+    {
+     "km2": 0.05,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 660,
+    "young": 1,
+    "interbirth_d": 1825,
+    "maturity_d": 4978,
+    "longevity_y": 80
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1 (Omo 1965-67)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "hippopotamus_amphibius",
+   "name": "Hippopotamus",
+   "binomial": "Hippopotamus amphibius",
+   "order": "Cetartiodactyla",
+   "family": "Hippopotamidae",
+   "mass_kg": 1417.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "aquatic",
+   "habitat": {
+    "grass": 1.0,
+    "wet": 1.0
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    10,
+    100
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    3,
+    4,
+    5,
+    6,
+    7,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.16,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 235,
+    "young": 1,
+    "interbirth_d": 697,
+    "maturity_d": 2030,
+    "longevity_y": 54.5
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §2 (PanTHERIA; groups to hundreds)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "diceros_bicornis",
+   "name": "Black rhinoceros",
+   "binomial": "Diceros bicornis",
+   "order": "Perissodactyla",
+   "family": "Rhinocerotidae",
+   "mass_kg": 1181.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "dependent",
+   "habitat": {
+    "shrub": 1.0,
+    "tree": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    3
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "giraffa_camelopardalis",
+   "name": "Giraffe",
+   "binomial": "Giraffa camelopardalis",
+   "order": "Cetartiodactyla",
+   "family": "Giraffidae",
+   "mass_kg": 900.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "moderate",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 0.8,
+    "grass": 0.2
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    6,
+    11
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    11,
+    12,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.42,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 455,
+    "young": 1,
+    "interbirth_d": 608,
+    "maturity_d": 1634,
+    "longevity_y": 36
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1 (Omo 3-11)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "syncerus_caffer",
+   "name": "African buffalo",
+   "binomial": "Syncerus caffer",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 580.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "dependent",
+   "habitat": {
+    "grass": 1.0,
+    "wet": 0.8,
+    "tree": 0.5,
+    "shrub": 0.4
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    20,
+    126
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.68,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    },
+    {
+     "km2": 0.25,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 337,
+    "young": 1.1,
+    "interbirth_d": 639,
+    "maturity_d": 1684,
+    "longevity_y": 29.5
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1 (Omo 20-126)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "tragelaphus_oryx",
+   "name": "Common eland",
+   "binomial": "Tragelaphus oryx",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 570.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "mixed",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "grass": 0.6,
+    "tree": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    4,
+    180
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "surveys": [
+    {
+     "km2": 0.13,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    },
+    {
+     "km2": 0.66,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 271,
+    "young": 1,
+    "interbirth_d": 337,
+    "maturity_d": 672,
+    "longevity_y": 25
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1-2 (PanTHERIA 4; Omo herds to 180)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "equus_grevyi",
+   "name": "Grévy's zebra",
+   "binomial": "Equus grevyi",
+   "order": "Perissodactyla",
+   "family": "Equidae",
+   "mass_kg": 350.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.7,
+    "bare": 0.3
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    5,
+    20
+   ],
+   "ranges": [
+    3,
+    6,
+    7,
+    9,
+    10,
+    11,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    10,
+    11,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "hippotragus_equinus",
+   "name": "Roan antelope",
+   "binomial": "Hippotragus equinus",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 270.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "dependent",
+   "habitat": {
+    "grass": 1.0,
+    "tree": 0.6
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    8,
+    15
+   ],
+   "ranges": [
+    0,
+    1,
+    4,
+    5,
+    8,
+    12
+   ],
+   "today": [
+    0,
+    1,
+    4,
+    5,
+    8,
+    12
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "tragelaphus_strepsiceros",
+   "name": "Greater kudu",
+   "binomial": "Tragelaphus strepsiceros",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 213.5,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "moderate",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 1.0,
+    "rock": 0.5
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    5,
+    12
+   ],
+   "ranges": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.1,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 221,
+    "young": 1,
+    "interbirth_d": 365,
+    "maturity_d": 665,
+    "longevity_y": 23
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §2 (PanTHERIA 12)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "kobus_ellipsiprymnus",
+   "name": "Waterbuck",
+   "binomial": "Kobus ellipsiprymnus",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 210.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "riverine",
+   "habitat": {
+    "grass": 1.0,
+    "wet": 1.0,
+    "tree": 0.4
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    8,
+    30
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "hylochoerus_meinertzhageni",
+   "name": "Giant forest hog",
+   "binomial": "Hylochoerus meinertzhageni",
+   "order": "Cetartiodactyla",
+   "family": "Suidae",
+   "mass_kg": 188.5,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "mixed",
+   "water": "dependent",
+   "habitat": {
+    "tree": 1.0,
+    "wet": 0.4
+   },
+   "elevation_m": [
+    1000,
+    3800
+   ],
+   "activity": "night",
+   "group": [
+    6,
+    20
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "equus_quagga",
+   "name": "Plains zebra",
+   "binomial": "Equus quagga",
+   "order": "Perissodactyla",
+   "family": "Equidae",
+   "mass_kg": 175.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "dependent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.4
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    5,
+    375
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 6.3,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 371,
+    "young": 1,
+    "interbirth_d": 385,
+    "maturity_d": 710,
+    "longevity_y": 40
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1-2 (family ~5; Omo gatherings 200-375)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "alcelaphus_buselaphus",
+   "name": "Hartebeest",
+   "binomial": "Alcelaphus buselaphus",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 171.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.4
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    8,
+    30
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    12,
+    14
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    12,
+    14
+   ],
+   "surveys": [
+    {
+     "km2": 0.11,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "oryx_beisa",
+   "name": "Beisa oryx",
+   "binomial": "Oryx beisa",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 170.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "mixed",
+   "water": "independent",
+   "habitat": {
+    "grass": 0.8,
+    "shrub": 0.8,
+    "bare": 0.6
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    10,
+    60
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.08,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    },
+    {
+     "km2": 0.18,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1 (to 40 PanTHERIA, 60 Omo)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)"
+   }
+  },
+  {
+   "id": "panthera_leo",
+   "name": "Lion",
+   "binomial": "Panthera leo",
+   "order": "Carnivora",
+   "family": "Felidae",
+   "mass_kg": 161.5,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 1.0,
+    "tree": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    6,
+    20
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    9,
+    10
+   ],
+   "surveys": [
+    {
+     "km2": 0.108,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 109,
+    "young": 2.75,
+    "interbirth_d": 730,
+    "maturity_d": 988,
+    "longevity_y": 30
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "damaliscus_lunatus",
+   "name": "Topi (tiang)",
+   "binomial": "Damaliscus lunatus",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 136.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "dependent",
+   "habitat": {
+    "grass": 1.0,
+    "wet": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    10,
+    250
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+   ],
+   "surveys": [
+    {
+     "km2": 0.33,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    },
+    {
+     "km2": 1.04,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 238,
+    "young": 1,
+    "interbirth_d": null,
+    "maturity_d": 665,
+    "longevity_y": 18
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1 (Omo herds to 250)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "potamochoerus_larvatus",
+   "name": "Bushpig",
+   "binomial": "Potamochoerus larvatus",
+   "order": "Cetartiodactyla",
+   "family": "Suidae",
+   "mass_kg": 97.5,
+   "diet": {
+    "plant": 80.0,
+    "vertebrate": 20.0,
+    "invertebrate": 0.0
+   },
+   "guild": "omnivore",
+   "water": "dependent",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 0.8,
+    "wet": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    6,
+    15
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "phacochoerus_africanus",
+   "name": "Common warthog",
+   "binomial": "Phacochoerus africanus",
+   "order": "Cetartiodactyla",
+   "family": "Suidae",
+   "mass_kg": 82.5,
+   "diet": {
+    "plant": 90.0,
+    "vertebrate": 10.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.5
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    4,
+    18
+   ],
+   "ranges": [
+    0,
+    1,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "today": [
+    0,
+    1,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "surveys": [
+    {
+     "km2": 0.24,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §2 (Omo 2-18)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "tragelaphus_imberbis",
+   "name": "Lesser kudu",
+   "binomial": "Tragelaphus imberbis",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 81.58,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "tree": 0.5
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    3,
+    6
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.075,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    },
+    {
+     "km2": 0.31,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §2 (PanTHERIA 3)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)"
+   }
+  },
+  {
+   "id": "kobus_kob",
+   "name": "Kob",
+   "binomial": "Kobus kob",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 78.5,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "riverine",
+   "habitat": {
+    "grass": 1.0,
+    "wet": 1.0
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    15,
+    40
+   ],
+   "ranges": [
+    0,
+    1,
+    4,
+    5,
+    8,
+    9,
+    12
+   ],
+   "today": [
+    0,
+    1,
+    4,
+    5,
+    8,
+    9,
+    12
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "phacochoerus_aethiopicus",
+   "name": "Desert warthog",
+   "binomial": "Phacochoerus aethiopicus",
+   "order": "Cetartiodactyla",
+   "family": "Suidae",
+   "mass_kg": 71.0,
+   "diet": {
+    "plant": 90.0,
+    "vertebrate": 10.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "grass": 0.6,
+    "bare": 0.4
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    3,
+    10
+   ],
+   "ranges": [
+    11,
+    15
+   ],
+   "today": [
+    11,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "crocuta_crocuta",
+   "name": "Spotted hyena",
+   "binomial": "Crocuta crocuta",
+   "order": "Carnivora",
+   "family": "Hyaenidae",
+   "mass_kg": 63.0,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 1.0,
+    "tree": 0.5
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    4,
+    30
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.18,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 112,
+    "young": 1.9,
+    "interbirth_d": 441,
+    "maturity_d": 790,
+    "longevity_y": 41
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "nanger_granti",
+   "name": "Grant's gazelle",
+   "binomial": "Nanger granti",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 55.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "mixed",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.7,
+    "bare": 0.5
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    10,
+    30
+   ],
+   "ranges": [
+    4,
+    5,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    4,
+    5,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.33,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1 (Omo to 30)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "panthera_pardus",
+   "name": "Leopard",
+   "binomial": "Panthera pardus",
+   "order": "Carnivora",
+   "family": "Felidae",
+   "mass_kg": 55.0,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 1.0,
+    "rock": 0.8,
+    "grass": 0.3
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.049,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 97,
+    "young": 2.1,
+    "interbirth_d": 476,
+    "maturity_d": 811,
+    "longevity_y": 23
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §2 (solitary)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "orycteropus_afer",
+   "name": "Aardvark",
+   "binomial": "Orycteropus afer",
+   "order": "Tubulidentata",
+   "family": "Orycteropodidae",
+   "mass_kg": 52.35,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 0.0,
+    "invertebrate": 100.0
+   },
+   "guild": "insectivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 1.0,
+    "tree": 0.5
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "acinonyx_jubatus",
+   "name": "Cheetah",
+   "binomial": "Acinonyx jubatus",
+   "order": "Carnivora",
+   "family": "Felidae",
+   "mass_kg": 46.7,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    1,
+    4
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.012,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)"
+   }
+  },
+  {
+   "id": "redunca_redunca",
+   "name": "Bohor reedbuck",
+   "binomial": "Redunca redunca",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 44.05,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "riverine",
+   "habitat": {
+    "wet": 1.0,
+    "grass": 0.8
+   },
+   "elevation_m": null,
+   "activity": "dusk",
+   "group": [
+    2,
+    6
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "tragelaphus_scriptus",
+   "name": "Bushbuck",
+   "binomial": "Tragelaphus scriptus",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 43.25,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "riverine",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 0.6,
+    "wet": 0.6
+   },
+   "elevation_m": null,
+   "activity": "dusk",
+   "group": [
+    1,
+    2
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "hyaena_hyaena",
+   "name": "Striped hyena",
+   "binomial": "Hyaena hyaena",
+   "order": "Carnivora",
+   "family": "Hyaenidae",
+   "mass_kg": 41.71,
+   "diet": {
+    "plant": 10.0,
+    "vertebrate": 80.0,
+    "invertebrate": 10.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "grass": 0.6,
+    "bare": 0.6,
+    "rock": 0.5
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    3
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "litocranius_walleri",
+   "name": "Gerenuk",
+   "binomial": "Litocranius walleri",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 38.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "bare": 0.4
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    3,
+    8
+   ],
+   "ranges": [
+    6,
+    10,
+    11,
+    14,
+    15
+   ],
+   "today": [
+    6,
+    10,
+    11,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.17,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "redunca_fulvorufula",
+   "name": "Mountain reedbuck",
+   "binomial": "Redunca fulvorufula",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 29.5,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "moderate",
+   "habitat": {
+    "rock": 1.0,
+    "grass": 0.6
+   },
+   "elevation_m": null,
+   "activity": "dusk",
+   "group": [
+    4,
+    8
+   ],
+   "ranges": [
+    0,
+    1,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "papio_anubis",
+   "name": "Olive baboon",
+   "binomial": "Papio anubis",
+   "order": "Primates",
+   "family": "Cercopithecidae",
+   "mass_kg": 28.33,
+   "diet": {
+    "plant": 50.0,
+    "vertebrate": 40.0,
+    "invertebrate": 10.0
+   },
+   "guild": "omnivore",
+   "water": "dependent",
+   "habitat": {
+    "tree": 1.0,
+    "rock": 0.8,
+    "shrub": 0.6,
+    "grass": 0.4
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    40,
+    80
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 1.7,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 179,
+    "young": 1,
+    "interbirth_d": 753,
+    "maturity_d": null,
+    "longevity_y": 25
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1-2 (PanTHERIA 40-45; Omo 50)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "eudorcas_albonotata",
+   "name": "Mongalla gazelle",
+   "binomial": "Eudorcas albonotata",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 25.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0,
+    "wet": 0.5
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    10,
+    50
+   ],
+   "ranges": [
+    0,
+    4,
+    8
+   ],
+   "today": [
+    0,
+    4,
+    8
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "lycaon_pictus",
+   "name": "African wild dog",
+   "binomial": "Lycaon pictus",
+   "order": "Carnivora",
+   "family": "Canidae",
+   "mass_kg": 22.05,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 1.0,
+    "tree": 0.4
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    8,
+    20
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "surveys": [
+    {
+     "km2": 0.016,
+     "source": "research 03 §2: median of African estimates (TetraDENSITY)"
+    }
+   ],
+   "repro": {
+    "gestation_d": 71,
+    "young": 8.1,
+    "interbirth_d": 356,
+    "maturity_d": 817,
+    "longevity_y": 11
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §1 (Omo packs 7-9)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "sylvicapra_grimmia",
+   "name": "Common duiker",
+   "binomial": "Sylvicapra grimmia",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 19.5,
+   "diet": {
+    "plant": 90.0,
+    "vertebrate": 10.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "tree": 0.6,
+    "grass": 0.3
+   },
+   "elevation_m": null,
+   "activity": "dusk",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "aonyx_capensis",
+   "name": "African clawless otter",
+   "binomial": "Aonyx capensis",
+   "order": "Carnivora",
+   "family": "Mustelidae",
+   "mass_kg": 19.0,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 20.0,
+    "invertebrate": 80.0
+   },
+   "guild": "carnivore",
+   "water": "aquatic",
+   "habitat": {
+    "wet": 1.0
+   },
+   "elevation_m": null,
+   "activity": "dusk",
+   "group": [
+    1,
+    3
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "ourebia_ourebi",
+   "name": "Oribi",
+   "binomial": "Ourebia ourebi",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 17.25,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    2,
+    4
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "colobus_guereza",
+   "name": "Mantled guereza",
+   "binomial": "Colobus guereza",
+   "order": "Primates",
+   "family": "Cercopithecidae",
+   "mass_kg": 16.5,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "independent",
+   "habitat": {
+    "tree": 1.0
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    8,
+    15
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "hystrix_cristata",
+   "name": "Crested porcupine",
+   "binomial": "Hystrix cristata",
+   "order": "Rodentia",
+   "family": "Hystricidae",
+   "mass_kg": 16.25,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "mixed",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "rock": 0.8,
+    "grass": 0.5,
+    "tree": 0.5
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    4
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    9,
+    10,
+    11,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    9,
+    10,
+    11,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "cephalophus_harveyi",
+   "name": "Harvey's duiker",
+   "binomial": "Cephalophus harveyi",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 14.5,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "frugivore",
+   "water": "independent",
+   "habitat": {
+    "tree": 1.0
+   },
+   "elevation_m": [
+    600,
+    3000
+   ],
+   "activity": "day",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    1,
+    2,
+    5
+   ],
+   "today": [
+    1,
+    2,
+    5
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "caracal_caracal",
+   "name": "Caracal",
+   "binomial": "Caracal caracal",
+   "order": "Carnivora",
+   "family": "Felidae",
+   "mass_kg": 13.75,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "grass": 0.6,
+    "rock": 0.6,
+    "bare": 0.4
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "oreotragus_oreotragus",
+   "name": "Klipspringer",
+   "binomial": "Oreotragus oreotragus",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 13.0,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "independent",
+   "habitat": {
+    "rock": 1.0
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    2,
+    4
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "civettictis_civetta",
+   "name": "African civet",
+   "binomial": "Civettictis civetta",
+   "order": "Carnivora",
+   "family": "Viverridae",
+   "mass_kg": 12.0,
+   "diet": {
+    "plant": 40.0,
+    "vertebrate": 50.0,
+    "invertebrate": 10.0
+   },
+   "guild": "omnivore",
+   "water": "moderate",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 1.0,
+    "wet": 0.5
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "leptailurus_serval",
+   "name": "Serval",
+   "binomial": "Leptailurus serval",
+   "order": "Carnivora",
+   "family": "Felidae",
+   "mass_kg": 12.0,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "riverine",
+   "habitat": {
+    "wet": 1.0,
+    "grass": 0.8
+   },
+   "elevation_m": null,
+   "activity": "dusk",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "caracal_aurata",
+   "name": "African golden cat",
+   "binomial": "Caracal aurata",
+   "order": "Carnivora",
+   "family": "Felidae",
+   "mass_kg": 10.65,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "tree": 1.0
+   },
+   "elevation_m": [
+    600,
+    3600
+   ],
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    4,
+    5,
+    8,
+    9,
+    12
+   ],
+   "today": [],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "canis_aureus",
+   "name": "Golden jackal",
+   "binomial": "Canis aureus",
+   "order": "Carnivora",
+   "family": "Canidae",
+   "mass_kg": 10.35,
+   "diet": {
+    "plant": 10.0,
+    "vertebrate": 80.0,
+    "invertebrate": 10.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.8,
+    "bare": 0.5
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    2,
+    6
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "canis_adustus",
+   "name": "Side-striped jackal",
+   "binomial": "Canis adustus",
+   "order": "Carnivora",
+   "family": "Canidae",
+   "mass_kg": 10.25,
+   "diet": {
+    "plant": 20.0,
+    "vertebrate": 50.0,
+    "invertebrate": 30.0
+   },
+   "guild": "omnivore",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "tree": 0.8,
+    "wet": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    2,
+    4
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "canis_simensis",
+   "name": "Ethiopian wolf",
+   "binomial": "Canis simensis",
+   "order": "Carnivora",
+   "family": "Canidae",
+   "mass_kg": 10.0,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 100.0,
+    "invertebrate": 0.0
+   },
+   "guild": "carnivore",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0,
+    "rock": 0.5
+   },
+   "elevation_m": [
+    3000,
+    4500
+   ],
+   "activity": "day",
+   "group": [
+    6,
+    13
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    5,
+    6,
+    7,
+    10,
+    11
+   ],
+   "today": [],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "proteles_cristata",
+   "name": "Aardwolf",
+   "binomial": "Proteles cristata",
+   "order": "Carnivora",
+   "family": "Hyaenidae",
+   "mass_kg": 10.0,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 0.0,
+    "invertebrate": 100.0
+   },
+   "guild": "insectivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.8
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    2
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "canis_mesomelas",
+   "name": "Black-backed jackal",
+   "binomial": "Canis mesomelas",
+   "order": "Carnivora",
+   "family": "Canidae",
+   "mass_kg": 8.5,
+   "diet": {
+    "plant": 30.0,
+    "vertebrate": 60.0,
+    "invertebrate": 10.0
+   },
+   "guild": "omnivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 1.0,
+    "bare": 0.4
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    2,
+    6
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.74,
+     "source": "research 03 §2: PanTHERIA"
+    }
+   ],
+   "repro": {
+    "gestation_d": 62.5,
+    "young": 3.9,
+    "interbirth_d": 274,
+    "maturity_d": 241,
+    "longevity_y": 14
+   },
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "docs/research/03-animals.md §2 (pairs)",
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+   }
+  },
+  {
+   "id": "mellivora_capensis",
+   "name": "Honey badger",
+   "binomial": "Mellivora capensis",
+   "order": "Carnivora",
+   "family": "Mustelidae",
+   "mass_kg": 8.5,
+   "diet": {
+    "plant": 10.0,
+    "vertebrate": 70.0,
+    "invertebrate": 20.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 1.0,
+    "tree": 1.0,
+    "rock": 0.6,
+    "bare": 0.4
+   },
+   "elevation_m": null,
+   "activity": "any",
+   "group": [
+    1,
+    2
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "erythrocebus_patas",
+   "name": "Patas monkey",
+   "binomial": "Erythrocebus patas",
+   "order": "Primates",
+   "family": "Cercopithecidae",
+   "mass_kg": 8.09,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "omnivore",
+   "water": "moderate",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    15,
+    40
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    12,
+    13
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    12,
+    13
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "madoqua_guentheri",
+   "name": "Günther's dik-dik",
+   "binomial": "Madoqua guentheri",
+   "order": "Cetartiodactyla",
+   "family": "Bovidae",
+   "mass_kg": 7.5,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "tree": 0.3
+   },
+   "elevation_m": null,
+   "activity": "dusk",
+   "group": [
+    2,
+    3
+   ],
+   "ranges": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "surveys": [
+    {
+     "km2": 0.47,
+     "source": "research 03 §1: Omo-Mago-Turkana counts 1991-2002 (TetraDENSITY)"
+    }
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "smutsia_temminckii",
+   "name": "Ground pangolin",
+   "binomial": "Smutsia temminckii",
+   "order": "Pholidota",
+   "family": "Manidae",
+   "mass_kg": 7.18,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 0.0,
+    "invertebrate": 100.0
+   },
+   "guild": "insectivore",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "grass": 0.6,
+    "tree": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "today": [
+    0,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "felis_silvestris",
+   "name": "Wildcat",
+   "binomial": "Felis silvestris",
+   "order": "Carnivora",
+   "family": "Felidae",
+   "mass_kg": 5.5,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 90.0,
+    "invertebrate": 10.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "grass": 0.8
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "cercopithecus_neglectus",
+   "name": "De Brazza's monkey",
+   "binomial": "Cercopithecus neglectus",
+   "order": "Primates",
+   "family": "Cercopithecidae",
+   "mass_kg": 5.48,
+   "diet": {
+    "plant": 70.0,
+    "vertebrate": 10.0,
+    "invertebrate": 20.0
+   },
+   "guild": "frugivore",
+   "water": "riverine",
+   "habitat": {
+    "tree": 1.0,
+    "wet": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    4,
+    10
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    5,
+    6,
+    9,
+    10
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    5,
+    6,
+    9,
+    10
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "herpestes_ichneumon",
+   "name": "Egyptian mongoose",
+   "binomial": "Herpestes ichneumon",
+   "order": "Carnivora",
+   "family": "Herpestidae",
+   "mass_kg": 5.17,
+   "diet": {
+    "plant": 10.0,
+    "vertebrate": 60.0,
+    "invertebrate": 30.0
+   },
+   "guild": "carnivore",
+   "water": "moderate",
+   "habitat": {
+    "wet": 1.0,
+    "grass": 0.6,
+    "shrub": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    1,
+    3
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "cercopithecus_mitis",
+   "name": "Blue monkey",
+   "binomial": "Cercopithecus mitis",
+   "order": "Primates",
+   "family": "Cercopithecidae",
+   "mass_kg": 5.0,
+   "diet": {
+    "plant": 90.0,
+    "vertebrate": 10.0,
+    "invertebrate": 0.0
+   },
+   "guild": "frugivore",
+   "water": "independent",
+   "habitat": {
+    "tree": 1.0
+   },
+   "elevation_m": [
+    1000,
+    3300
+   ],
+   "activity": "day",
+   "group": [
+    10,
+    40
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    5,
+    6,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    5,
+    6,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "otocyon_megalotis",
+   "name": "Bat-eared fox",
+   "binomial": "Otocyon megalotis",
+   "order": "Carnivora",
+   "family": "Canidae",
+   "mass_kg": 4.15,
+   "diet": {
+    "plant": 20.0,
+    "vertebrate": 30.0,
+    "invertebrate": 50.0
+   },
+   "guild": "insectivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.6,
+    "bare": 0.4
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    3,
+    6
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "hydrictis_maculicollis",
+   "name": "Spotted-necked otter",
+   "binomial": "Hydrictis maculicollis",
+   "order": "Carnivora",
+   "family": "Mustelidae",
+   "mass_kg": 4.0,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 90.0,
+    "invertebrate": 10.0
+   },
+   "guild": "carnivore",
+   "water": "aquatic",
+   "habitat": {
+    "wet": 1.0
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    1,
+    5
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "chlorocebus_aethiops",
+   "name": "Grivet",
+   "binomial": "Chlorocebus aethiops",
+   "order": "Primates",
+   "family": "Cercopithecidae",
+   "mass_kg": 3.98,
+   "diet": {
+    "plant": 60.0,
+    "vertebrate": 20.0,
+    "invertebrate": 20.0
+   },
+   "guild": "omnivore",
+   "water": "moderate",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 0.8,
+    "wet": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    15,
+    50
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "chlorocebus_djamdjamensis",
+   "name": "Bale monkey",
+   "binomial": "Chlorocebus djamdjamensis",
+   "order": "Primates",
+   "family": "Cercopithecidae",
+   "mass_kg": 3.98,
+   "diet": {
+    "plant": 90.0,
+    "vertebrate": 0.0,
+    "invertebrate": 10.0
+   },
+   "guild": "browser",
+   "water": "independent",
+   "habitat": {
+    "tree": 1.0
+   },
+   "elevation_m": [
+    2400,
+    3500
+   ],
+   "activity": "day",
+   "group": [
+    10,
+    30
+   ],
+   "ranges": [
+    7
+   ],
+   "today": [
+    7
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "chlorocebus_pygerythrus",
+   "name": "Vervet monkey",
+   "binomial": "Chlorocebus pygerythrus",
+   "order": "Primates",
+   "family": "Cercopithecidae",
+   "mass_kg": 3.98,
+   "diet": {
+    "plant": 80.0,
+    "vertebrate": 0.0,
+    "invertebrate": 20.0
+   },
+   "guild": "omnivore",
+   "water": "moderate",
+   "habitat": {
+    "tree": 1.0,
+    "wet": 0.8,
+    "shrub": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    15,
+    40
+   ],
+   "ranges": [
+    3,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    3,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "ichneumia_albicauda",
+   "name": "White-tailed mongoose",
+   "binomial": "Ichneumia albicauda",
+   "order": "Carnivora",
+   "family": "Herpestidae",
+   "mass_kg": 3.5,
+   "diet": {
+    "plant": 10.0,
+    "vertebrate": 20.0,
+    "invertebrate": 70.0
+   },
+   "guild": "insectivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.8
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "atilax_paludinosus",
+   "name": "Marsh mongoose",
+   "binomial": "Atilax paludinosus",
+   "order": "Carnivora",
+   "family": "Herpestidae",
+   "mass_kg": 3.3,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 60.0,
+    "invertebrate": 40.0
+   },
+   "guild": "carnivore",
+   "water": "riverine",
+   "habitat": {
+    "wet": 1.0
+   },
+   "elevation_m": null,
+   "activity": "dusk",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    12,
+    13,
+    14
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "lepus_capensis",
+   "name": "Cape hare",
+   "binomial": "Lepus capensis",
+   "order": "Lagomorpha",
+   "family": "Leporidae",
+   "mass_kg": 3.26,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.6,
+    "bare": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    4,
+    5,
+    8,
+    9,
+    12,
+    13,
+    14
+   ],
+   "today": [
+    0,
+    4,
+    5,
+    8,
+    9,
+    12,
+    13,
+    14
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "procavia_capensis",
+   "name": "Rock hyrax",
+   "binomial": "Procavia capensis",
+   "order": "Hyracoidea",
+   "family": "Procaviidae",
+   "mass_kg": 3.03,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "mixed",
+   "water": "independent",
+   "habitat": {
+    "rock": 1.0
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    10,
+    30
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "thryonomys_gregorianus",
+   "name": "Lesser cane rat",
+   "binomial": "Thryonomys gregorianus",
+   "order": "Rodentia",
+   "family": "Thryonomyidae",
+   "mass_kg": 2.71,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "riverine",
+   "habitat": {
+    "wet": 1.0,
+    "grass": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    4
+   ],
+   "ranges": [
+    12,
+    13
+   ],
+   "today": [
+    12,
+    13
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "heterohyrax_brucei",
+   "name": "Yellow-spotted rock hyrax",
+   "binomial": "Heterohyrax brucei",
+   "order": "Hyracoidea",
+   "family": "Procaviidae",
+   "mass_kg": 2.62,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "browser",
+   "water": "independent",
+   "habitat": {
+    "rock": 1.0
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    10,
+    30
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "genetta_maculata",
+   "name": "Rusty-spotted genet",
+   "binomial": "Genetta maculata",
+   "order": "Carnivora",
+   "family": "Viverridae",
+   "mass_kg": 2.23,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 90.0,
+    "invertebrate": 10.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 0.8
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "lepus_habessinicus",
+   "name": "Abyssinian hare",
+   "binomial": "Lepus habessinicus",
+   "order": "Lagomorpha",
+   "family": "Leporidae",
+   "mass_kg": 1.96,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    2,
+    3,
+    5,
+    6,
+    7,
+    9,
+    10,
+    11,
+    14,
+    15
+   ],
+   "today": [
+    2,
+    3,
+    5,
+    6,
+    7,
+    9,
+    10,
+    11,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "mungos_mungo",
+   "name": "Banded mongoose",
+   "binomial": "Mungos mungo",
+   "order": "Carnivora",
+   "family": "Herpestidae",
+   "mass_kg": 1.93,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 20.0,
+    "invertebrate": 80.0
+   },
+   "guild": "insectivore",
+   "water": "moderate",
+   "habitat": {
+    "shrub": 1.0,
+    "grass": 0.8,
+    "tree": 0.6
+   },
+   "elevation_m": null,
+   "activity": "day",
+   "group": [
+    10,
+    40
+   ],
+   "ranges": [
+    0,
+    1,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "genetta_genetta",
+   "name": "Common genet",
+   "binomial": "Genetta genetta",
+   "order": "Carnivora",
+   "family": "Viverridae",
+   "mass_kg": 1.8,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 90.0,
+    "invertebrate": 10.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "shrub": 1.0,
+    "tree": 0.8,
+    "rock": 0.5
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "lepus_victoriae",
+   "name": "African savanna hare",
+   "binomial": "Lepus victoriae",
+   "order": "Lagomorpha",
+   "family": "Leporidae",
+   "mass_kg": 1.75,
+   "diet": {
+    "plant": 100.0,
+    "vertebrate": 0.0,
+    "invertebrate": 0.0
+   },
+   "guild": "grazer",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.6
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    4,
+    8,
+    12,
+    13
+   ],
+   "today": [
+    0,
+    4,
+    8,
+    12,
+    13
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "ictonyx_striatus",
+   "name": "Striped polecat",
+   "binomial": "Ictonyx striatus",
+   "order": "Carnivora",
+   "family": "Mustelidae",
+   "mass_kg": 1.3,
+   "diet": {
+    "plant": 0.0,
+    "vertebrate": 60.0,
+    "invertebrate": 40.0
+   },
+   "guild": "carnivore",
+   "water": "independent",
+   "habitat": {
+    "grass": 1.0,
+    "shrub": 0.8,
+    "bare": 0.4
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "cricetomys_gambianus",
+   "name": "Gambian pouched rat",
+   "binomial": "Cricetomys gambianus",
+   "order": "Rodentia",
+   "family": "Nesomyidae",
+   "mass_kg": 1.27,
+   "diet": {
+    "plant": 60.0,
+    "vertebrate": 0.0,
+    "invertebrate": 40.0
+   },
+   "guild": "omnivore",
+   "water": "independent",
+   "habitat": {
+    "tree": 1.0,
+    "shrub": 0.8
+   },
+   "elevation_m": null,
+   "activity": "night",
+   "group": [
+    1,
+    1
+   ],
+   "ranges": [
+    4,
+    8,
+    12,
+    13
+   ],
+   "today": [
+    4,
+    8,
+    12,
+    13
+   ],
+   "sources": {
+    "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
+    "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
+    "activity": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)"
+   }
+  },
+  {
+   "id": "crocodylus_niloticus",
+   "name": "Nile crocodile",
+   "binomial": "Crocodylus niloticus",
+   "order": "Crocodylia",
+   "family": "Crocodylidae",
+   "mass_kg": 94.0,
+   "diet": {
+    "plant": 0,
+    "vertebrate": 100,
+    "invertebrate": 0
+   },
+   "guild": "carnivore",
+   "water": "aquatic",
+   "habitat": {
+    "wet": 1.0
+   },
+   "elevation_m": [
+    0,
+    1400
+   ],
+   "activity": "any",
+   "group": [
+    1,
+    20
+   ],
+   "ranges": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "today": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
+   ],
+   "density_water_km2": 2.07,
+   "repro": {
+    "gestation_d": null,
+    "young": 46.8,
+    "interbirth_d": 365,
+    "maturity_d": null,
+    "longevity_y": 60
+   },
+   "sources": {
+    "mass, clutch, longevity": "docs/research/03-animals.md §3 (female 94 kg; 46.8 eggs; 56-64 years)",
+    "density": "docs/research/03-animals.md §1 (about 14 000 in Lake Turkana, 1968, over 6 750 km²; secondary); rivers: same density, estimate",
+    "group, habitat": "Kingdon 2015, The Kingdon Field Guide to African Mammals; crocodile by hand, 2nd ed. (set by hand; to check per species)",
+    "range": "whole region (by hand: the Omo and Lake Turkana)"
+   }
+  }
+ ]
+}

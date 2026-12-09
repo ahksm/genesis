@@ -1876,7 +1876,32 @@ table of [`earth-lower-omo.md`](earth-lower-omo.md): `source`,
 `south`, `north` in degrees) and `species` (`binomial`, `name`, `order`,
 `family`, `mass_g`, `diet`, diet shares, `terrestrial`, `freshwater`,
 `aerial`, `iucn`, `cells_present_natural`, `cells_current` as indexes into
-`cells`, `density_km2`, `density_rule`).
+`cells`, `density_km2`, `density_rule`); `fauna` is `null`, or for a world
+on an Earth pack built with animal cells the animals expected on its ground
+(`earth-lower-omo.md`, «Animals of the world»): `capacity_kg_km2`,
+`capacity_law`, the cell grid (`first` patch, `n` cells per side,
+`cell_patches`, `cell_km2`), `window_km2` (the start window), and `species`
+(`index`, `id`, `name`, `binomial`, `family`, `mass_kg`, `guild`, `water`,
+`activity`, `group` [typical, largest], `rule` — `large_herbivore`,
+`large_carnivore`, `water`, `small_herbivore` or `unknown` —, expected
+animals in the `region` and the start `window` and `window_km2`, `null` for
+`unknown`; `gone_today`, `surveys` [{`km2`, `source`}], `repro`, `sources`).
+
+### `GET /v1/fauna/at?x=&y=`
+
+The animals expected in the 1.2 km cell of patch (`x`, `y`): `cell`,
+`land_share`, `plant_cover`, `water_km`, `elevation_m`,
+`herbivores_kg_km2`, and `species` [{`index`, `name`, `km2` (null without a
+density law), `fit`}] most numerous first. 404 when the world has no animal
+cells or the patch is outside them; ground nobody has seen needs the right
+to reveal it.
+
+### `GET /v1/fauna/map?species=<id>`
+
+One species over every cell: `first`, `n`, `cell_patches`, `kind`
+(`density` per km², or `fit` 0–1 for a species without a density law),
+`max`, and `values` row-major from the north-west, −1 for cells of ground
+the caller may not see.
 
 ### `POST /v1/control`
 

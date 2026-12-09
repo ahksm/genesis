@@ -23,6 +23,7 @@ use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, StreamExt};
 use genesis_access::{Action, Actor, Denied, DenyCode, authorize};
+use genesis_core::chunk::chunk_of;
 use genesis_core::{
     ChunkPos, DEATH_BANDS, DayStats, DeathCause, EntityId, Health, LifeStage, MAX_AGENTS, MAX_COORD, Now,
     PYRAMID_BANDS, RejectReason, SimTime, Stage, TICKS_PER_DAY, WorldCommand,
@@ -73,6 +74,8 @@ fn routes() -> Vec<(&'static str, Method, MethodRouter<AppState>)> {
         ("/v1/stats", Method::GET, get(stats)),
         ("/v1/chronicle", Method::GET, get(chronicle)),
         ("/v1/species", Method::GET, get(species)),
+        ("/v1/fauna/at", Method::GET, get(fauna_at)),
+        ("/v1/fauna/map", Method::GET, get(fauna_map)),
         ("/v1/control", Method::POST, post(control)),
         ("/v1/proposals", Method::GET, get(list_proposals)),
         ("/v1/proposals", Method::POST, post(create_proposal)),
@@ -949,7 +952,70 @@ async fn species(State(s): State<AppState>, who: Caller) -> Reply {
     } else {
         serde_json::Value::Null
     };
-    Ok(Json(serde_json::json!({ "content": content, "plants": plants, "animals": animals })).into_response())
+    let fauna = s.fauna.as_ref().map(|f| f.species_out());
+    Ok(Json(serde_json::json!({ "content": content, "plants": plants, "animals": animals, "fauna": fauna }))
+        .into_response())
+}
+
+/// The fauna of the world, or 404 when it has none.
+fn fauna_of(s: &Shared) -> Result<&crate::fauna::Fauna, Fail> {
+    s.fauna.as_ref().ok_or_else(|| {
+        Fail::new(StatusCode::NOT_FOUND, "this world has no animal cells (not an Earth pack built with them)")
+    })
+}
+
+/// `GET /v1/fauna/at?x=&y=`: the animals expected in the 1.2 km cell of a
+/// patch. Ground nobody has seen is for a caller who may reveal it.
+async fn fauna_at(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let x: i32 = param(&q, "x", i32::MIN)?;
+    let y: i32 = param(&q, "y", i32::MIN)?;
+    if x == i32::MIN || y == i32::MIN {
+        return Err(Fail::request("x and y are needed"));
+    }
+    let fauna = fauna_of(&s)?;
+    let (pos, _) = chunk_of(genesis_core::Pos { x, y });
+    if !s.live().discovered(pos) {
+        who.may(&s, &Action::RevealTerrain)?;
+    }
+    let out = fauna.at(x, y).ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "outside the cells of the pack"))?;
+    Ok(Json(out).into_response())
+}
+
+/// `GET /v1/fauna/map?species=<id>`: the species' expected density in
+/// every cell of the pack; cells of unseen ground are −1 unless the
+/// caller may reveal it.
+async fn fauna_map(State(s): State<AppState>, who: Caller, Query(q): Query<HashMap<String, String>>) -> Reply {
+    who.may(&s, &Action::ViewWorld)?;
+    let fauna = fauna_of(&s)?;
+    let id = q.get("species").ok_or_else(|| Fail::request("species is needed"))?;
+    let sp = fauna
+        .model
+        .table
+        .species
+        .iter()
+        .position(|a| &a.id == id)
+        .ok_or_else(|| Fail::new(StatusCode::NOT_FOUND, "no such animal"))?;
+    let all = who.may(&s, &Action::RevealTerrain).is_ok();
+    let seen: BTreeSet<ChunkPos> = if all {
+        Default::default()
+    } else {
+        let live = s.live();
+        (0..fauna.cells.cells.len())
+            .map(|i| {
+                let (x, y) = fauna.cells.centre(i);
+                chunk_of(genesis_core::Pos { x, y }).0
+            })
+            .filter(|p| live.discovered(*p))
+            .collect()
+    };
+    let out = fauna.map(sp, |i| {
+        all || {
+            let (x, y) = fauna.cells.centre(i);
+            seen.contains(&chunk_of(genesis_core::Pos { x, y }).0)
+        }
+    });
+    Ok(Json(out).into_response())
 }
 
 /// `/v1/chronicle`: entries older than `before`, newest first, by season.

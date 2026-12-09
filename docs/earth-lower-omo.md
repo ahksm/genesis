@@ -93,9 +93,66 @@ Made by `tools/earth/phylacine_lower_omo.py` (reads the PHYLACINE release:
 `Data/Traits`, `Data/Ranges/{Present_natural,Current}`) and
 `tools/earth/fauna_lower_omo.py` (names and densities).
 
+## Animals of the world
+
+`animals.json` (made by `tools/earth/animals_lower_omo.py` from `fauna.json`)
+holds the 76 terrestrial and freshwater mammals of 1 kg and more, plus the
+Nile crocodile by hand (PHYLACINE has only mammals). Step 1 of
+[`design/animals-v1.md`](design/animals-v1.md). For each: mass, diet,
+present-natural and current range cells (PHYLACINE), and by hand per species
+(Kingdon 2015 field guide classes, to check per species; research 03 where it
+has numbers): feeding guild, need of water, habitat weights (grass, shrub,
+tree, bare, wetland, rock), height limits, daily activity (EltonTraits via
+research 03 where tabled), typical and largest group, breeding (PanTHERIA and
+AnAge via research 03 for 15 species) and survey densities to compare with.
+
+The pack builder writes `fauna-cells.bin` beside the pack: for every 1.2 km
+cell (16 × 16 patches) its land and water, land cover shares, rocky patches
+(a step of 4 m or more between 25 m samples), height, distance to water and
+PHYLACINE range cell; the file names the pack hash it was made from.
+`genesis_pack::fauna::Model` turns a cell into expected animals per km²:
+
+| Who | Rule |
+| --- | --- |
+| Ungulates, elephant, rhino, hippo ≥ 5 kg | Damuth 1981 by mass × fit; all together in an ideal cell = the capacity of the land, 1 608 kg/km² (Fritz & Duncan 1994, 349 mm, medium soils), times the share of land and of plant cover |
+| Carnivores ≥ 21.5 kg | 90 kg per 10 000 kg of the cell's large herbivores each (Carbone & Gittleman 2002); all together held to 0.094 · prey^0.73 (Hatton et al. 2015), shared in proportion |
+| Smaller plant eaters, primates, porcupine, hares, hyraxes | Damuth 1981 world average × fit |
+| Smaller carnivores and insect eaters | no density law in our sources: where they can live, no number |
+| Nile crocodile | 2.07 per km² of water (Lake Turkana, about 14 000 in 1968) × fit |
+
+Fit = range × habitat (cover shares weighted by the species' habitat) × water
+(e-folding 8 km for species that drink daily, 20 km for those that drink
+often, 1.5 km for those that live by water; estimates after the pattern in
+Western 1975) × height limits.
+
+**Result, start window (92 km² around the start), as a record:** large
+herbivores 778 kg/km² (the Omo counts of 1995–97 give 770–990 kg/km² of an
+already depleted fauna, research 03 §4); large carnivores 12.1 kg/km². By
+species the model departs from the surveys in a known way: Damuth's law
+shares the capacity by body mass alone, so small antelopes come out above
+the counts (dik-dik 2.4 per km² against 0.47 at the Omo; lesser kudu 0.41
+against 0.31; Grant's gazelle 0.68 against 0.33) and the herd grazers of the
+Omo plains below them (tiang 0.13 against 1.04; eland 0.13 against 0.66;
+zebra 0.17 against 6.3 across Africa). Damuth himself found slopes from
+−0.56 to −0.95 within communities. Among carnivores, sharing by prey alone
+puts wild dog (0.10 against 0.016) and cheetah (0.035 against 0.012) above
+the counts: larger carnivores suppress them (Creel & Creel 1996), which the
+rule leaves out. Plant eaters under 5 kg take Damuth's world average and are
+probably too many (hares about 70 per km² together). These are the causes to
+model, not numbers to tune; the survey file that would let the shares be
+fitted (TetraDENSITY version 1, CC BY 4.0) is on figshare, which this
+environment cannot reach (version 2 is non-commercial).
+
+The page: the «Species» tab lists the animals with way of life, group, the
+expected number near the start and in the region, and the surveys; a click
+shows the species' map over the pack and its sources. The cell line under the
+mouse says how many kinds the cell is expected to hold and the most numerous.
+`/v1/fauna/at` and `/v1/fauna/map` serve them (`api-v1.md`).
+
 ## Not yet
 
 - Highland plants (above 1 600 m at the north edge of the box): no list yet.
 - Composition beyond energy and water (protein, vitamins, minerals) is in
   research/04 but the rules have no nutrients yet.
-- Animals as living things in the world (herds near people, flight, danger), honey, fish, birds and reptiles: the next steps.
+- Animals as living things in the world: steps 2–8 of `design/animals-v1.md` (seasonal populations, groups near people, senses, flight, predation, contact with people).
+- Honey, fish, birds and reptiles other than the crocodile.

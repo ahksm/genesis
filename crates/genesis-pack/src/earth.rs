@@ -909,7 +909,127 @@ pub fn build(
     ));
     let pack = writer.finish()?;
     write_preview(&dir.join("preview.bmp"), &raw, &wet, side).map_err(|e| fail(format!("preview.bmp: {e}")))?;
+    let animals = crate::fauna::lower_omo();
+    let cells = fauna_cells(&raw, &wet, side, first, origin, &animals, &pack.hash);
+    report_fauna(&cells, &animals, say);
+    cells.write(dir)?;
     Ok(pack)
+}
+
+/// What each 1.2 km cell offers animals ([`crate::fauna::Cell`]).
+fn fauna_cells(
+    raw: &[Raw],
+    wet: &[bool],
+    side: usize,
+    first: i32,
+    origin: LatLon,
+    animals: &crate::fauna::AnimalsJson,
+    pack_hash: &str,
+) -> crate::fauna::FaunaCells {
+    use crate::fauna::{CELL_PATCHES, CELLS_FORMAT, Cell, FaunaCells, ROCK_STEP_DM};
+    let cp = CELL_PATCHES as usize;
+    let n = side / cp;
+    let mut cells = vec![Cell::default(); n * n];
+    for (i, c) in cells.iter_mut().enumerate() {
+        let (cx, cy) = (i % n, i / n);
+        let (mut elev_land, mut elev_all) = (0i64, 0i64);
+        for y in cy * cp..cy * cp + cp {
+            for x in cx * cp..cx * cp + cp {
+                let at = y * side + x;
+                let r = raw[at];
+                elev_all += i64::from(r.surface_dm);
+                if wet[at] {
+                    c.water += 1;
+                    continue;
+                }
+                c.land += 1;
+                elev_land += i64::from(r.surface_dm);
+                match r.cover {
+                    10 => c.tree += 1,
+                    20 => c.shrub += 1,
+                    30 | 40 | 100 => c.grass += 1,
+                    80 | 90 | 95 => c.wet += 1,
+                    _ => c.bare += 1,
+                }
+                if r.rugged_dm >= ROCK_STEP_DM {
+                    c.rock += 1;
+                }
+            }
+        }
+        let mean_dm = if c.land > 0 { elev_land / i64::from(c.land) } else { elev_all / (cp * cp) as i64 };
+        c.elevation_m = (mean_dm / 10).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+        let (px, py) = (first + (cx * cp + cp / 2) as i32, first + (cy * cp + cp / 2) as i32);
+        let at = inverse(origin, f64::from(px) * PATCH_M, f64::from(py) * PATCH_M);
+        c.range = animals.range_at(at.lat, at.lon);
+    }
+    // Distance to the nearest cell with water: two chamfer passes (1 and
+    // √2 cells), in 0.1 km.
+    let step = CELL_PATCHES as f64 * PATCH_M / 100.0;
+    let mut dist: Vec<f64> = cells.iter().map(|c| if c.water > 0 { 0.0 } else { f64::INFINITY }).collect();
+    let pass = |dist: &mut Vec<f64>, order: &mut dyn Iterator<Item = usize>, back: bool| {
+        for i in order {
+            let (x, y) = ((i % n) as i64, (i / n) as i64);
+            let s = if back { 1 } else { -1 };
+            for (dx, dy, w) in
+                [(s, 0, 1.0), (0, s, 1.0), (s, s, std::f64::consts::SQRT_2), (-s, s, std::f64::consts::SQRT_2)]
+            {
+                let (nx, ny) = (x + dx, y + dy);
+                if (0..n as i64).contains(&nx) && (0..n as i64).contains(&ny) {
+                    let d = dist[ny as usize * n + nx as usize] + w * step;
+                    if d < dist[i] {
+                        dist[i] = d;
+                    }
+                }
+            }
+        }
+    };
+    pass(&mut dist, &mut (0..n * n), false);
+    pass(&mut dist, &mut (0..n * n).rev(), true);
+    for (c, d) in cells.iter_mut().zip(&dist) {
+        c.water_km10 = d.round().min(f64::from(u16::MAX)) as u16;
+    }
+    FaunaCells { format: CELLS_FORMAT.into(), pack: pack_hash.into(), first, n: n as u32, cells }
+}
+
+/// The animals the start window is expected to hold, for the report: a
+/// record to compare with the counts of research 03, not a target.
+fn report_fauna(cells: &crate::fauna::FaunaCells, animals: &crate::fauna::AnimalsJson, say: &mut dyn FnMut(&str)) {
+    use crate::fauna::{CELL_KM2, Model, Rule};
+    let model = Model::new(animals.clone());
+    let mut total = vec![0f64; animals.species.len()];
+    let (mut area, mut herb, mut carn) = (0f64, 0f64, 0f64);
+    for (i, c) in cells.cells.iter().enumerate() {
+        let (x, y) = cells.centre(i);
+        if !((-64..64).contains(&x) && (-64..64).contains(&y)) {
+            continue;
+        }
+        let d = model.densities(c);
+        area += CELL_KM2;
+        herb += model.herbivore_biomass(c, &d) * CELL_KM2;
+        for (s, v) in d.iter().enumerate() {
+            total[s] += v * CELL_KM2;
+            if model.rules[s] == Rule::LargeCarnivore {
+                carn += v * animals.species[s].mass_kg * CELL_KM2;
+            }
+        }
+    }
+    if area == 0.0 {
+        return;
+    }
+    let (herb, carn) = (herb / area, carn / area);
+    say(&format!(
+        "animals in the start window ({area:.0} km²): large herbivores {herb:.0} kg/km² (capacity {:.0}); large \
+         carnivores {carn:.1} kg/km² (Hatton et al. 2015 for that prey: {:.1})",
+        animals.capacity.biomass(),
+        0.094 * herb.powf(0.73)
+    ));
+    let mut top: Vec<(f64, &str)> =
+        total.iter().zip(&animals.species).map(|(n, a)| (*n, a.name.as_deref().unwrap_or(&a.id))).collect();
+    top.sort_by(|a, b| b.0.total_cmp(&a.0));
+    say(&format!(
+        "  most numerous: {}",
+        top.iter().take(12).map(|(n, id)| format!("{id} {n:.0}")).collect::<Vec<_>>().join(", ")
+    ));
 }
 
 /// A picture of the pack for people, one pixel per 4 × 4 patches (300 m):
