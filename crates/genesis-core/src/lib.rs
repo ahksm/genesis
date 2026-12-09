@@ -42,6 +42,7 @@ pub mod reproduction;
 pub mod rng;
 pub mod sight;
 pub mod signal;
+pub mod site;
 pub mod stats;
 pub mod systems;
 pub mod terrain;
@@ -121,4 +122,8 @@ pub use world::{
 /// 11: cutting and breaking (#36): `Cut` deepens a groove by the sharpest
 /// edge until the piece parts, `Break` bends a stick over the knee against
 /// its modulus of rupture (`work`); pieces keep a groove depth.
-pub const RULES_VERSION: u32 = 11;
+/// 12: building sites (#36): `Place` on a 0.25 m lattice of the patch,
+/// support by the ground or other placed pieces, pieces that lose support
+/// fall; roof and wall cover of a site scale rain, wind and wetting in the
+/// felt temperature of those who rest or sleep inside (`site`).
+pub const RULES_VERSION: u32 = 12;

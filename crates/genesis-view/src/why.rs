@@ -176,6 +176,15 @@ pub fn action_words(a: Action) -> String {
             };
             format!("cuts {on} at {} % of its length", at_permille / 10)
         }
+        Action::Place { a, b, .. } => format!(
+            "places what it holds from ({:.2}, {:.2}, {:.2}) m to ({:.2}, {:.2}, {:.2}) m on the site",
+            f64::from(a[0]) / 4.0,
+            f64::from(a[1]) / 4.0,
+            f64::from(a[2]) / 4.0,
+            f64::from(b[0]) / 4.0,
+            f64::from(b[1]) / 4.0,
+            f64::from(b[2]) / 4.0
+        ),
         Action::Break(h) => {
             format!(
                 "bends what the {} hand holds over the knee",
@@ -204,6 +213,7 @@ pub fn action_id(a: Action) -> &'static str {
         Action::Strike { .. } => "strike",
         Action::Cut { .. } => "cut",
         Action::Break(_) => "break",
+        Action::Place { .. } => "place",
     }
 }
 

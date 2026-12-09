@@ -113,6 +113,14 @@ pub enum Action {
     /// Bend the stick in `hand` over the knee with both hands (the other
     /// hand must be free); it breaks in the middle if it is weak enough.
     Break(Hand),
+    /// Put the piece in `hand` on the site lattice of one's patch, its
+    /// ends at spots `a` and `b` (`crate::site`). It stays if both ends
+    /// rest on the ground or on another placed piece; otherwise it falls.
+    Place {
+        hand: Hand,
+        a: crate::site::Spot,
+        b: crate::site::Spot,
+    },
 }
 
 /// What [`Action::Strike`] hits or [`Action::Cut`] cuts.
