@@ -1018,6 +1018,7 @@ impl MindV1 {
             stepped != Step::None,
             obs.light < NIGHT,
             harm,
+            n.episodes as usize,
         );
         if obs.asleep {
             self.memory.consolidate();

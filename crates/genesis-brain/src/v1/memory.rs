@@ -5,8 +5,8 @@
 //! pain is innately aversive (4.3, item 3). When pain sets in, the mind
 //! writes an episode: when, where, in what light, whether it was walking,
 //! and the harm (the drive of the pain that set in). Nothing else is
-//! written: a calm tick writes nothing. The store holds [`EPISODES`]
-//! records; when it is full the one least likely to be needed again is
+//! written: a calm tick writes nothing. The store holds
+//! `brain.v1.episodes` records; when it is full the one least likely to be needed again is
 //! overwritten (retention below).
 //!
 //! *Retention.* The odds that a memory is needed fall as a power of the
@@ -34,10 +34,6 @@ use crate::Recall;
 use genesis_core::{TICKS_PER_DAY, Tick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-/// Episodes kept (the design's ring holds 256; only hurts are written yet,
-/// and an agent meets few).
-pub const EPISODES: usize = 32;
 
 /// Side of a region of the place store, in cells (as v0's regions).
 fn region(x: i32, y: i32) -> (i32, i32) {
@@ -95,7 +91,17 @@ fn retained(v: i64, age: Tick) -> i64 {
 impl Memory {
     /// A tick: what it did (a step, in what light), and whether pain set in
     /// (`harm` > 0). Writes the episode of a hurt; counts exposures.
-    pub fn tick(&mut self, now: Tick, at: (i32, i32), stepped_dark: bool, walking: bool, dark: bool, harm: i64) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn tick(
+        &mut self,
+        now: Tick,
+        at: (i32, i32),
+        stepped_dark: bool,
+        walking: bool,
+        dark: bool,
+        harm: i64,
+        capacity: usize,
+    ) {
         if stepped_dark {
             self.dark_steps += 1;
         }
@@ -112,7 +118,7 @@ impl Memory {
                 after: self.dark_steps.saturating_sub(u64::from(stepped_dark)),
                 consolidated: false,
             };
-            if self.episodes.len() >= EPISODES {
+            if self.episodes.len() >= capacity.max(1) {
                 // Overwrite the one least retained.
                 let (i, _) = self
                     .episodes
@@ -193,22 +199,22 @@ mod tests {
     fn one_hurt_in_the_dark_is_feared_and_the_fear_fades_with_harmless_steps_and_time() {
         let mut m = Memory::default();
         for t in 0..100 {
-            m.tick(t, (0, 0), true, true, true, 0);
+            m.tick(t, (0, 0), true, true, true, 0, 32);
         }
         assert_eq!(m.dark_fear(100).0, 0);
-        m.tick(100, (0, 0), true, true, true, 180_000);
+        m.tick(100, (0, 0), true, true, true, 180_000, 32);
         let (f, r) = m.dark_fear(100);
         assert_eq!((f, r), (180_000, Recall::HurtInTheDark { days: 0 }));
         // 99 harmless steps in the dark: a hundredth.
         for t in 101..200 {
-            m.tick(t, (0, 0), true, true, true, 0);
+            m.tick(t, (0, 0), true, true, true, 0, 32);
         }
         assert_eq!(m.dark_fear(200).0, 1_800);
         // Three days on, half of that (1/√4).
         assert_eq!(m.dark_fear(200 + 3 * TICKS_PER_DAY).0, 900);
         // Steps by day do not extinguish it.
         for t in 200..300 {
-            m.tick(t, (0, 0), false, true, false, 0);
+            m.tick(t, (0, 0), false, true, false, 0, 32);
         }
         assert_eq!(m.dark_fear(300).0, 1_800);
     }
@@ -216,12 +222,12 @@ mod tests {
     #[test]
     fn a_hurt_is_put_to_its_place_in_sleep_and_passes_without_harm_ease_it() {
         let mut m = Memory::default();
-        m.tick(10, (5, 5), false, true, false, 100_000);
+        m.tick(10, (5, 5), false, true, false, 100_000, 32);
         assert_eq!(m.place_fear(10, (5, 5)).0, 0, "not yet consolidated");
         m.consolidate();
         assert_eq!(m.place_fear(10, (6, 6)), (100_000, Recall::HurtThere { days: 0 }));
         for t in 11..20 {
-            m.tick(t, (5, 5), false, false, false, 0);
+            m.tick(t, (5, 5), false, false, false, 0, 32);
         }
         assert_eq!(m.place_fear(20, (5, 5)).0, 10_000);
         // Not a step in the dark: no fear of the dark.
@@ -231,10 +237,10 @@ mod tests {
     #[test]
     fn the_store_keeps_the_most_retained() {
         let mut m = Memory::default();
-        for k in 0..(EPISODES as u64 + 5) {
-            m.tick(k * TICKS_PER_DAY, (0, 0), false, false, false, 1000 + k as i64);
+        for k in 0..37u64 {
+            m.tick(k * TICKS_PER_DAY, (0, 0), false, false, false, 1000 + k as i64, 32);
         }
-        assert_eq!(m.episodes().len(), EPISODES);
+        assert_eq!(m.episodes().len(), 32);
         assert!(m.episodes().iter().all(|e| e.harm >= 1005));
     }
 }

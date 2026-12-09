@@ -1602,6 +1602,115 @@ far below v0 on both presets. The traced causes are:
 Both need decisions by the owner; see the PR. Section 9's rule stands:
 step 1 is not merged as v0's replacement until they are settled.
 
+### Steps 2 and 3 as built (PR #85, brain version 2)
+
+The owner chose (2026-12-09) to add to PR #85 the learning, memory and
+affect of section 9's rows 3 and 4 (model-free learning and arbitration,
+episodic memory, consolidation and one place store; affect by appraisal,
+neophobia, curiosity by learning progress), so that v1 founders survive by
+mechanisms, not rules. Row 2 (per-agent experimental controls) is not in
+this PR. Code: `crates/genesis-brain/src/v1/learn.rs`, `v1/memory.rs`,
+`v1/mod.rs` (`arbitrate`). What is built, and where it departs from 6.2–6.5:
+
+- **What an option brought.** Each tick the mind compares the drive it has
+  with the drive it would have had doing nothing (its body model's drift):
+  the tick's *advantage*, the quantity the model-based values predict
+  (resting is their zero). An option chosen at `t` is credited with the
+  advantages that follow, at the hyperbolic weight `H / (H + age)` of
+  `brain.v1.discount_half`, until that weight falls to a quarter (`3 H`):
+  an n-step return without bootstrapping (Sutton & Barto 2018, 7.1).
+  *Deviation:* 6.2 names a semi-MDP TD rule with bootstrapping; the n-step
+  return needs no value of the next state, so the model-free value of a
+  walk to food includes the meal at its end without a chain of updates.
+  At most 64 chosen options are followed at once (an implementation
+  bound; the oldest is closed early).
+- **Model-free values** `Q[s, k]`: a sparse table (`BTreeMap`) of the
+  states visited. The coarse state is the dominant need, its size (under a
+  quarter, a half, the whole scale, beyond), night or day, others in sight,
+  and fear felt (none, less than a step's cost, more). *Deviation:* light
+  has two buckets, not three; company has two (no bonds yet, step 6); life
+  stage is left out (children are run by v0's code). Values are `i64`
+  drive units, not Q16.16, so that they compare with the model's.
+  Learning: a sample average up to `2^brain.v1.learn_shift` samples, then
+  a running one (Sutton & Barto 2018, 2.4–2.5); the rate is the body
+  model's, not a new number. Initial: no entry, no model-free value.
+- **Arbitration** (Daw, Niv & Dayan 2005): each controller's uncertainty is
+  the standard error of its estimate (mean absolute prediction error over
+  the root of its samples, per state and kind for the learned value, per
+  kind for the model). The more certain decides. The model is computed
+  always (the design computes it only when the learned value is
+  uncertain, to save time; see the speed table in the PR).
+- **Exploration** (7.1's keyed noise): the value an option is chosen by is
+  a sample within the uncertainty of the value taken (Thompson sampling;
+  random exploration scales with uncertainty in people: Gershman 2018). A
+  kind never checked is as uncertain as its model value is large. Samples
+  are drawn per option kind from a keyed stream once per discount horizon,
+  so commitment holds; they are in the checkpoint.
+- **Curiosity and neophobia** (6.5), on the search options only (6.5:
+  `Explore(region)`): curiosity is the learning progress of the option's
+  values here (slow minus fast mean error; the fast one over half the
+  shift: Oudeyer, Kaplan & Hafner 2007), or its novelty (never taken in a
+  like state: what is at stake, the drive of the need), times the
+  curiosity gene. Neophobia is the same novelty times the fearfulness
+  gene, felt only alone (others near are a secure base). *Deviation:* no
+  `k_f`, `k_c`, age factor or novelty floor numbers: novelty is measured on
+  the value scale, and the two genes set the balance (equal at the
+  default, 500 ‰). Region and species learning progress (6.5) wait for the
+  place store to hold food and water (below).
+- **Episodic memory** (6.4): a hurt (pain that set in) is written as an
+  episode: tick, place, light, walking or not, harm (the drive of the pain
+  that set in). No other kind is written yet (the design's list waits for
+  the events of later steps). The store holds `brain.v1.episodes` (32;
+  the design allows 256). Retention is `1/√(1 + days)`: need odds fall as
+  a power of time (Anderson & Schooler 1991), with ACT-R's default decay
+  0.5 (Anderson et al. 2004); the least retained is overwritten.
+- **Consolidation and one place store.** Asleep, new episodes are folded
+  into a store of places by v0's regions: the harm met there, when, and
+  the ticks spent there since without harm. *Deviation:* v0's maps of
+  food, water and cool places stay as they are (they are the model's
+  memory); the new store holds only what the episodes add (harm). One
+  store for all of it is a refactor of v0's memory that this PR does not
+  make.
+- **Fear by appraisal** (6.3): fear is the expected harm where the outcome
+  is uncertain and out of the agent's control: a step in the dark after a
+  hurt in the dark, a place where it was hurt. Its size is the episodic
+  estimate (Lengyel & Dayan 2007): the remembered harm over the exposures
+  to the same condition since (the hurt among them), times its retention;
+  the largest episode counts. It is subtracted from options that walk in
+  the dark (per step) or to a feared region, and it sets the fear bucket of
+  the coarse state. One hurt is enough (one-shot avoidance); harmless
+  exposure extinguishes it. *Deviation:* valence, arousal, mood and the
+  discrete states other than fear are not built: in this step no choice
+  would use them (6.3 says affect exists only for its effect on choice;
+  arousal's effect on deliberation needs the model to be optional,
+  sadness needs bonds). Observational fear (Olsson & Phelps 2007) needs
+  others' expressions (step 7, decision 4) and is left for then.
+- **Circadian process made opponent** (changes step 1's). Step 1 charged a
+  tick awake in the dark 12 % of the fatigue scale over the horizon; v1
+  stayed nearly arrhythmic (it napped a fifth of the day and was awake half
+  the night; 15 % of all its ticks were steps in the dark, v0's 0.3 %). Now
+  the felt sleep pressure is shifted by the circadian process, up in the
+  dark and down in daylight by `brain.v1.dark_sleepiness` = 100 ‰: the
+  two-process model's amplitude `a = 0.10` (Daan, Beersma & Borbély 1984,
+  as parametrised by Skeldon, Dijk & Derks 2014), opponent because the
+  pacemaker actively keeps a diurnal primate awake by day (Edgar, Dement &
+  Fuller 1993: without it, wake comes in bouts of 15 minutes).
+- **The night's routine pays its walk.** v0's night routine (delegated)
+  walks to the camp or a roost in the dark before lying down; that walk
+  was not valued and caused a third of the first falls. `v1_night` is now
+  worth the sleep after the walk less the walk (as any walk is valued),
+  and lying down where it is (`v1_sleep`) is the other option. v0 gained a
+  pure accessor for the place it would walk to (`night_goal`); its
+  behaviour and the golden hash do not change.
+
+**Survival after steps 2–3 (lab, 6 seeds × 1 year; tables in the PR).**
+See the PR for the numbers. The causes still open are listed there:
+first falls in the dark that are fatal through an infected wound before
+any learning can act, and night trips for small needs by agents that
+wake rested (fear of the dark is individual and fades with harmless
+dark steps, and a fall's harm, as the drive values it, is small against
+its real consequence days later).
+
 ## 10. Decisions by the owner (2026-12-07)
 
 The first draft ended with six questions. The owner's answers, and what
@@ -1992,6 +2101,25 @@ Young, L. J., & Wang, Z. (2004). The neurobiology of pair bonding.
 Zajonc, R. B. (1968). Attitudinal effects of mere exposure. *Journal of
 Personality and Social Psychology*, 9(2, Pt. 2), 1–27.
 doi:10.1037/h0025848
+
+### Added with steps 2–3 as built (checked against the publisher or PubMed Central)
+
+- Anderson, J. R., Bothell, D., Byrne, M. D., Douglass, S., Lebiere, C., &
+  Qin, Y. (2004). An integrated theory of the mind. *Psychological
+  Review*, 111(4), 1036–1060. (Decay `d`: «.5 has emerged as the default
+  value», p. 1043.)
+- Edgar, D. M., Dement, W. C., & Fuller, C. A. (1993). Effect of SCN
+  lesions on sleep in squirrel monkeys: evidence for opponent processes in
+  sleep-wake regulation. *Journal of Neuroscience*, 13(3), 1065–1079.
+- Gershman, S. J. (2018). Deconstructing the human algorithms for
+  exploration. *Cognition*, 173, 34–42.
+- Skeldon, A. C., Dijk, D.-J., & Derks, G. (2014). Mathematical models for
+  sleep-wake dynamics: comparison of the two-process model and a mutual
+  inhibition neuronal model. *PLoS ONE*, 9(8), e103877 (arXiv 1311.1734;
+  parameters after Daan et al. 1984: lower threshold 0.17, circadian
+  amplitude 0.10).
+- Sutton, R. S., & Barto, A. G. (2018). *Reinforcement Learning: An
+  Introduction* (2nd ed.). MIT Press.
 
 ### Added with step 1 as built (not yet checked against the publisher)
 

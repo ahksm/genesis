@@ -194,7 +194,7 @@ as `rule_text`.
 | `spare_wound` | its wound aches from walking: it rests instead of the step |
 | `give_up_target` | the target came no closer for long: it gives it up and wanders |
 
-## Mind v1 (step 1)
+## Mind v1 (steps 1–3)
 
 A world made with `genesis new --brain v1` is decided by mind v1
 (`genesis.brain.v1.homeostatic`, [`design/mind-v1.md`](design/mind-v1.md),
@@ -249,6 +249,37 @@ malaise a step costs and the injury it risks, the circadian sleep pressure
 of a tick awake in the dark; `design/mind-v1.md`, "Step 1 as built") is in `crates/genesis-brain/src/v1/mod.rs`, the drive
 itself in `v1/drive.rs`, every number in the registry (`brain.v1.*`,
 `genesis info` lists those a world changed).
+
+### From brain version 2 (steps 2 and 3): `drive` is `valued`
+
+A choice of mind v1 version 2 carries `Drive::Valued` instead of
+`homeostatic` (the enum is appended to, so old logs read as before). It
+has the same need, deviation, value and margin, and also:
+
+- **`by`**: which controller's value decided (`design/mind-v1.md`, 6.2):
+  `model` (predicted from the body model and the places it remembers, as
+  in step 1) or `learned` (model-free: what this option brought when it
+  was chosen in a like state before). The more certain one decides
+  (Daw, Niv & Dayan 2005).
+- **`explore`**: the exploration term inside the value, in drive points:
+  a sample within the uncertainty of the estimate (Thompson sampling), and
+  for a search, curiosity (the novelty of the option in this state, or the
+  learning progress of its values, by the curiosity gene). A choice made
+  because of it shows a large `explore` next to a small margin.
+- **`fear`**: drive points taken off the value by fear: of each step it
+  would take in the dark after a hurt in the dark, of a place where it was
+  hurt, and for a search alone, neophobia (the novelty, by the
+  fearfulness gene).
+- **`recall`**: the episode the fear came from: `hurt_in_the_dark` or
+  `hurt_there`, with how many days ago.
+
+The plain-English text reads, for example: «hunger 31% off its set point;
+the option was worth 58 (learned value), 12 more than the next best; fear
+took 9 off (it was hurt walking in the dark 4 days ago)».
+
+The night's routine (`v1_night`) now pays the walk it would make in the
+dark to the camp or a roost; when that walk is not worth it, `v1_sleep`
+at night means it lies down where it is.
 
 ## Storage (file format 7)
 

@@ -152,6 +152,14 @@ pub const OWN: &[NumberDef] = &[
         "drive units",
         "value of keeping with the others when no need is worth acting on (social baseline)",
     ),
+    def(
+        "brain.v1.episodes",
+        32,
+        1,
+        256,
+        "episodes",
+        "episodes an agent's memory holds; when full the least retained is overwritten (the design allows 256; only hurts are written yet, a few a year)",
+    ),
     def("brain.v1.core_set_point", 370, 340, 400, "deci-°C", "set point of the core temperature"),
     def("brain.v1.fever_shift", 15, 0, 50, "deci-°C", "a fever raises the core set point by this much"),
     def(
@@ -223,6 +231,7 @@ pub struct V1Numbers {
     pub thermal_relief: i64,
     pub thermal_time: i64,
     pub bad_water_cost: i64,
+    pub episodes: i64,
 }
 
 impl Default for V1Numbers {
@@ -260,6 +269,7 @@ impl V1Numbers {
             thermal_relief: v("brain.v1.thermal_relief"),
             thermal_time: v("brain.v1.thermal_time"),
             bad_water_cost: v("brain.v1.bad_water_cost"),
+            episodes: v("brain.v1.episodes"),
         }
     }
 
