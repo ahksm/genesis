@@ -112,6 +112,8 @@ pub struct PieceObs {
     /// Cutting edges, and the sharpest one's radius, µm (0 with no edge).
     pub edges: u8,
     pub sharpest_um: u16,
+    /// Depth of a groove cut across it, µm: seen on a piece being cut.
+    pub groove_um: u32,
 }
 
 impl PieceObs {
@@ -123,6 +125,7 @@ impl PieceObs {
             dims_mm: p.dims_mm,
             edges: p.edges.len().min(255) as u8,
             sharpest_um: p.edges.iter().map(|e| e.radius_um).min().unwrap_or(0),
+            groove_um: p.groove_um,
         }
     }
 }

@@ -1315,6 +1315,45 @@ wind inside is about half of outside, against 0.04 in the covered wigwam.
 Shelter of that kind needs a covering (grass, leaves, hide) that no stock
 gives yet.
 
+### Craft mind (lab only)
+
+No rule change (#36, design section 12; `crates/genesis-brain/src/craft/`).
+Brain v0 does not use it; mind v1 will weigh its options with its drives.
+Until then only the lab drives it.
+
+- **What it keeps.** Per kind of handling (pick, strike, cut, break,
+  place), per substance in hand, per substance handled and, for a blow, per
+  aim (4 exterior platform angles × 3 platform depths), how many trials and
+  how many worked. Nothing names a tool, a flake or a recipe. Success is
+  judged from the next observation: something new in hand (pick, break), a
+  new piece with edges on the ground (strike), a deeper groove or a cut-off
+  part (cut), a new piece on the site (place).
+- **Curiosity by learning progress** (Oudeyer, Kaplan & Hafner 2007). The
+  interest of an option is the drop of its prediction error from a slow
+  running average (1/16) to a fast one (1/4). Untried options have a
+  novelty prior (300 ‰, assumed). What always works or never works becomes
+  dull, so the agent moves on. Aims of a blow are tried in turn, then the
+  one with the most progress is repeated; no random draws.
+- **Object play.** Infants, children and adolescents get ×1.5 interest
+  (assumed; the owner accepted a weak, switchable drive on 7 December
+  2026). A factor of 1000 ‰ switches it off.
+- **Emulation.** A piece with edges that the agent did not make or work
+  raises the interest of striking that substance (+200 ‰, assumed): the
+  result is copied, not the movement. **Not yet:** imitation of others'
+  movements (needs others' acts in the observation), skill (precision by
+  practice), relief of needs by tools.
+- **Dossier.** `CraftMind::summary` lists every key tried, most tried
+  first.
+
+**Bench.** `genesis lab craft` puts one adult, empty-handed, on a dry patch
+of river pebbles and lets it do the option of most interest each tick, for
+600 ticks in 8 worlds (worlds whose pebble patches near the start are all
+under water are skipped and listed). It fails if the same seed gives a
+different session, if most sessions strike off no flake, or if a key tried
+40 times still holds much learning progress. First run: a flake in all 8
+sessions, the first after 4 to 47 ticks; most agents then lose interest in
+striking after 2 or 3 flakes, since flakes serve no need yet.
+
 ## Правила мира и их порядок
 
 Каждый такт ядро выполняет системы правил по порядку. Список и версии
