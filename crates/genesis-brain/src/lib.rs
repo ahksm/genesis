@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cause;
+pub mod craft;
 pub mod v0;
 
 pub use cause::{Cause, Drive, Rule, Target, TargetFrom};

@@ -289,6 +289,19 @@ enum LabCommand {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// Craft bench: the craft mind drives one adult on a patch of river pebbles (lab only); exits with an
+    /// error if a check fails
+    Craft {
+        /// Seeds to run
+        #[arg(long, default_value_t = 8)]
+        seeds: u64,
+        /// Ticks per seed
+        #[arg(long, default_value_t = 600)]
+        ticks: u32,
+        /// Write the report to this file as well
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// Shelter bench: sheltered floor, sleepers, roof and wall cover of a lean-to and a cone of poles; exits
     /// with an error if a check fails
     Shelter {
@@ -403,6 +416,7 @@ fn real_main() -> Result<()> {
         Command::Lab { command: LabCommand::Knap { blows, out } } => lab_knap(blows, out.as_deref()),
         Command::Lab { command: LabCommand::Wood { out } } => lab_wood(out.as_deref()),
         Command::Lab { command: LabCommand::Shelter { out } } => lab_shelter(out.as_deref()),
+        Command::Lab { command: LabCommand::Craft { seeds, ticks, out } } => lab_craft(seeds, ticks, out.as_deref()),
         Command::Verify { dir, pack } => check(&dir, pack.as_deref()),
         Command::Info { dir, pack } => info(&dir, pack.as_deref()),
         Command::Events { dir, last, all } => events(&dir, last, all),
@@ -1262,6 +1276,19 @@ fn lab_wood(out: Option<&Path>) -> Result<()> {
     }
     if !genesis_lab::wood::passed(&report) {
         bail!("wood bench: a check failed");
+    }
+    Ok(())
+}
+
+/// `genesis lab craft`: prints the craft bench and fails if a check fails.
+fn lab_craft(seeds: u64, ticks: u32, out: Option<&Path>) -> Result<()> {
+    let report = genesis_lab::craft::report(seeds, ticks);
+    print!("{report}");
+    if let Some(path) = out {
+        std::fs::write(path, &report).with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    if !genesis_lab::craft::passed(&report) {
+        bail!("craft bench: a check failed");
     }
     Ok(())
 }
