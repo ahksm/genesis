@@ -1947,7 +1947,8 @@
               "drop",
               "strike",
               "cut",
-              "break"
+              "break",
+              "place"
             ],
             "description": "What the agent did on the last tick; rest means lying without falling asleep."
           },
@@ -2240,7 +2241,9 @@
               "dropped",
               "struck",
               "cut_through",
-              "broke"
+              "broke",
+              "placed",
+              "fell"
             ]
           },
           "importance": {
@@ -6694,7 +6697,8 @@
               "drop",
               "strike",
               "cut",
-              "break"
+              "break",
+              "place"
             ]
           },
           "action_text": {

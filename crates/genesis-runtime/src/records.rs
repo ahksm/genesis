@@ -35,10 +35,13 @@ use serde::{Deserialize, Serialize};
 /// 9: a piece keeps the depth of a groove cut across it (`Cut`); `Strike`,
 /// `Cut` and `Break` actions; `Struck`, `CutThrough` and `Broke` events.
 /// Worlds of format 8 do not open: their pieces have no groove.
-pub const FORMAT_VERSION: u32 = 9;
+/// 10: pieces can be placed on a site (`Where::Placed`, `PatchMatter`
+/// keeps the placed ones), the observation sees them; `Place` action,
+/// `Placed` and `Fell` events. Worlds of format 9 do not open.
+pub const FORMAT_VERSION: u32 = 10;
 
 /// The oldest format this version opens.
-pub const MIN_FORMAT_VERSION: u32 = 9;
+pub const MIN_FORMAT_VERSION: u32 = 10;
 
 /// The first format whose input log may hold [`WalRecord::Explained`].
 pub const EXPLAINED_FORMAT: u32 = 7;

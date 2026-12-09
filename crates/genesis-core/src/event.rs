@@ -139,6 +139,16 @@ pub enum EventKind {
         piece: EntityId,
         part: EntityId,
     },
+    /// Placed a piece on the site of the patch; `stayed` is false if it
+    /// fell to the ground at once.
+    Placed {
+        piece: EntityId,
+        stayed: bool,
+    },
+    /// A placed piece fell to the ground: what held it up was taken away.
+    Fell {
+        piece: EntityId,
+    },
 }
 
 impl EventKind {
@@ -164,7 +174,11 @@ impl EventKind {
             | EventKind::Weaned
             | EventKind::BecameAdult
             | EventKind::ChunkDiscovered { .. } => 1,
-            EventKind::Picked { .. } | EventKind::Dropped { .. } | EventKind::Struck { flake: None, .. } => 0,
+            EventKind::Picked { .. }
+            | EventKind::Dropped { .. }
+            | EventKind::Struck { flake: None, .. }
+            | EventKind::Placed { .. }
+            | EventKind::Fell { .. } => 0,
             EventKind::Struck { flake: Some(_), .. } | EventKind::CutThrough { .. } | EventKind::Broke { .. } => 1,
             EventKind::Miscarried => 2,
             EventKind::Born { .. } => 3,

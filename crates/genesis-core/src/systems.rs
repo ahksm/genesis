@@ -29,6 +29,7 @@ use crate::numbers::RuleNumbers;
 use crate::params::{CORE_NORMAL, NEED_MAX, WorldConfig};
 use crate::reproduction::{self, Reproduction, founder_draw};
 use crate::rng::{Subsystem, below, chance, stream};
+use crate::site;
 use crate::terrain::{Patch, step_drop};
 use crate::time::{TICKS_PER_DAY, Tick, is_segment_end};
 use crate::work;
@@ -536,6 +537,8 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 10: `Place` on a site; `Pick` takes placed pieces down, and what
+        // rested on them falls (`crate::site`).
         // 9: `Cut` and `Break` (`crate::work`).
         // 8: `Strike` with a held piece; flakes fall to the ground.
         // 7: mating needs a body past puberty, conception follows the
@@ -550,7 +553,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        9
+        10
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -739,6 +742,9 @@ fn act(
         Action::Break(hand) => {
             break_stick(w, id, hand, ev);
         }
+        Action::Place { hand, a, b } => {
+            place(w.state, id, pos, hand, a, b, ev);
+        }
     }
     done
 }
@@ -854,6 +860,72 @@ fn break_stick(w: &mut WorldMut<'_>, id: EntityId, hand: Hand, ev: &mut Events<'
     ev.emit(Some(id), EventKind::Broke { piece, part: pid }, None);
 }
 
+/// The placed pieces of a patch as the site sees them.
+pub(crate) fn placed_on(s: &WorldState, key: (i32, i32)) -> Vec<site::Placed> {
+    let Some(m) = s.matter.get(&key) else { return Vec::new() };
+    m.placed
+        .iter()
+        .filter_map(|id| {
+            let p = s.pieces.get(*id)?;
+            match p.at {
+                Where::Placed { a, b, .. } => Some(site::Placed::of(*id, p, a, b)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Placed pieces of the patch that lost their support fall to its ground.
+fn settle(s: &mut WorldState, pos: Pos, ev: &mut Events<'_>) {
+    let key = (pos.x, pos.y);
+    for piece in site::unsupported(&placed_on(s, key)) {
+        if let Some(p) = s.pieces.get_mut(piece) {
+            p.at = Where::Ground { x: pos.x, y: pos.y };
+        }
+        let m = s.matter.entry(key).or_default();
+        m.placed.retain(|q| *q != piece);
+        m.pieces.push(piece);
+        m.pieces.sort_unstable();
+        ev.emit(None, EventKind::Fell { piece }, None);
+    }
+}
+
+/// `Place`: the piece in `hand` goes onto the site lattice of the patch
+/// from spot `a` to spot `b`, if it fits the segment; it stays if both
+/// ends rest on something, or falls to the ground.
+fn place(s: &mut WorldState, id: EntityId, pos: Pos, hand: Hand, a: site::Spot, b: site::Spot, ev: &mut Events<'_>) {
+    let Some(mut hands) = s.hands.get(id).copied() else { return };
+    let Some(piece) = hands.get(hand) else { return };
+    if !s.pieces.get(piece).is_some_and(|p| site::fits(p, a, b)) {
+        return;
+    }
+    hands.set(hand, None);
+    if hands.is_empty() {
+        s.hands.remove(id);
+    } else {
+        s.hands.insert(id, hands);
+    }
+    let key = (pos.x, pos.y);
+    if let Some(p) = s.pieces.get_mut(piece) {
+        p.at = Where::Placed { x: pos.x, y: pos.y, a, b };
+    }
+    let m = s.matter.entry(key).or_default();
+    m.placed.push(piece);
+    m.placed.sort_unstable();
+    let falls = site::unsupported(&placed_on(s, key));
+    let stayed = !falls.contains(&piece);
+    if !stayed {
+        if let Some(p) = s.pieces.get_mut(piece) {
+            p.at = Where::Ground { x: pos.x, y: pos.y };
+        }
+        let m = s.matter.entry(key).or_default();
+        m.placed.retain(|q| *q != piece);
+        m.pieces.push(piece);
+        m.pieces.sort_unstable();
+    }
+    ev.emit(Some(id), EventKind::Placed { piece, stayed }, None);
+}
+
 /// `Strike`: the piece in `hand` hits a piece held in the other hand or
 /// lying on one's patch. Where the blow lands is drawn around the aim
 /// (`knap::landed`); what happens follows from the matter (`knap::strike`).
@@ -938,17 +1010,23 @@ fn pick(w: &mut WorldMut<'_>, id: EntityId, pos: Pos, target: PickTarget, ev: &m
     match target {
         PickTarget::Piece(piece) => {
             let Some(p) = w.state.pieces.get(piece) else { return };
-            if p.at != (Where::Ground { x: pos.x, y: pos.y }) || u64::from(p.mass_g) > max_g {
+            let placed = matches!(p.at, Where::Placed { x, y, .. } if (x, y) == key);
+            if (p.at != (Where::Ground { x: pos.x, y: pos.y }) && !placed) || u64::from(p.mass_g) > max_g {
                 return;
             }
             if let Some(m) = w.state.matter.get_mut(&key) {
                 m.pieces.retain(|q| *q != piece);
-                if m.is_empty() {
-                    w.state.matter.remove(&key);
-                }
+                m.placed.retain(|q| *q != piece);
             }
             hold(w.state, id, hand, piece);
             ev.emit(Some(id), EventKind::Picked { piece, stock: None }, None);
+            if placed {
+                // What rested on it may fall now.
+                settle(w.state, pos, ev);
+            }
+            if w.state.matter.get(&key).is_some_and(|m| m.is_empty()) {
+                w.state.matter.remove(&key);
+            }
         }
         PickTarget::Stock(stock) => {
             let catalog = &w.env.config.catalog;
@@ -1099,10 +1177,12 @@ impl RuleSystem for Thermo {
         "genesis.thermo"
     }
     fn version(&self) -> u32 {
+        // 5: shelter: rain, wind and wetting scaled by the roof and wall
+        // cover of a site for those who rest or sleep in it (`crate::site`).
         // 4: the body notes whether it moved (sight sees motion).
         // 3: the cold tolerance gene shifts the comfort band.
         // 2: the fever set point.
-        4
+        5
     }
     fn run(&self, w: &mut WorldMut<'_>, _ev: &mut Events<'_>) {
         let phys = &w.env.config.physiology;
@@ -1113,9 +1193,31 @@ impl RuleSystem for Thermo {
             *per_cell.entry((p.x, p.y)).or_default() += 1;
         }
         let ids: Vec<EntityId> = w.state.body.ids().collect();
+        // Sites with room left, by patch: those who rest or sleep there
+        // take the places in id order.
+        let mut sites: BTreeMap<(i32, i32), (site::Cover, u32)> = BTreeMap::new();
+        for (key, m) in &w.state.matter {
+            if !m.placed.is_empty() {
+                let c = site::cover(&placed_on(w.state, *key));
+                if c.sleepers > 0 {
+                    sites.insert(*key, (c, c.sleepers));
+                }
+            }
+        }
         for id in ids {
             let Some(pos) = w.state.pos.get(id).copied() else { continue };
             let act = w.scratch.act(id);
+            let lying = act.rested || matches!(w.state.activity.get(id), Some(Activity::Asleep { .. }));
+            let mut sheltered = site::Cover::default();
+            if lying
+                && let Some((c, left)) = sites.get_mut(&(pos.x, pos.y))
+                && *left > 0
+            {
+                *left -= 1;
+                sheltered = *c;
+            }
+            let open_sky = 1000 - sheltered.roof_permille.min(1000) as i32;
+            let open_wind = 1000 - sheltered.wall_permille.min(1000) as i32;
             let here = w.ground.patch(pos);
             let air = w.env.air_at(&now, &here);
             let mut neighbours = -1; // not oneself
@@ -1134,17 +1236,17 @@ impl RuleSystem for Thermo {
             let Some(body) = w.state.body.get_mut(id) else { continue };
 
             let mut felt = air;
-            let soaked = wading || now.raining;
             if wading {
                 felt -= i32::from(phys.felt_wading);
             }
             if now.raining {
-                felt -= i32::from(phys.felt_rain);
+                // Rain through the roof, or what one is still wet from.
+                felt -= i32::from(phys.felt_rain) * open_sky.max(i32::from(body.wet)) / 1000;
             } else if !wading {
                 felt -= i32::from(phys.felt_rain) * i32::from(body.wet) / 1000;
             }
             if now.storm {
-                felt -= i32::from(phys.felt_wind);
+                felt -= i32::from(phys.felt_wind) * open_wind / 1000;
             }
             if shade > 0 && now.light >= SHADE_LIGHT && air >= SHADE_AIR {
                 felt -= i32::from(shade);
@@ -1158,8 +1260,14 @@ impl RuleSystem for Thermo {
                 felt -= i32::from(phys.felt_snow_chill);
             }
             body.felt = felt.clamp(-1000, 1000) as i16;
-            body.wet =
-                if soaked { 1000 } else { body.wet.saturating_sub(phys.dry_per_tick + (air.max(0) / 30) as u16) };
+            let dried = body.wet.saturating_sub(phys.dry_per_tick + (air.max(0) / 30) as u16);
+            body.wet = if wading {
+                1000
+            } else if now.raining {
+                dried.max(open_sky as u16)
+            } else {
+                dried
+            };
 
             let critical = phys.critical_level;
             let (low, high) = (i32::from(phys.comfort_low) - tolerance, i32::from(phys.comfort_high) - tolerance);

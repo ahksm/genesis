@@ -1272,6 +1272,49 @@ cutting time changes with the angle below the limit, if a more obtuse or a
 blunter edge cuts faster, if a 90° edge cuts, if more force breaks less, or
 if a shorter stick is easier to break.
 
+### Building sites and shelter
+
+Rules v12, format 10 (#36, design section 9; `crates/genesis-core/src/site.rs`).
+Brain v0 builds nothing.
+
+- **The site.** Each patch has a lattice of 32 × 32 cells of 0.25 m across
+  (8 × 8 m) and 16 levels up (4 m). `Place { hand, a, b }` lays the held
+  piece along the segment from spot `a` to spot `b`; its longest side must
+  match the segment's length within one cell. Placed pieces are seen by
+  everyone on the patch with their ends.
+- **Support (coarse).** A placed piece stays if both ends rest: on the
+  ground, or in a cell that another standing piece touches and that runs
+  across it (their horizontal directions are not parallel). So a pole
+  leaning on a beam stays, poles meeting from different sides hold each
+  other (a cone), parallel sticks leaning on each other fall. A piece with
+  an end on nothing falls to the ground (event `placed` with `stayed`
+  false). Taking a placed piece down (`Pick`) lets fall whatever rested only
+  on it (events `fell`). **Not yet:** sliding by friction angle, posts dug
+  into the ground, breaking when falling, decay.
+- **Cover.** A piece covers the cells it passes through by its thickness
+  over 250 mm (coverings add up to a full cell). A floor cell is sheltered
+  when at least half of the sky above 0.75 m is covered; its walls are the
+  coverage met at 0.5 m in eight directions. A site's roof and wall cover
+  are the means over its sheltered cells, and it holds one sleeper per
+  0.5 m² of them (assumed). Agents who rest or sleep on the patch take the
+  places in id order.
+- **Felt temperature.** For those inside, the rain term and the wetting by
+  rain are scaled by the open sky (one minus the roof cover) and the storm
+  wind term by one minus the wall cover. Shelter does not warm by itself:
+  in a full-scale wigwam replica the inside had 0.4 m/s of wind at 10.1 m/s
+  outside and stayed slightly colder than outside without a fire (Fowler et
+  al. 2023). Warmth inside comes from neighbours (huddling) and, later,
+  fire.
+
+**Bench.** `genesis lab shelter` builds a lean-to (sticks leaning on a
+ridge held by two crossed pairs of poles) and a cone of poles with more and
+more pieces, and prints the sheltered floor, sleepers, roof and wall cover.
+It fails if an empty site shelters, if more sticks shelter less, or if the
+lean-to stands without its ridge. Bare sticks reach walls of about half:
+wind inside is about half of outside, against 0.04 in the covered wigwam.
+Shelter of that kind needs a covering (grass, leaves, hide) that no stock
+gives yet.
+
 ## Правила мира и их порядок
 
 Каждый такт ядро выполняет системы правил по порядку. Список и версии

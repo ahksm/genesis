@@ -8,12 +8,14 @@
 //!   (`genesis bench --calibrate-terrain`);
 //! - [`experiment`]: variants × seeds → one table (`genesis lab run`);
 //! - [`knap`]: the knapping bench (`genesis lab knap`);
-//! - [`wood`]: the cutting and breaking bench (`genesis lab wood`).
+//! - [`wood`]: the cutting and breaking bench (`genesis lab wood`);
+//! - [`shelter`]: the shelter bench (`genesis lab shelter`).
 
 pub mod audit;
 pub mod calibrate;
 pub mod experiment;
 pub mod knap;
+pub mod shelter;
 pub mod wood;
 
 use anyhow::{Result, bail};

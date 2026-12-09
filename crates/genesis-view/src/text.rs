@@ -527,6 +527,9 @@ pub fn event_text(e: &Event, catalog: &Catalog, sex: Option<Sex>, start: Pos) ->
         EventKind::CutThrough { tool, target, part } => {
             format!("{who} cut through piece {target} with piece {tool}: piece {part} fell off")
         }
+        EventKind::Placed { piece, stayed: true } => format!("{who} placed piece {piece} on the site"),
+        EventKind::Placed { piece, stayed: false } => format!("{who} placed piece {piece}; it fell to the ground"),
+        EventKind::Fell { piece } => format!("piece {piece} fell: what held it up was taken away"),
         EventKind::Broke { piece, part } => {
             format!("{who} broke piece {piece} over the knee: the other half is piece {part}")
         }
@@ -599,6 +602,8 @@ pub fn event_kind(kind: &EventKind) -> &'static str {
         EventKind::Struck { .. } => "struck",
         EventKind::CutThrough { .. } => "cut_through",
         EventKind::Broke { .. } => "broke",
+        EventKind::Placed { .. } => "placed",
+        EventKind::Fell { .. } => "fell",
     }
 }
 

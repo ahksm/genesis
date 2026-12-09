@@ -182,6 +182,9 @@ pub enum Where {
     Ground { x: i32, y: i32 },
     /// In a hand of a living agent.
     Held { agent: EntityId, hand: Hand },
+    /// Placed on the site lattice of a patch, from spot `a` to spot `b`
+    /// (`crate::site`).
+    Placed { x: i32, y: i32, a: crate::site::Spot, b: crate::site::Spot },
 }
 
 /// A piece of one substance with a measured shape. Nothing names its use.
@@ -238,6 +241,8 @@ pub struct PatchMatter {
     pub taken: Vec<(u16, u32)>,
     /// Pieces on the ground here, ascending.
     pub pieces: Vec<EntityId>,
+    /// Pieces placed on the site lattice here, ascending.
+    pub placed: Vec<EntityId>,
 }
 
 impl PatchMatter {
@@ -256,7 +261,7 @@ impl PatchMatter {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.taken.is_empty() && self.pieces.is_empty()
+        self.taken.is_empty() && self.pieces.is_empty() && self.placed.is_empty()
     }
 }
 
@@ -447,6 +452,9 @@ pub fn check_state(state: &crate::world::WorldState, substances: usize, stocks: 
         let placed = match p.at {
             Where::Ground { x, y } => state.matter.get(&(x, y)).is_some_and(|m| m.pieces.contains(&id)),
             Where::Held { agent, hand } => state.hands.get(agent).is_some_and(|h| h.get(hand) == Some(id)),
+            Where::Placed { x, y, a, b } => {
+                crate::site::fits(p, a, b) && state.matter.get(&(x, y)).is_some_and(|m| m.placed.contains(&id))
+            }
         };
         if !placed {
             return Err("piece is not where it says it is");
@@ -472,6 +480,10 @@ pub fn check_state(state: &crate::world::WorldState, substances: usize, stocks: 
             || m.pieces.iter().any(|p| state.pieces.get(*p).map(|p| p.at) != Some(Where::Ground { x: *x, y: *y }))
         {
             return Err("pieces on a patch do not match");
+        }
+        let placed_here = |p: &EntityId| matches!(state.pieces.get(*p).map(|p| p.at), Some(Where::Placed { x: px, y: py, .. }) if (px, py) == (*x, *y));
+        if m.placed.windows(2).any(|w| w[0] >= w[1]) || !m.placed.iter().all(placed_here) {
+            return Err("placed pieces on a patch do not match");
         }
     }
     Ok(())
