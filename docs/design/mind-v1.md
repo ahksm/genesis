@@ -1704,7 +1704,12 @@ this PR. Code: `crates/genesis-brain/src/v1/learn.rs`, `v1/memory.rs`,
   behaviour and the golden hash do not change.
 
 **Survival after steps 2–3 (lab, 6 seeds × 1 year; tables in the PR).**
-See the PR for the numbers. The causes still open are listed there:
+Founders alive at the end: group v0 8.8, v1 2.3 (step 1: 0.5); band v0
+15.5, v1 5.0 (step 1: 2.2). v1 is still below v0. Sensitivity of the
+numbers without a direct source (group, 6 seeds, founders alive; default
+2.3): `learn_shift` 3 → 1.0, 7 → 1.8; `dark_sleepiness` 0 → 1.7, 200 →
+1.0; `episodes` 8 → 2.0. Reported, not chosen from. The causes still open
+are listed in the PR:
 first falls in the dark that are fatal through an infected wound before
 any learning can act, and night trips for small needs by agents that
 wake rested (fear of the dark is individual and fades with harmless
