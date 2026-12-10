@@ -1,7 +1,8 @@
 # Animals v1: living animals in the lower Omo world
 
-Status: design for review (issue #35, «Планета», stage 4). Nothing here is
-implemented yet. Numbers and sources come from
+Status: design accepted by the owner (2026-12-09, issue #35, «Планета»,
+stage 4). Step 1 is implemented (see `docs/earth-lower-omo.md`, «Animals of
+the world»); steps 2–8 are not. Numbers and sources come from
 [`docs/research/03-animals.md`](../research/03-animals.md) (cited there by
 number as `R3 [n]`) and from the catalogue
 `packs/earth-lower-omo/fauna.json` (PHYLACINE 1.2.1, CC0), unless a source
