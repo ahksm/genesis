@@ -479,8 +479,10 @@ dependencies = [
 name = "genesis-pack"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "flate2",
  "genesis-core",
+ "postcard",
  "serde",
  "serde_json",
  "tempfile",

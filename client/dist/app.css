@@ -1215,6 +1215,13 @@ body.wide-side .main { grid-template-columns: minmax(0, 1fr) min(800px, 54vw); }
 .species-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .species-table th { text-align: left; font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--line, #3334); }
 .species-table td { padding: 3px 6px; vertical-align: top; border-bottom: 1px solid var(--line, #3332); }
+.fauna-row { cursor: pointer; }
+.fauna-row:hover td, .fauna-row.picked td { background: var(--panel-2, #2a3138); }
+.fauna-detail { display: flex; gap: 16px; align-items: flex-start; padding: 8px 0; flex-wrap: wrap; }
+.fauna-map-box { flex: none; width: 360px; }
+.fauna-map { width: 360px; height: 360px; image-rendering: pixelated; display: block; border: 1px solid var(--line, #3334); }
+.fauna-facts { margin: 0; padding-left: 18px; flex: 1 1 280px; font-size: 12px; }
+.fauna-facts li { margin: 2px 0; }
 .species-table .species-note td { font-size: 11.5px; opacity: 0.75; border-bottom: 1px solid var(--line, #3334); }
 
 

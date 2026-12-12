@@ -8,6 +8,7 @@
 
 mod assets;
 pub mod family;
+pub mod fauna;
 pub mod history;
 pub mod live;
 pub mod map;

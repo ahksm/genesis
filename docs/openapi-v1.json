@@ -1377,7 +1377,7 @@
     "/v1/species": {
       "get": {
         "summary": "Living things of the world",
-        "description": "The plants of the world's catalog with what is known about them and where the numbers come from, and, for a world on the lower Omo content (docs/earth-lower-omo.md), the mammals whose ranges cover the region with traits and expected densities (PHYLACINE 1.2.1). For people only: agents are told none of it.",
+        "description": "The plants of the world's catalog with what is known about them and where the numbers come from, and, for a world on the lower Omo content (docs/earth-lower-omo.md), the mammals whose ranges cover the region with traits and expected densities (PHYLACINE 1.2.1), and the animals expected on its ground (`fauna`). For people only: agents are told none of it.",
         "tags": [
           "world"
         ],
@@ -1392,6 +1392,154 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/fauna/at": {
+      "get": {
+        "summary": "Animals expected in a cell",
+        "description": "The animals expected in the 1.2 km cell of a patch (docs/api-v1.md). Ground nobody has seen needs the right to reveal it.",
+        "tags": [
+          "world"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "x",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "y",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "cell": {
+                      "type": "integer"
+                    },
+                    "land_share": {
+                      "type": "number"
+                    },
+                    "plant_cover": {
+                      "type": "number"
+                    },
+                    "water_km": {
+                      "type": "number"
+                    },
+                    "elevation_m": {
+                      "type": "integer"
+                    },
+                    "herbivores_kg_km2": {
+                      "type": "number"
+                    },
+                    "species": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "index": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "km2": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "fit": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No animal cells, or outside them"
+          }
+        }
+      }
+    },
+    "/v1/fauna/map": {
+      "get": {
+        "summary": "One species over the pack",
+        "description": "Expected density (or fit, for a species without a density law) in every 1.2 km cell; -1 for cells of ground the caller may not see.",
+        "tags": [
+          "world"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "species",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "first": {
+                      "type": "integer"
+                    },
+                    "n": {
+                      "type": "integer"
+                    },
+                    "cell_patches": {
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "density",
+                        "fit"
+                      ]
+                    },
+                    "max": {
+                      "type": "number"
+                    },
+                    "values": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No animal cells, or outside them"
           }
         }
       }
@@ -7183,6 +7331,137 @@
                 "type": "object"
               }
             ]
+          },
+          "fauna": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Animals expected on the ground of an Earth pack built with animal cells (docs/earth-lower-omo.md, «Animals of the world»); null otherwise.",
+            "properties": {
+              "capacity_kg_km2": {
+                "type": "number"
+              },
+              "capacity_law": {
+                "type": "string"
+              },
+              "first": {
+                "type": "integer"
+              },
+              "n": {
+                "type": "integer"
+              },
+              "cell_patches": {
+                "type": "integer"
+              },
+              "cell_km2": {
+                "type": "number"
+              },
+              "window_km2": {
+                "type": "number"
+              },
+              "species": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "index": {
+                      "type": "integer"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "binomial": {
+                      "type": "string"
+                    },
+                    "family": {
+                      "type": "string"
+                    },
+                    "mass_kg": {
+                      "type": "number"
+                    },
+                    "guild": {
+                      "type": "string"
+                    },
+                    "water": {
+                      "type": "string"
+                    },
+                    "activity": {
+                      "type": "string"
+                    },
+                    "group": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "rule": {
+                      "type": "string",
+                      "enum": [
+                        "large_herbivore",
+                        "large_carnivore",
+                        "water",
+                        "small_herbivore",
+                        "unknown"
+                      ]
+                    },
+                    "region": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "window": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "window_km2": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "gone_today": {
+                      "type": "integer"
+                    },
+                    "surveys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "km2": {
+                            "type": "number"
+                          },
+                          "source": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "repro": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "sources": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "required": [

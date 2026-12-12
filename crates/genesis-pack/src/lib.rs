@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod earth;
+pub mod fauna;
 pub mod ground;
 pub mod substances;
 
@@ -987,6 +988,10 @@ const OMO_DISEASES: &str = include_str!("../../../packs/earth-lower-omo/diseases
 /// expected densities (`packs/earth-lower-omo/fauna.json`, made by
 /// `tools/earth/fauna_lower_omo.py`).
 pub const OMO_FAUNA: &str = include_str!("../../../packs/earth-lower-omo/fauna.json");
+/// The animals of the lower Omo world with their traits and sources
+/// (`packs/earth-lower-omo/animals.json`, made by
+/// `tools/earth/animals_lower_omo.py`; read by [`fauna`]).
+pub const OMO_ANIMALS: &str = include_str!("../../../packs/earth-lower-omo/animals.json");
 /// Where each plant of the lower Omo grows, for the Earth pack builder.
 pub const OMO_HABITATS: &str = include_str!("../../../packs/earth-lower-omo/habitats.json");
 
