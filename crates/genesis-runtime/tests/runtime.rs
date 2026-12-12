@@ -512,7 +512,7 @@ fn a_world_with_old_rules_gets_a_clear_message() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 12 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 3, expected: 14 }), "{err}");
     assert!(
         err.to_string().starts_with("мир создан старой версией правил (v3); создайте новый мир командой genesis new"),
         "{err}"
@@ -535,7 +535,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     enum Record {
         Header(HeaderStart),
     }
-    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (10, 12));
+    assert_eq!((FORMAT_VERSION, genesis_core::RULES_VERSION), (12, 14));
     let dir = tempfile::tempdir().unwrap();
     let header = Record::Header(HeaderStart { format_version: 5, rules_version: 4, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
@@ -543,11 +543,11 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
 
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 12 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 4, expected: 14 }), "{err}");
     assert_eq!(
         err.to_string(),
         "мир создан старой версией правил (v4); создайте новый мир командой genesis new (эта версия программы \
-         считает по правилам v12)"
+         считает по правилам v14)"
     );
     assert!(matches!(verify(dir.path()), Err(RuntimeError::OldRules { found: 4, .. })));
     assert!(matches!(inspect(dir.path()).err(), Some(RuntimeError::OldRules { found: 4, .. })));
@@ -563,7 +563,7 @@ fn a_world_of_the_bounded_map_is_refused_in_russian() {
     rt.close().unwrap();
     let snap = dir.path().join("snapshots").join(format!("snap-{:012}.bin", TICKS_PER_DAY));
     rewrite_frames(&snap, genesis_runtime::records::SNAPSHOT_MAGIC, |_, mut frame| {
-        assert_eq!(frame[0], 10, "a snapshot begins with its format version");
+        assert_eq!(frame[0], 12, "a snapshot begins with its format version");
         frame[0] = 5;
         frame
     });
@@ -920,7 +920,19 @@ fn golden_hash_is_stable_across_machines() {
 // patch matter keeps placed pieces. Nothing is placed under brain v0, and
 // felt temperature without a site is computed as before. The value before
 // was 1670abececfe39efba7a7dac953fa4e0f48ac64e15f1f98ce1ed24f14d48518b.
-const GOLDEN_DAY_ONE: &str = "5a9a2498cb39066b847350576a8ed173813d9cc157150ab929e5e36545d9871e";
+//
+// Changed on purpose by watching and practice (#36: rules v13, actions
+// v11, format 11): the versions are part of the hashed world, and the
+// state keeps handling acts and blows struck (both empty under brain v0).
+// The value before was
+// 5a9a2498cb39066b847350576a8ed173813d9cc157150ab929e5e36545d9871e.
+//
+// Changed on purpose by digging (#36: rules v14, actions v12, format 12):
+// the versions are part of the hashed world, and plant foods say whether
+// they are dug. With `food.dig_bare_permille` at its default of 1000 the
+// gathering is as before. The value before was
+// 1ee225e5152827fb51d68e940bedddbbcfb965fe2977b2f45fdeb1c783ee0226.
+const GOLDEN_DAY_ONE: &str = "9e4a0334274086e5b984bb1c0216ffac7b3f250790ac0a11af8ca1ac9f9593c0";
 
 /// Runs `rt` to `tick`, keeping what it decided and why at every tick.
 fn run_keeping_causes(
@@ -994,9 +1006,9 @@ fn the_decision_log_gives_back_every_cause_after_a_restart_and_a_replay() {
 }
 
 #[test]
-fn a_world_of_format_9_is_refused_with_a_clear_message() {
-    // Format 10 (sites) changed where pieces can be: a world written by
-    // rules v11 in format 9 cannot be read, and is told so.
+fn a_world_of_format_11_is_refused_with_a_clear_message() {
+    // Format 12 (digging) added a field to plant foods: a world written by
+    // rules v13 in format 11 cannot be read, and is told so.
     #[derive(serde::Serialize)]
     struct HeaderStart {
         format_version: u32,
@@ -1008,10 +1020,10 @@ fn a_world_of_format_9_is_refused_with_a_clear_message() {
         Header(HeaderStart),
     }
     let dir = tempfile::tempdir().unwrap();
-    let header = Record::Header(HeaderStart { format_version: 9, rules_version: 11, rest: vec![1, 2, 3] });
+    let header = Record::Header(HeaderStart { format_version: 11, rules_version: 13, rest: vec![1, 2, 3] });
     let mut bytes = WAL_MAGIC.to_vec();
     bytes.extend(genesis_log::frame::encode(&postcard::to_allocvec(&header).unwrap()));
     fs::write(dir.path().join("input.wal"), bytes).unwrap();
     let err = Runtime::open(dir.path(), brain(), opts()).err().unwrap();
-    assert!(matches!(err, RuntimeError::OldRules { found: 11, expected: 12 }), "{err}");
+    assert!(matches!(err, RuntimeError::OldRules { found: 13, expected: 14 }), "{err}");
 }

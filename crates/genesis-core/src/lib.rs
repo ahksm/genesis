@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod act;
 pub mod band;
 pub mod catalog;
 pub mod chunk;
@@ -126,4 +127,11 @@ pub use world::{
 /// support by the ground or other placed pieces, pieces that lose support
 /// fall; roof and wall cover of a site scale rain, wind and wetting in the
 /// felt temperature of those who rest or sleep inside (`site`).
-pub const RULES_VERSION: u32 = 12;
+/// 13: watching and practice (#36): handling acts are kept for a tick and
+/// seen by others on the same patch, a blow's angle and depth with the
+/// watcher's error; the aiming error of a blow falls with the blows struck
+/// (`act`).
+/// 14: digging (#36): dug foods are gathered at their species' rate with a
+/// held stick of wood and at `food.dig_bare_permille` of it without (1000
+/// by default: no change until an experiment sets it).
+pub const RULES_VERSION: u32 = 14;

@@ -307,6 +307,11 @@ without digging sticks set the size of the effect; numbers are taken from
 the foraging literature in the step's PR (Hadza and other forager studies;
 the specific values are not yet verified and are marked as such).
 
+*Built (rules v14):* foods marked `dug` take the species' rate (a stick's)
+with a held wooden piece at least 400 mm long and `food.dig_bare_permille`
+of it without; the default 1000 keeps today's balance until an experiment
+sets it. Soil, depth and cracking wait for sources.
+
 ## 9. Building: placing pieces, and what a structure does
 
 A building is not a type. It is pieces placed on a local lattice of the
@@ -579,6 +584,9 @@ with mind v1 steps 1–4.
   the mind calls `chose(obs, option)` for the option it takes and
   `observe(obs, prev_action, now)` each tick; `summary()` feeds the
   dossier. Tables only; genesis-nn may replace a table later.
+- Second part (rules v13): handling acts and blows struck are kept in the
+  core (`act.rs`), others' acts are seen up close in `AgentObs.act`, the
+  module imitates seen aims, and practice narrows the aiming error.
 
 ## 20. Questions to the owner and his decisions
 
@@ -621,6 +629,9 @@ The owner accepted all four proposals below on 7 December 2026.
   experiments into the mechanics of lithic production. *Journal of
   Archaeological Method and Theory* 30.
   https://doi.org/10.1007/s10816-022-09586-2
+- Mazur, J. E., & Hastie, R. (1978). Learning as accumulation: a
+  reexamination of the learning curve. *Psychological Bulletin*
+  85(6):1256–1274. https://doi.org/10.1037/0033-2909.85.6.1256
 - Morgan, T. J. H., Uomini, N. T., Rendell, L. E., Chouinard-Thuly, L.,
   Street, S. E., Lewis, H. M., Cross, C. P., Evans, C., Kearney, R., de la
   Torre, I., Whiten, A., & Laland, K. N. (2015). Experimental evidence for
