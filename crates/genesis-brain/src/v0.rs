@@ -3212,6 +3212,7 @@ mod tests {
             distress: false,
             pregnant_visible: false,
             nursed: false,
+            act: None,
         });
         // It sets off at once or after a short pause.
         let first = (0..5).map(|_| mind.decide(&obs, &mut rng)).find(|a| *a != Action::Rest);
@@ -3302,6 +3303,7 @@ mod tests {
                         distress: false,
                         pregnant_visible: false,
                         nursed: false,
+                        act: None,
                     });
                 }
             }
@@ -3603,6 +3605,7 @@ mod tests {
                 distress: false,
                 pregnant_visible: false,
                 nursed: false,
+                act: None,
             },
             AgentObs {
                 id: EntityId(3),
@@ -3616,6 +3619,7 @@ mod tests {
                 distress: false,
                 pregnant_visible: false,
                 nursed: false,
+                act: None,
             },
         ];
         let night = Observation {
@@ -3693,6 +3697,7 @@ mod tests {
             distress: false,
             pregnant_visible: false,
             nursed: false,
+            act: None,
         };
         let well = Observation { others: vec![other], ..view_obs() };
         let mut rng = stream(1, 0, Subsystem::Brain, 1, 0);
@@ -3718,6 +3723,7 @@ mod tests {
             distress: false,
             pregnant_visible: false,
             nursed: false,
+            act: None,
         };
         let steps_away = |visibly_ill: bool| {
             let mut mind = Mind::default();
@@ -3855,6 +3861,7 @@ mod tests {
             distress: false,
             pregnant_visible: false,
             nursed: false,
+            act: None,
         }
     }
 

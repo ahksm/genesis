@@ -1322,9 +1322,10 @@ Brain v0 does not use it; mind v1 will weigh its options with its drives.
 Until then only the lab drives it.
 
 - **What it keeps.** Per kind of handling (pick, strike, cut, break,
-  place), per substance in hand, per substance handled and, for a blow, per
-  aim (4 exterior platform angles × 3 platform depths), how many trials and
-  how many worked. Nothing names a tool, a flake or a recipe. Success is
+  place), per substance in hand, per substance handled and its size class
+  (under 25 g, 100 g, 400 g, larger; assumed) and, for a blow, per aim (4
+  exterior platform angles × 3 platform depths), how many trials and how
+  many worked. Nothing names a tool, a flake or a recipe. Success is
   judged from the next observation: something new in hand (pick, break), a
   new piece with edges on the ground (strike), a deeper groove or a cut-off
   part (cut), a new piece on the site (place).
@@ -1337,11 +1338,18 @@ Until then only the lab drives it.
 - **Object play.** Infants, children and adolescents get ×1.5 interest
   (assumed; the owner accepted a weak, switchable drive on 7 December
   2026). A factor of 1000 ‰ switches it off.
-- **Emulation.** A piece with edges that the agent did not make or work
-  raises the interest of striking that substance (+200 ‰, assumed): the
-  result is copied, not the movement. **Not yet:** imitation of others'
-  movements (needs others' acts in the observation), skill (precision by
-  practice), relief of needs by tools.
+- **Emulation.** A piece with edges that the agent did not make or work,
+  or a flake seen coming off in another's hands, raises the interest of
+  striking larger pieces of that stone (+200 ‰, assumed): the result is
+  copied, not the movement.
+- **Imitation.** A blow seen up close (below) is kept under the nearest aim
+  bin, for the stone and size struck, whatever stone was in the hand, with
+  whether a flake came off. An aim seen to work gets interest of the
+  capacity (400 ‰, assumed; 0 switches it off) times the share that worked
+  by the rule of succession, (worked + 1) / (watched + 2), fading as the
+  agent's own trials grow (4 / (4 + n)); untried aims seen to work are
+  tried first. Whom to watch is not chosen yet: every act seen counts.
+  **Not yet:** relief of needs by tools, judging a flake by its quality.
 - **Dossier.** `CraftMind::summary` lists every key tried, most tried
   first.
 
@@ -1350,9 +1358,39 @@ of river pebbles and lets it do the option of most interest each tick, for
 600 ticks in 8 worlds (worlds whose pebble patches near the start are all
 under water are skipped and listed). It fails if the same seed gives a
 different session, if most sessions strike off no flake, or if a key tried
-40 times still holds much learning progress. First run: a flake in all 8
-sessions, the first after 4 to 47 ticks; most agents then lose interest in
-striking after 2 or 3 flakes, since flakes serve no need yet.
+40 times still holds much learning progress. First run (rules v13): a flake
+in all 8 sessions, the first after 4 to 47 ticks, 12 to 102 flakes in 600
+ticks.
+
+Its second part pairs a demonstrator striking one fixed blow with a watcher
+beside it holding pebbles of the same stone and size class; after 20 blows
+seen, the watcher plays with and without imitation. It fails unless the
+first blow copies a seen aim in most pairs. First run: copied in 8 of 8,
+but the first own blow gave a flake in every pair with or without
+imitation: under today's strike rule almost every aim short of a face
+detaches a flake from a pebble, so copying the aim cannot yet pay. It will
+once success is judged by the flake (termination, edge length) and not by
+any flake at all.
+
+### Watching and practice
+
+Rules v13, format 11 (#36, design sections 12.3–12.4;
+`crates/genesis-core/src/act.rs`). Brain v0 handles nothing, so nothing
+changes under it.
+
+- **Acts.** An agent's last strike, cut, break or place is kept with what
+  came of it (flake, groove, cut through, broke, stayed, fell) and the
+  substance and mass of the piece handled. Others on the same patch who
+  are awake see it the next tick (`AgentObs.act`). For a blow they see
+  where it landed, not what was meant, with their own error of up to ±15°
+  of the angle and ±50 % of the depth (`sight.act_error_*`, assumed).
+- **Practice.** The aiming error of a blow falls with the blows the agent
+  has struck, by a hyperbolic learning curve (Mazur & Hastie 1978): error =
+  floor + (novice − floor) · H / (H + n), with the floor at 30 % of the
+  novice error and H = 200 blows (`body.skill_*`, assumed until fitted to
+  knapping-skill data). A floor of 1000 ‰ switches practice off. **Not
+  yet:** skill falling back without practice; precision of cutting and
+  placing.
 
 ## Правила мира и их порядок
 
