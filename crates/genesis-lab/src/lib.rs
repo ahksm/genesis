@@ -9,10 +9,12 @@
 //! - [`experiment`]: variants × seeds → one table (`genesis lab run`);
 //! - [`knap`]: the knapping bench (`genesis lab knap`);
 //! - [`wood`]: the cutting and breaking bench (`genesis lab wood`);
-//! - [`shelter`]: the shelter bench (`genesis lab shelter`).
+//! - [`shelter`]: the shelter bench (`genesis lab shelter`);
+//! - [`craft`]: the craft mind on a pebble patch (`genesis lab craft`).
 
 pub mod audit;
 pub mod calibrate;
+pub mod craft;
 pub mod experiment;
 pub mod knap;
 pub mod shelter;

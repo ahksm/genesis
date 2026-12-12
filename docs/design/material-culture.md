@@ -574,6 +574,11 @@ with mind v1 steps 1–4.
   policy, used only in lab experiments.
 - Act percepts in `Observation` use the same percept-without-id scheme as
   mind v1 step 5.
+- Interface as built (step 6, first part): `CraftMind::candidates(obs,
+  now)` gives `CraftOption { action, ticks, relief, progress, risk, cause }`;
+  the mind calls `chose(obs, option)` for the option it takes and
+  `observe(obs, prev_action, now)` each tick; `summary()` feeds the
+  dossier. Tables only; genesis-nn may replace a table later.
 
 ## 20. Questions to the owner and his decisions
 

@@ -1023,6 +1023,61 @@ export interface SpeciesInfo {
     cells: { row: number; col: number; lat: number; lon: number; west: number; east: number; south: number; north: number }[];
     species: AnimalSpecies[];
   } | null;
+  /** Animals expected on the ground of an Earth pack (null elsewhere). */
+  fauna: FaunaInfo | null;
+}
+
+export interface FaunaInfo {
+  capacity_kg_km2: number;
+  capacity_law: string;
+  first: number;
+  n: number;
+  cell_patches: number;
+  cell_km2: number;
+  window_km2: number;
+  species: FaunaSpecies[];
+}
+
+export interface FaunaSpecies {
+  index: number;
+  id: string;
+  name: string | null;
+  binomial: string;
+  family: string;
+  mass_kg: number;
+  guild: string;
+  water: string;
+  activity: string;
+  group: [number, number];
+  rule: 'large_herbivore' | 'large_carnivore' | 'water' | 'small_herbivore' | 'unknown';
+  region: number | null;
+  window: number | null;
+  window_km2: number | null;
+  gone_today: number;
+  surveys: { km2: number; source: string }[];
+  repro: Record<string, number | null> | null;
+  sources: Record<string, string>;
+}
+
+/** /v1/fauna/at: the animals expected in the 1.2 km cell of a patch. */
+export interface FaunaCell {
+  cell: number;
+  land_share: number;
+  plant_cover: number;
+  water_km: number;
+  elevation_m: number;
+  herbivores_kg_km2: number;
+  species: { index: number; name: string; km2: number | null; fit: number }[];
+}
+
+/** /v1/fauna/map: one species over every cell; −1 where the ground is unseen. */
+export interface FaunaMap {
+  first: number;
+  n: number;
+  cell_patches: number;
+  kind: 'density' | 'fit';
+  max: number;
+  values: number[];
 }
 
 export interface AnimalSpecies {
@@ -1350,6 +1405,9 @@ export const api = {
     return getJson<Chronicle>(qs ? `/v1/chronicle?${qs}` : '/v1/chronicle', signal);
   },
   species: (signal?: AbortSignal) => getJson<SpeciesInfo>('/v1/species', signal),
+  faunaAt: (x: number, y: number, signal?: AbortSignal) => getJson<FaunaCell>(`/v1/fauna/at?x=${x}&y=${y}`, signal),
+  faunaMap: (species: string, signal?: AbortSignal) =>
+    getJson<FaunaMap>(`/v1/fauna/map?species=${encodeURIComponent(species)}`, signal),
   control: (body: ControlBody) => postJson<ControlResponse>('/v1/control', body),
   propose: (command: Command) => postJson<Proposal>('/v1/proposals', { command }),
   proposals: () => getJson<{ proposals: Proposal[] }>('/v1/proposals'),

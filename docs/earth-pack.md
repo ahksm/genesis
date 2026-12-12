@@ -128,7 +128,12 @@ Nakaa'kire on the west bank of the Omo, Omorate, Omo National Park
   founders' centre is the land patch by water nearest the origin. Worlds on
   procedural ground and on packs without a reference start as before
   (`golden_hash_is_stable_across_machines` is unchanged).
-- New command `genesis pack build-earth`.
+- New command `genesis pack build-earth`. Beside the pack it writes
+  `fauna-cells.bin` (what each 1.2 km cell offers animals, tied to the pack
+  hash; see `earth-lower-omo.md`, «Animals of the world») and reports the
+  animals expected in the start window. A pack built before has no such
+  file: the page then shows no animals; rebuild the pack (its hash does not
+  change, so worlds on it still open).
 - `pack.json` of a ground pack may name its `content`; `genesis new --pack`
   then makes the world with that built-in content pack and its first
   climate (`--climate` still picks another of the pack's climates).

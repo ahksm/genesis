@@ -275,6 +275,8 @@ pub struct Shared {
     pub notify: watch::Sender<u64>,
     /// The world folder: older decisions are read from its input log.
     pub root: std::path::PathBuf,
+    /// Animals expected on the ground, on an Earth pack that has them.
+    pub fauna: Option<crate::fauna::Fauna>,
 }
 
 impl Shared {
@@ -449,6 +451,10 @@ impl Shared {
             wake: AtomicU64::new(0),
             notify,
             root: rt.dir().root().to_path_buf(),
+            fauna: {
+                let pack = genesis_runtime::ground::read_ground_json(rt.dir()).ok().flatten();
+                crate::fauna::Fauna::load(cfg, pack.as_deref(), start)
+            },
         }
     }
 
