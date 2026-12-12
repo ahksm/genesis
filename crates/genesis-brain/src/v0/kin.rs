@@ -381,6 +381,24 @@ impl Mind {
         self.bonds.entry(id).or_insert_with(|| Bond::new(t))
     }
 
+    /// How close it is to `id`, for mind v1's empathy (a pure accessor;
+    /// v0 does not use it): whether it takes them for kin (one who raised
+    /// it or whom it raised, its own young, a sibling or another kin cue:
+    /// cues of rearing and co-residence, Lieberman, Tooby & Cosmides 2007),
+    /// and the time spent near them (ticks within two cells as adults, and
+    /// closeness while it was small).
+    pub(crate) fn closeness(&self, id: EntityId) -> (bool, u64) {
+        match self.bonds.get(&id) {
+            Some(b) => (b.barred() || b.cue != 0, u64::from(b.adult) + u64::from(b.reared)),
+            None => (false, 0),
+        }
+    }
+
+    /// The most time it spent near any one other (see [`Mind::closeness`]).
+    pub(crate) fn most_time_near(&self) -> u64 {
+        self.bonds.values().map(|b| u64::from(b.adult) + u64::from(b.reared)).max().unwrap_or(0)
+    }
+
     /// The one who nursed and carried it most (nursing counts four times).
     pub(crate) fn carer(&self) -> Option<EntityId> {
         self.carer_id

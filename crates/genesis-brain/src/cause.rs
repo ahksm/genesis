@@ -137,6 +137,9 @@ pub enum Rule {
     V1Social,
     V1Night,
     V1Startled,
+    // Mind v1, brain version 3: care moved by empathic distress.
+    V1Feed,
+    V1Tend,
 }
 
 /// What a need was when it drove the choice. Levels are whole percent
@@ -190,6 +193,25 @@ pub enum Drive {
         fear: i32,
         recall: Recall,
     },
+    /// Mind v1 from its version 3: a choice for another's sake (feeding
+    /// or going to someone hurt or ill). `who` is the other; `distress`
+    /// the distress it perceives in them (‰ of a full need: pain, signs of
+    /// illness and the hunger it infers), `closeness` how close it is to
+    /// them (‰: kin, or time spent near them against the most it spent
+    /// near anyone), `kin` whether it takes them for kin; the value and
+    /// margin as in `Valued` (drive points: the relief of its own empathic
+    /// distress, learned or predicted), and the disgust their signs of
+    /// illness took off it.
+    Empathic {
+        who: EntityId,
+        distress: u16,
+        closeness: u16,
+        kin: bool,
+        value: i32,
+        margin: i32,
+        by: Controller,
+        disgust: i32,
+    },
 }
 
 /// Which controller's value decided a choice of mind v1
@@ -224,6 +246,16 @@ pub enum Recall {
     HurtInTheDark { days: u16 },
     /// It was hurt at or near the place the option leads to.
     HurtThere { days: u16 },
+    /// It saw `who` hurt in a fall while walking in the dark (brain
+    /// version 3: fear learned by observation).
+    SawHurtInTheDark { who: EntityId, days: u16 },
+    /// It saw `who` hurt at or near the place the option leads to.
+    SawHurtThere { who: EntityId, days: u16 },
+    /// It saw `who` die at or near that place.
+    SawDieThere { who: EntityId, days: u16 },
+    /// It saw `who` ill there (the behavioural immune system: avoidance of
+    /// where the sick were).
+    SawIllThere { who: EntityId, days: u16 },
 }
 
 impl Recall {
@@ -232,6 +264,12 @@ impl Recall {
             Recall::None => String::new(),
             Recall::HurtInTheDark { days } => format!("it was hurt walking in the dark {days} days ago"),
             Recall::HurtThere { days } => format!("it was hurt there {days} days ago"),
+            Recall::SawHurtInTheDark { who, days } => {
+                format!("it saw {who} fall and get hurt walking in the dark {days} days ago")
+            }
+            Recall::SawHurtThere { who, days } => format!("it saw {who} get hurt there {days} days ago"),
+            Recall::SawDieThere { who, days } => format!("it saw {who} die there {days} days ago"),
+            Recall::SawIllThere { who, days } => format!("it saw {who} ill there {days} days ago"),
         }
     }
 }
@@ -250,12 +288,15 @@ pub enum Need {
     Cold,
     Pain,
     Malaise,
+    /// Empathic distress: the distress of others it perceives, felt as its
+    /// own (mind v1, brain version 3; `docs/design/mind-v1.md`, 6.8).
+    Empathy,
 }
 
 impl Need {
     /// Every need, in stored order.
-    pub const ALL: [Need; 7] =
-        [Need::Thirst, Need::Hunger, Need::Fatigue, Need::Heat, Need::Cold, Need::Pain, Need::Malaise];
+    pub const ALL: [Need; 8] =
+        [Need::Thirst, Need::Hunger, Need::Fatigue, Need::Heat, Need::Cold, Need::Pain, Need::Malaise, Need::Empathy];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -266,6 +307,7 @@ impl Need {
             Need::Cold => "cold",
             Need::Pain => "pain",
             Need::Malaise => "malaise",
+            Need::Empathy => "empathic_distress",
         }
     }
 }
@@ -337,7 +379,7 @@ pub struct Cause {
 
 impl Rule {
     /// Every rule, in stored order.
-    pub const ALL: [Rule; 103] = {
+    pub const ALL: [Rule; 105] = {
         use Rule::*;
         [
             Unknown,
@@ -443,6 +485,8 @@ impl Rule {
             V1Social,
             V1Night,
             V1Startled,
+            V1Feed,
+            V1Tend,
         ]
     };
 
@@ -581,6 +625,14 @@ impl Rule {
             V1Social => ("v1_social", "no need is worth acting on: it keeps with the others (brain v0's ways)"),
             V1Night => ("v1_night", "no need is worth acting on at night: it settles for the night (brain v0's ways)"),
             V1Startled => ("v1_startled", "a loud sound, or a cry from its young one, woke it (innate startle)"),
+            V1Feed => (
+                "v1_feed",
+                "gives a bite to someone beside who is hurt or ill: it relieves the distress it feels for them",
+            ),
+            V1Tend => (
+                "v1_tend",
+                "goes to someone hurt or ill, to food beside them: feeding them would relieve the distress it feels",
+            ),
         }
     }
 }
@@ -599,6 +651,7 @@ impl Drive {
             Drive::Urge(_) => "urge",
             Drive::Dark(_) => "light",
             Drive::Homeostatic { need, .. } | Drive::Valued { need, .. } => need.id(),
+            Drive::Empathic { .. } => Need::Empathy.id(),
         }
     }
 
@@ -616,6 +669,7 @@ impl Drive {
             Drive::Cold(t) | Drive::Heat(t) => i32::from(t),
             Drive::Felt(t) => i32::from(t),
             Drive::Homeostatic { deviation, .. } | Drive::Valued { deviation, .. } => i32::from(deviation / 10),
+            Drive::Empathic { distress, .. } => i32::from(distress / 10),
         }
     }
 
@@ -658,6 +712,18 @@ impl Drive {
                 }
                 if recall != Recall::None {
                     t.push_str(&format!(" ({})", recall.text()));
+                }
+                t
+            }
+            Drive::Empathic { who, distress, closeness, kin, value, margin, by, disgust } => {
+                let mut t = format!(
+                    "for {who}: their distress {}% as it sees it, {}; the relief of its own empathic distress was worth {value} ({} value), {margin} more than the next best",
+                    distress / 10,
+                    if kin { "kin".to_string() } else { format!("closeness {}%", closeness / 10) },
+                    by.id()
+                );
+                if disgust != 0 {
+                    t.push_str(&format!("; disgust at their illness took {disgust} off"));
                 }
                 t
             }

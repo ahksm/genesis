@@ -938,7 +938,7 @@ pub(crate) fn region_of(x: i32, y: i32) -> (i32, i32) {
     (x.div_euclid(REGION), y.div_euclid(REGION))
 }
 
-fn region_center(r: (i32, i32)) -> (i32, i32) {
+pub(crate) fn region_center(r: (i32, i32)) -> (i32, i32) {
     (r.0 * REGION + REGION / 2, r.1 * REGION + REGION / 2)
 }
 

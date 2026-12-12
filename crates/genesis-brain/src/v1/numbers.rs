@@ -33,6 +33,14 @@ pub const OWN: &[NumberDef] = &[
     def("brain.v1.weight_pain", 500, 0, 4000, "‰", "weight of pain in the drive"),
     def("brain.v1.weight_malaise", 500, 0, 4000, "‰", "weight of malaise in the drive"),
     def(
+        "brain.v1.weight_empathy",
+        500,
+        0,
+        4000,
+        "‰",
+        "weight of empathic distress in the drive: as pain's, because seeing another in pain engages the affective part of one's own pain network (Singer et al. 2004, Science 303:1157; Lamm, Decety & Singer 2011)",
+    ),
+    def(
         "brain.v1.drive_exponent",
         2,
         1,
@@ -160,6 +168,22 @@ pub const OWN: &[NumberDef] = &[
         "episodes",
         "episodes an agent's memory holds; when full the least retained is overwritten (the design allows 256; only hurts are written yet, a few a year)",
     ),
+    def(
+        "brain.v1.empathy",
+        500,
+        0,
+        1000,
+        "‰",
+        "share of the distress it perceives in someone (pain, illness, hunger it infers) that it feels as its own, toward the closest (kin, or the one it spent most time near), scaled by the sociability gene (‰ of 500) and by closeness; also the weight of what it learns by seeing others hurt (observational fear grows with the observer's empathy: Olsson, Nearing & Phelps 2007). No measured size: half, and the sensitivity is reported",
+    ),
+    def(
+        "brain.v1.disgust",
+        500,
+        0,
+        1000,
+        "‰",
+        "share of the malaise it sees in someone's signs of illness that it feels as the cost of going near them (the behavioural immune system: Schaller & Park 2011), raised by its own malaise (felt vulnerability) and scaled by the fearfulness gene (‰ of 500). No measured size: half, and the sensitivity is reported",
+    ),
     def("brain.v1.core_set_point", 370, 340, 400, "deci-°C", "set point of the core temperature"),
     def("brain.v1.fever_shift", 15, 0, 50, "deci-°C", "a fever raises the core set point by this much"),
     def(
@@ -206,7 +230,7 @@ pub static NUMBERS: LazyLock<Vec<NumberDef>> = LazyLock::new(|| v0::NUMBERS.iter
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct V1Numbers {
     /// By [`crate::Need`] order: thirst, hunger, fatigue, heat, cold, pain, malaise.
-    pub weight: [i64; 7],
+    pub weight: [i64; 8],
     pub exponent: u32,
     pub discount_half: i64,
     pub time_cost: i64,
@@ -232,6 +256,8 @@ pub struct V1Numbers {
     pub thermal_time: i64,
     pub bad_water_cost: i64,
     pub episodes: i64,
+    pub empathy: i64,
+    pub disgust: i64,
 }
 
 impl Default for V1Numbers {
@@ -244,7 +270,16 @@ impl V1Numbers {
     fn from_values(v: &dyn Fn(&str) -> i64) -> Self {
         let w = |n: &str| v(&format!("brain.v1.weight_{n}"));
         Self {
-            weight: [w("thirst"), w("hunger"), w("fatigue"), w("heat"), w("cold"), w("pain"), w("malaise")],
+            weight: [
+                w("thirst"),
+                w("hunger"),
+                w("fatigue"),
+                w("heat"),
+                w("cold"),
+                w("pain"),
+                w("malaise"),
+                w("empathy"),
+            ],
             exponent: v("brain.v1.drive_exponent") as u32,
             discount_half: v("brain.v1.discount_half"),
             time_cost: v("brain.v1.time_cost"),
@@ -270,6 +305,8 @@ impl V1Numbers {
             thermal_time: v("brain.v1.thermal_time"),
             bad_water_cost: v("brain.v1.bad_water_cost"),
             episodes: v("brain.v1.episodes"),
+            empathy: v("brain.v1.empathy"),
+            disgust: v("brain.v1.disgust"),
         }
     }
 

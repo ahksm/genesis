@@ -28,10 +28,19 @@
 //! (extinction), and it is renewed by another hurt. A single event is
 //! enough to make it, as one-shot avoidance needs (6.4, the falsifying
 //! experiment `one-shot-avoidance`).
+//!
+//! *What it saw of others* (brain version 3, [`super::social`]): seeing
+//! someone hurt or die, or ill, is written as an episode of its own with
+//! the harm it saw (empathy applied) and who it was. A fall seen in the
+//! dark of someone walking makes fear of its own steps in the dark; a hurt,
+//! a death or an illness seen makes fear of the place. Steps in the dark
+//! it saw others take unharmed count as exposures, at the weight of what
+//! it learns by seeing.
 
 use super::drive::FULL;
+use super::social::Witnessed;
 use crate::Recall;
-use genesis_core::{TICKS_PER_DAY, Tick};
+use genesis_core::{EntityId, TICKS_PER_DAY, Tick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -41,10 +50,28 @@ fn region(x: i32, y: i32) -> (i32, i32) {
 }
 
 /// A remembered event. Only append to [`Kind`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     /// Pain set in.
+    #[default]
     Hurt,
+    /// It saw someone hurt (a fall).
+    SeenHurt,
+    /// It saw someone die.
+    SeenDeath,
+    /// It saw someone with signs of illness.
+    SeenIll,
+}
+
+impl Kind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Kind::Hurt => "hurt",
+            Kind::SeenHurt => "saw_hurt",
+            Kind::SeenDeath => "saw_death",
+            Kind::SeenIll => "saw_ill",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,8 +86,12 @@ pub struct Episode {
     pub walking: bool,
     /// The drive it cost (drive units).
     pub harm: i64,
-    /// Its steps in the dark before it (see [`Memory::dark_steps`]).
+    /// Its steps in the dark before it (see [`Memory::dark_steps`]), and
+    /// those it saw others take (thousandths, weighted).
     pub after: u64,
+    pub seen_after: u64,
+    /// Whom it saw (episodes of others' harm).
+    pub who: Option<EntityId>,
     /// Folded into the place store.
     pub consolidated: bool,
 }
@@ -72,6 +103,9 @@ pub struct Place {
     pub harm: i64,
     pub tick: Tick,
     pub passes: u32,
+    /// What the harm was, and whose.
+    pub kind: Kind,
+    pub who: Option<EntityId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +114,8 @@ pub struct Memory {
     places: BTreeMap<(i32, i32), Place>,
     /// Steps it took in the dark, all told.
     dark_steps: u64,
+    /// Steps in the dark it saw others take, thousandths (weighted).
+    seen_dark: u64,
 }
 
 /// `v` at the retention of an event `age` ticks old: `v / √(1 + days)`.
@@ -107,6 +143,7 @@ impl Memory {
         }
         let r = region(at.0, at.1);
         if harm > 0 {
+            let after = self.dark_steps.saturating_sub(u64::from(stepped_dark));
             let e = Episode {
                 tick: now,
                 x: at.0,
@@ -115,23 +152,60 @@ impl Memory {
                 dark,
                 walking,
                 harm,
-                after: self.dark_steps.saturating_sub(u64::from(stepped_dark)),
+                after,
+                seen_after: self.seen_dark,
+                who: None,
                 consolidated: false,
             };
-            if self.episodes.len() >= capacity.max(1) {
-                // Overwrite the one least retained.
-                let (i, _) = self
-                    .episodes
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(i, e)| (retained(e.harm, now.saturating_sub(e.tick)), *i))
-                    .expect("full");
-                self.episodes.remove(i);
-            }
-            self.episodes.push(e);
+            self.write(e, capacity);
         } else if let Some(p) = self.places.get_mut(&r) {
             p.passes = p.passes.saturating_add(1);
         }
+    }
+
+    /// What it saw of others' harm this tick, and the steps in the dark it
+    /// has seen others take so far (thousandths, weighted).
+    pub fn witness(&mut self, now: Tick, dark: bool, seen: &[Witnessed], seen_dark: u64, capacity: usize) {
+        self.seen_dark = seen_dark;
+        for w in seen {
+            let (kind, who, at, walking, harm) = match *w {
+                Witnessed::Hurt { who, at, walking, harm } => (Kind::SeenHurt, who, at, walking, harm),
+                Witnessed::Died { who, at, harm } => (Kind::SeenDeath, who, at, false, harm),
+                Witnessed::Ill { who, at, harm } => (Kind::SeenIll, who, at, false, harm),
+            };
+            if harm <= 0 {
+                continue;
+            }
+            let e = Episode {
+                tick: now,
+                x: at.0,
+                y: at.1,
+                kind,
+                dark,
+                walking,
+                harm,
+                after: self.dark_steps,
+                seen_after: self.seen_dark,
+                who: Some(who),
+                consolidated: false,
+            };
+            self.write(e, capacity);
+        }
+    }
+
+    fn write(&mut self, e: Episode, capacity: usize) {
+        let now = e.tick;
+        if self.episodes.len() >= capacity.max(1) {
+            // Overwrite the one least retained.
+            let (i, _) = self
+                .episodes
+                .iter()
+                .enumerate()
+                .min_by_key(|(i, e)| (retained(e.harm, now.saturating_sub(e.tick)), *i))
+                .expect("full");
+            self.episodes.remove(i);
+        }
+        self.episodes.push(e);
     }
 
     /// Asleep: new episodes go into the place store.
@@ -142,7 +216,8 @@ impl Memory {
             // The harm there, renewed by the latest hurt: the larger of what
             // is left of the old one and the new one.
             let old = retained(p.harm, e.tick.saturating_sub(p.tick)) / (1 + i64::from(p.passes));
-            *p = Place { harm: old.max(e.harm), tick: e.tick, passes: 0 };
+            let (kind, who) = if e.harm >= old { (e.kind, e.who) } else { (p.kind, p.who) };
+            *p = Place { harm: old.max(e.harm), tick: e.tick, passes: 0, kind, who };
         }
     }
 
@@ -151,12 +226,20 @@ impl Memory {
     /// largest, and the episode it comes from.
     pub fn dark_fear(&self, now: Tick) -> (i64, Recall) {
         let mut best = (0, Recall::None);
-        for e in self.episodes.iter().filter(|e| e.dark && e.walking) {
-            let since = self.dark_steps.saturating_sub(e.after).max(1) as i64;
+        for e in self.episodes.iter().filter(|e| e.dark && e.walking && matches!(e.kind, Kind::Hurt | Kind::SeenHurt)) {
+            let own = self.dark_steps.saturating_sub(e.after);
+            let seen = self.seen_dark.saturating_sub(e.seen_after) / 1000;
+            let since = (own + seen).max(1) as i64;
             let f = retained(e.harm, now.saturating_sub(e.tick)) / since;
             if f > best.0 {
                 let days = (now.saturating_sub(e.tick) / TICKS_PER_DAY).min(u64::from(u16::MAX)) as u16;
-                best = (f, Recall::HurtInTheDark { days });
+                best = (
+                    f,
+                    match e.who {
+                        Some(who) => Recall::SawHurtInTheDark { who, days },
+                        None => Recall::HurtInTheDark { days },
+                    },
+                );
             }
         }
         best
@@ -169,7 +252,7 @@ impl Memory {
             Some(p) if p.harm > 0 => {
                 let f = retained(p.harm, now.saturating_sub(p.tick)) / (1 + i64::from(p.passes));
                 let days = (now.saturating_sub(p.tick) / TICKS_PER_DAY).min(u64::from(u16::MAX)) as u16;
-                (f, Recall::HurtThere { days })
+                (f, recall_of(p.kind, p.who, days))
             }
             _ => (0, Recall::None),
         }
@@ -178,6 +261,21 @@ impl Memory {
     /// Episodes held (for tests and the observer).
     pub fn episodes(&self) -> &[Episode] {
         &self.episodes
+    }
+
+    /// The place store (for the observer).
+    pub fn places(&self) -> &BTreeMap<(i32, i32), Place> {
+        &self.places
+    }
+}
+
+/// The recall of a place's harm of `kind` (whose, `days` ago).
+fn recall_of(kind: Kind, who: Option<EntityId>, days: u16) -> Recall {
+    match (kind, who) {
+        (Kind::SeenHurt, Some(who)) => Recall::SawHurtThere { who, days },
+        (Kind::SeenDeath, Some(who)) => Recall::SawDieThere { who, days },
+        (Kind::SeenIll, Some(who)) => Recall::SawIllThere { who, days },
+        _ => Recall::HurtThere { days },
     }
 }
 

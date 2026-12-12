@@ -26,7 +26,7 @@ pub const MOST: i64 = 2 * FULL;
 
 /// Deviations of the body variables from their set points, in the order
 /// of [`Need::ALL`], each `0..=FULL`.
-pub type Levels = [i64; 7];
+pub type Levels = [i64; 8];
 
 pub fn idx(n: Need) -> usize {
     n as usize
@@ -44,7 +44,7 @@ pub fn interocept(obs: &Observation, n: &V1Numbers) -> Levels {
     let per_mille = |v: i64| (v * 1000).clamp(0, FULL);
     let heat = per_mille((core - set) * n.core_scale).max(per_mille((skin - n.skin_high) * n.skin_scale));
     let cold = per_mille((set - core) * n.core_scale).max(per_mille((n.skin_low - skin) * n.skin_scale));
-    let mut l = [0; 7];
+    let mut l = [0; 8];
     l[idx(Need::Thirst)] = need(obs.thirst);
     l[idx(Need::Hunger)] = need(obs.hunger);
     l[idx(Need::Fatigue)] = FULL - need(obs.energy);
@@ -191,7 +191,7 @@ mod tests {
     }
 
     fn levels(thirst: i64, hunger: i64) -> Levels {
-        let mut l = [0; 7];
+        let mut l = [0; 8];
         l[idx(Need::Thirst)] = thirst;
         l[idx(Need::Hunger)] = hunger;
         l
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_need_at_the_top_of_its_sense_goes_on_growing_in_the_mind() {
-        let mut drift = [0; 7];
+        let mut drift = [0; 8];
         drift[idx(Need::Hunger)] = 250;
         drift[idx(Need::Fatigue)] = 1000;
         let mut excess = [0; 3];
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn drinking_stops_where_a_tick_gains_less_than_it_costs() {
         let n = n();
-        let none = [0; 7];
+        let none = [0; 8];
         // 10 % thirst, 100 000 a tick: one tick, all of it.
         let (gain, ticks) = consume(&levels(100_000, 0), Need::Thirst, 100_000, 100, &none, &n);
         assert_eq!((gain, ticks), (10_000, 1));
@@ -286,12 +286,12 @@ mod tests {
     #[test]
     fn the_others_grow_while_it_consumes() {
         let n = n();
-        let mut drift = [0; 7];
+        let mut drift = [0; 8];
         drift[idx(Need::Thirst)] = 1_000;
         // Sleep 2 000 a tick from 50 % fatigue while thirst grows.
         let mut l = levels(300_000, 0);
         l[idx(Need::Fatigue)] = 500_000;
-        let (gain, ticks) = consume(&l, Need::Fatigue, 2_000, 1_000, &[0; 7], &n);
+        let (gain, ticks) = consume(&l, Need::Fatigue, 2_000, 1_000, &[0; 8], &n);
         let (thirsty, same) = consume(&l, Need::Fatigue, 2_000, 1_000, &drift, &n);
         assert_eq!(ticks, same);
         assert!(thirsty < gain);
@@ -354,7 +354,7 @@ mod tests {
         obs.felt_temp = 330;
         assert_eq!(interocept(&obs, &n)[idx(Need::Heat)], 150_000);
         obs.felt_temp = 200;
-        assert_eq!(interocept(&obs, &n), [0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(interocept(&obs, &n), [0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]

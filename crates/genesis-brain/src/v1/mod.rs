@@ -29,6 +29,7 @@ pub mod drive;
 pub mod learn;
 pub mod memory;
 pub mod numbers;
+pub mod social;
 
 use crate::v0::{BrainNumbers, FoodPlace, Mind, View, Why};
 use crate::{Brain, BrainError, BrainInfo, Cause, Controller, Drive, MemorySummary, Need, Recall, Rule};
@@ -46,7 +47,10 @@ const NAME: &str = "genesis.brain.v1.homeostatic";
 /// camp and company handed to v0's code).
 /// 2: steps 2 and 3 (values learned from what options brought, arbitration
 /// and exploration by uncertainty; episodic memory, fear).
-const VERSION: u32 = 2;
+/// 3: others' harm (empathic distress as a drive, care by `Feed` and
+/// going to food beside the one in distress, fear learned by seeing
+/// others hurt or die, disgust at signs of illness).
+const VERSION: u32 = 3;
 
 /// Light below which it is night (as in brain v0, whose night routine
 /// mind v1 keeps for now).
@@ -70,11 +74,15 @@ pub enum Opt {
     Rest,
     Social,
     Night,
+    /// A bite given to someone beside in distress (brain version 3).
+    Feed,
+    /// Going to food beside someone in distress, to feed them.
+    Tend,
 }
 
 impl Opt {
     /// Every option, in stored order.
-    pub const ALL: [Opt; 13] = [
+    pub const ALL: [Opt; 15] = [
         Opt::DrinkHere,
         Opt::EatHere,
         Opt::GoToWater,
@@ -88,6 +96,8 @@ impl Opt {
         Opt::Rest,
         Opt::Social,
         Opt::Night,
+        Opt::Feed,
+        Opt::Tend,
     ];
 
     /// The rule that names the option in the cause record.
@@ -106,13 +116,15 @@ impl Opt {
             Opt::Rest => Rule::V1Rest,
             Opt::Social => Rule::V1Social,
             Opt::Night => Rule::V1Night,
+            Opt::Feed => Rule::V1Feed,
+            Opt::Tend => Rule::V1Tend,
         }
     }
 
     /// Its target names one place (a remembered one): another place is
     /// another option. The others go where their motor takes them.
     fn placed(self) -> bool {
-        matches!(self, Opt::GoToWater | Opt::GoToFood)
+        matches!(self, Opt::GoToWater | Opt::GoToFood | Opt::Tend)
     }
 }
 
@@ -134,6 +146,10 @@ pub struct Valued {
     pub explore: i64,
     pub fear: i64,
     pub recall: Recall,
+    /// The other it is for (care options), and the disgust their signs of
+    /// illness cost it (drive units; also on keeping company with the sick).
+    pub who: Option<EntityId>,
+    pub disgust: i64,
 }
 
 /// The option under way.
@@ -141,6 +157,7 @@ pub struct Valued {
 struct Current {
     opt: Opt,
     target: Option<(i32, i32)>,
+    who: Option<EntityId>,
     since: Tick,
     /// What the cause record says of the choice, as it was when it was
     /// made: the drive and its deviation, the value and the margin.
@@ -177,9 +194,10 @@ struct Model {
     /// through falls, a cost the world already has and the agent learns).
     steps: [u32; 2],
     hurt: [i64; 2],
-    /// The hunger a patch could take away when it came to eat there (its
-    /// units at their bite, all of it), on average: what a search finds,
-    /// learned from what it found; 0 until it first eats.
+    /// The hunger a patch could take away when it came upon it (its units
+    /// at their bite, all of it), on average: what a search finds, learned
+    /// from what it found, not from the patches it went back to; 0 until
+    /// it first eats.
     found: i64,
 }
 
@@ -203,7 +221,7 @@ impl Model {
     }
 
     fn drift(&self) -> Levels {
-        let mut d = [0; 7];
+        let mut d = [0; 8];
         d[idx(Need::Thirst)] = self.thirst_drift;
         d[idx(Need::Hunger)] = self.hunger_drift;
         d[idx(Need::Fatigue)] = self.fatigue_drift;
@@ -259,6 +277,11 @@ struct MindV1 {
     explore: Option<(u64, [i16; learn::KINDS])>,
     /// The coarse state of this decision (see [`learn::coarse`]).
     state: u16,
+    /// Others' harm as it perceives it, and its empathic distress
+    /// ([`social`]).
+    social: social::Social,
+    /// The tick of its last decision.
+    tick: Tick,
 }
 
 /// A place to look for water or food, worked out at `tick` in the region
@@ -310,11 +333,110 @@ impl BrainV1 {
         self.minds.get(&agent).and_then(|m| m.v0.camp_memory())
     }
 
+    /// What an agent has learned, as a list for the observer (a pure
+    /// accessor; the dossier view): the learned value of each option kind
+    /// (averaged over the states it was learned in, by their returns), its
+    /// fear of steps in the dark and of places (with the episodes it comes
+    /// from, its own and those it saw), and the empathic distress it holds
+    /// for others. Values are drive points (thousandths of one need at full
+    /// deviation). Empty for an agent it does not know.
+    pub fn learned_summary(&self, agent: EntityId) -> Vec<LearnedItem> {
+        let Some(m) = self.minds.get(&agent) else { return Vec::new() };
+        let now = m.tick;
+        let mut out = Vec::new();
+        for opt in Opt::ALL {
+            let (mut sum, mut visits, mut last) = (0i128, 0u32, 0);
+            for ((_, o), e) in m.values.table().range((0, opt)..) {
+                if *o != opt {
+                    continue;
+                }
+                sum += i128::from(e.q) * i128::from(e.n);
+                visits = visits.saturating_add(e.n);
+                last = last.max(e.at);
+            }
+            if visits > 0 {
+                let value = points((sum / i128::from(visits)) as i64);
+                out.push(LearnedItem { what: opt.rule().id(), value, visits, last_update: last, sources: Vec::new() });
+            }
+        }
+        let eps = m.memory.episodes();
+        let (dark, _) = m.memory.dark_fear(now);
+        let dark_eps: Vec<(Tick, &'static str)> = eps
+            .iter()
+            .filter(|e| e.dark && e.walking && matches!(e.kind, memory::Kind::Hurt | memory::Kind::SeenHurt))
+            .map(|e| (e.tick, e.kind.id()))
+            .collect();
+        if !dark_eps.is_empty() {
+            out.push(LearnedItem {
+                what: "fear_of_the_dark",
+                value: points(dark),
+                visits: dark_eps.len() as u32,
+                last_update: dark_eps.iter().map(|s| s.0).max().unwrap_or(0),
+                sources: dark_eps,
+            });
+        }
+        let places = m.memory.places();
+        if !places.is_empty() {
+            let mut best = 0;
+            for k in places.keys() {
+                let c = crate::v0::region_center(*k);
+                best = best.max(m.memory.place_fear(now, c).0);
+            }
+            out.push(LearnedItem {
+                what: "fear_of_places",
+                value: points(best),
+                visits: places.len() as u32,
+                last_update: places.values().map(|p| p.tick).max().unwrap_or(0),
+                sources: places.values().map(|p| (p.tick, p.kind.id())).collect(),
+            });
+        }
+        let persons = m.social.persons();
+        if !persons.is_empty() {
+            out.push(LearnedItem {
+                what: "empathic_distress",
+                value: points(m.social.level),
+                visits: persons.values().map(|p| p.given).sum(),
+                last_update: persons.values().map(|p| p.seen).max().unwrap_or(0),
+                sources: persons
+                    .values()
+                    .map(|p| {
+                        let kind = match (p.dead, p.kin) {
+                            (true, _) => "died",
+                            (false, true) => "kin_in_distress",
+                            (false, false) => "other_in_distress",
+                        };
+                        (p.seen, kind)
+                    })
+                    .collect(),
+            });
+        }
+        out
+    }
+
     /// The drive of an agent at its last decision, and the reward of that
     /// tick (for tests and the observer).
     pub fn drive_of(&self, agent: EntityId) -> Option<(i64, i64)> {
         self.minds.get(&agent).map(|m| (m.drive, m.reward))
     }
+}
+
+/// One thing an agent has learned ([`BrainV1::learned_summary`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LearnedItem {
+    /// What it is: an option's rule id (`v1_go_to_food`), or
+    /// `fear_of_the_dark`, `fear_of_places`, `empathic_distress`.
+    pub what: &'static str,
+    /// Its value now, drive points (fear and distress as positive costs).
+    pub value: i32,
+    /// Returns it was learned from (options), episodes (fear), places held,
+    /// bites given (empathic distress).
+    pub visits: u32,
+    /// The tick it last changed.
+    pub last_update: Tick,
+    /// Where it comes from: (tick, kind) of each episode or person
+    /// (`hurt`, `saw_hurt`, `saw_death`, `saw_ill`, `kin_in_distress`,
+    /// `other_in_distress`, `died`). Empty for option values.
+    pub sources: Vec<(Tick, &'static str)>,
 }
 
 /// Side of the square whose remembered food cells are valued as one
@@ -362,6 +484,8 @@ impl MindV1 {
             memory: memory::Memory::default(),
             explore: None,
             state: 0,
+            social: social::Social::default(),
+            tick: 0,
         }
     }
 
@@ -613,6 +737,8 @@ impl MindV1 {
                     explore: 0,
                     fear: 0,
                     recall: Recall::None,
+                    who: None,
+                    disgust: 0,
                 });
                 if matches!(opt, Opt::DrinkHere | Opt::GoToWater) {
                     known[0].set(known[0].get().max(value));
@@ -715,11 +841,19 @@ impl MindV1 {
             let v = self.walk_and_consume(l, 0, 0, Need::Hunger, bite, units, step, n);
             push(Opt::EatHere, None, v, Need::Hunger);
             eating = v > i64::MIN;
-            // Come to a patch: what it holds is what finding one is worth.
+            // Come upon a patch: what it holds is what finding one is
+            // worth. Not a patch it went back to (`GoToFood`): what it
+            // finds there is what was left of a patch already found, by it
+            // or by others, and a search looks where it has not been lately
+            // (a forager's estimate of what a search yields is learned from
+            // its encounters, Stephens & Krebs 1986, ch. 4).
+            let returned = self.current.is_some_and(|c| c.opt == Opt::GoToFood);
             if self.patch != Some(here) {
                 self.patch = Some(here);
                 let f = &mut self.model.found;
-                *f = if *f == 0 { units * bite } else { *f + ((units * bite - *f) >> n.learn_shift) };
+                if !returned || *f == 0 {
+                    *f = if *f == 0 { units * bite } else { *f + ((units * bite - *f) >> n.learn_shift) };
+                }
             }
         }
         let mut best: Option<((i32, i32), i64)> = None;
@@ -835,8 +969,114 @@ impl MindV1 {
             push(Opt::Rest, None, 0, rest_need);
             push(Opt::Social, None, n.company - Self::illness(l, n), rest_need);
         }
+        self.care(&mut out, obs, view, l, step, n);
+        // Keeping company with someone who shows signs of illness costs the
+        // disgust they evoke (the behavioural immune system).
+        let sick = obs
+            .others
+            .iter()
+            .filter(|o| o.dx.abs().max(o.dy.abs()) <= 2)
+            .filter_map(|o| self.social.person(o.id).map(|p| (o.id, p.ill)))
+            .map(|(id, ill)| (social::disgust_of(ill, n.weight[idx(Need::Malaise)], n, obs), id))
+            .max();
+        if let Some((d, who)) = sick.filter(|(d, _)| *d > 0)
+            && let Some(o) = out.iter_mut().find(|o| o.opt == Opt::Social)
+        {
+            o.disgust = d;
+            o.who = Some(who);
+        }
         self.arbitrate(&mut out, obs, l, n);
         out
+    }
+
+    /// Options for another's sake (brain version 3): a bite given to someone
+    /// beside who is in distress, from the food under it; or going to food
+    /// beside them. Each is worth the relief of its own empathic distress
+    /// that their eating would bring (their inferred hunger lowered by a
+    /// bite at its own taste of the food; [`social::Social::relieved`]),
+    /// with what that distress would grow to over the discount horizon
+    /// (their hunger grows on at its own rate, as it infers), less the
+    /// time, the way and the disgust their signs of illness evoke.
+    fn care(&self, out: &mut Vec<Valued>, obs: &Observation, view: &View<'_>, l: &Levels, step: i64, n: &V1Numbers) {
+        if obs.asleep || self.social.level == 0 {
+            return;
+        }
+        let soc = obs.temperament.sociability;
+        let we = n.weight[idx(Need::Empathy)];
+        let e = self.social.level;
+        let drift = self.model.hunger_drift.max(0);
+        let worth = |who: EntityId, bite: i64| -> i64 {
+            let after = self.social.relieved(obs.tick, n, soc, who, bite);
+            let gain = term(we, e, n.exponent) - term(we, after, n.exponent);
+            // Ahead: their hunger grows on over the horizon, at the gain
+            // toward them.
+            let c = self.social.person(who).map_or(0, |p| social::gain(n, soc, p.closeness));
+            let more = drift * n.discount_half * c / 1000;
+            (term(we, (e + more).min(MOST), n.exponent) - term(we, (after + more).min(MOST), n.exponent)).max(gain)
+        };
+        let mw = n.weight[idx(Need::Malaise)];
+        let mut best: Option<Valued> = None;
+        let mut keep = |v: Valued| {
+            if v.value > i64::MIN && best.is_none_or(|b| (v.value, v.opt) > (b.value, b.opt)) {
+                best = Some(v);
+            }
+        };
+        let m = &self.v0;
+        let food_here = view.at(0, 0).filter(|c| c.food > 0 && !m.avoids(c.species));
+        for (id, p) in self.social.persons() {
+            if p.dead || p.hunger == 0 || p.closeness == 0 || obs.tick != p.seen {
+                continue;
+            }
+            let Some(o) = obs.others.iter().find(|o| o.id == *id) else { continue };
+            if o.asleep || o.carried {
+                continue;
+            }
+            let disgust = social::disgust_of(p.ill, mw, n, obs);
+            let base = Valued {
+                opt: Opt::Feed,
+                target: None,
+                value: i64::MIN,
+                need: Need::Empathy,
+                model: i64::MIN,
+                by: Controller::Model,
+                explore: 0,
+                fear: 0,
+                recall: Recall::None,
+                who: Some(*id),
+                disgust,
+            };
+            let beside = o.dx.abs().max(o.dy.abs()) <= 1;
+            if beside && let Some(c) = food_here {
+                let bite = i64::from(m.taste(c.species));
+                let v = worth(*id, bite) - self.meanwhile(l, None, 1, n);
+                keep(Valued { value: v, model: v, ..base });
+                continue;
+            }
+            // Food beside them: in sight, or remembered.
+            let near = |x: i32, y: i32| (x - p.x).abs().max((y - p.y).abs()) <= 1;
+            let seen = view
+                .cells
+                .iter()
+                .filter(|c| c.food_seen && c.food > 0 && !m.avoids(c.species))
+                .map(|c| ((obs.x + i32::from(c.dx), obs.y + i32::from(c.dy)), c.species))
+                .find(|(k, _)| near(k.0, k.1));
+            let remembered = || {
+                (p.x - 1..=p.x + 1).flat_map(|x| (p.y - 1..=p.y + 1).map(move |y| (x, y))).find_map(|k| {
+                    m.food.get(&k).filter(|f| f.units > 0 && !m.avoids(f.species)).map(|f| (k, f.species))
+                })
+            };
+            let Some((at, species)) = seen.or_else(remembered) else { continue };
+            let (steps, ticks) = way(m, obs, at);
+            if !self.can_walk(l, ticks) {
+                continue;
+            }
+            let bite = i64::from(m.taste(species));
+            let v = discount(worth(*id, bite), ticks, n) - steps * step - self.meanwhile(l, None, ticks + 1, n);
+            keep(Valued { opt: Opt::Tend, target: Some(at), value: v, model: v, ..base });
+        }
+        if let Some(b) = best {
+            out.push(b);
+        }
     }
 
     /// Each option's value from the controller more certain of it, and the
@@ -891,7 +1131,7 @@ impl MindV1 {
                     Recall::None
                 };
             }
-            o.value = v.saturating_add(o.explore).saturating_sub(o.fear);
+            o.value = v.saturating_add(o.explore).saturating_sub(o.fear).saturating_sub(o.disgust);
         }
     }
 
@@ -948,7 +1188,8 @@ impl MindV1 {
             .iter()
             .max_by_key(|o| (o.value, core::cmp::Reverse(o.opt), core::cmp::Reverse(o.target)))
             .expect("the baseline options are always there");
-        let same = |o: &Valued, c: &Current| o.opt == c.opt && (!o.opt.placed() || o.target == c.target);
+        let same =
+            |o: &Valued, c: &Current| o.opt == c.opt && (!o.opt.placed() || o.target == c.target) && o.who == c.who;
         if let Some(c) = self.current
             && let Some(cur) = options.iter().find(|o| same(o, &c))
             && best.value <= cur.value.saturating_add(n.hysteresis)
@@ -962,20 +1203,34 @@ impl MindV1 {
             .max_by_key(|o| (o.value, core::cmp::Reverse(o.opt), core::cmp::Reverse(o.target)));
         let margin = runner.map_or(best.value, |r| best.value.saturating_sub(r.value));
         let deviation = (l[idx(best.need)] / 1000).clamp(0, MOST / 1000) as u16;
-        self.current = Some(Current {
-            opt: best.opt,
-            target: best.target,
-            since: tick,
-            drive: Drive::Valued {
+        let drive = match best.who.and_then(|w| self.social.person(w).map(|p| (w, p))) {
+            Some((who, p)) if matches!(best.opt, Opt::Feed | Opt::Tend) => Drive::Empathic {
+                who,
+                distress: (p.distress() / 1000).clamp(0, 1000) as u16,
+                closeness: p.closeness,
+                kin: p.kin,
+                value: points(best.value),
+                margin: points(margin),
+                by: best.by,
+                disgust: points(best.disgust),
+            },
+            _ => Drive::Valued {
                 need: best.need,
                 deviation,
                 value: points(best.value),
                 margin: points(margin),
                 by: best.by,
                 explore: points(best.explore),
-                fear: points(best.fear),
+                fear: points(best.fear + best.disgust),
                 recall: best.recall,
             },
+        };
+        self.current = Some(Current {
+            opt: best.opt,
+            target: best.target,
+            who: best.who,
+            since: tick,
+            drive,
             instead: runner.map_or(Rule::Unknown, |r| r.opt.rule()),
         });
         self.values.chose(self.state, best.opt, best.model, n);
@@ -1020,16 +1275,21 @@ impl MindV1 {
             harm,
             n.episodes as usize,
         );
+        // Others' harm: empathic distress, and what it witnessed.
+        let seen = self.social.perceive(obs, &self.v0, n, self.model.hunger_drift);
+        self.memory.witness(obs.tick, obs.light < NIGHT, &seen, self.social.seen_dark, n.episodes as usize);
         if obs.asleep {
             self.memory.consolidate();
         }
+        self.tick = obs.tick;
         let mut l = sensed;
+        l[idx(Need::Empathy)] = self.social.level;
         beyond_the_top(&mut l, &mut self.excess, &self.model.drift(), obs.asleep);
         drive::circadian(&mut l, obs.light < NIGHT, n);
         let d = drive::drive(&l, n);
         self.reward = self.drive - d;
         self.drive = d;
-        self.values.tick(&l, &self.model.drift(), n);
+        self.values.tick(obs.tick, &l, &self.model.drift(), n);
         // The exploration of this discount horizon.
         let epoch = obs.tick / n.discount_half.max(1) as u64;
         if self.explore.is_none_or(|e| e.0 != epoch) {
@@ -1180,6 +1440,9 @@ impl MindV1 {
             cause.instead = Some(cur.instead);
         }
         cause.drive = Some(cur.drive);
+        if cur.who.is_some() {
+            cause.who = cur.who;
+        }
         if matches!(action, Action::Sleep) && !obs.asleep {
             // Lying down ends the option: asleep, it is valued anew.
             self.current = None;
@@ -1189,6 +1452,7 @@ impl MindV1 {
 
     fn note_feed(&mut self, obs: &Observation, view: &View<'_>, a: Action, c: Cause, did: Did) -> (Action, Cause, Did) {
         if let Action::Feed(child) = a
+            && c.rule != Rule::V1Feed
             && obs.others.iter().any(|o| o.id == child && !o.visibly_ill)
             && let Some(cell) = view.at(0, 0)
         {
@@ -1258,6 +1522,17 @@ impl MindV1 {
                 (m.idle_social(obs, view, rng, true, false), Did::Warm)
             }
             Opt::Rest => (Action::Rest, Did::Other),
+            Opt::Feed => match chosen.who {
+                Some(who) => {
+                    self.social.gave(who);
+                    (Action::Feed(who), Did::Other)
+                }
+                None => (Action::Rest, Did::Other),
+            },
+            Opt::Tend => match chosen.target {
+                Some(t) if t != (obs.x, obs.y) => (m.step_towards(obs, view, t, rng, wade, Why::Food), Did::Other),
+                _ => (Action::Rest, Did::Other),
+            },
             Opt::Social => {
                 if let Some(camp) = m.homeward(obs) {
                     m.cause.rule = Rule::WalkToCamp;

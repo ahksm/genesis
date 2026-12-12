@@ -79,6 +79,8 @@ pub struct Est {
     pub fast: i64,
     /// Returns seen.
     pub n: u32,
+    /// The tick of the last return learned from.
+    pub at: genesis_core::Tick,
 }
 
 impl Est {
@@ -128,13 +130,16 @@ pub struct Values {
     model: [Est; KINDS],
     pending: VecDeque<Pending>,
     prev: Option<Levels>,
+    /// The tick of the last [`Values::tick`].
+    now: genesis_core::Tick,
 }
 
 impl Values {
     /// The tick's advantage over doing nothing, credited to the options
     /// chosen within the window; those whose window has passed are learned
     /// from. `l` are the levels now, `drift` the body model's.
-    pub fn tick(&mut self, l: &Levels, drift: &Levels, n: &V1Numbers) {
+    pub fn tick(&mut self, now: genesis_core::Tick, l: &Levels, drift: &Levels, n: &V1Numbers) {
+        self.now = now;
         if let Some(p) = self.prev {
             let a = super::drive::drive(&drifted(&p, drift, 1), n) - super::drive::drive(l, n);
             let h = n.discount_half.max(1);
@@ -154,7 +159,10 @@ impl Values {
         let e = self.table.entry((q.state, q.opt)).or_default();
         let before = e.q;
         e.learn(q.acc, before, n.learn_shift);
-        self.model[q.opt as usize].learn(q.acc, q.model, n.learn_shift);
+        e.at = self.now;
+        let m = &mut self.model[q.opt as usize];
+        m.learn(q.acc, q.model, n.learn_shift);
+        m.at = self.now;
     }
 
     /// An option chosen now, in coarse state `state`, with model value `model`.
@@ -189,6 +197,12 @@ impl Values {
     /// The model-free estimate (for tests and the observer).
     pub fn learned(&self, state: u16, opt: Opt) -> Option<Est> {
         self.table.get(&(state, opt)).copied()
+    }
+
+    /// Every learned estimate, by coarse state and option kind (for the
+    /// observer).
+    pub fn table(&self) -> &BTreeMap<(u16, Opt), Est> {
+        &self.table
     }
 
     /// The model's record for an option kind (for tests and the observer).
@@ -246,19 +260,19 @@ mod tests {
     fn an_option_is_credited_with_what_follows_it_within_the_window() {
         let n = V1Numbers::default();
         let mut v = Values::default();
-        let drift = [0; 7];
-        let mut l = [0; 7];
+        let drift = [0; 8];
+        let mut l = [0; 8];
         l[idx(Need::Hunger)] = 500_000;
-        v.tick(&l, &drift, &n);
+        v.tick(0, &l, &drift, &n);
         v.chose(7, Opt::SearchFood, -5_000, &n);
         // Ten ticks later it eats: hunger 50 % → 30 %.
         for _ in 0..10 {
-            v.tick(&l, &drift, &n);
+            v.tick(0, &l, &drift, &n);
         }
         l[idx(Need::Hunger)] = 300_000;
-        v.tick(&l, &drift, &n);
+        v.tick(0, &l, &drift, &n);
         for _ in 0..(3 * n.discount_half) {
-            v.tick(&l, &drift, &n);
+            v.tick(0, &l, &drift, &n);
         }
         let e = v.learned(7, Opt::SearchFood).expect("learned");
         // 0.25 − 0.09 of a million, at the weight of a delay of 10 ticks.
@@ -282,15 +296,15 @@ mod tests {
     fn drift_as_predicted_is_no_advantage() {
         let n = V1Numbers::default();
         let mut v = Values::default();
-        let mut drift = [0; 7];
+        let mut drift = [0; 8];
         drift[idx(Need::Hunger)] = 250;
-        let mut l = [0; 7];
+        let mut l = [0; 8];
         l[idx(Need::Hunger)] = 500_000;
-        v.tick(&l, &drift, &n);
+        v.tick(0, &l, &drift, &n);
         v.chose(3, Opt::Rest, 0, &n);
         for _ in 0..(3 * n.discount_half) {
             l = drifted(&l, &drift, 1);
-            v.tick(&l, &drift, &n);
+            v.tick(0, &l, &drift, &n);
         }
         assert_eq!(v.learned(3, Opt::Rest).map(|e| e.q), Some(0));
     }
