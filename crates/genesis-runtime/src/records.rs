@@ -41,10 +41,12 @@ use serde::{Deserialize, Serialize};
 /// 11: the state keeps each agent's last handling act and the blows it
 /// has struck; the observation shows others' acts. Worlds of format 10 do
 /// not open.
-pub const FORMAT_VERSION: u32 = 11;
+/// 12: plant foods say whether they are dug (`FoodProps::dug`). Worlds of
+/// format 11 do not open.
+pub const FORMAT_VERSION: u32 = 12;
 
 /// The oldest format this version opens.
-pub const MIN_FORMAT_VERSION: u32 = 11;
+pub const MIN_FORMAT_VERSION: u32 = 12;
 
 /// The first format whose input log may hold [`WalRecord::Explained`].
 pub const EXPLAINED_FORMAT: u32 = 7;

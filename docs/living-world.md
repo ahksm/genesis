@@ -1392,6 +1392,27 @@ changes under it.
   yet:** skill falling back without practice; precision of cutting and
   placing.
 
+### Digging with a stick
+
+Rules v14, format 12 (#36, design section 8.5). Nothing changes by
+default.
+
+- A plant food can be marked `dug` in the pack: the root of the base pack
+  and *Cyphostemma adenocaule* of the lower Omo. Its gathering rate is the
+  rate with a digging stick. The lower Omo rate is the Hadza //ekwa rate
+  (Hawkes 1995; O'Connell 1999), and Hadza dig with a pointed stick.
+- Without a stick in a hand, the rate is scaled by `food.dig_bare_permille`.
+  The default is 1000, so a stick changes nothing until an experiment sets
+  it. No published bare-hand rate was found, so any value is an assumption
+  of the experiment.
+- A stick is a held piece of wood at least `body.dig_stick_min_mm` long
+  (400 mm, assumed). Its point and lever are not modelled yet.
+- **Not yet:** soil hardness by season (vertisol clay, hard when dry);
+  digging depth; cracking hard fruits. What is eaten of the doum palm is
+  the fibrous pulp, and no sourced cracking energy for its nut was found.
+  The brain does not yet link a stick in hand to food: that is for mind v1,
+  through the craft module's options.
+
 ## Правила мира и их порядок
 
 Каждый такт ядро выполняет системы правил по порядку. Список и версии

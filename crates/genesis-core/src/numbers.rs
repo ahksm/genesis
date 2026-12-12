@@ -108,6 +108,7 @@ const LIVING_WORLD_SCALE: &str = "docs/living-world.md, «Числа прави�
 const LIVING_WORLD_G: &str = "docs/living-world.md, «Известные несоответствия (G1–G3)»";
 const KNAP: &str = "docs/design/material-culture.md, section 8.1 (assumed until fitted)";
 const WORK: &str = "docs/design/material-culture.md, sections 8.2–8.3 (assumed until fitted)";
+const DIG: &str = "docs/design/material-culture.md, section 8.5 (assumed: no published bare-hand rate)";
 const ACT: &str = "docs/design/material-culture.md, sections 12.3–12.4 (assumed until fitted)";
 const MATERIAL_CULTURE: &str = "docs/design/material-culture.md, section 7 (assumed until sourced)";
 
@@ -332,6 +333,24 @@ pub const WORLD_NUMBERS: &[NumberDef] = &[
         source: WORK,
     },
     NumberDef {
+        name: "food.dig_bare_permille",
+        default: 1000,
+        min: 0,
+        max: 1000,
+        unit: "‰ of the rate with a digging stick",
+        about: "gathering rate of dug foods without a digging stick (1000: a stick changes nothing)",
+        source: DIG,
+    },
+    NumberDef {
+        name: "body.dig_stick_min_mm",
+        default: 400,
+        min: 1,
+        max: 3000,
+        unit: "mm",
+        about: "shortest held piece of wood that digs as a stick",
+        source: DIG,
+    },
+    NumberDef {
         name: "sight.act_error_deg",
         default: 15,
         min: 0,
@@ -390,6 +409,12 @@ pub struct RuleNumbers {
     /// Numbers of seeing acts and of practice (`sight.act_*`,
     /// `body.skill_*`).
     pub act: crate::act::ActNumbers,
+    /// Gathering rate of dug foods without a stick, ‰
+    /// (`food.dig_bare_permille`).
+    pub dig_bare_permille: u32,
+    /// Shortest held piece of wood that digs as a stick, mm
+    /// (`body.dig_stick_min_mm`).
+    pub dig_stick_min_mm: u32,
 }
 
 impl Default for RuleNumbers {
@@ -421,6 +446,8 @@ impl Default for RuleNumbers {
                 skill_floor_permille: d("body.skill_floor_permille") as u32,
                 skill_half_blows: d("body.skill_half_blows") as u32,
             },
+            dig_bare_permille: d("food.dig_bare_permille") as u32,
+            dig_stick_min_mm: d("body.dig_stick_min_mm") as u32,
         }
     }
 }
@@ -457,6 +484,8 @@ pub fn apply_world(overrides: &[Override], config: &mut WorldConfig) -> Result<R
             "sight.act_error_pd_permille" => n.act.see_error_pd_permille = v as u32,
             "body.skill_floor_permille" => n.act.skill_floor_permille = v as u32,
             "body.skill_half_blows" => n.act.skill_half_blows = v as u32,
+            "food.dig_bare_permille" => n.dig_bare_permille = v as u32,
+            "body.dig_stick_min_mm" => n.dig_stick_min_mm = v as u32,
             name if config.physiology.endocrine.set(name, v as u32) => {}
             _ => return Err(unknown(&o.name)),
         }
@@ -488,6 +517,8 @@ pub fn world_values(config: &WorldConfig, n: &RuleNumbers) -> Vec<(&'static str,
         ("sight.act_error_pd_permille", i64::from(n.act.see_error_pd_permille)),
         ("body.skill_floor_permille", i64::from(n.act.skill_floor_permille)),
         ("body.skill_half_blows", i64::from(n.act.skill_half_blows)),
+        ("food.dig_bare_permille", i64::from(n.dig_bare_permille)),
+        ("body.dig_stick_min_mm", i64::from(n.dig_stick_min_mm)),
     ];
     v.extend(config.physiology.endocrine.values());
     v

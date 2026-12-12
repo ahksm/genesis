@@ -146,6 +146,8 @@ struct FoodJson {
     gather: u16,
     #[serde(default)]
     toxicity: u16,
+    #[serde(default)]
+    dug: bool,
 }
 
 fn one() -> u16 {
@@ -731,7 +733,7 @@ fn plant(p: PlantJson, earlier: &[String]) -> Result<PlantSpecies, String> {
     };
     let food = match (p.food, &growth) {
         (None, Growth::None) => {
-            FoodProps { hunger_relief: 0, thirst_relief: 0, units_per_eat: 1, gather: 0, toxicity: 0 }
+            FoodProps { hunger_relief: 0, thirst_relief: 0, units_per_eat: 1, gather: 0, toxicity: 0, dug: false }
         }
         (None, _) => return Err("у съедобного растения нужен раздел food".into()),
         (Some(f), _) => {
@@ -750,6 +752,7 @@ fn plant(p: PlantJson, earlier: &[String]) -> Result<PlantSpecies, String> {
                 units_per_eat: f.units_per_eat,
                 gather: f.gather,
                 toxicity: f.toxicity,
+                dug: f.dug,
             }
         }
     };

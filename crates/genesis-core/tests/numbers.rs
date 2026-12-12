@@ -38,6 +38,8 @@ fn defaults_are_the_rules_of_today() {
                 skill_floor_permille: 300,
                 skill_half_blows: 200,
             },
+            dig_bare_permille: 1000,
+            dig_stick_min_mm: 400,
         }
     );
     let e = Physiology::default().endocrine;
