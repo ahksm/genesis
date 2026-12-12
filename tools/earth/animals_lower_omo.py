@@ -109,6 +109,19 @@ REPRO = {
  "Lycaon pictus": (71, 8.1, 356, 817, 11), "Papio anubis": (179, 1, 753, None, 25),
 }
 
+# Preferred prey mass, kg: the range of prey a carnivore takes more often than
+# it meets them (Jacobs' index > 0). Hayward & Kerley 2005 (lion), Hayward et
+# al. 2006 (leopard, J. Zool. 270; cheetah, J. Zool. 270; African wild dog, J.
+# Zool. 270), Hayward 2006 (spotted hyena, J. Zool. 270). The wild dog also
+# prefers 120-140 kg (kudu, wildebeest); the smaller range is kept.
+PREFERS = {
+ "Panthera leo": ([190, 550], "Hayward & Kerley 2005"),
+ "Panthera pardus": ([10, 40], "Hayward et al. 2006 (leopard)"),
+ "Acinonyx jubatus": ([23, 56], "Hayward et al. 2006 (cheetah)"),
+ "Lycaon pictus": ([16, 32], "Hayward et al. 2006 (African wild dog)"),
+ "Crocuta crocuta": ([56, 182], "Hayward 2006 (spotted hyena)"),
+}
+
 # Daily activity from EltonTraits where research 03 §2 tables it (it overrides the hand value).
 ACT_R3 = {"Equus quagga": "any", "Oryx beisa": "any", "Damaliscus lunatus": "day", "Tragelaphus strepsiceros": "any",
           "Tragelaphus imberbis": "night", "Syncerus caffer": "night", "Loxodonta africana": "any",
@@ -174,6 +187,8 @@ for s in fauna["species"]:
         g, n, ib, mat, life = REPRO[b]
         a["repro"] = {"gestation_d": g, "young": n, "interbirth_d": ib, "maturity_d": mat, "longevity_y": life}
         srcs["repro"] = R3 + " §2 (PanTHERIA; longevity AnAge)"
+    if b in PREFERS:
+        a["prefers_kg"], srcs["prefers_kg"] = PREFERS[b]
     a["sources"] = srcs
     species.append(a)
 
