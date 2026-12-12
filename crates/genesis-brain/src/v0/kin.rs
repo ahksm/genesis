@@ -166,7 +166,7 @@ const CRY_NEAR: i32 = 100;
 /// [`CHILD_SIZE`] (about 8 years): within one cell as an infant, within
 /// [`CHILD_RANGE`] after.
 const WALK_SIZE: u16 = 300;
-pub(super) const CHILD_SIZE: u16 = 600;
+pub(crate) const CHILD_SIZE: u16 = 600;
 pub(super) const CHILD_RANGE: i32 = 2;
 /// A small child keeps beside the one it is attached to from this long
 /// before the hour of nightfall (minutes).
@@ -244,7 +244,7 @@ pub(super) struct Bond {
 }
 
 impl Bond {
-    fn new(t: Tick) -> Self {
+    pub(crate) fn new(t: Tick) -> Self {
         Self {
             first: t,
             seen: t,
@@ -381,8 +381,26 @@ impl Mind {
         self.bonds.entry(id).or_insert_with(|| Bond::new(t))
     }
 
+    /// How close it is to `id`, for mind v1's empathy (a pure accessor;
+    /// v0 does not use it): whether it takes them for kin (one who raised
+    /// it or whom it raised, its own young, a sibling or another kin cue:
+    /// cues of rearing and co-residence, Lieberman, Tooby & Cosmides 2007),
+    /// and the time spent near them (ticks within two cells as adults, and
+    /// closeness while it was small).
+    pub(crate) fn closeness(&self, id: EntityId) -> (bool, u64) {
+        match self.bonds.get(&id) {
+            Some(b) => (b.barred() || b.cue != 0, u64::from(b.adult) + u64::from(b.reared)),
+            None => (false, 0),
+        }
+    }
+
+    /// The most time it spent near any one other (see [`Mind::closeness`]).
+    pub(crate) fn most_time_near(&self) -> u64 {
+        self.bonds.values().map(|b| u64::from(b.adult) + u64::from(b.reared)).max().unwrap_or(0)
+    }
+
     /// The one who nursed and carried it most (nursing counts four times).
-    pub(super) fn carer(&self) -> Option<EntityId> {
+    pub(crate) fn carer(&self) -> Option<EntityId> {
         self.carer_id
     }
 
@@ -802,7 +820,7 @@ impl Mind {
     /// Care that comes before anything else, even sleep: nursing a young
     /// child beside it or in its arms when it cries or is due, and a bite
     /// for a crying child it holds.
-    pub(super) fn tend(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
+    pub(crate) fn tend(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
         let t = obs.tick;
         let crying = |id: EntityId| obs.others.iter().any(|o| o.id == id && o.distress);
         if obs.lactating {
@@ -871,7 +889,7 @@ impl Mind {
     /// child keeps beside the child's mother. Kin pick up a young child
     /// left on the ground. At meals a bite now and then goes to a child of
     /// its own.
-    pub(super) fn keep_young(
+    pub(crate) fn keep_young(
         &mut self,
         obs: &Observation,
         view: &View<'_>,
@@ -1308,7 +1326,7 @@ impl Mind {
     /// A young one in its care (under [`CARRY_UNTIL`] as far as it knows,
     /// seen within [`LOOK_FOR`]) that is not in its arms and out of sight
     /// now (asleep, when it sees nothing: last seen farther than beside).
-    pub(super) fn young_astray(&self, obs: &Observation) -> bool {
+    pub(crate) fn young_astray(&self, obs: &Observation) -> bool {
         self.bonds.iter().any(|(id, b)| {
             let away = if obs.asleep {
                 chebyshev(b.x, b.y, obs.x, obs.y) > 1
@@ -1328,7 +1346,7 @@ impl Mind {
     /// it (the ear does not say whose it is), and so does a mother with
     /// milk when the cry is near; anyone else, given `rng`, now and then
     /// steps that way.
-    pub(super) fn go_to_cry(&mut self, obs: &Observation, view: &View<'_>, rng: Option<&mut Stream>) -> Option<Action> {
+    pub(crate) fn go_to_cry(&mut self, obs: &Observation, view: &View<'_>, rng: Option<&mut Stream>) -> Option<Action> {
         let cry = obs.heard.iter().find(|h| h.kind == SoundKind::CryLike && h.bearing.is_some())?;
         let deg = i32::from(cry.bearing?);
         // North is −y.
@@ -1351,7 +1369,7 @@ impl Mind {
     /// the one it is attached to, unless thirst (from [`THIRST_GOAL`]) or
     /// hunger (from [`NIGHT_HUNGER`]) sends it to water or food. `None`:
     /// the rest of the brain decides.
-    pub(super) fn young(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
+    pub(crate) fn young(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
         let held = obs.carried_by.is_some();
         if obs.life_stage != LifeStage::Infant && !held {
             return None;
@@ -1416,7 +1434,7 @@ impl Mind {
     /// the one it is attached to out of sight does not walk: it waits where
     /// it is (asleep when tired) until that one comes back for it or the
     /// light returns. A need that presses still sends it to water or food.
-    pub(super) fn wait_in_dark(&self, obs: &Observation) -> Option<Action> {
+    pub(crate) fn wait_in_dark(&self, obs: &Observation) -> Option<Action> {
         if obs.asleep || obs.light >= NIGHT || obs.size >= CHILD_SIZE || obs.carried_by.is_some() {
             return None;
         }
@@ -1437,7 +1455,7 @@ impl Mind {
     /// or just after it) a small child with the one it is attached to in
     /// sight goes to that one's side: farther off it would lose it from
     /// sight when the light goes.
-    pub(super) fn close_at_dusk(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
+    pub(crate) fn close_at_dusk(&mut self, obs: &Observation, view: &View<'_>) -> Option<Action> {
         if obs.asleep || obs.size >= CHILD_SIZE || obs.carried_by.is_some() || obs.light < NIGHT {
             return None;
         }

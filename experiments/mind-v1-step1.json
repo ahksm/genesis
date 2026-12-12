@@ -1,0 +1,11 @@
+{
+  "name": "mind-v1-step1",
+  "about": "Mind v1, step 1 (docs/design/mind-v1.md, section 9): brain v0 against mind v1 (drives and options over v0's memory, v0's motor; care, the night's camp and company handed to v0's code; no mating). 6 seeds, 1 year each. Numbers are a record, not a gate.",
+  "preset": "group",
+  "years": 1,
+  "seeds": [1, 2, 3, 4, 5, 6],
+  "variants": [
+    { "name": "v0" },
+    { "name": "v1", "brain": "v1" }
+  ]
+}

@@ -16,7 +16,7 @@ For every decision of every agent on every tick, one cause:
 
 | field | meaning |
 |---|---|
-| `rule` | the branch of the brain that returned the action (one of the 88 rules below) |
+| `rule` | the branch of the brain that returned the action (one of the 88 rules of brain v0, or one of the 15 options of mind v1, below) |
 | `drive` | the need that drove it, with its level at that moment (optional) |
 | `target` | the cell it walks to and where that place came from (optional) |
 | `who` | another agent the rule went by: a child, a carer, a partner, someone it walks to or away from (optional) |
@@ -194,6 +194,123 @@ as `rule_text`.
 | `spare_wound` | its wound aches from walking: it rests instead of the step |
 | `give_up_target` | the target came no closer for long: it gives it up and wanders |
 
+## Mind v1 (steps 1–3)
+
+A world made with `genesis new --brain v1` is decided by mind v1
+(`genesis.brain.v1.homeostatic`, [`design/mind-v1.md`](design/mind-v1.md),
+section 9, step 1). It records the same cause record; what the fields mean
+changes:
+
+- **`rule`** names the *option* it chose, valued by its drives (the rules
+  below, ids beginning `v1_`). A rule of brain v0 in a mind v1 world marks
+  innate or legacy behaviour that step 1 still hands to v0's code: care of
+  the young and a small child's ways, the night's camp and huddle (inside
+  `v1_night`), company (inside `v1_social`), and `spare_wound` (a wound
+  walked on enough today stops steps no drive presses for). Mind v1 never
+  courts and never mates.
+- **`drive`** is `homeostatic`: the need the option serves most
+  (`thirst`, `hunger`, `fatigue`, `heat`, `cold`, `pain`, `malaise`), its
+  deviation from its set point in ‰ of the need's scale (above 1000 when
+  the sense has been at its top for a while and the mind reckons the
+  deficit has gone on growing, up to 2000), the option's value and its
+  margin over the runner-up, both in drive points (a thousandth of the
+  drive of one need at full deviation and full weight). The API shows
+  `drive.kind` = the need and `drive.level` = the deviation in %; the
+  value and margin are in the plain-English text.
+- **`instead`** is the runner-up option when the choice was made (for
+  `give_up_target` and `spare_wound`, the option set aside).
+- Drive, value, margin and runner-up are those of the moment the option
+  was *chosen*; an option under way is kept until another is worth more by
+  the hysteresis margin (`brain.v1.hysteresis`), and its record does not
+  change meanwhile. A new record therefore means a new choice.
+
+| rule | meaning |
+|---|---|
+| `v1_drink_here` | drinks the water within reach: worth more to its drives than anything else |
+| `v1_eat_here` | eats the food under it: worth more to its drives than anything else |
+| `v1_go_to_water` | walks to water it knows: the drink is worth the walk |
+| `v1_go_to_food` | walks to food it knows: the meal is worth the walk |
+| `v1_search_water` | looks for water where it has not been lately: worth the chance |
+| `v1_search_food` | looks for food where it has not been lately: worth the chance |
+| `v1_sleep` | lies down to sleep: the rest is worth the time |
+| `v1_keep_sleeping` | sleeps on: more sleep is still worth the time |
+| `v1_wake` | wakes up: something else is now worth more than sleep |
+| `v1_seek_cool` | too hot: goes to, or stays at, the coolest place it knows |
+| `v1_warm_up` | too cold: gets out of water, close to others, or moving |
+| `v1_rest` | rests where it is: nothing is worth the effort |
+| `v1_social` | no need is worth acting on: it keeps with the others (brain v0's ways) |
+| `v1_night` | no need is worth acting on at night: it settles for the night (brain v0's ways) |
+| `v1_startled` | a loud sound, or a cry from its young one, woke it (innate startle) |
+
+Values are integers in drive points; how an option is valued (predicted
+drive reduction and the deficit it saves from growing, hyperbolic delay
+discount, what the other needs grow meanwhile, the fatigue, pain and
+malaise a step costs and the injury it risks, the circadian sleep pressure
+of a tick awake in the dark; `design/mind-v1.md`, "Step 1 as built") is in `crates/genesis-brain/src/v1/mod.rs`, the drive
+itself in `v1/drive.rs`, every number in the registry (`brain.v1.*`,
+`genesis info` lists those a world changed).
+
+### From brain version 2 (steps 2 and 3): `drive` is `valued`
+
+A choice of mind v1 version 2 carries `Drive::Valued` instead of
+`homeostatic` (the enum is appended to, so old logs read as before). It
+has the same need, deviation, value and margin, and also:
+
+- **`by`**: which controller's value decided (`design/mind-v1.md`, 6.2):
+  `model` (predicted from the body model and the places it remembers, as
+  in step 1) or `learned` (model-free: what this option brought when it
+  was chosen in a like state before). The more certain one decides
+  (Daw, Niv & Dayan 2005).
+- **`explore`**: the exploration term inside the value, in drive points:
+  a sample within the uncertainty of the estimate (Thompson sampling), and
+  for a search, curiosity (the novelty of the option in this state, or the
+  learning progress of its values, by the curiosity gene). A choice made
+  because of it shows a large `explore` next to a small margin.
+- **`fear`**: drive points taken off the value by fear: of each step it
+  would take in the dark after a hurt in the dark, of a place where it was
+  hurt, and for a search alone, neophobia (the novelty, by the
+  fearfulness gene).
+- **`recall`**: the episode the fear came from: `hurt_in_the_dark` or
+  `hurt_there`, with how many days ago.
+
+The plain-English text reads, for example: «hunger 31% off its set point;
+the option was worth 58 (learned value), 12 more than the next best; fear
+took 9 off (it was hurt walking in the dark 4 days ago)».
+
+The night's routine (`v1_night`) now pays the walk it would make in the
+dark to the camp or a roost; when that walk is not worth it, `v1_sleep`
+at night means it lies down where it is.
+
+### From brain version 3: others' harm, care, fear learned by seeing
+
+Version 3 perceives others' harm (`design/mind-v1.md`, "The social layer
+as built") and adds:
+
+| rule | meaning |
+|---|---|
+| `v1_feed` | gives a bite to someone beside who is hurt or ill: it relieves the distress it feels for them |
+| `v1_tend` | goes to someone hurt or ill, to food beside them: feeding them would relieve the distress it feels |
+
+- **Need `empathic_distress`**: the distress it perceives in others (their
+  pain, signs of illness and the hunger it infers), by its empathy toward
+  each (kin, or closeness) and the sociability gene, felt as a need of its
+  own and weighted as pain is. It is a variable of the drive like the
+  others, so a choice may serve it.
+- **`drive` is `empathic`** for a choice made for another's sake
+  (`v1_feed`, `v1_tend`): `who` the other, their distress as it sees it
+  (‰), its closeness to them (‰) or kin, the value and margin (the relief
+  of its own empathic distress, `by` the learned or the model value) and
+  the disgust their signs of illness took off. The text reads, for
+  example: «for A4: their distress 42% as it sees it, kin; the relief of
+  its own empathic distress was worth 18 (model value), 6 more than the
+  next best».
+- **`recall`** can now name an episode it saw rather than lived:
+  `SawHurtInTheDark` (it saw someone fall walking in the dark: fear of its
+  own steps in the dark), `SawHurtThere`, `SawDieThere` and `SawIllThere`
+  (fear of, or disgust at, the place), each with whom and how many days
+  ago. Fear learned by seeing is weighted by its empathy toward the one it
+  saw; others' harmless steps in the dark ease its fear of the dark.
+
 ## Storage (file format 7)
 
 The input log gains one record kind, appended to the enum
@@ -272,8 +389,8 @@ at the rule's code in `crates/genesis-brain/src/v0.rs`.
   reflexes checked in order. The record names the reflex that fired and
   the need it went by; it is honest about *that*, and it is all there is
   to tell: there is no deliberation, no goal held over time and no weighing
-  of alternatives beyond the order of the rules. A later mind (mind v1)
-  will have to record its own kind of reasons.
+  of alternatives beyond the order of the rules. Mind v1 records its own
+  kind of reasons (see *Mind v1* above).
 - **Rules checked earlier and passed over are not listed.** Only the rule
   that returned the action, and the plan an overriding rule replaced, are
   recorded. That a rule ranked higher did not fire (for example "not

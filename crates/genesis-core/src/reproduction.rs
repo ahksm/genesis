@@ -263,6 +263,8 @@ pub(crate) fn nurse(w: &mut WorldMut<'_>, id: EntityId, child: EntityId) -> bool
 
 /// Whether `id` may give a bite to `child` now (adjacent or carried, of
 /// feeding age).
+/// `Feed`: one beside (or carried) past the age of solid food (rules v13:
+/// a grown one too; `feed_until_years` no longer bounds it).
 pub(crate) fn can_feed(w: &WorldMut<'_>, id: EntityId, child: EntityId) -> bool {
     let t = w.state.tick;
     let life = &w.env.config.catalog.life;
@@ -273,7 +275,6 @@ pub(crate) fn can_feed(w: &WorldMut<'_>, id: EntityId, child: EntityId) -> bool 
     id != child
         && (held || dist(*p, *pc) <= w.numbers.near_radius)
         && age >= u64::from(life.solid_food_days) * TICKS_PER_DAY
-        && age < u64::from(life.feed_until_years) * crate::TICKS_PER_YEAR
 }
 
 /// `Carry`: pick up an adjacent young child (one at a time).

@@ -28,7 +28,7 @@ mod wounds;
 use anyhow::Result;
 use cohesion::CohesionTrack;
 use genesis_brain::Brain;
-use genesis_brain::v0::{BrainNumbers, BrainV0};
+use genesis_brain::{AnyBrain, Kind};
 use genesis_core::flora::FloraTable;
 use genesis_core::numbers::{self, NumberDef, Override, WORLD_NUMBERS, apply_world};
 use genesis_core::{
@@ -56,7 +56,13 @@ pub struct AuditOptions {
 /// Every registry number a lab run can override: the core's, then those
 /// of brain v0.
 pub fn all_numbers() -> Vec<NumberDef> {
-    WORLD_NUMBERS.iter().chain(genesis_brain::v0::NUMBERS).copied().collect()
+    all_numbers_of(Kind::V0)
+}
+
+/// Every registry number a lab run with brain `kind` can override: the
+/// core's, then the brain's.
+pub fn all_numbers_of(kind: Kind) -> Vec<NumberDef> {
+    WORLD_NUMBERS.iter().chain(kind.numbers()).copied().collect()
 }
 
 /// Registry numbers a run lives with (`docs/living-world.md`, «Реестр
@@ -65,6 +71,8 @@ pub fn all_numbers() -> Vec<NumberDef> {
 pub struct RunNumbers {
     pub world: Vec<Override>,
     pub brain: Vec<Override>,
+    /// The brain that decides (brain v0 unless a variant says otherwise).
+    pub kind: Kind,
 }
 
 impl RunNumbers {
@@ -72,9 +80,15 @@ impl RunNumbers {
     /// (known names, values in range, no name twice) and splits them; those
     /// equal to the default are dropped.
     pub fn split(overrides: &[Override]) -> Result<Self, String> {
-        let all = numbers::normalize(&all_numbers(), overrides)?;
+        Self::split_for(Kind::V0, overrides)
+    }
+
+    /// [`RunNumbers::split`] for a run of brain `kind`, checked against
+    /// that brain's numbers.
+    pub fn split_for(kind: Kind, overrides: &[Override]) -> Result<Self, String> {
+        let all = numbers::normalize(&all_numbers_of(kind), overrides)?;
         let (world, brain) = all.into_iter().partition(|o| numbers::find(WORLD_NUMBERS, &o.name).is_some());
-        Ok(Self { world, brain })
+        Ok(Self { world, brain, kind })
     }
 
     /// The overrides together, sorted by name.
@@ -326,7 +340,8 @@ fn run_one(seed: u64, years: u64, ticks: Tick, base: &WorldConfig, feed: bool, n
     let mut world = world.with_numbers(rules);
     // At tick 0 the census window is the start window.
     let start_rich = richness_by_species(&world, world.state().census);
-    let mut brain = BrainV0::with_numbers(seed, 0, BrainNumbers::apply(&numbers.brain).map_err(anyhow::Error::msg)?);
+    let mut brain = AnyBrain::new(numbers.kind, seed, 0);
+    brain.set_numbers(&numbers.brain)?;
     let cal = world.calendar();
     let catalog = world.config().catalog.clone();
     let n_species = catalog.plants.len();

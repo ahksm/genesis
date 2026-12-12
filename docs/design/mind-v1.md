@@ -1546,6 +1546,324 @@ At the end of step 10 the innate package of section 4.3 is all that
 remains of situation-specific design, and `docs/living-world.md` lists
 it.
 
+### Step 1 as built: deviations (PR #85)
+
+What step 1 does differently from the text above, and why. Every number
+is in the registry (`brain.v1.*`).
+
+- **No flat cost of time or of a step.** The first version charged each
+  tick 1000 du and each step 500 du (`time_cost`, `effort_step`); a walk
+  cost the same whatever the body, and v1 founders starved. Options are
+  now valued as Keramati & Gutkin's discounted homeostatic reward:
+  - the relief counts the deficit that would have grown over the walk and
+    the discount horizon (*ahead*);
+  - the option pays what the other needs grow during its ticks
+    (*meanwhile*: the cost of not acting on them).
+
+  `time_cost` stays only as the stop rule of a meal, a drink or sleep
+  (marginal value).
+- **A step costs what it does to the body.** That is three things:
+  - the fatigue it adds, learned from standing against walking;
+  - the pain and malaise it brings back (movement-evoked pain, Corbett et
+    al. 2019; Wall 1979; sickness behaviour, Hart 1988), one tick of their
+    drive over the discount horizon. This replaces `illness_cost`;
+  - the pain onset per step it has learned, by day and in the dark.
+    This is the costly dark travel of 6.1, learned. It is too small to
+    stop night trips: one agent's few falls are rare events.
+- **Thermal relief and the search's find are learned.** Thermal relief is
+  learned from what warming up and seeking the cool took away. What a
+  search for food hopes to find is learned from the patches it came to eat
+  at. It is not learned from its meals, because satiety cuts a meal short.
+  `thermal_relief` and `search_meal` are only the priors.
+- **A nap by day is worth the rest until the nightfall it remembers**,
+  because it sleeps then anyway.
+- **Circadian sleep pressure** (6.1: "if that does not reproduce sleeping
+  at night, a circadian sleep pressure is added"). A tick awake in the
+  dark is felt as `brain.v1.dark_sleepiness` = 12 % of the fatigue scale.
+  The source for that size is the circadian modulation in the two-process
+  model (Daan, Beersma & Borbély 1984). Darkness releases melatonin and
+  light suppresses it (Lewy et al. 1980). The text puts the signal in the
+  body; step 1 computes it in the mind's interoception from the light
+  seen, so the world's rules and the golden hash do not change. Moving it
+  into the body is a core change with a rule version.
+- **Searching for food is always an option** next to the known patches,
+  not only when none is known (remembered patches are what it left
+  there).
+
+**Survival (lab, 6 seeds × 1 year; PR #85 has the tables).** v1 is still
+far below v0 on both presets. The traced causes are:
+
+1. **Night trips lead to falls, then infected wounds, then pain, then
+   starvation.**
+2. **Hungry agents keep company.** `v1_social` at 2 points beats food
+   options worth less, so v1 eats 220–275 thousand units of hunger a day
+   against the 333 thousand its body uses (v0 eats about 318 thousand).
+
+Both need decisions by the owner; see the PR. Section 9's rule stands:
+step 1 is not merged as v0's replacement until they are settled.
+
+### Steps 2 and 3 as built (PR #85, brain version 2)
+
+The owner chose (2026-12-09) to add to PR #85 the learning, memory and
+affect of section 9's rows 3 and 4 (model-free learning and arbitration,
+episodic memory, consolidation and one place store; affect by appraisal,
+neophobia, curiosity by learning progress), so that v1 founders survive by
+mechanisms, not rules. Row 2 (per-agent experimental controls) is not in
+this PR. Code: `crates/genesis-brain/src/v1/learn.rs`, `v1/memory.rs`,
+`v1/mod.rs` (`arbitrate`). What is built, and where it departs from 6.2–6.5:
+
+- **What an option brought.** Each tick the mind compares the drive it has
+  with the drive it would have had doing nothing (its body model's drift):
+  the tick's *advantage*, the quantity the model-based values predict
+  (resting is their zero). An option chosen at `t` is credited with the
+  advantages that follow, at the hyperbolic weight `H / (H + age)` of
+  `brain.v1.discount_half`, until that weight falls to a quarter (`3 H`):
+  an n-step return without bootstrapping (Sutton & Barto 2018, 7.1).
+  *Deviation:* 6.2 names a semi-MDP TD rule with bootstrapping; the n-step
+  return needs no value of the next state, so the model-free value of a
+  walk to food includes the meal at its end without a chain of updates.
+  At most 64 chosen options are followed at once (an implementation
+  bound; the oldest is closed early).
+- **Model-free values** `Q[s, k]`: a sparse table (`BTreeMap`) of the
+  states visited. The coarse state is the dominant need, its size (under a
+  quarter, a half, the whole scale, beyond), night or day, others in sight,
+  and fear felt (none, less than a step's cost, more). *Deviation:* light
+  has two buckets, not three; company has two (no bonds yet, step 6); life
+  stage is left out (children are run by v0's code). Values are `i64`
+  drive units, not Q16.16, so that they compare with the model's.
+  Learning: a sample average up to `2^brain.v1.learn_shift` samples, then
+  a running one (Sutton & Barto 2018, 2.4–2.5); the rate is the body
+  model's, not a new number. Initial: no entry, no model-free value.
+- **Arbitration** (Daw, Niv & Dayan 2005): each controller's uncertainty is
+  the standard error of its estimate (mean absolute prediction error over
+  the root of its samples, per state and kind for the learned value, per
+  kind for the model). The more certain decides. The model is computed
+  always (the design computes it only when the learned value is
+  uncertain, to save time; see the speed table in the PR).
+- **Exploration** (7.1's keyed noise): the value an option is chosen by is
+  a sample within the uncertainty of the value taken (Thompson sampling;
+  random exploration scales with uncertainty in people: Gershman 2018). A
+  kind never checked is as uncertain as its model value is large. Samples
+  are drawn per option kind from a keyed stream once per discount horizon,
+  so commitment holds; they are in the checkpoint.
+- **Curiosity and neophobia** (6.5), on the search options only (6.5:
+  `Explore(region)`): curiosity is the learning progress of the option's
+  values here (slow minus fast mean error; the fast one over half the
+  shift: Oudeyer, Kaplan & Hafner 2007), or its novelty (never taken in a
+  like state: what is at stake, the drive of the need), times the
+  curiosity gene. Neophobia is the same novelty times the fearfulness
+  gene, felt only alone (others near are a secure base). *Deviation:* no
+  `k_f`, `k_c`, age factor or novelty floor numbers: novelty is measured on
+  the value scale, and the two genes set the balance (equal at the
+  default, 500 ‰). Region and species learning progress (6.5) wait for the
+  place store to hold food and water (below).
+- **Episodic memory** (6.4): a hurt (pain that set in) is written as an
+  episode: tick, place, light, walking or not, harm (the drive of the pain
+  that set in). No other kind is written yet (the design's list waits for
+  the events of later steps). The store holds `brain.v1.episodes` (32;
+  the design allows 256). Retention is `1/√(1 + days)`: need odds fall as
+  a power of time (Anderson & Schooler 1991), with ACT-R's default decay
+  0.5 (Anderson et al. 2004); the least retained is overwritten.
+- **Consolidation and one place store.** Asleep, new episodes are folded
+  into a store of places by v0's regions: the harm met there, when, and
+  the ticks spent there since without harm. *Deviation:* v0's maps of
+  food, water and cool places stay as they are (they are the model's
+  memory); the new store holds only what the episodes add (harm). One
+  store for all of it is a refactor of v0's memory that this PR does not
+  make.
+- **Fear by appraisal** (6.3): fear is the expected harm where the outcome
+  is uncertain and out of the agent's control: a step in the dark after a
+  hurt in the dark, a place where it was hurt. Its size is the episodic
+  estimate (Lengyel & Dayan 2007): the remembered harm over the exposures
+  to the same condition since (the hurt among them), times its retention;
+  the largest episode counts. It is subtracted from options that walk in
+  the dark (per step) or to a feared region, and it sets the fear bucket of
+  the coarse state. One hurt is enough (one-shot avoidance); harmless
+  exposure extinguishes it. *Deviation:* valence, arousal, mood and the
+  discrete states other than fear are not built: in this step no choice
+  would use them (6.3 says affect exists only for its effect on choice;
+  arousal's effect on deliberation needs the model to be optional,
+  sadness needs bonds). Observational fear (Olsson & Phelps 2007) needs
+  others' expressions (step 7, decision 4) and is left for then.
+- **Circadian process made opponent** (changes step 1's). Step 1 charged a
+  tick awake in the dark 12 % of the fatigue scale over the horizon; v1
+  stayed nearly arrhythmic (it napped a fifth of the day and was awake half
+  the night; 15 % of all its ticks were steps in the dark, v0's 0.3 %). Now
+  the felt sleep pressure is shifted by the circadian process, up in the
+  dark and down in daylight by `brain.v1.dark_sleepiness` = 100 ‰: the
+  two-process model's amplitude `a = 0.10` (Daan, Beersma & Borbély 1984,
+  as parametrised by Skeldon, Dijk & Derks 2014), opponent because the
+  pacemaker actively keeps a diurnal primate awake by day (Edgar, Dement &
+  Fuller 1993: without it, wake comes in bouts of 15 minutes).
+- **The night's routine pays its walk.** v0's night routine (delegated)
+  walks to the camp or a roost in the dark before lying down; that walk
+  was not valued and caused a third of the first falls. `v1_night` is now
+  worth the sleep after the walk less the walk (as any walk is valued),
+  and lying down where it is (`v1_sleep`) is the other option. v0 gained a
+  pure accessor for the place it would walk to (`night_goal`); its
+  behaviour and the golden hash do not change.
+
+**Survival after steps 2–3 (lab, 6 seeds × 1 year; tables in the PR).**
+Founders alive at the end: group v0 8.8, v1 2.3 (step 1: 0.5); band v0
+15.5, v1 5.0 (step 1: 2.2). v1 is still below v0. Sensitivity of the
+numbers without a direct source (group, 6 seeds, founders alive; default
+2.3): `learn_shift` 3 → 1.0, 7 → 1.8; `dark_sleepiness` 0 → 1.7, 200 →
+1.0; `episodes` 8 → 2.0. Reported, not chosen from. The causes still open
+are listed in the PR:
+first falls in the dark that are fatal through an infected wound before
+any learning can act, and night trips for small needs by agents that
+wake rested (fear of the dark is individual and fades with harmless
+dark steps, and a fall's harm, as the drive values it, is small against
+its real consequence days later).
+
+### The social layer as built (brain version 3)
+
+The owner asked that the mind cover what a person lives
+through when others are hurt or ill: fear that grows from what one sees,
+help given to those in need, and later the search for a cure. Version 3
+builds the first two from 6.5, 6.8 and 6.10, on two additions to the core
+(rules 13): `AgentObs.harm`, what a human eye or ear makes out of another's
+harm at its distance (a limp, a body lying, a wound and signs of illness
+close by, a moan, a fall this tick, eating and being fed close by), and
+`Observation.deaths_seen`, a death in sight. Nothing the core shows is a
+number the agent could not perceive; the mind makes the rest. Code:
+`crates/genesis-brain/src/v1/social.rs`, `v1/memory.rs`, `v1/mod.rs`
+(`care`, `learned_summary`).
+
+- **Perceived distress.** Each other in sight is turned into a distress on
+  the mind's own scales: their pain (the limp's or the wound's severity,
+  or the moaning level), their illness (the signs' severity), and the
+  hunger it infers by simulation: watched close by while in distress and
+  not seen to eat, the other is taken to grow hungry at the rate its own
+  hunger grows; seen eating or fed, not hungry (perception-action model:
+  Preston & de Waal 2002; simulation: Gallese & Goldman 1998). What it
+  knew of someone out of sight is held at episodic retention
+  (`1/√(1 + days)`), so walking away does not relieve it at once (escape
+  is not free when the other is close: Batson et al. 1981).
+- **Empathic distress and care** (6.8, 6.10). The distress perceived in
+  each other, times `brain.v1.empathy` (500 ‰), the sociability gene (‰ of
+  the average 500) and closeness (1000 ‰ for kin, else the time spent near
+  them over the most spent near anyone: empathy is stronger toward the
+  familiar and kin, de Waal 2008; Hamilton 1964 for why kin), is felt as a
+  need of its own, `empathic_distress`, weighted in the drive as pain is
+  (`brain.v1.weight_empathy` = pain's: seeing another in pain engages the
+  affective part of one's own pain network, Singer et al. 2004; Lamm,
+  Decety & Singer 2011). Two options reduce it: `v1_feed`, a bite from
+  the food under it given to someone beside who is in distress, and
+  `v1_tend`, going to food beside them. They are valued by the same
+  homeostatic valuation as every other option (the relief of its own
+  empathic distress that the other's eating would bring, with its growth
+  over the horizon, less the time, the way and the disgust below) and
+  learned from what they brought. There is no rule to help: an agent
+  helps when, and as much as, the relief is worth it.
+- **Observational fear and vicarious extinction** (6.5; Olsson & Phelps
+  2007; Debiec & Olsson 2017). Seeing someone fall or die is written as an
+  episode of its own (`saw_hurt`, `saw_death`) with the harm it saw (the
+  drive its own pain of that severity would have; a death, full pain),
+  times its empathy toward them: weaker than its own hurt unless they are
+  kin, stronger in the more empathic (Olsson, Nearing & Phelps 2007). A
+  fall seen in the dark of someone walking feeds its fear of steps in the
+  dark; a hurt, a death or an illness seen feeds fear of the place. Steps
+  in the dark it sees others take unharmed count as exposures, at the same
+  weight (vicarious extinction: Golkar et al. 2013).
+- **Behavioural immune system** (Schaller & Park 2011). Signs of illness
+  evoke disgust: the malaise it sees, felt as a cost of going near the sick
+  (its own drive of that malaise, by `brain.v1.disgust` = 500 ‰ and the
+  fearfulness gene), larger when it feels unwell itself (felt
+  vulnerability: at full malaise, twice). Where it saw someone ill is an
+  episode (`saw_ill`), avoided as a place. Disgust competes with care in
+  the value of going near someone: the closer they are, the more the
+  empathic relief outweighs it.
+- **What it learned, for the observer.** `BrainV1::learned_summary(agent)`
+  is a pure accessor listing the learned value of each option kind, its
+  fear of the dark and of places with the episodes they come from (its own
+  and those it saw, and whose), and the empathic distress it holds for
+  each person. The cause record names the person a choice was for
+  (`Drive::Empathic`) and the episode a fear came from (`Recall::Saw*`).
+
+**What the lab says** (6 seeds × 1 year, founders alive at the end).
+Group: v0 8.8, v1 2.7 (version 2: 2.3); band: v0 15.5, v1 4.0 (version 2:
+5.0). The seed-to-seed spread is larger than either change: six other
+seeds (7–12) give 3.3 in the group. Sensitivity of the two numbers without
+a measured size (group, seeds 1–6): `brain.v1.empathy` 0 → 1.7, 1000 →
+1.7; `brain.v1.disgust` 0 → 2.8. A diagnostic run (counts the lab table
+does not show) explains why the social layer does not yet raise survival:
+
+1. Most deaths come early: in the group (12 seeds), 62 of 84 founders'
+   deaths fall in days 9–65, 48 of them by starvation and 13 by disease,
+   of the injured and of some never injured. The
+   healthy ones starve beside remembered patches that are eaten out: a
+   search alone is worth about nothing, because neophobia (novelty times
+   the fearfulness gene) cancels curiosity (novelty times the curiosity
+   gene) and the model's hope of a search is learned from the poor patches
+   it came to.
+2. Care does not reach the dying. They are alone most of the time they are
+   in pain (on average 19 hours beside someone out of 288; at most a
+   quarter of the time), and a bite can be given only from food under the
+   helper to someone beside it; there is no carrying food yet. Two of the
+   62 early dead received any bite. Care costs the helper nothing
+   measurable (its hunger averages 2–7 % when it feeds), so its cost is
+   not what holds it back.
+3. Falls are still many (41 injuries a year in the group, 28 of them in
+   the dark; v0 about one),
+   mostly on the way to water for a small thirst (0–15 % at the fall).
+   Fear learned from a fall, one's own or seen, is spread over every step
+   in the dark, and steps in the dark are many: it fades within nights.
+
+Tried and not kept (the lab did not show a gain): (a) learned values put
+on the model's scale (each learned value less resting's in the same
+state: injured agents rested with a learned value above a walk to food);
+(b) fear of footing: a fall's fear tied to how far down the step went and
+extinguished only by steps as deep (stimulus-specific fear, Bouton 2004;
+generalization to stronger stimuli, Ghirlanda & Enquist 2003), and in the
+dark a feared step traded for one beside it when the fear is worth more
+than the way lost: injuries fell by 41 % in the group and 12 % in the band
+over 12 seeds, founders alive 3.0 → 2.3 (group) and 4.8 → 5.6 (band), no
+net gain; (c) hunger quieting neophobia in proportion (Pliner, Eng &
+Krishnan 1995): no gain. Falls are therefore not the binding cause; early
+foraging alone, and care without carrying, are. Provisioning of the
+incapacitated is what keeps them alive among foragers (Sugiyama 2004;
+Gurven et al. 2000); it needs food carried to them (step 8 and the core's
+carrying), not a rule.
+
+### Cure-seeking (next PR)
+
+The owner's third case: when ill, people look for something that helps.
+The design keeps the same rule as the rest of v1: conditions, not
+scenarios, and no innate knowledge of cures.
+
+- **What the world must hold first.** Real pharmacology per plant species
+  in the flora pack: for each species, the substances its parts carry and
+  what each does to a body, with the strength of evidence
+  (`docs/research/04-plants-food-medicine.md`, 4.8: honey on burns and
+  wounds, salicin against pain, clay against toxins and diarrhoea, bitter
+  pith and rough leaves against worms, cardiac glycosides as poison). A
+  species without measured action does nothing. The agent never sees the
+  table: only taste, smell and what follows in its own body.
+- **Trying plants when ill.** Malaise and pain raise the value of trying a
+  plant not eaten before or eaten rarely: the same novelty term that
+  drives search, with the need being malaise or pain, and neophobia lowered
+  as the need presses (sick animals widen their diet: Huffman 2003; de
+  Roode, Lefèvre & Hunter 2013). No species is marked as medicine.
+- **Learning from relief.** A bite followed within the post-ingestive
+  window by a fall of malaise or pain beyond what the illness's course
+  predicts is credited to that species, as the drop of nausea is debited
+  in v0's taste aversion (the Garcia effect, Garcia & Koelling 1966).
+  Sheep learn to eat a medicine only when ill and only the one that
+  relieves that illness (Villalba, Provenza & Shaw 2006); the learned
+  value is therefore per species and per kind of malaise the agent can
+  tell apart (gut, fever, wound, pain), not one "medicine" value.
+- **Relief observed.** Seeing someone ill eat a plant and then recover is
+  written as an episode of its own at the weight of empathy, as fear
+  learned by seeing is; it raises the value of that species for that
+  illness (social learning of diet: Galef & Laland 2005). Children learn
+  it from kin first (their closeness is highest).
+- **Measured, not tuned.** The falsifying experiment: in a world whose
+  pack has no active plants, agents that eat strange plants when ill must
+  do no better than those that do not; with active plants, the share of
+  illnesses that end in recovery must rise only for illnesses the plants
+  act on.
+
 ## 10. Decisions by the owner (2026-12-07)
 
 The first draft ended with six questions. The owner's answers, and what
@@ -1936,3 +2254,93 @@ Young, L. J., & Wang, Z. (2004). The neurobiology of pair bonding.
 Zajonc, R. B. (1968). Attitudinal effects of mere exposure. *Journal of
 Personality and Social Psychology*, 9(2, Pt. 2), 1–27.
 doi:10.1037/h0025848
+
+### Added with the social layer and the cure-seeking design (not yet checked against the publisher)
+
+- Batson, C. D., Duncan, B. D., Ackerman, P., Buckley, T., & Birch, K.
+  (1981). Is empathic emotion a source of altruistic motivation? *Journal
+  of Personality and Social Psychology*, 40(2), 290–302.
+- Bouton, M. E. (2004). Context and behavioral processes in extinction.
+  *Learning & Memory*, 11(5), 485–494.
+- de Roode, J. C., Lefèvre, T., & Hunter, M. D. (2013). Self-medication in
+  animals. *Science*, 340(6129), 150–151.
+- de Waal, F. B. M. (2008). Putting the altruism back into altruism: the
+  evolution of empathy. *Annual Review of Psychology*, 59, 279–300.
+- Debiec, J., & Olsson, A. (2017). Social fear learning: from animal models
+  to human function. *Trends in Cognitive Sciences*, 21(7), 546–555.
+- Galef, B. G., & Laland, K. N. (2005). Social learning in animals:
+  empirical studies and theoretical models. *BioScience*, 55(6), 489–499.
+- Gallese, V., & Goldman, A. (1998). Mirror neurons and the simulation
+  theory of mind-reading. *Trends in Cognitive Sciences*, 2(12), 493–501.
+- Garcia, J., & Koelling, R. A. (1966). Relation of cue to consequence in
+  avoidance learning. *Psychonomic Science*, 4, 123–124.
+- Ghirlanda, S., & Enquist, M. (2003). A century of generalization.
+  *Animal Behaviour*, 66(1), 15–36.
+- Golkar, A., Selbing, I., Flygare, O., Öhman, A., & Olsson, A. (2013).
+  Other people as means to a safe end: vicarious extinction blocks the
+  return of learned fear. *Psychological Science*, 24(11), 2182–2190.
+- Gurven, M., Allen-Arave, W., Hill, K., & Hurtado, M. (2000). "It's a
+  wonderful life": signaling generosity among the Ache of Paraguay.
+  *Evolution and Human Behavior*, 21(4), 263–282.
+- Hamilton, W. D. (1964). The genetical evolution of social behaviour. I.
+  *Journal of Theoretical Biology*, 7(1), 1–16.
+- Huffman, M. A. (2003). Animal self-medication and ethno-medicine:
+  exploration and exploitation of the medicinal properties of plants.
+  *Proceedings of the Nutrition Society*, 62(2), 371–381.
+- Lamm, C., Decety, J., & Singer, T. (2011). Meta-analytic evidence for
+  common and distinct neural networks associated with directly
+  experienced pain and empathy for pain. *NeuroImage*, 54(3), 2492–2502.
+- Olsson, A., Nearing, K. I., & Phelps, E. A. (2007). Learning fears by
+  observing others: the neural systems of social fear transmission.
+  *Social Cognitive and Affective Neuroscience*, 2(1), 3–11.
+- Pliner, P., Eng, A., & Krishnan, K. (1995). The effects of fear and
+  hunger on responses to novel foods in young children. *Appetite*, 25(1),
+  77–87.
+- Schaller, M., & Park, J. H. (2011). The behavioral immune system (and
+  why it matters). *Current Directions in Psychological Science*, 20(2),
+  99–103.
+- Singer, T., Seymour, B., O'Doherty, J., Kaube, H., Dolan, R. J., & Frith,
+  C. D. (2004). Empathy for pain involves the affective but not sensory
+  components of pain. *Science*, 303(5661), 1157–1162.
+- Sugiyama, L. S. (2004). Illness, injury, and disability among Shiwiar
+  forager-horticulturalists: implications of health-risk buffering for
+  the evolution of human life history. *American Journal of Physical
+  Anthropology*, 123(4), 371–389.
+- Villalba, J. J., Provenza, F. D., & Shaw, R. (2006). Sheep self-medicate
+  when challenged with illness-inducing foods. *Animal Behaviour*, 71(5),
+  1131–1139.
+
+### Added with steps 2–3 as built (checked against the publisher or PubMed Central)
+
+- Anderson, J. R., Bothell, D., Byrne, M. D., Douglass, S., Lebiere, C., &
+  Qin, Y. (2004). An integrated theory of the mind. *Psychological
+  Review*, 111(4), 1036–1060. (Decay `d`: «.5 has emerged as the default
+  value», p. 1043.)
+- Edgar, D. M., Dement, W. C., & Fuller, C. A. (1993). Effect of SCN
+  lesions on sleep in squirrel monkeys: evidence for opponent processes in
+  sleep-wake regulation. *Journal of Neuroscience*, 13(3), 1065–1079.
+- Gershman, S. J. (2018). Deconstructing the human algorithms for
+  exploration. *Cognition*, 173, 34–42.
+- Skeldon, A. C., Dijk, D.-J., & Derks, G. (2014). Mathematical models for
+  sleep-wake dynamics: comparison of the two-process model and a mutual
+  inhibition neuronal model. *PLoS ONE*, 9(8), e103877 (arXiv 1311.1734;
+  parameters after Daan et al. 1984: lower threshold 0.17, circadian
+  amplitude 0.10).
+- Sutton, R. S., & Barto, A. G. (2018). *Reinforcement Learning: An
+  Introduction* (2nd ed.). MIT Press.
+
+### Added with step 1 as built (not yet checked against the publisher)
+
+- Borbély, A. A. (1982). A two process model of sleep regulation. *Human
+  Neurobiology*, 1, 195–204.
+- Corbett, D. B., Simon, C. B., Manini, T. M., George, S. Z., Riley, J. L.,
+  & Fillingim, R. B. (2019). Movement-evoked pain: transforming the way we
+  understand and measure pain. *Pain*, 160(4), 757–761.
+- Daan, S., Beersma, D. G. M., & Borbély, A. A. (1984). Timing of human
+  sleep: recovery process gated by a circadian pacemaker. *American Journal
+  of Physiology*, 246, R161–R183.
+- Hart, B. L. (1988). Biological basis of the behavior of sick animals.
+  *Neuroscience & Biobehavioral Reviews*, 12(2), 123–137.
+- Lewy, A. J., Wehr, T. A., Goodwin, F. K., Newsome, D. A., & Markey, S. P.
+  (1980). Light suppresses melatonin secretion in humans. *Science*, 210,
+  1267–1269.

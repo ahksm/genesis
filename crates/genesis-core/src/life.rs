@@ -254,7 +254,9 @@ pub struct LifeHistory {
     pub milk: Vec<(u16, u16)>,
     /// A child eats and drinks by itself (or is fed) from this age, days.
     pub solid_food_days: u16,
-    /// Children are fed by others up to this age, years.
+    /// Children were fed by others up to this age, years (rules v12 and
+    /// before; from rules v13 `Feed` reaches anyone past solid food, and
+    /// this stays in the pack for brain v0 and the record).
     pub feed_until_years: u16,
     /// Body size by age in whole years, ‰ of an adult (interpolated within
     /// the year); it scales needs, energy use and maximum health.

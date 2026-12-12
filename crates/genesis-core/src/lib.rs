@@ -27,6 +27,7 @@ pub mod env;
 pub mod event;
 pub mod flora;
 pub mod ground_pack;
+pub mod harm;
 pub mod health;
 pub mod hearing;
 pub mod ids;
@@ -73,7 +74,8 @@ pub use lifecycle::LifeStage;
 pub use matter::{Hand, Hands, PatchMatter, Piece, Where};
 pub use numbers::{NumberDef, Override, RuleNumbers, WORLD_NUMBERS};
 pub use obs::{
-    AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, PieceObs, SoundKind, Temperament,
+    AgentObs, CellObs, DeathSeen, FarKind, FarObs, FedObs, HarmSeen, HeardObs, HormoneObs, Observation, PieceObs,
+    SoundKind, Temperament,
 };
 pub use params::{CORE_NORMAL, Fallback, NEED_MAX, PackSpec, Physiology, Preset, ProcParams, TerrainSpec, WorldConfig};
 pub use reproduction::{Lactation, Pregnancy, Reproduction};
@@ -126,4 +128,10 @@ pub use world::{
 /// support by the ground or other placed pieces, pieces that lose support
 /// fall; roof and wall cover of a site scale rain, wind and wetting in the
 /// felt temperature of those who rest or sleep inside (`site`).
-pub const RULES_VERSION: u32 = 12;
+/// 13: harm seen by others (mind v1, #65): a limp, a body lying, a wound
+/// and signs of illness close by, a moan heard (pain from the moderate
+/// level), a fall and a death seen, eating and being fed close by
+/// (`harm`); the body notes whether it ate and whether it lay in the last
+/// tick; `Feed` reaches anyone past the age of solid food, not only a
+/// child.
+pub const RULES_VERSION: u32 = 13;

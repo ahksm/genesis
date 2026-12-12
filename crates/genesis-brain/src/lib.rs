@@ -14,11 +14,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod any;
 pub mod cause;
 pub mod craft;
 pub mod v0;
+pub mod v1;
 
-pub use cause::{Cause, Drive, Rule, Target, TargetFrom};
+pub use any::{AnyBrain, Kind};
+pub use cause::{Cause, Controller, Drive, Need, Recall, Rule, Target, TargetFrom};
+pub use v1::LearnedItem;
 
 use genesis_core::numbers::{NumberDef, Override};
 use genesis_core::{Decision, EntityId, Observation, Tick};
