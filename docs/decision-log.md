@@ -281,6 +281,36 @@ The night's routine (`v1_night`) now pays the walk it would make in the
 dark to the camp or a roost; when that walk is not worth it, `v1_sleep`
 at night means it lies down where it is.
 
+### From brain version 3: others' harm, care, fear learned by seeing
+
+Version 3 perceives others' harm (`design/mind-v1.md`, "The social layer
+as built") and adds:
+
+| rule | meaning |
+|---|---|
+| `v1_feed` | gives a bite to someone beside who is hurt or ill: it relieves the distress it feels for them |
+| `v1_tend` | goes to someone hurt or ill, to food beside them: feeding them would relieve the distress it feels |
+
+- **Need `empathic_distress`**: the distress it perceives in others (their
+  pain, signs of illness and the hunger it infers), by its empathy toward
+  each (kin, or closeness) and the sociability gene, felt as a need of its
+  own and weighted as pain is. It is a variable of the drive like the
+  others, so a choice may serve it.
+- **`drive` is `empathic`** for a choice made for another's sake
+  (`v1_feed`, `v1_tend`): `who` the other, their distress as it sees it
+  (‰), its closeness to them (‰) or kin, the value and margin (the relief
+  of its own empathic distress, `by` the learned or the model value) and
+  the disgust their signs of illness took off. The text reads, for
+  example: «for A4: their distress 42% as it sees it, kin; the relief of
+  its own empathic distress was worth 18 (model value), 6 more than the
+  next best».
+- **`recall`** can now name an episode it saw rather than lived:
+  `SawHurtInTheDark` (it saw someone fall walking in the dark: fear of its
+  own steps in the dark), `SawHurtThere`, `SawDieThere` and `SawIllThere`
+  (fear of, or disgust at, the place), each with whom and how many days
+  ago. Fear learned by seeing is weighted by its empathy toward the one it
+  saw; others' harmless steps in the dark ease its fear of the dark.
+
 ## Storage (file format 7)
 
 The input log gains one record kind, appended to the enum
