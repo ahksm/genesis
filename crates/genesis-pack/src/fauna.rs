@@ -15,6 +15,7 @@
 //! yet, so it may use floating point.
 
 pub mod pop;
+pub mod world;
 
 use crate::PackError;
 use serde::{Deserialize, Serialize};

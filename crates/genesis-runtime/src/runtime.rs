@@ -45,11 +45,20 @@ pub struct Options {
     /// Folder of the ground pack of a world on a pack; without it, the
     /// folder recorded beside the world (`ground.json`).
     pub pack: Option<PathBuf>,
+    /// A new world on an Earth pack gets the pack's animals
+    /// (`docs/design/animals-v1.md`).
+    pub animals: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { durability: Durability::Tick, snapshot_every: TICKS_PER_DAY, keep_snapshots: 7, pack: None }
+        Self {
+            durability: Durability::Tick,
+            snapshot_every: TICKS_PER_DAY,
+            keep_snapshots: 7,
+            pack: None,
+            animals: false,
+        }
     }
 }
 
@@ -423,7 +432,12 @@ impl<B: Brain> Runtime<B> {
         for (_, snap) in dir.list_snapshots() {
             fs::remove_file(&snap).map_err(io(&snap))?;
         }
-        let ground = Ground::resolve(&dir, &config, opts.pack.as_deref())?;
+        let mut ground = Ground::resolve(&dir, &config, opts.pack.as_deref())?;
+        if opts.animals {
+            let table = ground.make_animals(&dir, &config)?;
+            config.animals = Some(genesis_core::fauna::AnimalsRef { hash: table.hash_hex() });
+            ground = ground.with_fauna(std::sync::Arc::new(table));
+        }
         let (world, genesis_events) = ground.genesis(&config)?;
         let world = world.with_numbers(rule_numbers);
         ground.remember(&dir)?;

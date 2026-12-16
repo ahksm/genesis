@@ -43,10 +43,13 @@ use serde::{Deserialize, Serialize};
 /// not open.
 /// 12: plant foods say whether they are dug (`FoodProps::dug`). Worlds of
 /// format 11 do not open.
-pub const FORMAT_VERSION: u32 = 12;
+/// 13: animals: the config may name the table of the world's animals
+/// (`animals.bin` beside the world), the state holds their counts. Worlds
+/// of format 12 do not open.
+pub const FORMAT_VERSION: u32 = 13;
 
 /// The oldest format this version opens.
-pub const MIN_FORMAT_VERSION: u32 = 12;
+pub const MIN_FORMAT_VERSION: u32 = 13;
 
 /// The first format whose input log may hold [`WalRecord::Explained`].
 pub const EXPLAINED_FORMAT: u32 = 7;

@@ -26,6 +26,7 @@ pub mod ecs;
 pub mod endocrine;
 pub mod env;
 pub mod event;
+pub mod fauna;
 pub mod flora;
 pub mod ground_pack;
 pub mod health;
@@ -134,4 +135,9 @@ pub use world::{
 /// 14: digging (#36): dug foods are gathered at their species' rate with a
 /// held stick of wood and at `food.dig_bare_permille` of it without (1000
 /// by default: no change until an experiment sets it).
-pub const RULES_VERSION: u32 = 14;
+/// 15: animals (`fauna`, `docs/design/animals-v1.md` step 3): a world on an
+/// Earth pack may have the pack's animals, counted per 1.2 km cell and
+/// brought forward on the first minute of each calendar month (predation,
+/// births and deaths, movement); the config names their table by hash.
+/// Worlds without animals run as before.
+pub const RULES_VERSION: u32 = 15;

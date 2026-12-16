@@ -42,8 +42,8 @@ use super::{CARNIVORE_PER_PREY, CELL_KM2, FaunaCells, HATTON_A, HATTON_B, Model,
 /// than in the dry months. Estimate: rain pools last weeks after storms.
 pub const WET_REACH: f64 = 3.0;
 /// Meat a lion (161.5 kg) eats a day, kg (Schaller 1972: about 5–7).
-const LION_MEAT_KG: f64 = 6.0;
-const LION_KG: f64 = 161.5;
+pub(crate) const LION_MEAT_KG: f64 = 6.0;
+pub(crate) const LION_KG: f64 = 161.5;
 /// Prey a large carnivore takes, as a share of its own mass: lions prefer
 /// 190–550 kg (Hayward & Kerley 2005), leopards 10–40 kg (Hayward et al.
 /// 2006): from a quarter to four times their mass covers both.
@@ -92,7 +92,7 @@ pub fn r_max(mass_kg: f64) -> f64 {
 /// for the females (half the animals), from the species' reproduction table
 /// (PanTHERIA); for species without one, twice `r_max` (estimate: births
 /// in growing large-mammal populations are about twice their increase).
-fn births(a: &super::Animal) -> f64 {
+pub(crate) fn births(a: &super::Animal) -> f64 {
     let r = r_max(a.mass_kg);
     let tabled = a.repro.as_ref().and_then(|v| {
         let young = v.get("young")?.as_f64()?;
@@ -106,7 +106,7 @@ fn births(a: &super::Animal) -> f64 {
 /// follow the rains over tens of km, small antelopes keep to their ground.
 /// Estimates after the day ranges' growth with body mass (Carbone et al.
 /// 2005); carnivores range further than plant eaters of their size.
-fn shift_km(rule: Rule, mass_kg: f64) -> f64 {
+pub(crate) fn shift_km(rule: Rule, mass_kg: f64) -> f64 {
     match rule {
         Rule::LargeCarnivore => 20.0,
         Rule::LargeHerbivore if mass_kg >= 100.0 => 20.0,
@@ -121,7 +121,7 @@ fn shift_km(rule: Rule, mass_kg: f64) -> f64 {
 /// population is born, dies and moves over the land that holds it; counted
 /// cell by cell, an elephant in a cell that carries 0.02 of one would die
 /// of «crowding».
-fn block_for(mean_k_cell: f64, group: u32) -> usize {
+pub(crate) fn block_for(mean_k_cell: f64, group: u32) -> usize {
     let need = (2.0 * f64::from(group)).max(4.0);
     let mut b = 1usize;
     while b < 64 && mean_k_cell * ((b * b) as f64) < need {
@@ -639,7 +639,7 @@ impl<'a> Populations<'a> {
 }
 
 /// Species the yearly report follows.
-const FOLLOWED: [&str; 14] = [
+pub(crate) const FOLLOWED: [&str; 14] = [
     "loxodonta_africana",
     "syncerus_caffer",
     "equus_quagga",

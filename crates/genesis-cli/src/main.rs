@@ -133,6 +133,10 @@ enum Command {
         /// flat (ровная сухая земля на высоте 0)
         #[arg(long, default_value = "procedural", requires = "pack")]
         outside: String,
+        /// With an Earth pack: the world has the pack's animals, their
+        /// populations brought forward month by month (docs/design/animals-v1.md)
+        #[arg(long, requires = "pack")]
+        animals: bool,
     },
     /// Пакеты местности: собрать проверочный, показать и проверить
     Pack {
@@ -305,6 +309,10 @@ enum LabCommand {
         /// Write the report to this file as well
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
+        /// Run the world's integer model (the table a world with animals
+        /// uses) instead of the lab's floating-point one
+        #[arg(long)]
+        core: bool,
     },
     Craft {
         /// Seeds to run
@@ -386,7 +394,7 @@ fn main() {
 
 fn real_main() -> Result<()> {
     match Cli::parse().command {
-        Command::New { dir, seed, agents, preset, salt, profile, climate, set, pack, outside } => {
+        Command::New { dir, seed, agents, preset, salt, profile, climate, set, pack, outside, animals } => {
             let mut c = config(seed, agents, salt, climate.as_deref(), &preset)?;
             if let Some(at) = &pack {
                 c.terrain = pack_terrain(at, &outside)?;
@@ -403,7 +411,7 @@ fn real_main() -> Result<()> {
                 }
                 c.validate().map_err(anyhow::Error::msg)?;
             }
-            new(&dir, c, &profile, &set, pack.as_deref())
+            new(&dir, c, &profile, &set, pack.as_deref(), animals)
         }
         Command::Pack { action } => match action {
             PackCommand::BuildTest { dir, seed, margin, layers } => {
@@ -432,8 +440,8 @@ fn real_main() -> Result<()> {
         Command::Lab { command: LabCommand::Wood { out } } => lab_wood(out.as_deref()),
         Command::Lab { command: LabCommand::Shelter { out } } => lab_shelter(out.as_deref()),
         Command::Lab { command: LabCommand::Craft { seeds, ticks, out } } => lab_craft(seeds, ticks, out.as_deref()),
-        Command::Lab { command: LabCommand::Fauna { pack, years, seed, out } } => {
-            lab_fauna(&pack, years, seed, out.as_deref())
+        Command::Lab { command: LabCommand::Fauna { pack, years, seed, out, core } } => {
+            lab_fauna(&pack, years, seed, out.as_deref(), core)
         }
         Command::Verify { dir, pack } => check(&dir, pack.as_deref()),
         Command::Info { dir, pack } => info(&dir, pack.as_deref()),
@@ -808,7 +816,7 @@ fn pack_info(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String], pack: Option<&Path>) -> Result<()> {
+fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String], pack: Option<&Path>, animals: bool) -> Result<()> {
     let overrides =
         set.iter().map(|s| parse_assignment(s)).collect::<std::result::Result<Vec<_>, _>>().map_err(|e| anyhow!(e))?;
     let profile = Profile::by_name(profile)?;
@@ -816,7 +824,7 @@ fn new(dir: &Path, c: WorldConfig, profile: &str, set: &[String], pack: Option<&
     let seed = c.seed;
     let climate = c.catalog.climate(&c.climate).map_or(c.climate.clone(), |p| p.name.clone());
     let start = text::when(&genesis_core::Calendar::new(c.start), 0);
-    let opts = Options { pack: pack.map(Path::to_path_buf), ..Options::default() };
+    let opts = Options { pack: pack.map(Path::to_path_buf), animals, ..Options::default() };
     let rt = Runtime::create_with_numbers(dir, &world_name(dir), c.clone(), &overrides, profile, brain_for(&c), opts)?;
     let changed = rt.manifest().overrides.clone();
     let alive = rt.world().alive();
@@ -1312,14 +1320,19 @@ fn lab_craft(seeds: u64, ticks: u32, out: Option<&Path>) -> Result<()> {
 }
 
 /// `genesis lab fauna`: the animal populations of an Earth pack over the years.
-fn lab_fauna(pack: &Path, years: u32, seed: u64, out: Option<&Path>) -> Result<()> {
+fn lab_fauna(pack: &Path, years: u32, seed: u64, out: Option<&Path>, core: bool) -> Result<()> {
     let opened = genesis_pack::ground::GroundPack::open(pack)
         .map_err(|e| anyhow::anyhow!("pack {}: {}: {}", pack.display(), e.file, e.message))?;
     let cells = genesis_pack::fauna::FaunaCells::read(pack, &opened.hash)
         .map_err(|e| anyhow::anyhow!("{}: {}", e.file, e.message))?
         .ok_or_else(|| anyhow::anyhow!("the pack has no animal cells: rebuild it with `genesis pack build-earth`"))?;
     let model = genesis_pack::fauna::Model::new(genesis_pack::fauna::lower_omo());
-    let report = genesis_pack::fauna::pop::report(&model, &cells, years, seed);
+    let report = if core {
+        let table = genesis_pack::fauna::world::table(&model, &cells);
+        genesis_pack::fauna::world::report(&table, &cells, years, seed)
+    } else {
+        genesis_pack::fauna::pop::report(&model, &cells, years, seed)
+    };
     print!("{report}");
     if let Some(path) = out {
         std::fs::write(path, &report).with_context(|| format!("cannot write {}", path.display()))?;

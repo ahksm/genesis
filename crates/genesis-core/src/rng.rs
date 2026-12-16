@@ -67,6 +67,9 @@ pub enum Subsystem {
     /// Watching acts: a watcher's judgement of another's blow, keyed by
     /// the watcher; the tick selects the stream, the one watched the word.
     ActSight = 20,
+    /// Animal populations of the month: one key per species and part of
+    /// the month's update; the month selects the stream.
+    Fauna = 21,
     /// Reserved for brains that run outside the core.
     Brain = 100,
 }
