@@ -307,6 +307,11 @@ without digging sticks set the size of the effect; numbers are taken from
 the foraging literature in the step's PR (Hadza and other forager studies;
 the specific values are not yet verified and are marked as such).
 
+*Built (rules v14):* foods marked `dug` take the species' rate (a stick's)
+with a held wooden piece at least 400 mm long and `food.dig_bare_permille`
+of it without; the default 1000 keeps today's balance until an experiment
+sets it. Soil, depth and cracking wait for sources.
+
 ## 9. Building: placing pieces, and what a structure does
 
 A building is not a type. It is pieces placed on a local lattice of the

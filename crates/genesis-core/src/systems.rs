@@ -540,6 +540,8 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 12: dug foods need a held stick for their full rate
+        // (`food.dig_bare_permille`).
         // 11: handling acts are kept for watchers; practice narrows the
         // aiming error of a blow (`crate::act`).
         // 10: `Place` on a site; `Pick` takes placed pieces down, and what
@@ -558,7 +560,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        11
+        12
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -1153,6 +1155,16 @@ fn carrier_eats_first(w: &WorldMut<'_>, id: EntityId) -> bool {
 /// feeds): operator food first, then the plant of the cell. Returns the
 /// plant species and units eaten (none for operator food). The draw of
 /// digging by hand is the taker's.
+/// Whether `id` holds a digging stick (`work::digging_stick`).
+fn holds_digging_stick(s: &WorldState, substances: &[crate::matter::Substance], id: EntityId, min_mm: u32) -> bool {
+    let hands = s.hands.get(id).copied().unwrap_or_default();
+    Hand::BOTH
+        .into_iter()
+        .filter_map(|h| hands.get(h))
+        .filter_map(|p| s.pieces.get(p))
+        .any(|p| work::digging_stick(p, substances, min_mm))
+}
+
 fn eat(w: &mut WorldMut<'_>, id: EntityId, eater: EntityId, pos: Pos, ev: &mut Events<'_>) -> Option<(u16, u16)> {
     let t = w.state.tick;
     let patch = w.ground.patch(pos);
@@ -1186,7 +1198,8 @@ fn eat(w: &mut WorldMut<'_>, id: EntityId, eater: EntityId, pos: Pos, ev: &mut E
         }
         let food = species.food;
         // The species' chance, ‰, times the registry factor (1000 by default).
-        let gather = u32::from(food.gather) * w.numbers.gather_permille / 1000;
+        let stick = food.dug && holds_digging_stick(w.state, &catalog.substances, id, w.numbers.dig_stick_min_mm);
+        let gather = work::gather_permille(&food, w.numbers.gather_permille, w.numbers.dig_bare_permille, stick);
         if gather < 1000 {
             let c = w.env.config;
             let mut rng = stream(c.seed, c.rng_salt, Subsystem::Physiology, id.0, t);

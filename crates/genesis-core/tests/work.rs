@@ -157,3 +157,72 @@ fn a_held_stick_breaks_into_both_hands_and_a_thick_one_does_not() {
         }
     }
 }
+
+#[test]
+fn a_stick_is_wood_long_enough_and_only_dug_food_needs_it() {
+    let c = mvp(1);
+    let (wood, stone) = (substance(&c, "acacia_wood"), substance(&c, "basalt_fine"));
+    let at = Where::Ground { x: 0, y: 0 };
+    let s = &c.catalog.substances;
+    assert!(work::digging_stick(&piece(wood, [600, 30, 30], 300, Vec::new(), at), s, 400));
+    assert!(!work::digging_stick(&piece(wood, [300, 30, 30], 150, Vec::new(), at), s, 400));
+    assert!(!work::digging_stick(&piece(stone, [600, 60, 60], 3000, Vec::new(), at), s, 400));
+    let roots = c.catalog.plants.iter().find(|p| p.id == "roots").unwrap().food;
+    assert!(roots.dug);
+    assert_eq!(work::gather_permille(&roots, 1000, 300, true), 250);
+    assert_eq!(work::gather_permille(&roots, 1000, 300, false), 75);
+    // By default a stick changes nothing.
+    assert_eq!(work::gather_permille(&roots, 1000, RuleNumbers::default().dig_bare_permille, false), 250);
+    let not_dug = c.catalog.plants.iter().find(|p| p.food.gather > 0 && !p.food.dug).unwrap().food;
+    assert_eq!(work::gather_permille(&not_dug, 1000, 300, false), u32::from(not_dug.gather));
+}
+
+#[test]
+fn with_a_stick_the_first_root_comes_sooner_than_by_hand() {
+    let c = mvp(1);
+    let wood = substance(&c, "acacia_wood");
+    let numbers = RuleNumbers { dig_bare_permille: 300, ..RuleNumbers::default() };
+    let first_root = |stick: bool| {
+        let held = stick.then(|| piece(wood, [800, 30, 30], 400, Vec::new(), Where::Ground { x: 0, y: 0 }));
+        let (w, agent, start) = world_with(1, held, None);
+        // Stand it on the nearest patch of roots, hungry.
+        let roots = w.config().catalog.plants.iter().position(|p| p.id == "roots").unwrap() as u16;
+        let mut s = w.state().clone();
+        if let Some(p) = s.hands.get(agent).and_then(|h| h.right) {
+            s.pieces.get_mut(p).unwrap().at = Where::Held { agent, hand: Hand::Right };
+        }
+        s.body.get_mut(agent).unwrap().hunger = 900_000;
+        let spots: Vec<Pos> = (0..30)
+            .flat_map(|r: i32| (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| (dx, dy))))
+            .map(|(dx, dy)| Pos { x: start.x + dx, y: start.y + dy })
+            .filter(|p| w.patch(p.x, p.y).species == roots && !w.is_water(p.x, p.y))
+            .take(40)
+            .collect();
+        let has_food = |s: &WorldState| {
+            let w = World::from_state(w.config().clone(), s.clone()).unwrap();
+            let o = w.observe(agent).unwrap();
+            o.cells.iter().any(|c| c.dx == 0 && c.dy == 0 && c.food >= 3)
+        };
+        let spot = spots
+            .into_iter()
+            .find(|p| {
+                s.pos.insert(agent, *p);
+                has_food(&s)
+            })
+            .expect("roots with food near the start");
+        s.pos.insert(agent, spot);
+        let mut w = World::from_state(w.config().clone(), s).unwrap().with_numbers(numbers);
+        awake(&mut w, agent);
+        // Ticks until the first root comes out of the ground.
+        for t in 1..=200u32 {
+            let ev = w.step(&decide(&w, agent, Action::Eat)).unwrap();
+            if ev.iter().any(|e| e.agent == Some(agent) && matches!(e.kind, EventKind::Ate { .. })) {
+                return t;
+            }
+        }
+        200
+    };
+    // The same draws decide both: what bare hands get, a stick gets too.
+    let (with, without) = (first_root(true), first_root(false));
+    assert!(with < without, "ticks with a stick {with}, without {without}");
+}

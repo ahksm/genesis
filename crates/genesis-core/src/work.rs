@@ -117,3 +117,18 @@ pub fn bend(p: &Piece, substances: &[Substance], force_n: u32, span_mm: u32) -> 
     let applied_nmm = u64::from(force_n) * span / 4;
     if applied_nmm >= needed_nmm { Bend::Breaks } else { Bend::Holds { needed_nmm, applied_nmm } }
 }
+
+/// A digging stick (section 8.5): a piece of wood at least `min_mm` long.
+/// Its point and lever are not modelled yet.
+pub fn digging_stick(p: &Piece, substances: &[Substance], min_mm: u32) -> bool {
+    substances.get(usize::from(p.substance)).is_some_and(|s| s.family == Family::Wood)
+        && p.dims_mm.iter().map(|d| u32::from(*d)).max().unwrap_or(0) >= min_mm
+}
+
+/// Chance in ‰ that one tick of `Eat` gets a plant food: the species'
+/// rate times the registry factor; for a dug food without a stick, times
+/// `dig_bare_permille` as well (the species' rate is a stick's).
+pub fn gather_permille(food: &crate::catalog::FoodProps, factor: u32, dig_bare_permille: u32, stick: bool) -> u32 {
+    let g = u32::from(food.gather) * factor / 1000;
+    if food.dug && !stick { g * dig_bare_permille / 1000 } else { g }
+}

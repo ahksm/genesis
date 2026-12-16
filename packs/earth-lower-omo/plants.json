@@ -839,7 +839,8 @@
         "hunger_relief": 25000,
         "thirst_relief": 19800,
         "units_per_eat": 1,
-        "gather": 101
+        "gather": 101,
+        "dug": true
       }
     },
     {

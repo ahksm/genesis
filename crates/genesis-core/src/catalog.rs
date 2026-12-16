@@ -147,6 +147,10 @@ pub struct FoodProps {
     /// Not used by the rules: diseases name the plants that cause them
     /// ([`Disease::food`]). Kept so that packs written for part 1 still parse.
     pub toxicity: u16,
+    /// Dug out of the ground: `gather` is the rate with a digging stick;
+    /// without one it is scaled by `food.dig_bare_permille` (section 8.5
+    /// of the material-culture design).
+    pub dug: bool,
 }
 
 /// Where a species grows. Generation is a pure function of the config.

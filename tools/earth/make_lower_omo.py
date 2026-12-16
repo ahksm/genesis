@@ -41,6 +41,11 @@ AFTER_RAIN = {"days": 21, "mm": 20}
 # shade, habitat: land cover weights (WorldCover class -> weight), water distance
 # range in patches, note.
 S = []
+def dug(f):
+    """A food dug out of the ground: its rate is a digging stick's
+    (docs/design/material-culture.md, section 8.5)."""
+    return dict(f, dug=True)
+
 def sp(id, name, growth, f, shade, cover, water, note):
     S.append(dict(id=id, name=name, growth=growth, food=f, shade=shade, cover=cover, water=water, note=note))
 
@@ -106,8 +111,8 @@ sp("nymphaea", "Water lily rhizome (Nymphaea lotus, N. nouchali)",
    vegetative(15, YEAR, 60, drought=200), food(60, 75, 800), 0, {90: 1.0, 80: 0.5, 10: 0.2}, [0, 1],
    "Rhizome peeled and boiled, famine food [1]; grows in water: here on the shore patch. Composition from Hadza tubers (33-85 kcal/100 g raw, [4]); rate between tubers' 1000 kcal/h [10] and less.")
 sp("cyphostemma_adenocaule", "Cyphostemma adenocaule (root)",
-   vegetative(11, YEAR, 74, drought=300), food(40, 80, 1000), 0, SHRUB, [0, 16],
-   "Root peeled and boiled, famine food [1]. Tuber values of the Hadza (~33-42 kcal/100 g raw, [4]); digging ~1000 kcal/h [10].")
+   vegetative(11, YEAR, 74, drought=300), dug(food(40, 80, 1000)), 0, SHRUB, [0, 16],
+   "Root peeled and boiled, famine food [1]. Tuber values of the Hadza (~33-42 kcal/100 g raw, [4]); digging ~1000 kcal/h [10], with a pointed stick.")
 # --- grass and bush without food ----------------------------------------
 sp("grass_seeds", "Wild grasses (Aristida, Chloris, Sorghum): seeds",
    vegetative(4, [["03-01", 0], ["05-01", 1000], ["07-15", 1000], ["09-01", 200], ["11-01", 1000], ["12-31", 1000]], 40, drought=700), food(340, 10, 200), 0, GRASS, [0, 16],

@@ -76,7 +76,7 @@
         "temp": [30, 80, 250, 320],
         "drought": 300
       },
-      "food": { "hunger_relief": 30000, "thirst_relief": 0, "units_per_eat": 1, "gather": 250 },
+      "food": { "hunger_relief": 30000, "thirst_relief": 0, "units_per_eat": 1, "gather": 250, "dug": true },
       "placement": { "patch_spacing": 4, "patch_threshold": 720, "richness_total": 95000, "richness_scale": 861, "density": 600 }
     },
     {

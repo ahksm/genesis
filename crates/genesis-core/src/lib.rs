@@ -131,4 +131,7 @@ pub use world::{
 /// seen by others on the same patch, a blow's angle and depth with the
 /// watcher's error; the aiming error of a blow falls with the blows struck
 /// (`act`).
-pub const RULES_VERSION: u32 = 13;
+/// 14: digging (#36): dug foods are gathered at their species' rate with a
+/// held stick of wood and at `food.dig_bare_permille` of it without (1000
+/// by default: no change until an experiment sets it).
+pub const RULES_VERSION: u32 = 14;
