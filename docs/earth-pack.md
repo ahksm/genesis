@@ -47,6 +47,10 @@ genesis pack build-earth packs-local\omo-small --fetch --half-chunks 4
 # a world on it; outside the pack, flat dry land
 genesis new worlds\omo --pack packs-local\omo --outside flat
 genesis run worlds\omo --view
+
+# the same with the pack's animals (docs/earth-lower-omo.md, «Animals in
+# the world»)
+genesis new worlds\omo-animals --pack packs-local\omo --outside flat --animals
 ```
 
 `curl` ships with Windows 10 and later. Downloads go to `--sources`

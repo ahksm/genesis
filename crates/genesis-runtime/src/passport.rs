@@ -120,9 +120,20 @@ pub struct Manifest {
 /// JSON keeps integers only up to 2^53.
 pub fn config_json(config: &WorldConfig) -> Value {
     // Spelled out so that a new field cannot be missed here.
-    let WorldConfig { seed, rng_salt, terrain, preset, agent_count, sight_radius, start, climate, physiology, catalog } =
-        config;
-    json!({
+    let WorldConfig {
+        seed,
+        rng_salt,
+        terrain,
+        preset,
+        agent_count,
+        sight_radius,
+        start,
+        climate,
+        physiology,
+        catalog,
+        animals,
+    } = config;
+    let mut out = json!({
         "seed": seed.to_string(),
         "rng_salt": rng_salt.to_string(),
         // Where the ground comes from: the world has no size.
@@ -136,7 +147,13 @@ pub fn config_json(config: &WorldConfig) -> Value {
         "physiology": serde_json::to_value(physiology).expect("physiology serializes"),
         // The catalog itself is in the input log header and in world.json.
         "catalog": { "packs": data_packs(catalog), "hash": hash_of(catalog) },
-    })
+    });
+    // Written only for a world with animals, so the passports of the
+    // others keep their hashes.
+    if let Some(a) = animals {
+        out["animals"] = json!({ "table": crate::ground::ANIMALS_FILE, "hash": a.hash });
+    }
+    out
 }
 
 /// Lowercase hex of the catalog digest.
@@ -344,7 +361,12 @@ mod tests {
         let keys = serde_json::to_value(&fields).unwrap();
         let ours = config_json(&fields);
         let names = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-        assert_eq!(names(&keys), names(&ours));
+        // `animals` is written only for a world with animals.
+        let all: Vec<String> = names(&keys).into_iter().filter(|k| k != "animals").collect();
+        assert_eq!(all, names(&ours));
+        let mut with = fields.clone();
+        with.animals = Some(genesis_core::fauna::AnimalsRef { hash: "0".repeat(64) });
+        assert_eq!(names(&keys), names(&config_json(&with)));
     }
 
     #[test]

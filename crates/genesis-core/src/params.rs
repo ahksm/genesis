@@ -145,6 +145,9 @@ pub struct WorldConfig {
     pub physiology: Physiology,
     /// The content the world is made of (data packs, parsed).
     pub catalog: Catalog,
+    /// The animals of the world: the table of their populations, by hash
+    /// (`crate::fauna`). `None`: a world without animals.
+    pub animals: Option<crate::fauna::AnimalsRef>,
 }
 
 impl WorldConfig {
@@ -163,6 +166,7 @@ impl WorldConfig {
             climate,
             physiology: Physiology::default(),
             catalog,
+            animals: None,
         }
     }
 
@@ -200,6 +204,15 @@ impl WorldConfig {
             && (!(-100_000..=100_000).contains(&ground.water_level_dm) || ground.rugged_permille > 10_000)
         {
             return Err("уровень воды должен быть от −10 до 10 км, изрезанность не больше 10 000 ‰".into());
+        }
+        if let Some(animals) = &self.animals {
+            let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+            if !matches!(self.terrain, TerrainSpec::Pack(_)) {
+                return Err("animals live only on the ground of a pack".into());
+            }
+            if animals.hash.len() != 64 || !animals.hash.chars().all(hex) {
+                return Err("the animals' table needs a hash (64 hexadecimal digits)".into());
+            }
         }
         if self.agent_count == 0 || self.agent_count > 10_000 {
             return Err("число агентов должно быть от 1 до 10 000".into());

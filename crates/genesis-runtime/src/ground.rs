@@ -8,10 +8,17 @@
 //! have the hash the world's config holds, or the world is not opened.
 
 use crate::{Result, RunDir, RuntimeError};
+use genesis_core::fauna::FaunaTable;
 use genesis_core::{ChunkSource, Event, PackSource, TerrainSpec, World, WorldConfig, WorldState, source_of};
 use genesis_pack::ground::GroundPack;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The table of a world's animals, beside the world: part of the world
+/// (its hash is in the config), made once from the pack when the world is
+/// made (`genesis_core::fauna`).
+pub const ANIMALS_FILE: &str = "animals.bin";
 
 /// `ground.json`: where the pack of a world on a pack was found last.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +34,8 @@ pub enum Ground {
     Pack {
         dir: PathBuf,
         source: PackSource,
+        /// The table of the world's animals, for a world with animals.
+        fauna: Option<Arc<FaunaTable>>,
     },
 }
 
@@ -54,7 +63,45 @@ impl Ground {
                 ))
             })?,
         };
-        Ground::open_pack(&at, config)
+        let ground = Ground::open_pack(&at, config)?;
+        if config.animals.is_none() {
+            return Ok(ground);
+        }
+        let path = dir.root().join(ANIMALS_FILE);
+        let bytes = std::fs::read(&path).map_err(|source| RuntimeError::Io { path: path.clone(), source })?;
+        let table: FaunaTable = postcard::from_bytes(&bytes)
+            .map_err(|e| RuntimeError::Ground(format!("{} does not read: {e}", path.display())))?;
+        Ok(ground.with_fauna(Arc::new(table)))
+    }
+
+    /// The same ground with the table of the world's animals.
+    pub fn with_fauna(self, table: Arc<FaunaTable>) -> Ground {
+        match self {
+            Ground::Pack { dir, source, .. } => Ground::Pack { dir, source, fauna: Some(table) },
+            other => other,
+        }
+    }
+
+    /// Makes the table of the animals of a new world from the pack's animal
+    /// cells and writes it beside the world.
+    pub fn make_animals(&self, dir: &RunDir, config: &WorldConfig) -> Result<FaunaTable> {
+        let (Ground::Pack { dir: pack, .. }, TerrainSpec::Pack(spec)) = (self, &config.terrain) else {
+            return Err(RuntimeError::Ground("animals live only on the ground of a pack".into()));
+        };
+        let hash = &spec.hash;
+        let cells = genesis_pack::fauna::FaunaCells::read(pack, hash)
+            .map_err(|e| RuntimeError::Ground(format!("{}: {}", e.file, e.message)))?
+            .ok_or_else(|| {
+                RuntimeError::Ground(format!(
+                    "the pack in {} has no animal cells: rebuild it with `genesis pack build-earth`",
+                    pack.display()
+                ))
+            })?;
+        let model = genesis_pack::fauna::Model::new(genesis_pack::fauna::lower_omo());
+        let table = genesis_pack::fauna::world::table(&model, &cells);
+        let bytes = postcard::to_allocvec(&table).expect("a fauna table serializes");
+        genesis_log::atomic::write(&dir.root().join(ANIMALS_FILE), &bytes)?;
+        Ok(table)
     }
 
     /// The ground of a world on the pack in `at`: refused when the pack is
@@ -72,7 +119,7 @@ impl Ground {
             RuntimeError::Ground(format!("{e} (папка {}); укажите нужный пакет: --pack <папка>", at.display()))
         })?;
         let dir = at.canonicalize().unwrap_or_else(|_| at.to_path_buf());
-        Ok(Ground::Pack { dir, source })
+        Ok(Ground::Pack { dir, source, fauna: None })
     }
 
     /// A source for a world of `config`.
@@ -85,13 +132,24 @@ impl Ground {
 
     /// [`World::genesis`] on this ground.
     pub fn genesis(&self, config: &WorldConfig) -> Result<(World, Vec<Event>)> {
-        Ok(World::genesis_on(config.clone(), self.source(config))?)
+        let (world, events) = World::genesis_on(config.clone(), self.source(config))?;
+        Ok((self.animals(world)?, events))
+    }
+
+    /// A world of this ground given the table of its animals, if it has
+    /// them.
+    fn animals(&self, world: World) -> Result<World> {
+        match self {
+            Ground::Pack { fauna: Some(t), .. } if world.config().animals.is_some() => Ok(world.with_fauna(t.clone())?),
+            _ => Ok(world),
+        }
     }
 
     /// [`World::from_state`] on this ground.
     pub fn from_state(&self, config: &WorldConfig, state: WorldState) -> Result<World> {
         config.validate().map_err(genesis_core::world::WorldError::BadConfig)?;
-        Ok(World::from_state_with_source(config.clone(), self.source(config), state)?)
+        let world = World::from_state_with_source(config.clone(), self.source(config), state)?;
+        self.animals(world)
     }
 
     /// Reads every tile of the pack and checks it against the index (a

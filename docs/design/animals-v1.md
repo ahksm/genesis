@@ -3,7 +3,9 @@
 Status: design accepted by the owner (2026-12-09, issue #35, «Планета»,
 stage 4). Step 1 is implemented (see `docs/earth-lower-omo.md`, «Animals of
 the world»); step 2 runs in the lab (`genesis lab fauna`, «Animal
-populations over the seasons»), not yet in the world; steps 3–8 are not. Numbers and sources come from
+populations over the seasons»); the first part of step 3, the counts far
+away in worlds made with `--animals`, is in the core («Animals in the
+world»); groups near people and steps 4–8 are not. Numbers and sources come from
 [`docs/research/03-animals.md`](../research/03-animals.md) (cited there by
 number as `R3 [n]`) and from the catalogue
 `packs/earth-lower-omo/fauna.json` (PHYLACINE 1.2.1, CC0), unless a source

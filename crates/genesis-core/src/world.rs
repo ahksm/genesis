@@ -11,6 +11,7 @@ use crate::climate::{ClimateTable, Now};
 use crate::ecs::Store;
 use crate::env::{Env, Ground, frozen_at, snow_at, stagnant_at};
 use crate::event::{DeathCause, Event, EventKind, Need};
+use crate::fauna::{FaunaState, FaunaTable};
 use crate::flora::{ChunkDelta, FloraTable, PlantRecord, hour_end_at_or_before};
 use crate::health::{DayCounts, Health, Stage};
 use crate::hearing::{self, Ear};
@@ -23,7 +24,7 @@ use crate::numbers::RuleNumbers;
 use crate::obs::{
     AgentObs, CellObs, FarKind, FarObs, FedObs, HeardObs, HormoneObs, Observation, PieceObs, SoundKind, Temperament,
 };
-use crate::params::{CORE_NORMAL, NEED_MAX, Preset, WorldConfig};
+use crate::params::{CORE_NORMAL, NEED_MAX, Preset, TerrainSpec, WorldConfig};
 use crate::reproduction::{Lactation, Reproduction, founder_draw, max_health};
 use crate::rng::{Subsystem, below, stream};
 use crate::sight::{self, Look};
@@ -242,6 +243,9 @@ pub struct WorldState {
     pub acts: Store<Handling>,
     /// Blows each agent has struck: its practice (`crate::act`).
     pub blows: Store<u32>,
+    /// Animals of the world per 1.2 km cell, when it has animals
+    /// (`crate::fauna`).
+    pub fauna: Option<FaunaState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,6 +370,10 @@ pub struct World {
     /// What the untouched ground shows today, kept between observations
     /// (a cache of a pure function of the config and the day: not state).
     seen_ground: Mutex<GroundMemo>,
+    /// The table of the animals' populations (given by the shell, checked
+    /// against the config's hash) and the digest of their counts.
+    fauna: Option<Arc<FaunaTable>>,
+    fauna_digest: Option<[u8; 32]>,
     /// Sound, odour, smoke and light of the running tick (`signal.rs`).
     /// Not stored or hashed: nothing emits into it yet, so it is empty.
     signals: SignalField,
@@ -495,6 +503,8 @@ impl World {
             state,
             scratch: Scratch::default(),
             seen_ground: Mutex::default(),
+            fauna: None,
+            fauna_digest: None,
             signals: SignalField::new(seed, salt),
         };
         world.signals.set_air(&world.now);
@@ -605,6 +615,7 @@ impl World {
             matter: BTreeMap::new(),
             acts: Store::default(),
             blows: Store::default(),
+            fauna: None,
         };
         let mut world = World::build(config, source, state)?;
         let events = world.spawn_founders(window)?;
@@ -676,6 +687,9 @@ impl World {
         }
         crate::matter::check_state(&state, config.catalog.substances.len(), config.catalog.stocks.len())
             .map_err(WorldError::BadState)?;
+        if state.fauna.is_some() && config.animals.is_none() {
+            return Err(WorldError::BadState("animals in a world made without them"));
+        }
         World::build(config, source, state)
     }
 
@@ -690,6 +704,45 @@ impl World {
         self.config_digest = config_digest(&self.config, &numbers);
         self.numbers = numbers;
         self
+    }
+
+    /// The same world with the table of its animals. A world whose config
+    /// names a table runs only once it is given; a new world takes its
+    /// first animals from it.
+    pub fn with_fauna(mut self, table: Arc<FaunaTable>) -> Result<World, WorldError> {
+        let Some(animals) = &self.config.animals else {
+            return Err(WorldError::BadConfig("this world was made without animals".into()));
+        };
+        table.validate().map_err(WorldError::BadConfig)?;
+        if table.hash_hex() != animals.hash {
+            return Err(WorldError::BadConfig("the animals' table is not the one named in the world's config".into()));
+        }
+        if let TerrainSpec::Pack(pack) = &self.config.terrain
+            && table.pack != pack.hash
+        {
+            return Err(WorldError::BadConfig("the animals' table was made for another ground pack".into()));
+        }
+        match &self.state.fauna {
+            Some(f) if !f.fits(&table) => return Err(WorldError::BadState("animal counts do not fit their table")),
+            Some(_) => {}
+            None if self.state.tick == 0 => {
+                self.state.fauna = Some(FaunaState::start(&table, self.config.seed, self.config.rng_salt));
+            }
+            None => return Err(WorldError::BadState("a world with animals lost their counts")),
+        }
+        self.fauna_digest = self.state.fauna.as_ref().map(FaunaState::digest);
+        self.fauna = Some(table);
+        Ok(self)
+    }
+
+    /// The table of the animals, once given.
+    pub fn fauna_table(&self) -> Option<&FaunaTable> {
+        self.fauna.as_deref()
+    }
+
+    /// The animals' counts, in a world with animals.
+    pub fn fauna(&self) -> Option<&FaunaState> {
+        self.state.fauna.as_ref()
     }
 
     /// The registry numbers this world runs with (those not in the config).
@@ -826,6 +879,9 @@ impl World {
         };
         let bytes = postcard::to_allocvec(&view).expect("state serializes");
         h.update(&bytes);
+        if let Some(d) = &self.fauna_digest {
+            h.update(d);
+        }
         h.finalize().into()
     }
 
@@ -1172,6 +1228,20 @@ impl World {
         let t = self.state.tick;
         if inputs.tick != t {
             return Err(WorldError::TickMismatch { expected: t, got: inputs.tick });
+        }
+        if self.config.animals.is_some() && self.fauna.is_none() {
+            return Err(WorldError::BadConfig("a world with animals needs their table".into()));
+        }
+        // The first minute of a calendar month brings the animals one
+        // month forward.
+        if let (Some(table), Some(fauna)) = (&self.fauna, &mut self.state.fauna)
+            && self.calendar.minute_of_day(t) == 0
+        {
+            let (month, day) = crate::time::month_day((self.calendar.day(t) % 365) as u16);
+            if day == 1 {
+                fauna.month(table, self.config.seed, self.config.rng_salt, month);
+                self.fauna_digest = Some(fauna.digest());
+            }
         }
         let mut next_event = self.state.next_event;
         let mut ev = Events::new(&mut next_event, t);

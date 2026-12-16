@@ -197,10 +197,37 @@ instead of per home range, and its rounding per cell, lions starved by
 chance in lean months. Each change above has its own cause; the record of
 runs is in the PR.
 
+## Animals in the world
+
+`genesis new … --pack <Earth pack> --animals` makes a world with the
+pack's animals (step 3 of [`design/animals-v1.md`](design/animals-v1.md),
+the counts far away; groups near people come next). The program makes the
+populations' table once from the pack's animal cells with the model above:
+per species its cells, the capacity of each in the dry months and in the
+rains, the start numbers, the monthly rates, a carnivore's need and
+preferred prey, the block sizes, and Hatton's law as a table, all as
+integers. It writes the table beside the world as `animals.bin` (about
+20 MB for the lower Omo) and the world's config names its hash, so the
+world is bound to the same integers on every machine; a world whose table
+is missing or changed does not open.
+
+The core keeps a count per species and 1.2 km cell and, on the first minute
+of each calendar month, brings the whole pack one month forward by the
+model above in integers (`genesis_core::fauna`): predation, births and
+deaths, movement. The month takes about a third of a second for the lower
+Omo. `genesis lab fauna PACK --core` runs that integer model without a
+world; over 30 years it gives what the lab model gives within chance
+(seed 1, September of year 30: zebra 7 257 against 7 288, lion 830 against
+806, oryx 13 804 against 13 198, plant eaters of the start window 342
+against 326 kg/km²).
+
+Worlds without animals run as before; the rules version (15) and the file
+format (13) changed with the new fields, so older worlds do not open.
+
 ## Not yet
 
 - Highland plants (above 1 600 m at the north edge of the box): no list yet.
 - Composition beyond energy and water (protein, vitamins, minerals) is in
   research/04 but the rules have no nutrients yet.
-- Animals as living things in the world: steps 3–8 of `design/animals-v1.md` (groups near people, senses, flight, predation, contact with people); step 2's populations run in the lab only.
+- Animals near people: the rest of step 3 and steps 4–8 of `design/animals-v1.md` (groups that move, feed and drink near people, senses, flight, predation seen up close, contact with people). The counts far away run in worlds made with `--animals`.
 - Honey, fish, birds and reptiles other than the crocodile.
