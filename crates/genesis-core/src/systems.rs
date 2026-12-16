@@ -11,6 +11,7 @@
 //! a way to do less work: it is a pure function of the positions in the
 //! state and is kept here in the scratch, never in the state.
 
+use crate::act::{self, ActKind, ActResult, Handling};
 use crate::catalog::Growth;
 use crate::chunk::{ACTIVE_RADIUS, BLOCK, CHUNK, ChunkPos, MAX_COORD, chunk_of};
 use crate::climate::Now;
@@ -221,6 +222,8 @@ pub(crate) fn kill(
     s.body.remove(id);
     s.activity.remove(id);
     s.health.remove(id);
+    s.acts.remove(id);
+    s.blows.remove(id);
     reproduction::forget(s, id);
     let born = life.as_ref().map_or(0, |l| l.born);
     let age = life.as_ref().map_or(0, |l| l.age(t));
@@ -537,6 +540,8 @@ impl RuleSystem for Actions {
         "genesis.actions"
     }
     fn version(&self) -> u32 {
+        // 11: handling acts are kept for watchers; practice narrows the
+        // aiming error of a blow (`crate::act`).
         // 10: `Place` on a site; `Pick` takes placed pieces down, and what
         // rested on them falls (`crate::site`).
         // 9: `Cut` and `Break` (`crate::work`).
@@ -553,7 +558,7 @@ impl RuleSystem for Actions {
         // 3: mating, nursing, feeding, carrying; steps of the young; no
         // food or water before the solid-food age; bites by the size gene.
         // 2: stumbles, drinking from the deepest water.
-        10
+        11
     }
     fn run(&self, w: &mut WorldMut<'_>, ev: &mut Events<'_>) {
         let mut chosen: BTreeMap<EntityId, Action> = BTreeMap::new();
@@ -807,11 +812,23 @@ fn cut(
     let n = w.numbers.work;
     let (Some(tp), Some(target_p)) = (w.state.pieces.get(tool), w.state.pieces.get(piece)) else { return };
     let Some(edge) = work::sharpest(tp) else { return };
-    if !work::cuttable(&cfg.catalog.substances[usize::from(target_p.substance)]) {
-        return;
-    }
-    let rate = work::cut_rate_um(&edge, &n);
+    let seen = Handling {
+        tick: t,
+        kind: ActKind::Cut,
+        tool: tp.substance,
+        target: target_p.substance,
+        target_g: target_p.mass_g,
+        epa_deg: 0,
+        pd_dmm: 0,
+        result: ActResult::Nothing,
+    };
+    let rate = if work::cuttable(&cfg.catalog.substances[usize::from(target_p.substance)]) {
+        work::cut_rate_um(&edge, &n)
+    } else {
+        0
+    };
     if rate == 0 {
+        w.state.acts.insert(id, seen);
         return;
     }
     // Use blunts the edge now and then.
@@ -825,10 +842,12 @@ fn cut(
     let Some(target_p) = w.state.pieces.get_mut(piece) else { return };
     target_p.groove_um = target_p.groove_um.saturating_add(rate);
     if target_p.groove_um < work::through_um(target_p) {
+        w.state.acts.insert(id, Handling { result: ActResult::Grooved, ..seen });
         return;
     }
     let (kept, off) = work::split(target_p, u32::from(at_permille));
     *target_p = kept;
+    w.state.acts.insert(id, Handling { result: ActResult::CutThrough, ..seen });
     let part = lay(w.state, pos, off);
     ev.emit(Some(id), EventKind::CutThrough { tool, target: piece, part }, None);
 }
@@ -848,9 +867,21 @@ fn break_stick(w: &mut WorldMut<'_>, id: EntityId, hand: Hand, ev: &mut Events<'
     let size = w.state.life.get(id).map_or(1000, |l| cfg.catalog.life.size(l.age(t)));
     let force = (u64::from(n.break_force_n) * u64::from(size) / 1000) as u32;
     let Some(p) = w.state.pieces.get(piece) else { return };
+    let seen = Handling {
+        tick: t,
+        kind: ActKind::Break,
+        tool: p.substance,
+        target: p.substance,
+        target_g: p.mass_g,
+        epa_deg: 0,
+        pd_dmm: 0,
+        result: ActResult::Nothing,
+    };
     if work::bend(p, &cfg.catalog.substances, force, n.break_span_mm) != work::Bend::Breaks {
+        w.state.acts.insert(id, seen);
         return;
     }
+    w.state.acts.insert(id, Handling { result: ActResult::Broke, ..seen });
     let (kept, half) = work::split(p, 500);
     w.state.pieces.insert(piece, kept);
     let pid = EntityId(w.state.next_entity);
@@ -899,6 +930,7 @@ fn place(s: &mut WorldState, id: EntityId, pos: Pos, hand: Hand, a: site::Spot, 
     if !s.pieces.get(piece).is_some_and(|p| site::fits(p, a, b)) {
         return;
     }
+    let (substance, mass_g) = s.pieces.get(piece).map_or((act::NONE, 0), |p| (p.substance, p.mass_g));
     hands.set(hand, None);
     if hands.is_empty() {
         s.hands.remove(id);
@@ -923,6 +955,21 @@ fn place(s: &mut WorldState, id: EntityId, pos: Pos, hand: Hand, a: site::Spot, 
         m.pieces.push(piece);
         m.pieces.sort_unstable();
     }
+    let result = if stayed { ActResult::Stayed } else { ActResult::Fell };
+    let tick = s.tick;
+    s.acts.insert(
+        id,
+        Handling {
+            tick,
+            kind: ActKind::Place,
+            tool: substance,
+            target: act::NONE,
+            target_g: mass_g,
+            epa_deg: 0,
+            pd_dmm: 0,
+            result,
+        },
+    );
     ev.emit(Some(id), EventKind::Placed { piece, stayed }, None);
 }
 
@@ -959,11 +1006,16 @@ fn strike(
     let (Some(h), Some(c)) = (w.state.pieces.get(hammer), w.state.pieces.get(core_id)) else { return };
     let cfg = w.env.config;
     let size = w.state.life.get(id).map_or(1000, |l| cfg.catalog.life.size(l.age(t)));
-    let n = w.numbers.knap;
+    // Practice narrows the aiming error (`crate::act`).
+    let blows = w.state.blows.get(id).copied().unwrap_or(0);
+    let mut n = w.numbers.knap;
+    n.error_deg = act::practised(n.error_deg, blows, &w.numbers.act);
+    n.error_pd_permille = act::practised(n.error_pd_permille, blows, &w.numbers.act);
     let speed =
         (u64::from(n.swing_mm_s) * u64::from(blow.force_permille.min(1000)) / 1000 * u64::from(size) / 1000) as u32;
     let mut r = stream(cfg.seed, cfg.rng_salt, Subsystem::Knap, id.0, t);
     let (epa, pd_um) = knap::landed(&blow, &n, &mut r);
+    let (tool, target, target_g) = (h.substance, c.substance, c.mass_g);
     let outcome = knap::strike(h, c, &cfg.catalog.substances, epa, pd_um, speed, &n, &mut r);
     let flake = if let knap::Outcome::Flake { flake, core, .. } = outcome {
         let fid = EntityId(w.state.next_entity);
@@ -979,6 +1031,13 @@ fn strike(
     } else {
         None
     };
+    w.state.blows.insert(id, blows.saturating_add(1));
+    let result = if flake.is_some() { ActResult::Flake } else { ActResult::Nothing };
+    let epa_deg = epa.min(180) as u8;
+    let pd_dmm = (pd_um / 100).min(u64::from(u16::MAX)) as u16;
+    w.state
+        .acts
+        .insert(id, Handling { tick: t, kind: ActKind::Strike, tool, target, target_g, epa_deg, pd_dmm, result });
     ev.emit(Some(id), EventKind::Struck { hammer, target: core_id, flake }, None);
 }
 

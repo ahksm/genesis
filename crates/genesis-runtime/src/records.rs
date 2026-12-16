@@ -38,10 +38,13 @@ use serde::{Deserialize, Serialize};
 /// 10: pieces can be placed on a site (`Where::Placed`, `PatchMatter`
 /// keeps the placed ones), the observation sees them; `Place` action,
 /// `Placed` and `Fell` events. Worlds of format 9 do not open.
-pub const FORMAT_VERSION: u32 = 10;
+/// 11: the state keeps each agent's last handling act and the blows it
+/// has struck; the observation shows others' acts. Worlds of format 10 do
+/// not open.
+pub const FORMAT_VERSION: u32 = 11;
 
 /// The oldest format this version opens.
-pub const MIN_FORMAT_VERSION: u32 = 10;
+pub const MIN_FORMAT_VERSION: u32 = 11;
 
 /// The first format whose input log may hold [`WalRecord::Explained`].
 pub const EXPLAINED_FORMAT: u32 = 7;

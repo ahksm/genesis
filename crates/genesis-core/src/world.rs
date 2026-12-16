@@ -5,6 +5,7 @@
 //! and never stored; the state holds only what differs from it (plant
 //! records, by chunk) and what has been seen (the discovery map).
 
+use crate::act::Handling;
 use crate::chunk::{BaseCache, CHUNK, CHUNK_CELLS, ChunkBase, ChunkPos, ChunkSource, MAX_COORD, chunk_of};
 use crate::climate::{ClimateTable, Now};
 use crate::ecs::Store;
@@ -236,6 +237,11 @@ pub struct WorldState {
     /// patch `(x, y)`. A patch with nothing taken and nothing lying there
     /// has no entry.
     pub matter: BTreeMap<(i32, i32), PatchMatter>,
+    /// The last handling act of each agent, seen by others the next tick
+    /// (`crate::act`).
+    pub acts: Store<Handling>,
+    /// Blows each agent has struck: its practice (`crate::act`).
+    pub blows: Store<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,6 +417,8 @@ struct HashedState<'a> {
     pieces: &'a Store<Piece>,
     hands: &'a Store<Hands>,
     matter: &'a BTreeMap<(i32, i32), PatchMatter>,
+    acts: &'a Store<Handling>,
+    blows: &'a Store<u32>,
 }
 
 /// A chunk position that coordinates within [`MAX_COORD`] (and a command
@@ -595,6 +603,8 @@ impl World {
             pieces: Store::default(),
             hands: Store::default(),
             matter: BTreeMap::new(),
+            acts: Store::default(),
+            blows: Store::default(),
         };
         let mut world = World::build(config, source, state)?;
         let events = world.spawn_founders(window)?;
@@ -811,6 +821,8 @@ impl World {
             pieces: &s.pieces,
             hands: &s.hands,
             matter: &s.matter,
+            acts: &s.acts,
+            blows: &s.blows,
         };
         let bytes = postcard::to_allocvec(&view).expect("state serializes");
         h.update(&bytes);
@@ -1385,6 +1397,7 @@ impl World {
                         .and_then(|r| r.pregnancy.as_ref())
                         .is_some_and(|p| p.day(tick) >= visible_from),
                     nursed: or.and_then(|r| r.nursed).is_some_and(|(at, _)| at + 1 == tick),
+                    act: None,
                 };
                 // A carried child shows with its carrier: a standing adult,
                 // moving when the carrier moved.
@@ -1623,7 +1636,18 @@ impl World {
             if !in_sight && !woke_by_cry {
                 continue;
             }
-            others.push(AgentObs { dx: dx as i8, dy: dy as i8, ..*o });
+            // Handling is seen up close: on one's own patch, awake.
+            let act = (in_sight && dx == 0 && dy == 0)
+                .then(|| self.state.acts.get(o.id))
+                .flatten()
+                .filter(|a| a.tick + 1 == tick)
+                .map(|a| {
+                    // The low 16 bits of the one watched pick the stream.
+                    let key = (tick << 16) | (o.id.0 & 0xffff);
+                    let mut r = stream(self.config.seed, self.config.rng_salt, Subsystem::ActSight, id.0, key);
+                    crate::act::seen(a, &self.numbers.act, &mut r)
+                });
+            others.push(AgentObs { dx: dx as i8, dy: dy as i8, act, ..*o });
         }
         let far = if asleep { Vec::new() } else { self.far_sight(pos, eye, r) };
         if full {

@@ -13,14 +13,21 @@
 //! accepted by the owner on 7 December 2026, switchable in the parameters.
 //!
 //! **Emulation** (copying results, not movements): a piece with cutting
-//! edges that the agent did not make raises the interest of striking that
-//! substance. Imitation of others' movements needs others' actions in the
-//! observation, a later step.
+//! edges that the agent did not make, or a flake seen coming off in
+//! another's hands, raises the interest of striking that substance.
+//!
+//! **Imitation** (copying the movement): a blow seen up close, with where
+//! it landed as the eye judged it (`genesis_core::act`), is kept under the
+//! nearest aim bin with whether a flake came off. Aims seen to work are
+//! tried first and stay more interesting while the agent's own trials are
+//! few. The capacity is an experiment setting per agent (0 switches it
+//! off). Whom to watch is not chosen yet: every act seen counts.
 //!
 //! The module proposes [`CraftOption`]s; a mind (v1) weighs them against
 //! its drives. All integers; no random draws: exploration of aims cycles
 //! deterministically.
 
+use genesis_core::act::{ActKind, ActObs, ActResult};
 use genesis_core::input::{Action, PickTarget, StrikeTarget};
 use genesis_core::knap::Blow;
 use genesis_core::lifecycle::LifeStage;
@@ -51,14 +58,27 @@ pub const NONE: u16 = u16::MAX;
 /// Targets that are stocks are kept apart from substances.
 const STOCK: u16 = 0x8000;
 
-/// What an option is about: kind, substance in hand, substance handled,
-/// aim bin (blows only, else 0).
+/// What an option is about: kind, substance in hand, substance handled
+/// and its size class ([`size_class`]), aim bin (blows only, else 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key {
     pub kind: Kind,
     pub tool: u16,
     pub target: u16,
+    pub size: u8,
     pub bin: u8,
+}
+
+/// Size class of a piece by its mass, as hand and eye tell it: under 25 g
+/// (chips and small flakes), under 100 g, under 400 g, and larger
+/// (cobbles). Coarse classes, assumed.
+pub fn size_class(mass_g: u32) -> u8 {
+    match mass_g {
+        0..25 => 0,
+        25..100 => 1,
+        100..400 => 2,
+        _ => 3,
+    }
 }
 
 /// What the agent remembers of one key.
@@ -112,11 +132,20 @@ pub struct CraftParams {
     pub emulation_permille: u32,
     /// Pieces on the ground considered as targets at most.
     pub targets_max: usize,
+    /// Interest added to an aim seen to work in another's hands, ‰, while
+    /// the agent's own trials are few (0: no imitation; assumed).
+    pub imitation_permille: u32,
 }
 
 impl Default for CraftParams {
     fn default() -> Self {
-        Self { novelty_permille: 300, juvenile_play_permille: 1500, emulation_permille: 200, targets_max: 8 }
+        Self {
+            novelty_permille: 300,
+            juvenile_play_permille: 1500,
+            emulation_permille: 200,
+            targets_max: 8,
+            imitation_permille: 400,
+        }
     }
 }
 
@@ -129,6 +158,15 @@ pub enum CraftCause {
     Affordance { key: Key, trials: u32, successes: u32 },
     /// A worked piece of this substance was seen, not made by the agent.
     Emulate { substance: u16 },
+    /// Others were seen doing it: how often, and how often it worked.
+    Imitate { key: Key, watched: u32, worked: u32 },
+}
+
+/// What the agent saw others do under one key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub watched: u32,
+    pub worked: u32,
 }
 
 /// An option for the mind to weigh.
@@ -164,13 +202,16 @@ struct Pending {
 pub struct CraftMind {
     pub params: CraftParams,
     pub stats: BTreeMap<Key, Stats>,
-    /// Substances seen worked (pieces with edges) not made by the agent.
-    pub seen_worked: BTreeSet<u16>,
+    /// Substances seen worked (pieces with edges not made by the agent, or
+    /// struck by another with a flake coming off), with the size class of
+    /// the smallest such product: striking a larger piece of that stone
+    /// is what made it.
+    pub seen_worked: BTreeMap<u16, u8>,
+    /// Acts of others seen, by key with the tool left out (imitation).
+    pub seen: BTreeMap<Key, Seen>,
     /// Pieces the agent made or worked (flakes it struck off, parts it cut,
     /// cores it struck).
     made: BTreeSet<EntityId>,
-    /// Blows tried per (hammer, core): the next aim bin to explore.
-    next_bin: BTreeMap<(u16, u16), u8>,
     pending: Option<Pending>,
 }
 
@@ -191,6 +232,14 @@ fn hand_of(i: usize) -> Hand {
     if i == 0 { Hand::Left } else { Hand::Right }
 }
 
+/// The aim bin nearest to a blow seen landing at `epa` degrees and `pd`
+/// tenths of a millimetre.
+pub fn nearest_bin(epa: u8, pd: u16) -> u8 {
+    let e = (0..EPA_BINS.len()).min_by_key(|i| EPA_BINS[*i].abs_diff(epa)).unwrap_or(0);
+    let d = (0..PD_BINS_DMM.len()).min_by_key(|i| PD_BINS_DMM[*i].abs_diff(pd)).unwrap_or(0);
+    (e * 3 + d) as u8
+}
+
 fn juvenile(stage: LifeStage) -> bool {
     !matches!(stage, LifeStage::Adult | LifeStage::Elder)
 }
@@ -206,10 +255,18 @@ impl CraftMind {
             Some(s) => (s.progress(), CraftCause::Affordance { key: *key, trials: s.trials, successes: s.successes }),
         };
         let mut cause = cause;
-        if key.kind == Kind::Strike && self.seen_worked.contains(&key.target) {
+        if key.kind == Kind::Strike && self.seen_worked.get(&key.target).is_some_and(|s| key.size > *s) {
             v += self.params.emulation_permille;
             if matches!(cause, CraftCause::Explore { .. }) {
                 cause = CraftCause::Emulate { substance: key.target };
+            }
+        }
+        let bonus = self.imitation(key);
+        if bonus > 0 {
+            v += bonus;
+            if !matches!(cause, CraftCause::Affordance { .. }) {
+                let s = self.seen[&Key { tool: NONE, ..*key }];
+                cause = CraftCause::Imitate { key: *key, watched: s.watched, worked: s.worked };
             }
         }
         if juvenile(stage) {
@@ -223,19 +280,40 @@ impl CraftMind {
         CraftOption { action, ticks: 1, relief: None, progress, risk: 0, cause }
     }
 
-    /// The blow to try on (hammer, core): the untried bin next in turn, or
-    /// else the bin with the most learning progress.
-    fn blow_for(&self, tool: u16, target: u16) -> (u8, Blow) {
-        let next = self.next_bin.get(&(tool, target)).copied().unwrap_or(0);
-        let bin = if next < BLOW_BINS {
-            next
-        } else {
-            (0..BLOW_BINS)
+    /// Interest from others seen doing `key`: the capacity times the share
+    /// that worked (by the rule of succession, (worked + 1) / (watched +
+    /// 2), so that one lucky sight counts less than many), fading as the
+    /// agent's own trials grow (4 / (4 + n)).
+    fn imitation(&self, key: &Key) -> u32 {
+        let Some(s) = self.seen.get(&Key { tool: NONE, ..*key }) else { return 0 };
+        if s.worked == 0 || self.params.imitation_permille == 0 {
+            return 0;
+        }
+        let own = self.stats.get(key).map_or(0, |t| t.trials);
+        let share = u64::from(self.params.imitation_permille) * u64::from(s.worked + 1) / u64::from(s.watched + 2);
+        (share * 4 / (4 + u64::from(own))) as u32
+    }
+
+    /// The blow to try on (hammer, core): an untried aim seen to work in
+    /// others' hands, else the first untried one, else the one of most
+    /// interest.
+    fn blow_for(&self, tool: u16, target: u16, size: u8) -> (u8, Blow) {
+        let key = |bin| Key { kind: Kind::Strike, tool, target, size, bin };
+        let untried: Vec<u8> = (0..BLOW_BINS).filter(|b| !self.stats.contains_key(&key(*b))).collect();
+        let copied = untried
+            .iter()
+            .copied()
+            .filter(|b| self.imitation(&key(*b)) > 0)
+            .max_by_key(|b| (self.imitation(&key(*b)), u8::MAX - b));
+        let bin = match (copied, untried.first()) {
+            (Some(b), _) => b,
+            (None, Some(b)) => *b,
+            (None, None) => (0..BLOW_BINS)
                 .max_by_key(|b| {
-                    let k = Key { kind: Kind::Strike, tool, target, bin: *b };
-                    (self.stats.get(&k).map_or(0, Stats::progress), u8::MAX - b)
+                    let k = key(*b);
+                    (self.stats.get(&k).map_or(0, Stats::progress) + self.imitation(&k), u8::MAX - b)
                 })
-                .unwrap_or(0)
+                .unwrap_or(0),
         };
         let blow = Blow {
             epa_deg: EPA_BINS[usize::from(bin / 3)],
@@ -257,11 +335,11 @@ impl CraftMind {
         let ground: Vec<&PieceObs> = obs.pieces_here.iter().take(self.params.targets_max).collect();
         if free {
             for s in &obs.stocks_here {
-                let key = Key { kind: Kind::Pick, tool: NONE, target: STOCK | s, bin: 0 };
+                let key = Key { kind: Kind::Pick, tool: NONE, target: STOCK | s, size: 0, bin: 0 };
                 out.push(self.option(key, Action::Pick(PickTarget::Stock(*s)), stage));
             }
             for p in &ground {
-                let key = Key { kind: Kind::Pick, tool: NONE, target: p.substance, bin: 0 };
+                let key = Key { kind: Kind::Pick, tool: NONE, target: p.substance, size: size_class(p.mass_g), bin: 0 };
                 out.push(self.option(key, Action::Pick(PickTarget::Piece(p.id)), stage));
             }
         }
@@ -275,16 +353,23 @@ impl CraftMind {
             }
             targets.extend(ground.iter().map(|p| (StrikeTarget::Ground(p.id), *p)));
             for (target, t) in &targets {
-                let (bin, blow) = self.blow_for(h.substance, t.substance);
-                let key = Key { kind: Kind::Strike, tool: h.substance, target: t.substance, bin };
+                let size = size_class(t.mass_g);
+                let (bin, blow) = self.blow_for(h.substance, t.substance, size);
+                let key = Key { kind: Kind::Strike, tool: h.substance, target: t.substance, size, bin };
                 out.push(self.option(key, Action::Strike { hand, target: *target, blow }, stage));
                 if h.edges > 0 {
-                    let key = Key { kind: Kind::Cut, tool: h.substance, target: t.substance, bin: 0 };
+                    let key = Key { kind: Kind::Cut, tool: h.substance, target: t.substance, size, bin: 0 };
                     out.push(self.option(key, Action::Cut { hand, target: *target, at_permille: 500 }, stage));
                 }
             }
             if other.is_none() {
-                let key = Key { kind: Kind::Break, tool: h.substance, target: h.substance, bin: 0 };
+                let key = Key {
+                    kind: Kind::Break,
+                    tool: h.substance,
+                    target: h.substance,
+                    size: size_class(h.mass_g),
+                    bin: 0,
+                };
                 out.push(self.option(key, Action::Break(hand), stage));
             }
             // Lay it flat on the ground of the site, beside what lies there.
@@ -293,7 +378,8 @@ impl CraftMind {
                 let row = 2 + (obs.placed_here.len() % 28) as u8;
                 let a = [2, row, 0];
                 let b = [2 + cells as u8, row, 0];
-                let key = Key { kind: Kind::Place, tool: h.substance, target: NONE, bin: 0 };
+                let key =
+                    Key { kind: Kind::Place, tool: h.substance, target: NONE, size: size_class(h.mass_g), bin: 0 };
                 out.push(self.option(key, Action::Place { hand, a, b }, stage));
             }
         }
@@ -308,16 +394,47 @@ impl CraftMind {
         {
             let success = self.judge(&p, obs);
             self.stats.entry(p.key).or_default().record(success);
-            if p.key.kind == Kind::Strike {
-                let n = self.next_bin.entry((p.key.tool, p.key.target)).or_insert(0);
-                *n = (*n).max(p.key.bin + 1);
+        }
+        for o in &obs.others {
+            if let Some(a) = o.act {
+                self.watch(&a);
             }
         }
         for p in &obs.pieces_here {
             if p.edges > 0 && !self.made.contains(&p.id) {
-                self.seen_worked.insert(p.substance);
+                self.worked(p.substance, size_class(p.mass_g));
             }
         }
+    }
+
+    fn worked(&mut self, substance: u16, product: u8) {
+        let s = self.seen_worked.entry(substance).or_insert(product);
+        *s = (*s).min(product);
+    }
+
+    /// Learns from an act of another seen up close.
+    fn watch(&mut self, a: &ActObs) {
+        if a.kind == ActKind::Strike && a.result == ActResult::Flake {
+            // The flake came off a piece of this size: a piece as large
+            // or larger will do.
+            self.worked(a.target, size_class(a.target_g).saturating_sub(1));
+        }
+        let (kind, worked) = match a.kind {
+            ActKind::Strike => (Kind::Strike, a.result == ActResult::Flake),
+            ActKind::Cut => (Kind::Cut, matches!(a.result, ActResult::Grooved | ActResult::CutThrough)),
+            ActKind::Break => (Kind::Break, a.result == ActResult::Broke),
+            ActKind::Place => (Kind::Place, matches!(a.result, ActResult::Stayed | ActResult::Fell)),
+        };
+        let bin = match a.blow {
+            Some((epa, pd)) => nearest_bin(epa, pd),
+            None => 0,
+        };
+        // The piece in the other's hand is not told apart: a stone struck
+        // on this stone, whatever the stone in hand.
+        let size = size_class(a.target_g);
+        let s = self.seen.entry(Key { kind, tool: NONE, target: a.target, size, bin }).or_default();
+        s.watched += 1;
+        s.worked += u32::from(worked);
     }
 
     /// Notes the action chosen now, to judge it by the next observation.
@@ -358,29 +475,39 @@ impl CraftMind {
 
     fn key_of(&self, obs: &Observation, action: &Action) -> Option<Key> {
         let held = hands(obs);
-        let sub = |h: Hand| held[if h == Hand::Left { 0 } else { 1 }].map(|p| p.substance);
+        let piece = |h: Hand| held[if h == Hand::Left { 0 } else { 1 }];
         let on = |hand: Hand, t: &StrikeTarget| match t {
-            StrikeTarget::OtherHand => sub(if hand == Hand::Left { Hand::Right } else { Hand::Left }),
-            StrikeTarget::Ground(id) => obs.pieces_here.iter().find(|p| p.id == *id).map(|p| p.substance),
+            StrikeTarget::OtherHand => piece(if hand == Hand::Left { Hand::Right } else { Hand::Left }),
+            StrikeTarget::Ground(id) => obs.pieces_here.iter().find(|p| p.id == *id),
+        };
+        let key = |kind, tool: u16, t: &PieceObs, bin| Key {
+            kind,
+            tool,
+            target: t.substance,
+            size: size_class(t.mass_g),
+            bin,
         };
         Some(match *action {
-            Action::Pick(PickTarget::Stock(s)) => Key { kind: Kind::Pick, tool: NONE, target: STOCK | s, bin: 0 },
-            Action::Pick(PickTarget::Piece(id)) => Key {
-                kind: Kind::Pick,
-                tool: NONE,
-                target: obs.pieces_here.iter().find(|p| p.id == id)?.substance,
-                bin: 0,
-            },
+            Action::Pick(PickTarget::Stock(s)) => {
+                Key { kind: Kind::Pick, tool: NONE, target: STOCK | s, size: 0, bin: 0 }
+            }
+            Action::Pick(PickTarget::Piece(id)) => {
+                key(Kind::Pick, NONE, obs.pieces_here.iter().find(|p| p.id == id)?, 0)
+            }
             Action::Strike { hand, target, blow } => {
                 let bin = EPA_BINS.iter().position(|e| *e == blow.epa_deg)? as u8 * 3
                     + PD_BINS_DMM.iter().position(|d| *d == blow.pd_dmm)? as u8;
-                Key { kind: Kind::Strike, tool: sub(hand)?, target: on(hand, &target)?, bin }
+                key(Kind::Strike, piece(hand)?.substance, on(hand, &target)?, bin)
             }
-            Action::Cut { hand, target, .. } => {
-                Key { kind: Kind::Cut, tool: sub(hand)?, target: on(hand, &target)?, bin: 0 }
-            }
-            Action::Break(hand) => Key { kind: Kind::Break, tool: sub(hand)?, target: sub(hand)?, bin: 0 },
-            Action::Place { hand, .. } => Key { kind: Kind::Place, tool: sub(hand)?, target: NONE, bin: 0 },
+            Action::Cut { hand, target, .. } => key(Kind::Cut, piece(hand)?.substance, on(hand, &target)?, 0),
+            Action::Break(hand) => key(Kind::Break, piece(hand)?.substance, piece(hand)?, 0),
+            Action::Place { hand, .. } => Key {
+                kind: Kind::Place,
+                tool: piece(hand)?.substance,
+                target: NONE,
+                size: size_class(piece(hand)?.mass_g),
+                bin: 0,
+            },
             _ => return None,
         })
     }

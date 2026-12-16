@@ -2,7 +2,7 @@
 //! learning progress, emulation of seen products, and an agent that finds
 //! by itself that striking one pebble with another drops sharp flakes.
 
-use genesis_brain::craft::{CraftCause, CraftMind, CraftParams, Kind, Stats};
+use genesis_brain::craft::{self, CraftCause, CraftMind, CraftParams, Key, Kind, Stats};
 use genesis_core::lifecycle::LifeStage;
 use genesis_core::matter;
 use genesis_core::*;
@@ -115,11 +115,11 @@ fn flakes_left_by_another_raise_the_interest_of_striking_that_stone() {
     let obs = w.observe(id).unwrap();
     let flake = obs.pieces_here.iter().find(|p| p.edges > 0).expect("flakes on the ground").clone();
     // The maker knows the flakes are its own: no emulation.
-    assert!(!maker.seen_worked.contains(&flake.substance));
+    assert!(!maker.seen_worked.contains_key(&flake.substance));
     // A newcomer who sees them does.
     let mut other = CraftMind::new(CraftParams::default());
     other.observe(&obs, None, w.tick());
-    assert!(other.seen_worked.contains(&flake.substance));
+    assert!(other.seen_worked.contains_key(&flake.substance));
     let options = other.candidates(&obs, w.tick());
     let emulated = options
         .iter()
@@ -152,4 +152,102 @@ fn the_young_play_more_and_the_switch_turns_it_off() {
     let mut asleep = adult.clone();
     asleep.asleep = true;
     assert!(mind.candidates(&asleep, 0).is_empty());
+}
+
+/// Two adults on one pebble patch, each with a pebble in each hand.
+fn pair(seed: u64) -> (World, EntityId, EntityId) {
+    let (mut w, a) = knapper(seed);
+    let at = *w.state().pos.get(a).unwrap();
+    let b = EntityId(w.state().next_entity);
+    let spawn = WorldCommand::SpawnAgent { x: at.x, y: at.y, sex: None, age_years: Some(30) };
+    let envelope = CommandEnvelope { id: 9999, command: spawn };
+    w.step(&TickInputs { tick: w.tick(), commands: vec![envelope], ..Default::default() }).unwrap();
+    assert!(w.state().body.contains(b));
+    let stock = w.config().catalog.stocks.iter().position(|s| s.id == "river_pebbles").unwrap() as u16;
+    // It keeps only pebbles of the stone and size class of the
+    // demonstrator's core, so that what it sees applies to what it holds.
+    let core = w.state().hands.get(a).unwrap().left.unwrap();
+    let like = |w: &World, p: EntityId| {
+        let (c, q) = (w.state().pieces.get(core).unwrap(), w.state().pieces.get(p).unwrap());
+        c.substance == q.substance && craft::size_class(c.mass_g) == craft::size_class(q.mass_g)
+    };
+    for _ in 0..3000 {
+        let h = w.state().hands.get(b).copied().unwrap_or_default();
+        let action = match (h.left, h.right) {
+            (Some(l), Some(r)) if like(&w, l) && like(&w, r) => return (w, a, b),
+            (Some(l), _) if !like(&w, l) => Action::Drop(Hand::Left),
+            (_, Some(r)) if !like(&w, r) => Action::Drop(Hand::Right),
+            _ => Action::Pick(PickTarget::Stock(stock)),
+        };
+        w.step(&decide(&w, b, action)).unwrap();
+    }
+    panic!("no two pebbles like the demonstrator's for the second agent");
+}
+
+/// The demonstrator's blow: one that often detaches a flake from a pebble.
+const SHOWN: genesis_core::knap::Blow = genesis_core::knap::Blow { epa_deg: 55, pd_dmm: 50, force_permille: 1000 };
+
+/// `b` watches `a` strike `watch` blows, then plays with its craft mind
+/// until its own first flake; returns the cause of its first blow and its
+/// blows until the flake (or None).
+fn learner(seed: u64, watch: u32, params: CraftParams) -> (CraftMind, Option<CraftCause>, Option<u32>) {
+    let (mut w, a, b) = pair(seed);
+    let mut mind = CraftMind::new(params);
+    let strike = Action::Strike { hand: Hand::Right, target: StrikeTarget::OtherHand, blow: SHOWN };
+    for _ in 0..watch {
+        let obs = w.observe(b).unwrap();
+        mind.observe(&obs, None, w.tick());
+        w.step(&decide(&w, a, strike)).unwrap();
+    }
+    let mut prev = None;
+    let mut blows = 0;
+    let mut first = None;
+    for _ in 0..60 {
+        let obs = w.observe(b).unwrap();
+        mind.observe(&obs, prev, w.tick());
+        let options: Vec<_> =
+            mind.candidates(&obs, w.tick()).into_iter().filter(|o| matches!(o.action, Action::Strike { .. })).collect();
+        let Some(best) = options.iter().max_by_key(|o| o.progress).copied() else { break };
+        mind.chose(&obs, &best);
+        prev = Some(best.action);
+        first.get_or_insert(best.cause);
+        blows += 1;
+        let ev = w.step(&decide(&w, b, best.action)).unwrap();
+        if ev.iter().any(|e| e.agent == Some(b) && matches!(e.kind, EventKind::Struck { flake: Some(_), .. })) {
+            return (mind, first, Some(blows));
+        }
+    }
+    (mind, first, None)
+}
+
+#[test]
+fn a_blow_seen_working_up_close_is_tried_first() {
+    let (watcher, first, _) = learner(4, 20, CraftParams::default());
+    let flakes_seen: u32 = watcher.seen.values().map(|s| s.worked).sum();
+    assert!(flakes_seen > 0, "the demonstrator struck off nothing in 20 blows: {:?}", watcher.seen);
+    // Where it landed, as seen, falls around the aim's bin.
+    let seen_bins: Vec<u8> = watcher.seen.keys().filter(|k| k.kind == Kind::Strike).map(|k| k.bin).collect();
+    assert!(seen_bins.contains(&craft::nearest_bin(SHOWN.epa_deg, SHOWN.pd_dmm)), "{seen_bins:?}");
+    // The watcher's first own blow is an aim it saw work, with whatever
+    // stone it holds.
+    match first {
+        Some(CraftCause::Imitate { key, worked, .. }) => {
+            assert!(worked > 0);
+            let seen = Key { tool: craft::NONE, ..key };
+            assert!(watcher.seen.get(&seen).is_some_and(|s| s.worked > 0), "{key:?} {:?}", watcher.seen);
+        }
+        other => panic!("first blow not by imitation: {other:?}"),
+    }
+}
+
+#[test]
+fn imitation_shortens_the_way_to_the_first_flake_and_can_be_switched_off() {
+    let with = learner(4, 20, CraftParams::default()).2.expect("a flake with imitation");
+    let off = CraftParams { imitation_permille: 0, ..CraftParams::default() };
+    let (blind, first, without) = learner(4, 20, off);
+    // Without the capacity, nothing is copied: aims are tried in turn
+    // from the first.
+    assert!(!matches!(first, Some(CraftCause::Imitate { .. })), "{first:?}");
+    assert!(blind.seen.values().all(|s| s.watched > 0));
+    assert!(without.is_none_or(|n| with <= n), "with {with}, without {without:?}");
 }
