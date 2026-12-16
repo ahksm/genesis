@@ -1207,12 +1207,17 @@
     "maturity_d": 988,
     "longevity_y": 30
    },
+   "prefers_kg": [
+    190,
+    550
+   ],
    "sources": {
     "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
     "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
     "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
     "activity": "docs/research/03-animals.md §2 (EltonTraits)",
-    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)",
+    "prefers_kg": "Hayward & Kerley 2005"
    }
   },
   {
@@ -1662,12 +1667,17 @@
     "maturity_d": 790,
     "longevity_y": 41
    },
+   "prefers_kg": [
+    56,
+    182
+   ],
    "sources": {
     "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
     "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
     "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
     "activity": "docs/research/03-animals.md §2 (EltonTraits)",
-    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)",
+    "prefers_kg": "Hayward 2006 (spotted hyena)"
    }
   },
   {
@@ -1807,12 +1817,17 @@
     "maturity_d": 811,
     "longevity_y": 23
    },
+   "prefers_kg": [
+    10,
+    40
+   ],
    "sources": {
     "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
     "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
     "group": "docs/research/03-animals.md §2 (solitary)",
     "activity": "docs/research/03-animals.md §2 (EltonTraits)",
-    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)",
+    "prefers_kg": "Hayward et al. 2006 (leopard)"
    }
   },
   {
@@ -1949,11 +1964,16 @@
      "source": "research 03 §2: median of African estimates (TetraDENSITY)"
     }
    ],
+   "prefers_kg": [
+    23,
+    56
+   ],
    "sources": {
     "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
     "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
     "group": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
-    "activity": "docs/research/03-animals.md §2 (EltonTraits)"
+    "activity": "docs/research/03-animals.md §2 (EltonTraits)",
+    "prefers_kg": "Hayward et al. 2006 (cheetah)"
    }
   },
   {
@@ -2467,12 +2487,17 @@
     "maturity_d": 817,
     "longevity_y": 11
    },
+   "prefers_kg": [
+    16,
+    32
+   ],
    "sources": {
     "mass, diet, range": "PHYLACINE 1.2.1 (Faurby et al. 2018; CC0)",
     "guild, water, habitat, elevation": "Kingdon 2015, The Kingdon Field Guide to African Mammals, 2nd ed. (set by hand; to check per species)",
     "group": "docs/research/03-animals.md §1 (Omo packs 7-9)",
     "activity": "docs/research/03-animals.md §2 (EltonTraits)",
-    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)"
+    "repro": "docs/research/03-animals.md §2 (PanTHERIA; longevity AnAge)",
+    "prefers_kg": "Hayward et al. 2006 (African wild dog)"
    }
   },
   {

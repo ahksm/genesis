@@ -291,6 +291,21 @@ enum LabCommand {
     },
     /// Craft bench: the craft mind drives one adult on a patch of river pebbles (lab only); exits with an
     /// error if a check fails
+    /// Animal populations of an Earth pack over the years without people: births, deaths, predation and
+    /// movement by season (docs/design/animals-v1.md, step 2)
+    Fauna {
+        /// Folder of an Earth pack built with animal cells
+        pack: PathBuf,
+        /// Years to run
+        #[arg(long, default_value_t = 30)]
+        years: u32,
+        /// Seed of the draws that round expected numbers to whole animals
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Write the report to this file as well
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     Craft {
         /// Seeds to run
         #[arg(long, default_value_t = 8)]
@@ -417,6 +432,9 @@ fn real_main() -> Result<()> {
         Command::Lab { command: LabCommand::Wood { out } } => lab_wood(out.as_deref()),
         Command::Lab { command: LabCommand::Shelter { out } } => lab_shelter(out.as_deref()),
         Command::Lab { command: LabCommand::Craft { seeds, ticks, out } } => lab_craft(seeds, ticks, out.as_deref()),
+        Command::Lab { command: LabCommand::Fauna { pack, years, seed, out } } => {
+            lab_fauna(&pack, years, seed, out.as_deref())
+        }
         Command::Verify { dir, pack } => check(&dir, pack.as_deref()),
         Command::Info { dir, pack } => info(&dir, pack.as_deref()),
         Command::Events { dir, last, all } => events(&dir, last, all),
@@ -1289,6 +1307,22 @@ fn lab_craft(seeds: u64, ticks: u32, out: Option<&Path>) -> Result<()> {
     }
     if !genesis_lab::craft::passed(&report) {
         bail!("craft bench: a check failed");
+    }
+    Ok(())
+}
+
+/// `genesis lab fauna`: the animal populations of an Earth pack over the years.
+fn lab_fauna(pack: &Path, years: u32, seed: u64, out: Option<&Path>) -> Result<()> {
+    let opened = genesis_pack::ground::GroundPack::open(pack)
+        .map_err(|e| anyhow::anyhow!("pack {}: {}: {}", pack.display(), e.file, e.message))?;
+    let cells = genesis_pack::fauna::FaunaCells::read(pack, &opened.hash)
+        .map_err(|e| anyhow::anyhow!("{}: {}", e.file, e.message))?
+        .ok_or_else(|| anyhow::anyhow!("the pack has no animal cells: rebuild it with `genesis pack build-earth`"))?;
+    let model = genesis_pack::fauna::Model::new(genesis_pack::fauna::lower_omo());
+    let report = genesis_pack::fauna::pop::report(&model, &cells, years, seed);
+    print!("{report}");
+    if let Some(path) = out {
+        std::fs::write(path, &report).with_context(|| format!("cannot write {}", path.display()))?;
     }
     Ok(())
 }

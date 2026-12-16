@@ -149,10 +149,58 @@ shows the species' map over the pack and its sources. The cell line under the
 mouse says how many kinds the cell is expected to hold and the most numerous.
 `/v1/fauna/at` and `/v1/fauna/map` serve them (`api-v1.md`).
 
+## Animal populations over the seasons (lab)
+
+Step 2 of [`design/animals-v1.md`](design/animals-v1.md):
+`genesis_pack::fauna::pop` runs every species' count in every 1.2 km cell
+month by month, without people, and `genesis lab fauna PACK [--years 30]
+[--seed 1] [--out FILE]` prints the record. It is the lab's model in
+floating point; step 3 moves it into the world in integers. Each month:
+
+| Part | Rule |
+| --- | --- |
+| Rains | the year's 349 mm shared by the climate's chance of a rainy day; wetness of a month = its rain and the month before against the wettest pair. In the rains water-bound species reach 3 × further from rivers (rain pools; estimate) |
+| Plant eaters | logistic, `r_max = 1.5 · W^−0.36` a year (Caughley & Krebs 1983), capacity of the month from step 1. Kills first replace the deaths a population has anyway: births minus `r_max` (young per birth over the interval between births for the females, PanTHERIA; twice `r_max` where not tabled) and the deaths of crowding (compensatory mortality, Errington 1946) |
+| Carnivores ≥ 21.5 kg | need = a lion's 6 kg of meat a day (Schaller 1972) × (mass / 161.5 kg)^0.75; the whole carcass counts, scavengers eat what the hunter leaves. Prey from ¼ to 4 × own mass, the preferred sizes 3 × as often (lion 190–550 kg, Hayward & Kerley 2005; leopard 10–40, cheetah 23–56, wild dog 16–32, spotted hyena 56–182, Hayward et al. 2006). Kill saturates with the prey per kg of carnivore over its home range (Arditi & Ginzburg 1989), set so it is just fed at Carbone & Gittleman's 10 000 : 90. Condition = mean of this month's and last month's meals; breeding × condition, hunger deaths 15 % a month at nothing eaten below 70 % of need (estimates). Capacity = 90 kg per 10 000 kg of the prey of its size, all held to Hatton's law |
+| Movement | towards more capacity per animal (ideal free distribution, Fretwell & Lucas 1970), between blocks big enough for two groups (1.2 to 77 km), up to 20 km a month for large grazers and carnivores |
+
+Whole animals, rounded by a seeded draw: a seed gives the same run.
+
+**Result, 30 years, seed 1, as a record** (start window 92 km²; whole-pack
+counts):
+
+| Year | Plant eaters, kg/km², Sep | By water, Sep / May | Zebra | Tiang | Oryx | Grant's gazelle | Elephant | Lion | Spotted hyena | Wild dog |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| start | 778 (step 1, dry capacity) | | 15 576 | 13 545 | 22 033 | 39 437 | 1 983 | 1 149 | 2 824 | 8 738 |
+| 1 | 483 | 0.94 / 0.86 | 15 011 | 13 605 | 21 553 | 39 390 | 1 997 | 1 124 | 2 826 | 7 836 |
+| 10 | 384 | 0.95 / 0.87 | 10 590 | 13 808 | 17 693 | 39 769 | 2 070 | 908 | 2 573 | 5 721 |
+| 30 | 326 | 0.95 / 0.87 | 7 288 | 13 971 | 13 198 | 39 680 | 2 122 | 806 | 2 395 | 5 433 |
+
+No species with a density rule dies out in 30 or 40 years; carnivores settle about 70 %
+of their start. The window's plant eaters fall from step 1's 778 to 483 in
+the first months because the start is the dry-month capacity, of which the
+water-bound use the reach of the dry months only; then to about 320 as
+lions, which prefer 190–550 kg and find few buffalo and eland away from the
+river, take zebra and oryx down to about half. Sinclair, Mduma & Brashares
+(2003) found Serengeti ungulates above about 150 kg limited by food: in the
+model zebra (≈ 250 kg) is limited by lions, a departure to check against a
+second prey table once the survey files can be read. In the dry months
+95 % of the water-dependent grazers stand within 2 km of water, 87 % in the
+rains. Kills by number are mostly porcupine, baboon, colobus, patas and
+small antelopes.
+
+How the model got here, as a record: with the kill taken on top of the
+logistic law (`r_max` is measured in populations already hunted) and
+carcasses only 60 % eaten, carnivores ate more than the prey bred and
+first the prey, then every large carnivore died out; with the kill per cell
+instead of per home range, and its rounding per cell, lions starved by
+chance in lean months. Each change above has its own cause; the record of
+runs is in the PR.
+
 ## Not yet
 
 - Highland plants (above 1 600 m at the north edge of the box): no list yet.
 - Composition beyond energy and water (protein, vitamins, minerals) is in
   research/04 but the rules have no nutrients yet.
-- Animals as living things in the world: steps 2–8 of `design/animals-v1.md` (seasonal populations, groups near people, senses, flight, predation, contact with people).
+- Animals as living things in the world: steps 3–8 of `design/animals-v1.md` (groups near people, senses, flight, predation, contact with people); step 2's populations run in the lab only.
 - Honey, fish, birds and reptiles other than the crocodile.

@@ -14,6 +14,8 @@
 //! starting state of animal populations; the world's rules do not read it
 //! yet, so it may use floating point.
 
+pub mod pop;
+
 use crate::PackError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -232,6 +234,9 @@ pub struct Animal {
     pub density_water_km2: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repro: Option<serde_json::Value>,
+    /// Prey a carnivore prefers, kg (taken more often than met).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefers_kg: Option<[f64; 2]>,
     /// Survey densities to compare with, animals per km².
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub surveys: Vec<Survey>,
@@ -332,10 +337,10 @@ const WATER_RIVERINE_KM: f64 = 1.5;
 /// Hippos graze on land at night, a few km from the water.
 const WATER_GRAZE_KM: f64 = 2.0;
 /// Carnivore per prey biomass (Carbone & Gittleman 2002).
-const CARNIVORE_PER_PREY: f64 = 0.009;
+pub const CARNIVORE_PER_PREY: f64 = 0.009;
 /// Large carnivores from prey, kg/km² (Hatton et al. 2015): `a · prey^b`.
-const HATTON_A: f64 = 0.094;
-const HATTON_B: f64 = 0.73;
+pub const HATTON_A: f64 = 0.094;
+pub const HATTON_B: f64 = 0.73;
 
 /// Expected animals per cell.
 #[derive(Clone, Debug)]
@@ -388,6 +393,13 @@ impl Model {
 
     /// How well a cell suits a species, 0..=1, apart from its area.
     pub fn fit(&self, s: usize, c: &Cell) -> f64 {
+        self.fit_at(s, c, 1.0)
+    }
+
+    /// [`Model::fit`] with the distances over which water-bound species
+    /// thin out multiplied by `reach`: in the rains pools stand everywhere
+    /// and they range further from the rivers ([`crate::fauna::pop`]).
+    pub fn fit_at(&self, s: usize, c: &Cell, reach: f64) -> f64 {
         let a = &self.table.species[s];
         if c.range == NO_RANGE || !a.ranges.contains(&c.range) {
             return 0.0;
@@ -400,7 +412,7 @@ impl Model {
             }
             None => 1.0,
         };
-        let d = c.water_km();
+        let d = c.water_km() / reach;
         let water = match a.water.as_str() {
             "dependent" => (-d / WATER_DEPENDENT_KM).exp(),
             "moderate" => (-d / WATER_MODERATE_KM).exp(),
@@ -442,6 +454,11 @@ impl Model {
     /// Expected animals of every species, per km² of the cell (land and
     /// water together).
     pub fn densities(&self, c: &Cell) -> Vec<f64> {
+        self.densities_at(c, 1.0)
+    }
+
+    /// [`Model::densities`] with [`Model::fit_at`]'s `reach`.
+    pub fn densities_at(&self, c: &Cell, reach: f64) -> Vec<f64> {
         let mut out = vec![0.0; self.table.species.len()];
         if c.range == NO_RANGE {
             return out;
@@ -450,9 +467,11 @@ impl Model {
         let land = c.land_share() * c.plant_cover();
         for (s, a) in self.table.species.iter().enumerate() {
             out[s] = match self.rules[s] {
-                Rule::LargeHerbivore => damuth_km2(a.mass_kg) * k * land * self.fit(s, c),
-                Rule::Water => a.density_water_km2.unwrap_or(0.0) * f64::from(c.water) / 256.0 * self.fit(s, c),
-                Rule::SmallHerbivore => damuth_km2(a.mass_kg) * c.land_share() * self.fit(s, c),
+                Rule::LargeHerbivore => damuth_km2(a.mass_kg) * k * land * self.fit_at(s, c, reach),
+                Rule::Water => {
+                    a.density_water_km2.unwrap_or(0.0) * f64::from(c.water) / 256.0 * self.fit_at(s, c, reach)
+                }
+                Rule::SmallHerbivore => damuth_km2(a.mass_kg) * c.land_share() * self.fit_at(s, c, reach),
                 Rule::LargeCarnivore | Rule::Unknown => 0.0,
             };
         }
@@ -465,7 +484,7 @@ impl Model {
         let mut alone = 0.0;
         for (s, a) in self.table.species.iter().enumerate() {
             if self.rules[s] == Rule::LargeCarnivore {
-                out[s] = CARNIVORE_PER_PREY * prey / a.mass_kg * self.fit(s, c);
+                out[s] = CARNIVORE_PER_PREY * prey / a.mass_kg * self.fit_at(s, c, reach);
                 alone += out[s] * a.mass_kg;
             }
         }
